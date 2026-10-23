@@ -1,0 +1,8 @@
+# Build output: one directory per preset.
+build/
+
+# The two-session workflow (CLAUDE.md): implementor snapshots and the auditor's isolated copies.
+snapshots/
+audit/
+
+.DS_Store

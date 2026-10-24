@@ -1,0 +1,4 @@
+# Every text file is stored and checked out with line feeds on every platform. The spec suite reads docs/language
+# byte for byte, and the manifest keys examples by a hash of their bytes (plans/003 03 R2), so a CRLF checkout would
+# change what every example means. Bytes a Markdown file can't hold go in `pyco-bytes` blocks.
+* text=auto eol=lf

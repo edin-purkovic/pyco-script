@@ -28,7 +28,7 @@ What is where in the repository, and the one rule each part keeps.
 | `tests/syntax/` | `pyco-syntax-tests`: the lexer, rule by rule of `docs/language/01`, its recovery, refusals, a fuzz smoke, and every example of `docs/language/` lexed with its lexical diagnostics checked against its tags |
 | `tests/config/` | `pyco-config-override-check`: builds only if the configuration override is found through the include path |
 | `tools/` | Programs that generate committed files: `float_tables.cpp` prints `float_tables.inc`. Each is built as a target, so it keeps compiling, and a ctest entry checks its output against the committed file |
-| `docs/language/` | The language specification, which is normative ([README](../language/README.md)) |
+| `docs/language/` | The language specification, which is normative ([README](../language/README.md)), with the whole grammar in `grammar.md` |
 | `docs/claude/` | This file and [verification.md](verification.md) |
 | `plans/` | `roadmap.md` and one folder per plan |
 | `build/<preset>/` | Build output, one directory per preset (ignored by git): `bin/` executables, `lib/` libraries |

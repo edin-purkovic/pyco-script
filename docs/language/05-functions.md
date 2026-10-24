@@ -7,9 +7,9 @@ result. The signature is the contract the reader, the author and the compiler al
 ## Definitions
 
 ```grammar
-function_definition = name "::" [ "async" ] "function"
-                      "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
-parameter           = [ "&" [ "mutable" ] ] name type .
+function_definition = name "::" [ "async" ] "function" [ type_parameters ] parameters [ results ] block .
+parameters          = "(" [ parameter { "," parameter } [ "," ] ] ")" .
+parameter           = annotations [ "&" [ "mutable" ] ] name type .
 results             = type | "(" type "," type { "," type } [ "," ] ")" .
 ```
 

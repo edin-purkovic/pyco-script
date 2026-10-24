@@ -9,6 +9,7 @@ types costs, and every call is resolved at compile time.
 ```grammar
 type_parameters = "[" type_parameter { "," type_parameter } [ "," ] "]" .
 type_parameter  = constant_name [ ":" constraint { "+" constraint } ] .
+constraint      = qualified_name .
 type_arguments  = "[" type { "," type } [ "," ] "]" .
 ```
 

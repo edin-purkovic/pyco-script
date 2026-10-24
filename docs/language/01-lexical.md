@@ -102,7 +102,8 @@ significant ([How statements end](#how-statements-end)).
 ```grammar
 letter        = "a" … "z" | "A" … "Z" .
 decimal_digit = "0" … "9" .
-identifier    = ( letter | "_" ) { letter | decimal_digit | "_" } .
+identifier    = letter { letter | decimal_digit | "_" }
+                | "_" ( letter | decimal_digit | "_" ) { letter | decimal_digit | "_" } .
 ```
 
 An unexpected character, one that starts no token, is an error (E0105), and the compiler skips it. That includes
@@ -281,9 +282,9 @@ main :: function() float {
 ## String literals
 
 ```grammar
-string_literal = `"` { string_character | escape | interpolation | "{{" | "}}" } `"` .
-escape         = `\n` | `\t` | `\r` | `\0` | `\\` | `\"` | `\x` hex_digit hex_digit | `\u{` hex_digit { hex_digit } "}" .
-interpolation  = "{" expression "}" .
+string_literal = `"` { string_character | escape | `\"` | interpolation | "{{" | "}}" } `"` .
+escape         = `\n` | `\t` | `\r` | `\0` | `\\` | `\x` hex_digit hex_digit | `\u{` hex_digit { hex_digit } "}" .
+interpolation  = "{" expression [ ":" format_specifier ] "}" .
 ```
 
 A string literal is written in double quotes and holds UTF-8 text. Any character except `"`, `\`, `{`, `}` and the
@@ -384,7 +385,7 @@ main :: function() string {
 ## Character literals
 
 ```grammar
-character_literal = "'" ( character | escape | `\'` ) "'" .
+character_literal = "'" ( quoted_character | escape | `\'` ) "'" .
 ```
 
 `'a'` is an untyped integer constant whose value is the Unicode scalar value of the one character between the

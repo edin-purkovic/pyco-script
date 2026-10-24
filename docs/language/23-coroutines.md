@@ -13,11 +13,10 @@ durations and events are things a host provides, as awaitables ([below](#host-aw
 ## Async functions
 
 ```grammar
-async_function_definition = name "::" "async" "function" [ type_parameters ]
-                            "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
-await_expression          = "await" unary .
-start_expression          = "async" call .
-task_type                 = "async" "[" [ results ] "]" .
+function_definition = name "::" [ "async" ] "function" [ type_parameters ] parameters [ results ] block .
+await_expression    = "await" unary .
+start_expression    = "async" call .
+task_type           = "async" "[" [ results ] "]" .
 ```
 
 `load :: async function(id int) level { ... }` defines an async function. `async` stands before `function`, where 06

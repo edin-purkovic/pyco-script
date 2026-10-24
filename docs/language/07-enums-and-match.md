@@ -7,7 +7,8 @@ An enum is a type whose value is one of a fixed set of cases, each of which may 
 
 ```grammar
 enum_definition = type_name [ type_parameters ] "::" "enum" [ type_name ] "{" case { "," case } [ "," ] "}" .
-case            = name [ "(" field { "," field } [ "," ] ")" ] [ "=" expression ] .
+case            = annotations name [ "(" payload_field { "," payload_field } [ "," ] ")" ] [ "=" expression ] .
+payload_field   = name type .
 ```
 
 `shape :: enum { circle(radius float), rectangle(width float, height float), empty }` defines an enum. Each case is a
@@ -118,10 +119,13 @@ main :: function() int {
 ## match
 
 ```grammar
-match   = "match" expression "{" arm { arm } "}" .
-arm     = pattern "=>" ( expression | statement | block ) .
-pattern = "." name [ "(" binding { "," binding } ")" ] | constant | constant ( "..<" | "..=" ) constant | "_" .
-binding = name | "_" .
+match    = "match" expression "{" arm { line_end arm } [ line_end ] "}" .
+arm      = pattern "=>" ( expression | statement | block ) .
+pattern  = "." member_name [ "(" binding { "," binding } [ "," ] ")" ] | constant [ ( "..<" | "..=" ) constant ]
+           | "_" .
+binding  = name | "_" .
+constant = [ "-" ] integer_literal | character_literal | string_literal | "true" | "false" .
+member_name = name | "none" .
 ```
 
 `match value { ... }` compares a value with each arm's pattern in order and runs the first arm that matches. Its body
@@ -189,6 +193,33 @@ main :: function() (string, string, string) {
     return describe(0), describe(2), describe(40)
 }
 # expect: "none", "few", "many"
+```
+
+A negative integer, a character and a string are constants as well, and a range of characters is a range of
+integers:
+
+```pyco
+classify :: function(value int, letter int, word string) (string, string, string) {
+    sign := match value {
+        -1 => "minus one"
+        0 => "zero"
+        _ => "other"
+    }
+    kind := match letter {
+        'a' ..= 'z' => "lower"
+        _ => "other"
+    }
+    greeting := match word {
+        "hello" => "greeting"
+        _ => "other"
+    }
+    return sign, kind, greeting
+}
+
+main :: function() (string, string, string) {
+    return classify(-1, 'q', "hello")
+}
+# expect: "minus one", "lower", "greeting"
 ```
 
 ```pyco

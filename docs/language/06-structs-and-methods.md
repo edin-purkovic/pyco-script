@@ -7,8 +7,8 @@ through a value of it, and they read the value's fields through `this`.
 ## Struct definitions
 
 ```grammar
-struct_definition = type_name "::" "struct" "{" [ field { "," field } [ "," ] ] "}" .
-field             = name type [ "=" expression ] .
+struct_definition = type_name [ type_parameters ] "::" "struct" "{" [ field { "," field } [ "," ] ] "}" .
+field             = annotations name type [ "=" expression ] .
 ```
 
 `player :: struct { name string, health int = 100, position vec3 }` defines a struct type at the module level. Its
@@ -186,8 +186,8 @@ main :: function() int {
 ## Methods
 
 ```grammar
-method_definition = type_name [ type_parameters ] "." name "::" [ "mutable" ] [ "async" ] "function"
-                    "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
+method_definition  = type_name [ type_parameters ] "." name "::" [ "mutable" ] [ "async" ] function_signature block .
+function_signature = "function" parameters [ results ] .
 ```
 
 `counter.next :: function() int { ... }` defines a method of the type `counter`. A method is called through a value of

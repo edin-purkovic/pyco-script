@@ -8,6 +8,7 @@ that registration, and the host reads the resolved arguments back. What an annot
 ## Writing an annotation
 
 ```grammar
+annotations          = { annotation } .
 annotation           = "@" name [ "(" annotation_arguments ")" ] .
 annotation_arguments = annotation_argument { "," annotation_argument } [ "," ] .
 annotation_argument  = [ name "=" ] expression .

@@ -48,9 +48,10 @@ main :: function() int {
 ## Local declarations
 
 ```grammar
-declaration = identifier_list ":=" expression_list .
-identifier_list = name { "," name } .
-name = identifier | "_" .
+declaration     = identifier_list ":=" expression_list .
+identifier_list = binding { "," binding } .
+binding         = name | "_" .
+name            = identifier .
 ```
 
 `name := expression` declares a new local variable in the innermost block and initializes it. Its type is the type of

@@ -976,7 +976,8 @@ static void _tags(core::string_view_t text, core::array_t<uint32_t> *tags)
 
 static void lexer_agrees_with_every_example(test::context_t *context)
 {
-    // The chapters are the README's table's links, and the catalogue.
+    // The files are the README and every file of docs/language its table links: the chapters, the grammar and the
+    // catalogue.
     core::array_t<char> readme = {.allocator = context->allocator};
     PYCO_REQUIRE(context, _read_file("README.md", &readme));
     core::string_view_t readme_text = {.data = readme.data, .length = readme.count};
@@ -992,19 +993,23 @@ static void lexer_agrees_with_every_example(test::context_t *context)
                 end++;
             }
             core::string_view_t target = core::slice(readme_text, at + 2, end);
-            bool chapter = core::ends_with(target, core::text(".md")) && target.length > 3 && target.data[0] >= '0' && target.data[0] <= '9';
+            bool local = core::ends_with(target, core::text(".md")) && target.length > 3;
+            for (uint32_t index = 0; index < target.length; index++)
+            {
+                local = local && target.data[index] != '/';
+            }
             bool seen = false;
             for (uint32_t index = 0; index < chapters.count; index++)
             {
                 seen = seen || core::equal(chapters.data[index], target);
             }
-            if (chapter && !seen)
+            if (local && !seen)
             {
                 PYCO_REQUIRE(context, core::push(&chapters, target));
             }
         }
     }
-    PYCO_CHECK(context, chapters.count >= 24); // the README and chapters 01 to 23
+    PYCO_CHECK(context, chapters.count >= 26); // the README, chapters 01 to 23, the grammar and the catalogue
     uint32_t examples = 0;
     bool agrees = true;
     char name[64];

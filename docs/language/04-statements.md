@@ -78,9 +78,9 @@ main :: function() int {
 ## Assignment
 
 ```grammar
-assignment = target_list ( "=" | compound_operator ) expression_list .
+assignment = target_list "=" expression_list | target compound_operator expression .
 target_list = target { "," target } .
-target = name | "_" .
+target = expression | "_" .
 compound_operator = "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" .
 ```
 
@@ -175,12 +175,14 @@ main :: function() int {
 ## if
 
 ```grammar
-if_statement = "if" expression block [ "else" ( if_statement | block ) ] .
+if_statement = "if" condition block [ "else" ( if_statement | block ) ] .
+condition    = [ name ":=" ] expression .
 ```
 
 The condition is a `bool` (E0401 otherwise; the fix for an integer writes `count != 0`). It needs no parentheses,
 and the bodies always have braces. `else if` chains as many conditions as are needed; the first that holds runs its
-block, and the rest are not evaluated.
+block, and the rest are not evaluated. A header written `if name := value` binds an optional's value instead
+([08](08-optionals.md#getting-the-value-out)).
 
 ```pyco
 classify :: function(value int) int {
@@ -298,8 +300,8 @@ main :: function() int {
 ## for
 
 ```grammar
-for_statement = [ label ":" ] "for" ( identifier | "_" ) "in" range block .
-range         = expression ( "..<" | "..=" ) expression .
+for_statement = [ label ":" ] "for" [ binding "," ] [ "&" [ "mutable" ] ] binding "in" iterable block .
+iterable      = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] .
 ```
 
 `for name in first ..< last { }` runs its body once for each integer from `first` up to, but not including, `last`.

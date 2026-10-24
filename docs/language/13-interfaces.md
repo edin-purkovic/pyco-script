@@ -8,7 +8,7 @@ types and for code that must not know the concrete type.
 
 ```grammar
 interface_definition = type_name "::" "interface" "{" member { "," member } [ "," ] "}" .
-member               = name "::" [ "mutable" ] function_signature .
+member               = annotations name "::" [ "mutable" ] function_signature .
 ```
 
 `shape :: interface { area :: function() float, grow :: mutable function(factor float) }` defines an interface. Each

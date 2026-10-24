@@ -9,7 +9,7 @@ without a garbage collector.
 ```grammar
 function_type   = "function" "(" [ parameter_type { "," parameter_type } [ "," ] ] ")" [ results ] .
 parameter_type  = [ "&" [ "mutable" ] ] type .
-inline_function = "function" "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
+inline_function = "function" parameters [ results ] block .
 ```
 
 - **A function type** lists the parameter types and the result: `function(int, float) bool`, `function(string)` for one

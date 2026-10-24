@@ -230,8 +230,10 @@ arithmetic    = term { ( "+" | "-" ) term } .
 term          = unary { ( "*" | "/" | "%" ) unary } .
 bitwise       = unary { "&" unary } | unary { "|" unary } | unary { "^" unary } .
 shift         = unary ( "<<" | ">>" ) unary .
-unary         = { "-" | "!" | "~" | "await" } primary .
-primary       = literal | name | call | start_expression | "(" expression ")" .
+unary         = ( "-" | "!" | "~" ) unary | await_expression | postfix .
+postfix       = primary { selector | index | type_arguments | arguments } .
+primary       = literal | name | "this" | "(" expression ")" | struct_literal | array_literal | map_literal
+                | inline_function | match | start_expression .
 comparison_operator = "==" | "!=" | "<" | "<=" | ">" | ">=" .
 ```
 

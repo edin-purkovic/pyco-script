@@ -31,6 +31,7 @@ compiler, the VM and every test are built against.
 | 21 | [The `math` module](21-math.md) | Every `math` function, to the bit |
 | 22 | [The `strings` module](22-strings.md) | Parsing numbers, case, joining and padding, bytes |
 | 23 | [Coroutines](23-coroutines.md) | Async functions, `await`, tasks, `race`, cancellation, async entries and host awaitables |
+| | [Grammar](grammar.md) | The whole grammar, one production per construct, and how its ambiguities are read |
 | | [Diagnostics](diagnostics.md) | The catalogue of every diagnostic code |
 
 ## Normative terms
@@ -55,9 +56,10 @@ every optimization level and in every build configuration. Three traps, `stack_o
 
 ## Grammar notation
 
-Grammar is written in ```` ```grammar ```` blocks, in the notation of the Go specification:
+Grammar is written in ```` ```grammar ```` blocks, in the notation of the Go specification. The notation itself is
+written in it below, in a block marked ```` ```notation ````, since it is no part of Pyco's grammar:
 
-```grammar
+```notation
 production  = name "=" [ expression ] "." .
 expression  = term { "|" term } .
 term        = factor { factor } .
@@ -69,7 +71,9 @@ repetition  = "{" expression "}" .
 
 `"…"` between two tokens means a range of characters. A token is written in double quotes, or in backquotes when it
 holds a double quote (`` `"` ``). Lower-case names are productions; a name that ends in `_character` stands for one
-character of a set described in the text.
+character of a set described in the text, and `line_end` for a line ending that ends a statement
+([01](01-lexical.md#how-statements-end)). The whole grammar is in [grammar.md](grammar.md), and a chapter's `grammar`
+blocks show productions written there, identically.
 
 ## Examples
 

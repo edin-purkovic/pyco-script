@@ -237,7 +237,7 @@ main :: function() int {
 ## Iteration
 
 ```grammar
-for_statement = [ label ":" ] "for" [ name "," ] [ "&" [ "mutable" ] ] ( name | "_" ) "in" iterable block .
+for_statement = [ label ":" ] "for" [ binding "," ] [ "&" [ "mutable" ] ] binding "in" iterable block .
 iterable      = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] .
 ```
 

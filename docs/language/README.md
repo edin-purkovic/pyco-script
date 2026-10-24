@@ -24,9 +24,15 @@ compiler, the VM and every test are built against.
 | 14 | [Generics](14-generics.md) | Type parameters, constraints, inference |
 | 15 | [Vectors and matrices](15-vectors-and-matrices.md) | `vec2` to `vec4`, `ivec2` to `ivec4`, `quat`, `mat3`, `mat4` |
 | 16 | [Type definitions](16-type-definitions.md) | Aliases and distinct types |
+| 17 | [Modules](17-modules.md) | Modules and their files, imports, `export`, modules together |
+| 18 | [Compile-time evaluation](18-compile-time-evaluation.md) | Constant expressions, calls at compile time, what a constant can hold |
+| 19 | [Annotations](19-annotations.md) | Writing annotations, where they go, how a host registers and reads them |
+| 20 | [The host](20-the-host.md) | Host modules, types and functions, events and `emit`, entry points, batches, state, layouts |
+| 21 | [The `math` module](21-math.md) | Every `math` function, to the bit |
+| 22 | [The `strings` module](22-strings.md) | Parsing numbers, case, joining and padding, bytes |
 | | [Diagnostics](diagnostics.md) | The catalogue of every diagnostic code |
 
-Modules, annotations and the host boundary come with stage 03 of the specification plan; coroutines with stage 04.
+Coroutines come with stage 04 of the specification plan.
 
 ## Normative terms
 
@@ -45,7 +51,8 @@ This specification is normative. Its words mean exactly this:
 **Every operation is defined for every input.** Nothing in Pyco is undefined, unspecified or implementation-defined:
 an operation produces its stated result or traps with a named trap, and the result is the same on every machine, at
 every optimization level and in every build configuration. Three traps, `stack_overflow`, `budget_exhausted` and
-`out_of_memory`, are the only ones whose occurrence depends on the host's configuration ([05](05-functions.md#limits-the-host-sets)).
+`out_of_memory` ([05](05-functions.md#limits-the-host-sets)), and the traps host functions raise
+([20](20-the-host.md#host-traps)), are the only ones whose occurrence depends on the host.
 
 ## Grammar notation
 
@@ -89,8 +96,9 @@ main :: function() int {
 ```
 
 **Every ```` ```pyco ```` block is an example and is run**; there are no illustration-only Pyco blocks. Each is a
-complete module. The runner compiles it with `main` as the module's one entry point (a convention of the runner;
-entry points are specified with modules in stage 03) and, if it compiles, calls `main` with no arguments.
+complete program: one module, or several written as files ([below](#programs-of-several-files)). The runner is a host
+([the test host](#the-runners-test-host)): it registers `main` as the one required entry point
+([20](20-the-host.md#entry-points)) and, if the program compiles, calls `main` with no arguments.
 
 The expectations are ordinary `#` comments, so an example is valid Pyco exactly as written and can be copied out:
 
@@ -99,7 +107,9 @@ The expectations are ordinary `#` comments, so an example is valid Pyco exactly 
 | `# expect: <value>` | The module compiles without errors (any warnings have tags of their own) and `main` returns `<value>`, written in its text form ([10](10-strings.md#the-text-form-of-a-value)). Several results are separated by `, `. A string result is written as a string inside another value is: in double quotes, with `\\`, `\"`, `\n`, `\t`, `\r` and `\0` escaped, any other control character written as `\xNN`, and every other character, braces included, as itself. It sits on a line of its own, once per example. |
 | `# expect error E0201 at "text"` | The compiler reports error E0201 whose primary range covers exactly the first occurrence of `text` on this line. |
 | `# expect warning W0201 at "text"` | The same for a warning. |
-| `# expect trap integer_overflow` | The module compiles without errors, and running `main` traps with `integer_overflow` at an operation on this line. |
+| `# expect trap integer_overflow` | The module compiles without errors, and running `main` traps with `integer_overflow` at an operation on this line. A host trap is written with its module, `# expect trap test.refused`. |
+| `# expect emitted: test.happened(3), test.happened(4)` | The events `main` emits, in order, in the text form of a call. It sits on a line of its own, once per example; an example without it emits nothing. |
+| `# expect log: "text"` | One line `main` writes to the test host's log, as a quoted string. One tag per line, in order, each on a line of its own; an example without them writes nothing. |
 
 - **Finding tags.** A tag is the text from `# expect` to the end of its line, found wherever it stands on the line,
   even where the compiler would read it as part of something else (inside an unterminated string, say). The part of
@@ -120,6 +130,29 @@ The expectations are ordinary `#` comments, so an example is valid Pyco exactly 
   refuses to hold more than 256 MiB at once, so an example that recurses or loops without end, or asks for more memory
   than that, traps with `stack_overflow`, `budget_exhausted` or `out_of_memory` instead of running forever or
   exhausting the machine.
+
+### Programs of several files
+
+A line `# file: path.pyco` starts a new file of the example's program. The text before the first such line is the
+file `main.pyco`. The runner resolves imports with the standard resolver ([17](17-modules.md#modules-and-files)), so
+`# file: geometry.pyco` is the module `geometry` and `# file: gfx/mesh.pyco` is a file of `gfx.mesh`, or of `gfx` if
+`gfx/` is a module of several files. Tags apply to the line they are on, in its file. Such an example can't be copied
+out as one file, which is the price of showing imports run.
+
+```pyco
+import shapes
+
+main :: function() int {
+    return shapes.area(3, 4)
+}
+# file: shapes.pyco
+export area :: function(width int, height int) int {
+    return width * height
+}
+# expect: 12
+```
+
+### Bytes a file cannot hold
 
 A few rules are about bytes that a Markdown file cannot hold, such as a NUL byte or invalid UTF-8. Those examples
 are fenced with the info string `pyco-bytes`. Inside one, `\xNN` (two hexadecimal digits) stands for the byte `NN`
@@ -152,8 +185,8 @@ A diagnostic carries:
   the edits is always correct, or `manual` when they are a suggestion a person or an author must check.
 
 A range is a start and an end position, the end exclusive. A position is given three ways: the byte offset from the
-start of the file (from 0), the line (from 1), and the column (from 1, counted in Unicode code points, a tab counting
-as one). A compiler reports diagnostics as text for people and, on request, as JSON in exactly this shape. This one is for
+start of the file (from 0), the line (from 1), and the column (from 1, counted in Unicode code points, a tab counting as
+one). A compiler reports diagnostics as text for people and, on request, as JSON in exactly this shape. This one is for
 the module of the [shadowing example](02-declarations-and-scopes.md#the-shadowing-ban), saved as `player.pyco`:
 
 ```json
@@ -207,3 +240,31 @@ Every field is always present; `labels`, `notes` and `fixes` may be empty arrays
 The chapters build on each other in order. Each states its rules, then shows them. Where a rule exists to catch a
 mistake that authors commonly make, coming from another language or from old Pyco Script, the chapter says so and
 the diagnostic names the Pyco spelling.
+
+## The runner's test host
+
+Examples about the host need one, so the runner is a host: it declares one host module, `test`
+([20](20-the-host.md#host-modules)), registers the annotations and the entry points below, and nothing else. Each
+example starts with no objects, an empty log and no events.
+
+| Declaration | What it is |
+|---|---|
+| `test.object` | A handle ([20](20-the-host.md#handles)). Its value is the object's serial, so the first one made is `test.object(0x0000000000000001)` |
+| `object.value int` | A property with a getter and a setter: the number the object holds |
+| `object.serial int` | A property without a setter: the object's serial, counting from 1 in each example |
+| `object.doubled() int` | A host method: twice `value` |
+| `test.particle` | A host value type ([20](20-the-host.md#host-value-types)): `position vec3` at offset 0 and `velocity vec3` at offset 12, size 24, alignment 4 |
+| `test.level` | A host enum, `enum uint8 { low, high }` |
+| `test.LIMIT` | A host constant, the `int` 100 |
+| `test.make(value int) test.object` | Makes an object holding `value`. No effect declared |
+| `test.find(serial int) ?test.object` | `reads`: the object with that serial, or `none` |
+| `test.square(value int) int` | `pure`: `value * value`, trapping with `integer_overflow` as the script's `*` would |
+| `test.log(text string)` | Writes `text` as one line of the example's log, which `# expect log:` tags check |
+| `test.refuse()` | Traps with the host trap `test.refused` |
+| `test.run_batch(kernel function(&mutable int, int), &mutable values span[int], step int)` | `may_call_script`: runs `kernel` over `values` as a batch ([20](20-the-host.md#batches)), with `step` as the second argument for every element |
+| `test.happened(value int)` | An event, which `# expect emitted:` tags check |
+| `@test_range(low float, high float)` | An annotation for fields and parameters |
+| `@test_note(text string = "")` | An annotation for every target, repeatable |
+| `@test_level(value test.level)` | An annotation for functions |
+| `@test_entry` | An annotation for functions, registered as marking an entry point of the signature `function()` |
+| `main` | A required entry point: no parameters, any results |

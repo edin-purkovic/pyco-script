@@ -11,11 +11,11 @@ the rule and shows an example that triggers it.
 - The first two digits name the chapter that defines the code: `01` lexical structure, `02` declarations and scopes,
   `03` scalars and operators, `04` statements, `05` functions, `06` structs and methods, `07` enums and match, `08`
   optionals, `09` arrays and maps, `10` strings, `11` values and references, `12` functions as parameters, `13`
-  interfaces, `14` generics, `15` vectors and matrices, `16` type definitions. Later chapters continue the series, and
-  `99` is the
-  implementation limits.
+  interfaces, `14` generics, `15` vectors and matrices, `16` type definitions, `17` modules, `18` compile-time
+  evaluation, `19` annotations, `20` the host. The `math` and `strings` modules (21 and 22) have no codes of their own.
+  Later chapters continue the series, and `99` is the implementation limits.
 - A code is never reused and never renumbered. A code that is retired stays in this file, marked retired, so its
-  number is never given to anything else. No code has been retired.
+  number is never given to anything else. One code has been retired: E0602.
 
 ## Errors and warnings together
 
@@ -168,7 +168,7 @@ what the fix does, and which kind it is.
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
 | E0601 | Two fields of one struct with the same name | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
-| E0602 | A field default that is not a constant expression | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
+| E0602 | Retired in 001/03: a field default that is not a constant expression. Since compile-time calls, every expression a default can hold is constant or is one of E1801, E1803 and E0613 | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0603 | A struct or enum that contains itself by value, directly or through an optional or a fixed array | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0604 | A field or method the type does not have; the note names the nearest one | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
 | E0605 | A field named twice in a literal | | [Struct literals](06-structs-and-methods.md#struct-literals) |
@@ -188,13 +188,14 @@ what the fix does, and which kind it is.
 |---|---|---|---|
 | E0701 | Two cases of one enum with the same name | | [Enum definitions](07-enums-and-match.md#enum-definitions) |
 | E0702 | A case in an expression without its enum's name | machine: add the name | [Enum definitions](07-enums-and-match.md#enum-definitions) |
-| E0703 | An explicit case value that is not a distinct constant integer within `int`, or one on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
+| E0703 | An explicit case value that is not a distinct constant integer within the enum's underlying type, or one on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
 | E0704 | A `match` that does not cover every value; the cases missing are listed | machine: add an arm for each | [match](07-enums-and-match.md#match) |
 | E0705 | A pattern that names the wrong number of payload fields | | [match](07-enums-and-match.md#match) |
 | E0706 | A pattern that is not a case of the value's enum, or a constant of another type | | [match](07-enums-and-match.md#match) |
 | E0707 | `->` or `:` in place of `=>` | machine: `=>` | [match](07-enums-and-match.md#match) |
 | E0708 | An arm of a `match` expression of another type than the others, or with no value | | [match](07-enums-and-match.md#match) |
 | E0709 | A pattern for a case with a payload written without it | machine: `_` for each field | [match](07-enums-and-match.md#match) |
+| E0710 | An underlying type that is not an integer type, or one on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
 | W0701 | An arm that can never be reached | | [match](07-enums-and-match.md#match) |
 
 ## 08 Optionals
@@ -284,12 +285,69 @@ what the fix does, and which kind it is.
 | E1601 | A type definition that depends on itself; labels on every definition in the cycle | | [Aliases](16-type-definitions.md#aliases) |
 | E1602 | `distinct` before something that is not a type | | [Distinct types](16-type-definitions.md#distinct-types) |
 
+## 17 Modules
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1701 | An import after a definition in its file | machine: move it to the top | [Imports](17-modules.md#imports) |
+| E1702 | A module path the resolver finds nothing for | | [Modules and files](17-modules.md#modules-and-files) |
+| E1703 | A module path that is both a file and a directory of files | | [Modules and files](17-modules.md#modules-and-files) |
+| E1704 | A module path naming a file that belongs to a directory module the program also imports | | [Modules and files](17-modules.md#modules-and-files) |
+| E1705 | A selectively imported name the module does not have or does not export; the note says which | | [Imports](17-modules.md#imports) |
+| E1706 | A second import of the same form of one module in a file | machine: remove it | [Imports](17-modules.md#imports) |
+| E1707 | `from m import a`, the spelling of other languages | machine: `import m { a }` | [Imports](17-modules.md#imports) |
+| E1708 | An exported method of a private type | | [Export](17-modules.md#export) |
+| E1709 | A private type in an exported definition's signature | machine: export the type | [Export](17-modules.md#export) |
+| E1710 | `export` before an import or a definition in a function body | | [Export](17-modules.md#export) |
+| E1711 | An import cycle; labels on each other import in it | | [The import graph](17-modules.md#the-import-graph) |
+| E1712 | A module path that is reserved or taken: `math`, `strings`, or a host module's | | [The import graph](17-modules.md#the-import-graph) |
+| E1713 | A name reached through a module that the module does not export or does not have; the note says which | | [Imports](17-modules.md#imports) |
+| E1714 | An import with both `as` and a list of names | | [Imports](17-modules.md#imports) |
+| W1701 | An import whose module nothing in the file uses | machine: remove it | [Imports](17-modules.md#imports) |
+| W1702 | A selectively imported name that nothing uses | machine: remove it | [Imports](17-modules.md#imports) |
+
+## 18 Compile-time evaluation
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1801 | A constant expression that reaches a host function, `emit` or a coroutine; labels on each call of the chain | | [Calls at compile time](18-compile-time-evaluation.md#calls-at-compile-time) |
+| E1802 | A trap while a constant is computed, naming the trap; labels on the calls of the stack | | [Traps and limits](18-compile-time-evaluation.md#traps-and-limits) |
+| E1803 | A constant whose value is an interface value | | [What a constant can hold](18-compile-time-evaluation.md#what-a-constant-can-hold) |
+
+## 19 Annotations
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1901 | An annotation the host has not registered | manual: the nearest registered name | [Checking](19-annotations.md#checking) |
+| E1902 | An annotation on a declaration its registration does not allow; the note lists the ones it does | | [Checking](19-annotations.md#checking) |
+| E1903 | `@name()` with nothing in the parentheses | machine: remove them | [Writing an annotation](19-annotations.md#writing-an-annotation) |
+| E1904 | A positional annotation argument after a named one | | [Writing an annotation](19-annotations.md#writing-an-annotation) |
+| E1905 | An annotation parameter with no default and no argument | | [Checking](19-annotations.md#checking) |
+| E1906 | A named argument the annotation does not have | | [Checking](19-annotations.md#checking) |
+| E1907 | An annotation parameter given twice | | [Checking](19-annotations.md#checking) |
+| E1908 | More positional arguments than the annotation has parameters | | [Checking](19-annotations.md#checking) |
+| E1909 | An annotation twice on one declaration, not registered as repeatable | | [Where annotations go](19-annotations.md#where-annotations-go) |
+| E1910 | An annotation on a local, a statement or an import, or with no declaration after it | | [Where annotations go](19-annotations.md#where-annotations-go) |
+
+## 20 The host
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E2001 | An assignment to a property that has no setter | | [Properties](20-the-host.md#properties) |
+| E2002 | A property as a `&mutable` argument or as a mutable method's receiver | manual: through a local | [Properties](20-the-host.md#properties) |
+| E2003 | An event called without `emit` | machine: insert `emit` | [Events and emit](20-the-host.md#events-and-emit) |
+| E2004 | `emit` of something that is not an event | manual: remove `emit` | [Events and emit](20-the-host.md#events-and-emit) |
+| E2005 | An event used as a value, or `emit` where a value is expected | | [Events and emit](20-the-host.md#events-and-emit) |
+| E2006 | A required entry point the host registered that the root module does not have | | [Entry points](20-the-host.md#entry-points) |
+| E2007 | An entry point whose signature is not the one the host registered; the note shows that one | | [Entry points](20-the-host.md#entry-points) |
+
 ## 99 Implementation limits
 
 | Code | Meaning | Defined in |
 |---|---|---|
 | E9901 | An integer literal of `2^128` or more | [Integer literals](01-lexical.md#integer-literals) |
 | E9902 | An integer constant expression with an intermediate magnitude of `2^128` or more | [Constants](02-declarations-and-scopes.md#constants) |
+| E9903 | A constant whose computation goes past compile-time evaluation's recursion, step or memory limit; the message names the limit | [Traps and limits](18-compile-time-evaluation.md#traps-and-limits) |
 
 A compiler has other limits, each of which will be an `E99xx` error rather than a crash, whatever the input: how
 deeply expressions, blocks and type arguments nest, the parameters and results of one function, the locals of one
@@ -314,10 +372,13 @@ the call stack ([README](README.md#normative-terms)).
 | `string_boundary` | A string slice whose end falls inside a character's bytes | [Strings](10-strings.md#strings) |
 | `invalid_step` | A `for` whose `by` step is zero when the loop starts | [Iteration](09-arrays-and-maps.md#iteration) |
 | `empty_separator` | `split` with an empty separator | [Strings](10-strings.md#strings) |
+| `negative_count` | A count below zero where a count is required: an array's `reserve`, `strings.repeat` | [Operations](09-arrays-and-maps.md#operations), [Case, repeating, joining and padding](22-strings.md#case-repeating-joining-and-padding) |
 | `assertion_failed` | An `assert` whose condition is false | [assert](04-statements.md#assert) |
 | `stack_overflow` | A call deeper than the host's recursion limit | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 | `budget_exhausted` | An entry that runs out of the step budget the host gave it | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 | `out_of_memory` | A value that needs memory the host's allocator does not give | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 
-`stack_overflow`, `budget_exhausted` and `out_of_memory` are the only traps whose occurrence depends on the host's
-configuration.
+`stack_overflow`, `budget_exhausted` and `out_of_memory` depend on the host's configuration, and a host function may
+trap with a host trap of its own, named `module.name` ([Host traps](20-the-host.md#host-traps)); those are the only
+traps whose occurrence depends on the host. Host traps are the host's, so this catalogue does not list them; the
+runner's test host has one, `test.refused` ([README](README.md#the-runners-test-host)).

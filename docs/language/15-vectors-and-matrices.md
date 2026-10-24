@@ -2,7 +2,7 @@
 
 The vector, quaternion and matrix types are part of the language, not of a host, so the VM gives them instructions of
 their own and shader targets map them directly. Their layout is the host's usual one, so a host's own math types cross
-the boundary with no copy (stage 03).
+the boundary with no copy ([20](20-the-host.md#host-layouts)).
 
 ## Types
 
@@ -15,10 +15,10 @@ the boundary with no copy (stage 03).
 | `mat4` | 4 columns of `vec4` | 64; 4 |
 
 The layout is C's `float[n]` or `int32_t[n]` (matrices column by column), which is how GLM and most engines lay out
-their types. Old Pyco Script's `color3` and `color4` are not separate types: colors are vectors in every shader language,
-and every vector names its components both `x y z w` and `r g b a`. A script that wants colors kept apart from positions
-declares `color :: distinct vec4` ([16](16-type-definitions.md)). Unknown spellings such as `Vector3`, `float3` and
-`Quaternion` are E0315, with a fix to the Pyco name.
+their types. Old Pyco Script's `color3` and `color4` are not separate types: colors are vectors in every shader
+language, and every vector names its components both `x y z w` and `r g b a`. A script that wants colors kept apart from
+positions declares `color :: distinct vec4` ([16](16-type-definitions.md)). Unknown spellings such as `Vector3`,
+`float3` and `Quaternion` are E0315, with a fix to the Pyco name.
 
 ## Construction
 
@@ -66,11 +66,12 @@ declares `color :: distinct vec4` ([16](16-type-definitions.md)). Unknown spelli
 - **`min`, `max`, `clamp` and `abs`** ([03](03-scalars-and-operators.md#built-in-functions)) work component by
   component on vectors of one type. `min`, `max` and `clamp` also accept a scalar of the component type in place of
   any vector argument and apply it to every component, as shader languages do: `clamp(color, 0.0, 1.0)`.
-- **Everything else is in the `math` module** (stage 03), with the names shader languages use, each working on every
-  vector type: `dot`, `cross`, `length`, `distance`, `normalize`, `mix`, `floor`, `ceil`, `sqrt`, `step`,
-  `smoothstep`, `transpose`, `inverse`, `determinant`, `quat_axis_angle`, and the translation, rotation, scale,
-  look-at and perspective builders. Old Pyco Script's `dot3`, `length2`, `normalize4` and their kin are the one
-  generic name each, and its `quat_mul` and `quat_rotate` are the `*` above.
+- **Everything else is in the `math` module** ([21](21-math.md)), with the names shader languages use, each working on
+  every vector type: `dot`, `cross`, `length`, `distance`, `normalize`, `mix`, `floor`, `ceil`, `sqrt`, `step`,
+  `smoothstep`, `transpose`, `inverse`, `determinant`, `quat_axis_angle`, and the translation, scaling and rotation
+  builders. `look_at` and `perspective` are not in this version, since hosts disagree on their conventions. Old Pyco
+  Script's `dot3`, `length2`, `normalize4` and their kin are the one generic name each, and its `quat_mul` and
+  `quat_rotate` are the `*` above.
 
 ```pyco
 main :: function() (vec3, float, vec2, vec4, ivec2) {

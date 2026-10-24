@@ -19,7 +19,8 @@ name is in snake_case, like every type's.
   comma after each field. A trailing comma is allowed, in this list as in every comma-separated list.
 - Two fields of one struct with the same name are an error (E0601).
 - **A field's default** follows `=` and is a constant expression of the field's type
-  ([02](02-declarations-and-scopes.md#constants)); anything else is an error (E0602). A field without one takes its
+  ([18](18-compile-time-evaluation.md#constant-expressions)), so it may call a script function, which runs when the
+  program is compiled. A field without one takes its
   type's default value.
 - **A struct may not contain itself by value**, directly or through an optional (`?node`) or a fixed array (`[4]node`),
   because its size would be infinite (E0603, reported once for the type, at the first field in source order through
@@ -28,7 +29,7 @@ name is in snake_case, like every type's.
   its type's alignment, with the size rounded up to the largest alignment. A host can therefore declare the same struct
   in C++ and share memory with a script, when its fields are scalars, vectors, matrices, and structs made of these
   ([15](15-vectors-and-matrices.md) gives the vector and matrix layouts). How strings, arrays, maps, optionals, enums
-  and interface values look to a host is specified with the host boundary (stage 03).
+  and interface values look to a host is in [20](20-the-host.md#host-layouts).
 
 ```pyco
 player :: struct {
@@ -59,11 +60,12 @@ roll :: function() int {
     return 4
 }
 
-dice :: struct { seed int = roll() }   # expect error E0602 at "roll()"
+dice :: struct { seed int = roll() }
 
 main :: function() int {
     return dice{}.seed
 }
+# expect: 4
 ```
 
 ```pyco
@@ -209,10 +211,10 @@ its type, `ticks.next()`, and inside it that value is `this`.
   was meant. A parameter may share a field's name (`this.value = value`), because a parameter can't be assigned.
 - **One namespace for members.** A type's fields and methods share their names: a method named like a field, or two
   methods with one name, is an error (E0610).
-- **Methods belong to their type.** A method is defined in the module that defines its type (stage 03), on a type a
-  script declares: a struct, an enum ([07](07-enums-and-match.md)), a distinct type ([16](16-type-definitions.md)) or a
-  generic type ([14](14-generics.md)). Defining one on a built-in type, or on a name that is not a type, is an error
-  (E0611).
+- **Methods belong to their type.** A method is defined in the module that defines its type
+  ([17](17-modules.md#modules-together)), on a type a script declares: a struct, an enum ([07](07-enums-and-match.md)),
+  a distinct type ([16](16-type-definitions.md)) or a generic type ([14](14-generics.md)). Defining one on a built-in
+  type, or on a name that is not a type, is an error (E0611).
 - A method calls another as `this.other()`, and calls chain: `first.add(second).scale(2)`.
 - `this` outside a method is an error (E0613).
 - Functions attached to a type without a value (`vec3.zero()`) are not in this version; a plain function does that.

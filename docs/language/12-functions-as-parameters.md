@@ -7,12 +7,16 @@ without a garbage collector.
 ## Function types and values
 
 ```grammar
-function_type   = "function" "(" [ type { "," type } [ "," ] ] ")" [ results ] .
+function_type   = "function" "(" [ parameter_type { "," parameter_type } [ "," ] ] ")" [ results ] .
+parameter_type  = [ "&" [ "mutable" ] ] type .
 inline_function = "function" "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
 ```
 
 - **A function type** lists the parameter types and the result: `function(int, float) bool`, `function(string)` for one
-  that returns nothing. It names no parameters, so it can't disagree with the function it describes.
+  that returns nothing. It names no parameters, so it can't disagree with the function it describes. A parameter's mode
+  is part of its type, written as in a parameter list without the name: `function(&mutable int, int)`. A function
+  value matches only a type with the same modes, since a mode is part of a signature
+  ([05](05-functions.md#parameters)); one with other modes is the wrong type for the parameter (E0506).
 - **A module function's name** is a value of its type: `apply(values, twice)`.
 - **An inline function** is written where the argument goes, with its whole signature:
   `apply(values, function(value int) int { return value * 2 })`. Its parameter types are always written, as every
@@ -76,6 +80,37 @@ main :: function() (int, int) {
     return seen, base
 }
 # expect: 1, 100
+```
+
+```pyco
+apply_to :: function(&mutable value int, change function(&mutable int)) {
+    change(&mutable value)
+}
+
+double :: function(&mutable value int) {
+    value *= 2
+}
+
+main :: function() int {
+    count := 21
+    apply_to(&mutable count, double)
+    return count
+}
+# expect: 42
+```
+
+```pyco
+apply :: function(transform function(int) int) int {
+    return transform(1)
+}
+
+bump :: function(&value int) int {
+    return value + 1
+}
+
+main :: function() int {
+    return apply(bump)   # expect error E0506 at "bump"
+}
 ```
 
 ```pyco

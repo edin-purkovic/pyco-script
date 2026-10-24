@@ -67,7 +67,8 @@ arithmetic, and an operation with a float constant on either side is float arith
 
 An untyped constant takes its type from where it is used:
 
-- **Beside a typed operand**, it takes that operand's type: in `small + 5`, with `small` a `uint8`, the `5` is a `uint8`.
+- **Beside a typed operand**, it takes that operand's type: in `small + 5`, with `small` a `uint8`, the `5` is a
+  `uint8`.
 - **As an argument, a returned value or an assigned value**, it takes the type of the parameter, the result or the
   variable.
 - **In a conversion** `T(constant)` it takes the type `T` directly: `float64(0.1)` is the float64 nearest to 0.1, not a
@@ -301,10 +302,10 @@ main :: function() int {
 
 ### Integers
 
-- **`+`, `-`, `*`** give the exact result, and **trap with `integer_overflow`** when it does not fit the operands'
-  type, signed and unsigned alike: with `count` a `uint32` holding 0, `count - 1` traps, it does not wrap. Wrapping arithmetic is spelled with
-  `wrapping_add` and its kin ([built-in functions](#built-in-functions)); `checked_add` gives the result as an optional,
-  and `saturating_add` clamps it to the type's range.
+- **`+`, `-`, `*`** give the exact result, and **trap with `integer_overflow`** when it does not fit the operands' type,
+  signed and unsigned alike: with `count` a `uint32` holding 0, `count - 1` traps, it does not wrap. Wrapping arithmetic
+  is spelled with `wrapping_add` and its kin ([built-in functions](#built-in-functions)); `checked_add` gives the result
+  as an optional, and `saturating_add` clamps it to the type's range.
 - **Unary `-`** negates; negating the smallest value of a signed type traps with `integer_overflow`. Unary `-` on an
   unsigned type is an error (E0303), because it could only give 0 or trap; the fix offers `0 - x` or `wrapping_neg(x)`.
 - **`/`** truncates toward zero. **`%`** gives the remainder with the sign of the dividend, so that
@@ -367,8 +368,8 @@ operands' type; unary `-` flips the sign. **Floats never trap.** Division by zer
 - **`%`** on floats is the truncated remainder, C's `fmod`: exact, with the sign of the dividend. `x % 0.0` and
   `inf % y` are NaN, and `x % inf` is `x` for finite `x`.
 - **One environment.** Arithmetic always rounds to nearest, ties to even, and keeps denormal values (it never flushes
-  them to zero). This holds whatever floating-point environment the host has set; how the VM ensures it is specified
-  with the host boundary.
+  them to zero). This holds whatever floating-point environment the host has set: each entry runs in Pyco's own
+  ([20](20-the-host.md#the-float-environment)).
 - **Each operation rounds on its own.** No operation is fused with another (no fused multiply-add), reassociated, or
   carried out at a wider precision, at any optimization level. A program therefore gives the same float results on
   every machine.
@@ -491,11 +492,11 @@ time:
 - Integer constant arithmetic is exact, with every intermediate magnitude below `2^128` (beyond that is E9902); only
   the final value has to fit the type it takes (E0304). Typed operands, as in `int8(100) + int8(100)`, compute in
   their type, and a result that does not fit is an error (E0308).
-- Float constant arithmetic is computed in the type the result takes, with the IEEE operations of this chapter in
-  source order, so a folded constant is bit-identical to the same expression run. Arithmetic in a constant
-  expression whose result is an infinity or NaN is an error (E0309); naming `float.INFINITY` or `float.NAN`
-  ([limits](#limits)) is not, so `NO_LIMIT :: float.INFINITY` is a constant. A float division by a constant zero in an expression that is not constant
-  is not an error: it gives an infinity or NaN when it runs.
+- Float constant arithmetic is computed in the type the result takes, with the IEEE operations of this chapter in source
+  order, so a folded constant is bit-identical to the same expression run. Arithmetic in a constant expression whose
+  result is an infinity or NaN is an error (E0309); naming `float.INFINITY` or `float.NAN` ([limits](#limits)) is not,
+  so `NO_LIMIT :: float.INFINITY` is a constant. A float division by a constant zero in an expression that is not
+  constant is not an error: it gives an infinity or NaN when it runs.
 - A constant divisor of zero (E0306) and a constant shift count out of range (E0307) are errors, as stated above.
 
 **An expression that involves a local or a parameter is not a constant expression**, even when an optimizer could
@@ -546,7 +547,7 @@ The `wrapping_*`, `checked_*` and `saturating_*` functions take integers; a floa
 E0301.
 
 `assert` is in the universe scope too ([04](04-statements.md#assert)). Everything else, from `sqrt` to the vector
-functions, is in the `math` module (stage 03).
+functions, floored and Euclidean division among them, is in the `math` module ([21](21-math.md)).
 
 ```pyco
 main :: function() (int, float, int, uint8, uint32) {

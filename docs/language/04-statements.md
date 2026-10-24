@@ -36,8 +36,9 @@ main :: function() int {
 ## Discarding a result
 
 `_` is the blank. `_ = expression` evaluates the expression and drops its value, whatever it is, a call with several
-results included. A call that returns nothing has no value to drop, so `_ = reset()` is an error (E0514). On the left of `:=` or `=`, a `_` in a list drops that one value. `_` is never declared and holds
-nothing: reading it, as in `value := _`, is an error (E0404), and so is `_ := value`, whose fix is `_ = value`.
+results included. A call that returns nothing has no value to drop, so `_ = reset()` is an error (E0514). On the left of
+`:=` or `=`, a `_` in a list drops that one value. `_` is never declared and holds nothing: reading it, as in
+`value := _`, is an error (E0404), and so is `_ := value`, whose fix is `_ = value`.
 
 ```pyco
 roll :: function() int {
@@ -98,7 +99,8 @@ call (E0413).
 
 **Evaluation order.** Everything evaluates left to right in source order: the operands of an operator, the arguments
 of a call, the values of a multiple assignment. In an assignment, the parts of the target that are expressions (an
-index) are evaluated before the value.
+index) are evaluated before the value. A compound assignment, `++` and `--` read the target where it is evaluated,
+before the value, and write it after: `total += next()` adds the call's result to `total` as it was before the call.
 
 ```pyco
 main :: function() (int, int, int) {
@@ -310,9 +312,9 @@ range         = expression ( "..<" | "..=" ) expression .
   with `by`, [09](09-arrays-and-maps.md#iteration)). `first ..< last` is empty when `first >= last`, and
   `first ..= last` is empty when `first > last`. A range that ends at the largest value of its type visits that value
   and ends: the loop never computes a value past the end, so it never overflows.
-- **The loop variable** is a new binding for each iteration, holding that iteration's value, with the bounds' type. It is
-  visible in the body only, and it is read-only: assigning it is an error (E0408). It obeys the shadowing ban like any
-  declaration. When the body does not need it, it is written `_`.
+- **The loop variable** is a new binding for each iteration, holding that iteration's value, with the bounds' type. It
+  is visible in the body only, and it is read-only: assigning it is an error (E0408). It obeys the shadowing ban like
+  any declaration. When the body does not need it, it is written `_`.
 - `..` alone is not a range operator (E0410): other languages give it opposite meanings, so Pyco spells out which end
   is included. The fix offers both forms.
 - C's `for init; condition; step` loop is not in Pyco (E0411). Its fix rewrites the common counting loop to a range.
@@ -434,8 +436,8 @@ main :: function() int {
 
 ### Labels
 
-A loop can be named with a label, written before its keyword on the same line: `search: for row in ...`. `break search` and
-`continue search` then act on that loop from anywhere inside it, through any number of inner loops.
+A loop can be named with a label, written before its keyword on the same line: `search: for row in ...`. `break search`
+and `continue search` then act on that loop from anywhere inside it, through any number of inner loops.
 
 - A `break` or `continue` that names a label no enclosing loop has is an error (E0406).
 - A loop inside another may not take a label the outer one has (E0407).

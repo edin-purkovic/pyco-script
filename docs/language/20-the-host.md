@@ -1,0 +1,584 @@
+# 20 The host
+
+A script runs inside a host: an engine, an editor, a tool. The language has no engine in it. It knows no nodes, frames,
+hooks, signals or scenes. A host appears to a script only as host modules, which the script imports like any other. Its
+entry points are ordinary functions. Its batches are ordinary functions that the host runs over its own memory. A
+script's state is an ordinary struct that the host allocates. Every rule below says what the host provides and what
+the compiler or the VM checks.
+
+## Host modules
+
+- **A host declares modules** (`scene`, `physics`, `audio`, ...) holding types, functions, properties, constants,
+  payload-less enums and events, and registers them before it compiles a program. A script imports them exactly as it
+  imports a script module ([17](17-modules.md#imports)), under the same rules: qualified or selective, unused imports
+  warned about, names under the shadowing ban.
+- A host module and a script module with the same path, or a host module named `math` or `strings`, is an error at the
+  import (E1712).
+- **The host's resolver** is how a program's script modules are found: the host maps each imported path to source text,
+  and the standard resolver ([17](17-modules.md#modules-and-files)) is one such mapping.
+- The examples use the runner's test host, whose one module `test` is listed in the
+  [README](README.md#the-runners-test-host).
+
+### What the host API refuses
+
+A host's declarations are checked when it registers them, before any program is compiled, so a bad one is the host's
+error, never a script's. The host API refuses:
+
+- a host function with a function-value parameter that is not declared `may_call_script` ([below](#effects));
+- an event with a span, reference or function-value parameter, or with results ([below](#events-and-emit));
+- a property whose getter is not a function from the handle to the property's type, or whose setter is not a
+  function of the handle and that type ([below](#properties));
+- a host value type whose fields are misaligned, out of its size, overlapping or not shareable
+  ([below](#host-value-types));
+- a host module whose path is `math` or `strings`, and a second annotation with a registered name
+  ([19](19-annotations.md#registration)).
+
+## Host types
+
+### Handles
+
+A handle names an object the host owns, as an opaque 64-bit value: `scene.node`, `test.object`.
+
+- **A handle is a value.** It is copied, compared with `==` and `!=`, used as a map key (it is `hashable`), stored in
+  fields, arrays and a script's state, and passed and returned. Nothing inside it can be reached except through the
+  host's functions, methods and properties.
+- **Its default value is the zero handle**, `test.object{}`.
+- **The language says nothing about what a stale or zero handle does.** That is each host function's behaviour, which
+  it declares: a lookup returns `?node`, `none` when there is no such object, and a function given a handle it can't use
+  may trap with a host trap ([below](#host-traps)).
+- **Text form:** the type's name and the handle's 64 bits in hex, `test.object(0x0000000000000002)`.
+
+```pyco
+import test
+
+main :: function() (test.object, bool, bool, ?int, ?test.object) {
+    first := test.make(1)
+    second := test.make(2)
+    counts := [test.object: int]{}
+    counts[first] = 10
+    return second, first == second, test.object{} == test.object{}, counts[first], test.find(7)
+}
+# expect: test.object(0x0000000000000002), false, true, 10, none
+```
+
+### Host value types
+
+A host value type is a struct the host declares field by field, `test.particle`, with each field's name, type and byte
+offset, and the struct's size and alignment.
+
+- **A script uses it as a struct:** it reads and writes fields, writes literals and `T{}`, and passes it by value, by
+  `&` or by `&mutable`.
+- **The host may leave bytes unnamed,** for padding or for fields it keeps to itself. A script never sees them; a
+  literal or `T{}` zeroes them, and a copy carries them along, since copying a host value type copies its bytes.
+- **What the host API checks** before it accepts the declaration: every named field is aligned for its type and lies
+  inside the size, no two fields overlap, and every field's type is shareable ([below](#host-layouts)).
+- A script can't define methods on it (E0611) but can wrap it: `pose :: distinct scene.transform` takes methods
+  ([16](16-type-definitions.md#distinct-types)).
+
+```pyco
+import test
+
+main :: function() test.particle {
+    moving := test.particle { .velocity = vec3(1.0, 0.0, 0.0) }
+    moving.position += moving.velocity * 2.0
+    return moving
+}
+# expect: test.particle { .position = vec3(2.0, 0.0, 0.0), .velocity = vec3(1.0, 0.0, 0.0) }
+```
+
+```pyco
+import test { particle }
+
+particle.speed :: function() float {   # expect error E0611 at "particle.speed"
+    return this.velocity.x
+}
+
+main :: function() int {
+    return 1
+}
+```
+
+### Properties
+
+A property is field syntax over host functions: on a handle, `target.position` calls the getter the host declared for
+`position`, and `target.position = p` its setter. `target.position += velocity * dt` then reads as what it does,
+rather than `scene.set_position(target, scene.position(target) + velocity * dt)`.
+
+- **One getter call per read and one setter call per write,** in the order of evaluation of
+  [04](04-statements.md#assignment), and nothing cached: a property is a host call, and the reader should know it is.
+- **A write into a property's components is read, change, write.** `target.position.x = 1.0` gets `position`, sets its
+  `x` and calls the setter with the result. Compound assignments, `++`, `--` and swizzle writes work the same way, and
+  each such statement makes exactly one get and one set of its target.
+- **The get comes where the target is evaluated,** before the value, and the set after it, as 04 orders every compound
+  assignment. Reads of properties inside the value are gets of their own.
+- **A property is not a variable.** It can be an `&` argument, read into a temporary for the call, but not a `&mutable`
+  argument or the receiver of a mutable method (E2002), whose note says to read it into a local, change that, and assign
+  it back.
+- **A property without a setter is read-only**, and assigning it is an error (E2001).
+- Properties exist on handles only. A value type has real fields, and a property there would look like a field without
+  being one.
+
+### Host methods
+
+A host function declared as a method of a host type is called like a method: `target.child("Eye")`.
+
+- On a handle, `this` is the handle, by value. On a value type, the host declares `this` as `&` or `&mutable`, and a
+  `&mutable` one needs an assignable receiver ([06](06-structs-and-methods.md#methods)).
+- **Host types satisfy script interfaces** through their methods, by 13's rule unchanged
+  ([13](13-interfaces.md#satisfying-an-interface)): a `[]doubling` can hold handles, and calls through it reach the
+  host.
+- **Distinct handles** give a handle a meaning of the script's: `door :: distinct test.object` has methods of its own
+  and, as 16 says of a distinct struct, none of the base's methods or properties. `test.object(front)` reaches them.
+
+```pyco
+import test
+
+bump :: function(&mutable value int) {
+    value++
+}
+
+main :: function() (int, int, int) {
+    thing := test.make(4)
+    thing.value += 3
+    thing.value++
+    held := thing.value
+    bump(&mutable held)
+    thing.value = held
+    return thing.value, thing.serial, thing.doubled()
+}
+# expect: 9, 1, 18
+```
+
+```pyco
+import test
+
+overwrite :: function(target test.object) int {
+    target.value = 100
+    return 1
+}
+
+main :: function() int {
+    thing := test.make(4)
+    thing.value += overwrite(thing)
+    return thing.value
+}
+# expect: 5
+```
+
+The get of `thing.value` comes first and reads 4; `overwrite` then sets 100, and the set writes 4 + 1.
+
+```pyco
+import test
+
+main :: function() int {
+    thing := test.make(4)
+    thing.serial = 5   # expect error E2001 at "thing.serial"
+    return thing.serial
+}
+```
+
+```pyco
+import test
+
+bump :: function(&mutable value int) {
+    value++
+}
+
+main :: function() int {
+    thing := test.make(4)
+    bump(&mutable thing.value)   # expect error E2002 at "thing.value"
+    return thing.value
+}
+```
+
+```pyco
+import test
+
+doubling :: interface { doubled :: function() int }
+
+total :: function(items []doubling) int {
+    sum := 0
+    for item in items {
+        sum += item.doubled()
+    }
+    return sum
+}
+
+main :: function() int {
+    items := []doubling{}
+    items.push(test.make(2))
+    items.push(test.make(5))
+    return total(items)
+}
+# expect: 14
+```
+
+```pyco
+import test
+
+door :: distinct test.object
+
+door.open :: function() int {
+    return test.object(this).value
+}
+
+main :: function() int {
+    front := door(test.make(5))
+    return front.open()
+}
+# expect: 5
+```
+
+```pyco
+import test
+
+door :: distinct test.object
+
+main :: function() int {
+    front := door(test.make(5))
+    return front.value   # expect error E0604 at "value"
+}
+```
+
+## Host functions
+
+- **Signatures are complete and checked like any call** ([05](05-functions.md#calls)): every parameter has a type and a
+  mode, so a host function can take spans and fill a script's array through `&mutable values span[float]`. Results may
+  be one, several, optionals or enums. A result must be used, with no exemption
+  ([04](04-statements.md#expression-statements)), and there are no variadic host functions.
+- **A function value parameter needs `may_call_script`** (below): only such a host function can call back into a script.
+- A host function's name is a value of its function type ([12](12-functions-as-parameters.md)), like a script
+  function's.
+
+```pyco
+import test
+
+main :: function() int {
+    test.square(3)   # expect error E0403 at "test.square(3)"
+    return 1
+}
+```
+
+### Effects
+
+Each host function declares its effect, and the effect is what lets the optimizer and the verifier know what a call can
+touch. What each promises a script's author:
+
+- **`pure`:** the result depends only on the arguments, and the call touches no state. Pyco may make fewer calls than
+  the program writes, merging two identical ones or dropping one whose result is discarded, but never more, and never
+  one the program would not make. The author sees no difference, by definition. A host that declares a function `pure`
+  when it is not makes results depend on optimization: that is the host breaking its contract, the one way a host can
+  make a program's results differ between optimization levels.
+- **`reads`:** the function reads host state and writes none. Pyco may drop a call whose result is discarded, and keeps
+  its order relative to every call that writes.
+- **No effect declared:** the function may read and write host state. Calls happen exactly as written, in order.
+- **`may_call_script`:** the function may run script code before it returns, a function value it was given or another
+  entry point ([below](#nested-entries)). The verifier knows such a call can reenter, and exclusivity
+  ([11](11-values-and-references.md#exclusivity)) is checked at it as for any call with `&mutable` arguments.
+
+```pyco
+import test
+
+main :: function() (int, int, ?test.object) {
+    made := test.make(6)
+    return test.square(4), made.value, test.find(1)
+}
+# expect: 16, 6, test.object(0x0000000000000001)
+```
+
+### Host traps
+
+A host function that can fail should say so in its result, with a `?T` or an enum, so the script handles it with
+`match`, `??` or `if` ([07](07-enums-and-match.md#match), [08](08-optionals.md#getting-the-value-out)). When failing
+must stop the entry, the host function **traps with a host trap**, a name the host registered, written `module.name`, so
+it never collides with a language trap. It stops the entry as every trap does ([README](README.md#normative-terms)): at
+the call, with the script's call stack, and nothing after it runs. Host traps join `stack_overflow`, `budget_exhausted`
+and `out_of_memory` as the traps whose occurrence the host decides ([05](05-functions.md#limits-the-host-sets)).
+
+```pyco
+import test
+
+main :: function() int {
+    test.refuse()   # expect trap test.refused
+    return 1
+}
+```
+
+## Events and emit
+
+```grammar
+emit_statement = "emit" call .
+```
+
+- **An event is a function the host declares as an event**, in a host module: its parameters are by value only, with no
+  spans, references or function values, since whatever receives it runs later, and it has no results.
+- **`emit test.happened(3)` is a statement.** The call's arguments are checked as any call's. These are errors:
+  - an event called without `emit` (E2003), with a machine fix that inserts it, so an event is visibly an event at every
+    call;
+  - `emit` of something that is not an event (E2004), with a manual fix that removes `emit`;
+  - an event used as a value (E2005), and `emit` where a value is expected (E2005).
+- **What `emit` does:** it evaluates the arguments left to right, hands copies of them to the host's event sink (O(1)
+  for strings and arrays, [11](11-values-and-references.md#value-semantics)), and returns. **It never runs script
+  code**: a host that starts an entry from inside its sink gets an error from the host API instead.
+- **What a script may rely on:** the events one entry emits reach the sink in the order they were emitted, each with
+  its arguments' values at the `emit`; in a batch, element by element in index order ([below](#batches)). What runs in
+  response, and when, is the host's.
+- `emit` can't run at compile time ([18](18-compile-time-evaluation.md#calls-at-compile-time)). Events declared by a
+  script are not in this version.
+
+```pyco
+import test
+
+main :: function() int {
+    for value in 3 ..= 4 {
+        emit test.happened(value)
+    }
+    test.log("emitted")
+    return 2
+}
+# expect emitted: test.happened(3), test.happened(4)
+# expect log: "emitted"
+# expect: 2
+```
+
+```pyco
+import test
+
+main :: function() int {
+    test.happened(3)   # expect error E2003 at "test.happened(3)"
+    return 1
+}
+```
+
+```pyco
+import test
+
+main :: function() int {
+    emit test.log("hello")   # expect error E2004 at "emit"
+    return 1
+}
+```
+
+```pyco
+import test
+
+call_with :: function(action function(int), value int) {
+    action(value)
+}
+
+main :: function() int {
+    call_with(test.happened, 3)   # expect error E2005 at "test.happened"
+    return 1
+}
+```
+
+## Entry points
+
+- **An entry point is a function the host calls.** The host looks it up once by name, as a handle, and calls it as often
+  as it likes, never by name again. **Any module-level function or method of a root module can be one**, exported or
+  not: a root module is one the host compiled directly, `export` is about modules, and a root module is the host's
+  program, not a library.
+- **The host may register the entry points it expects** before it compiles: by name (`update`, `player_state.update`),
+  required or optional, or by an annotation it registered ([19](19-annotations.md#registration)), so that every
+  function carrying `@on_hit` is an entry. Each registration has a signature, in which a parameter or the receiver may
+  be "the program's state struct" ([below](#state)). The compiler checks them all:
+  - a required entry point that is missing is an error at the end of the root module (E2006);
+  - an entry point whose signature is not the registered one is an error (E2007), whose note shows the registered one;
+  - every registered entry point counts as used (W0203).
+- **A generic function is not an entry point:** there is no instance of it to call. A registration that names one is
+  E2007, and a run-time lookup of one fails.
+- **A host that registers nothing** can still look up any function of a root module when it runs the program. The
+  lookup checks the function's signature against the host's typed binding, and fails the lookup on a mismatch: a call is
+  never made with the wrong types.
+- The example runner registers `main` as required, with no parameters and any results, and the test host's annotation
+  `@test_entry` marks entry points of the signature `function()`.
+
+```pyco
+import test
+
+@test_entry
+reset :: function() {
+    test.log("reset")
+}
+
+main :: function() int {
+    return 1
+}
+# expect: 1
+```
+
+`reset` is never called here, and is not reported as unused: the host may call it.
+
+```pyco
+start :: function() int {   # expect error E2006 at end
+    return 1
+}
+```
+
+```pyco
+main :: function(count int) int {   # expect error E2007 at "main"
+    return count
+}
+```
+
+```pyco
+main :: function[T]() int {   # expect error E2007 at "main"
+    return 1
+}
+```
+
+```pyco
+@test_entry
+reset :: function(count int) {   # expect error E2007 at "reset"
+    _ = count
+}
+
+main :: function() int {
+    return 1
+}
+```
+
+## Batches
+
+A batch is the main way a host runs script code over its data: one entry runs a function over every element of host
+memory, and needs no syntax of its own.
+
+- **The script writes a per-element function**, such as
+  `step :: function(&mutable position vec3, &velocity vec3, dt float)`, and the host runs it as one entry over spans: it
+  binds some parameters to spans of one length, here `position` and `velocity` from two arrays of components, and the
+  rest, here `dt`, to one value for every element.
+- **A batch is exactly a loop** calling the function once per index, in increasing order, with each spanned parameter
+  bound to element `i`. Each element's call is one step ([below](#steps-and-depth)). A trap stops the batch at its
+  element: the elements before it are done, the rest are not, and the trap reports the element's index. Nothing else
+  is observable, which is what lets the VM run the function inlined into its own loop.
+- **Arguments must not overlap where one is written.** A span or argument bound to a `&mutable` parameter may not
+  overlap the memory of any other argument, whether a span, a `&` or a `&mutable` one, as 11's exclusivity requires
+  ([11](11-values-and-references.md#exclusivity)). Read-only arguments may overlap each other, and a span of length
+  zero overlaps nothing. The VM checks this at every entry, from each argument's base and length, and refuses the
+  call with an error to the host, so a host's mistake is an error, never silent aliasing.
+- Element types are shareable ([below](#host-layouts)). Results go to output spans the host provides, one per result.
+- **A function over spans is an ordinary entry too:** `integrate :: function(&mutable positions span[vec3], ...)` loops
+  itself, for code that needs neighbours or a sum. A batch is for code that doesn't.
+
+```pyco
+import test
+
+bump :: function(&mutable value int, step int) {
+    value += step
+}
+
+main :: function() (int, int, int) {
+    values := [1, 2, 3]
+    test.run_batch(bump, &mutable values, 10)
+    return values[0], values[1], values[2]
+}
+# expect: 11, 12, 13
+```
+
+## State
+
+**A script's state is a struct the script declares and the host allocates.** The language has no module state, so
+what a script keeps between entries lives in values of a type such as:
+
+```pyco
+mover :: struct {
+    speed float = 2.0,
+    travelled float,
+}
+
+mover.update :: mutable function(dt float) {
+    this.travelled += this.speed * dt
+}
+
+main :: function() float {
+    state := mover{}
+    state.update(0.5)
+    state.update(0.25)
+    return state.travelled
+}
+# expect: 1.5
+```
+
+Here `main` does what a host does:
+
+- it finds the struct, by its registration of the entry points ("the receiver of `update`"), by an annotation it
+  registered, or by name;
+- it reflects its size, alignment, fields and annotations ([below](#reflection));
+- it allocates as many values as it has objects, initializes each with the type's default value, a constant computed
+  when the program was compiled;
+- it calls entry methods with `this` bound to one of them.
+
+What the script may rely on:
+
+- the state holds only its own fields;
+- the host writes it only between entries, never during one;
+- a `&mutable this` is exclusive for its call ([11](11-values-and-references.md#exclusivity)).
+
+The host copies and destroys state values only with the type's own copy and destroy, since they may hold strings and
+arrays ([below](#host-layouts)). A program is immutable and shared, and each value of its state is just memory: a
+thousand enemies are one program and a thousand structs, and a batch over them is a batch over a span of the struct.
+
+## Host layouts
+
+What a host sees of a value in memory it shares with a script: the state, a span's elements, a host value type's fields.
+A type is **shareable** when it is made only of the kinds below other than spans, references and function values.
+
+| Type | In memory |
+|---|---|
+| Integers and floats | C's types of the same width |
+| `bool` | One byte, which a script writes as 0 or 1. A `bool` read from host memory is true for any byte that is not 0, so a stray 2 can't make two true values unequal |
+| Vectors, quaternions, matrices | [15](15-vectors-and-matrices.md#types)'s layouts, which are C's `float[n]` and `int32_t[n]` |
+| An enum without payloads | Its underlying integer type, `int` unless the enum names another ([07](07-enums-and-match.md#enums-without-payloads)). A value read from host memory that no case has traps with `conversion_out_of_range` where it is read, so a `match` never meets a case that does not exist |
+| An enum with payloads | A C struct of a `uint32` tag, the case's position from 0, and a union of each case's payload laid out as a struct |
+| `?T` | `struct { T value; uint8 present; }`, laid out by C's rules |
+| A struct | C's layout of its fields ([06](06-structs-and-methods.md#struct-definitions)) |
+| `[N]T` | `N` elements inline, as a C array |
+| A string, an array, a map | One opaque value the size and alignment of a pointer. A host reads and builds them only through the API, never by layout. All zero bits are the empty value: `""`, `[]T{}`, the empty map |
+| An interface value | Two opaque words the size of a pointer, through the API |
+| A handle | 64 bits |
+| A span, a reference, a function value | Never in memory: at a call they are arguments, a span as a pointer and a length |
+
+- **Copying and destroying.** A value of a type that holds a string, an array, a map or an interface value is copied and
+  destroyed only with its type's own functions, since a byte copy would break their counts. Every other shareable type
+  is copied by its bytes.
+- **Zero.** For a type made only of shareable kinds, all zero bytes are its default value exactly when no field default
+  says otherwise. Reflection tells a host whether that holds, so it can clear memory rather than copy the default.
+
+## The boundary
+
+### The float environment
+
+Each entry runs in Pyco's floating-point environment, round to nearest with ties to even and denormals kept
+([03](03-scalars-and-operators.md#floats)), whatever the host had set; the host's environment is restored when the entry
+returns or traps. Host functions called from a script run in Pyco's environment. A batch switches once.
+
+### Steps and depth
+
+The two limits a host sets on an entry ([05](05-functions.md#limits-the-host-sets)) are counted as the source writes the
+program, so they trap at the same place at every optimization level:
+
+- **one step is one iteration of a loop body or one call of a script function**, as written: a call the optimizer
+  inlines still counts as one, and a loop it unrolls counts each iteration;
+- **depth counts the calls of script functions as written**, inlined ones included.
+
+### Nested entries
+
+A `may_call_script` host function may start another entry on the same execution context before it returns. The nested
+entry shares the outer entry's depth, since they share one stack, and runs with the step budget the host passes it. A
+trap in a nested entry ends that entry and returns to the host function as an error, which it may handle or turn into a
+trap of its own: a trap never passes through host code unseen.
+
+## Reflection
+
+What a host can see of a compiled program, read-only and the same for every value and every run:
+
+- every module, with its exported and private definitions;
+- each type's size, alignment and fields (name, type and offset), its default value and whether that is all zero bytes,
+  and its copy and destroy functions;
+- each function's signature;
+- every annotation, with its resolved arguments ([19](19-annotations.md#reflection));
+- documentation comments ([01](01-lexical.md#comments));
+- the entry points it registered and where they are.
+
+Calling a script interface on another program's value is a host's business built on these facts; it is not in the
+language.

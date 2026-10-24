@@ -5,9 +5,10 @@ search with no match, a field not yet set. There is no null: every other type al
 
 ## The type
 
-`?T` is the built-in generic enum `optional[T]` with two cases, `none` and `some(value T)` ([07](07-enums-and-match.md)),
-so everything enums have, optionals have, including `match`. The `?` is a prefix and composes like `[]`: `[]?int` is
-an array of optional integers, `?[]int` an optional array. Optionals may nest (`??int`), as generic code produces them.
+`?T` is the built-in generic enum `optional[T]` with two cases, `none` and `some(value T)`
+([07](07-enums-and-match.md)), so everything enums have, optionals have, including `match`. The `?` is a prefix and
+composes like `[]`: `[]?int` is an array of optional integers, `?[]int` an optional array. Optionals may nest (`??int`),
+as generic code produces them.
 
 - **`none`** is the empty optional of whatever optional type the context expects: an assigned variable's type, a
   parameter's, a result's, the other side of `==`. Where nothing gives it a type (`nothing := none`) it is an error

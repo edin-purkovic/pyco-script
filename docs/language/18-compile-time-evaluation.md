@@ -1,0 +1,235 @@
+# 18 Compile-time evaluation
+
+A constant is computed when its module is compiled, and its value is part of the program. Constant expressions can call
+script functions, which then run at compile time, in the same VM and with the same results they would give at run time.
+A module holds no state ([02](02-declarations-and-scopes.md#the-module-level)), so a table computed once, such as a sine
+table, a noise permutation or a curve baked from its control points, lives here or nowhere.
+
+## Constant expressions
+
+Five places require a constant expression: a constant's expression ([02](02-declarations-and-scopes.md#constants)), a
+field's default ([06](06-structs-and-methods.md#struct-definitions)), an enum case's value
+([07](07-enums-and-match.md)), an annotation's argument ([19](19-annotations.md#arguments)) and a fixed array's length
+([09](09-arrays-and-maps.md#types-and-literals)). A constant expression is made of:
+
+- literals, and other constants, `math.PI` and a host module's constants ([20](20-the-host.md#host-modules)) included;
+- the operators of [03](03-scalars-and-operators.md) and [15](15-vectors-and-matrices.md#operators) on constant
+  operands, string `+` among them, and a ternary whose condition and arms are constant;
+- conversions, and the scalar functions and deliberate conversions of the universe scope;
+- struct, vector, array and map literals whose parts are constant;
+- a field, a component, an element or a slice of a constant;
+- an interpolated string whose parts are all constant: formatting is Pyco's own, so it gives the same text at compile
+  time as at run time ([10](10-strings.md#format-specifiers));
+- **calls** ([below](#calls-at-compile-time)).
+
+Anything else in one, such as a local, a parameter or `this`, is an error (E0209). A constant's type follows 02's rules:
+a call's result, like a conversion's, is typed.
+
+**Calls run at compile time only where a constant expression is required:** in the five places above. Anywhere else, an
+expression with a call of a script function, a method, or a `math` or `strings` function in it is not constant, and
+those calls run when the program does. The universe's scalar functions and conversions are constant wherever their
+arguments are ([03](03-scalars-and-operators.md#built-in-functions)), as `min(1, 2)` is in a function body. The checks
+that look at constant operands, such as a division by a constant zero ([03](03-scalars-and-operators.md#integers)) or a
+constant index outside a fixed array ([09](09-arrays-and-maps.md#indexing-and-slicing)), follow the same line: they
+look at expressions without such calls, and at constants, which a call may define.
+
+```pyco
+point :: struct { x int, y int }
+
+NAME :: "pyco"
+LIMIT :: 3
+ORIGIN :: point { .x = 1, .y = 2 }
+GREETING :: "hello " + NAME
+LABEL :: "{NAME}: {LIMIT * 2}"
+CORNERS :: [ORIGIN, point { .x = 4, .y = 2 }]
+
+main :: function() (string, string, int, int) {
+    return GREETING, LABEL, ORIGIN.y, CORNERS[1].x
+}
+# expect: "hello pyco", "pyco: 6", 2, 4
+```
+
+## Calls at compile time
+
+- **A call in a constant expression runs at compile time.** It can call any script function, generic or not, any
+  method of a script type, the built-in methods of built-in types, the universe functions, and the `math` and `strings`
+  modules ([21](21-math.md), [22](22-strings.md)). The function runs exactly as it would at run time, with its own
+  locals, loops and calls, and the result is the one it would have at run time: results never depend on where or how a
+  program runs ([README](README.md#normative-terms)).
+- **What can't run at compile time:** a host function, whose implementation need not exist where the program is
+  compiled; `emit` ([20](20-the-host.md#events-and-emit)); and a coroutine (stage 04). When compile-time evaluation
+  reaches one, it stops with an error at the constant (E1801), with a label on each call of the stack, as E1802 has.
+  The rule is about the path the evaluation takes, not about the code it could take: a host call on a branch not taken
+  is fine, a call through a function value or an interface value is followed to where it goes, and a function that
+  logs only on an error path can still feed a constant. The functions on the way can always be called at run time.
+- **A constant that needs itself through a function**, as in `LIMIT :: twice()` where `twice` reads `LIMIT`, is E0210,
+  reported at the first constant of the cycle, taking the module's files in path order and each file in source order,
+  with a label on each other definition in it.
+
+```pyco
+squares :: function(count int) []int {
+    result := []int{}
+    for index in 0 ..< count {
+        result.push(index * index)
+    }
+    return result
+}
+
+SQUARES :: squares(8)
+
+main :: function() (int, int, int) {
+    TILE :: squares(5)[4]
+    return SQUARES[7], SQUARES.length(), TILE
+}
+# expect: 49, 8, 16
+```
+
+```pyco
+cells :: function(side int) int {
+    return side * side
+}
+
+main :: function() int {
+    grid := [cells(2)]int{}
+    return grid.length()
+}
+# expect: 4
+```
+
+A fixed array's length is a constant
+expression too, so `cells(2)` runs at compile time.
+
+```pyco
+import test
+
+SIDE :: test.square(3)   # expect error E1801 at "test.square(3)"
+
+main :: function() int {
+    return SIDE
+}
+```
+
+```pyco
+import test
+
+area :: function(side int) int {
+    return test.square(side)
+}
+
+AREA :: area(3)   # expect error E1801 at "area(3)"
+
+main :: function() int {
+    return AREA
+}
+```
+
+```pyco
+import test
+
+checked_square :: function(value int) int {
+    if value < 0 {
+        test.log("negative")
+        return 0
+    }
+    return value * value
+}
+
+AREA :: checked_square(3)
+
+main :: function() int {
+    return AREA
+}
+# expect: 9
+```
+
+The host call is on a branch the evaluation never takes.
+
+```pyco
+twice :: function() int {
+    return LIMIT * 2
+}
+
+LIMIT :: twice()   # expect error E0210 at "LIMIT"
+
+main :: function() int {
+    return LIMIT
+}
+```
+
+## What a constant can hold
+
+A constant's value is a scalar, a vector, a quaternion or a matrix; a string, an enum or an optional; or a struct, a
+fixed array, an array or a map of these. An interface value can't be a constant (E1803): it would hold a value of a
+type the constant does not name, and calls through it would have nothing to check against. Spans, references and
+function values can't even be returned ([11](11-values-and-references.md#value-semantics)).
+
+**What a constant costs.** A constant of an array, map or string type is stored once in the program and never changes.
+Using it is an O(1) copy of a shared value ([11](11-values-and-references.md#value-semantics)); a copy that is then
+changed copies its storage, as any shared array does, and the constant stays as it was.
+
+```pyco
+shape :: interface { area :: function() int }
+
+square :: struct { side int }
+
+square.area :: function() int {
+    return this.side * this.side
+}
+
+make :: function() shape {
+    return square { .side = 2 }
+}
+
+SHAPE :: make()   # expect error E1803 at "make()"
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+DIGITS :: [1, 2, 3]
+
+main :: function() ([]int, []int) {
+    changed := DIGITS
+    changed.push(4)
+    return DIGITS, changed
+}
+# expect: [1, 2, 3], [1, 2, 3, 4]
+```
+
+## Traps and limits
+
+- **A trap is an error.** A compile-time call that traps is an error at the constant (E1802). It names the trap, and
+  labels each call on the stack where it happened, so the author sees where in the function it went wrong.
+- **Compile-time evaluation has limits of its own, fixed by the language version.** They are the same for every host
+  and every machine, and no host can change them, since whether a program compiles must not depend on where it is
+  compiled. Depth and steps are counted as the source writes the program, as at run time
+  ([20](20-the-host.md#steps-and-depth)). Memory is counted in the language's own terms, not an allocator's bytes: the
+  elements of arrays and maps and the bytes of strings alive at once. M3 sets the three numbers. Going past one is an
+  error at the constant (E9903) whose message names the limit, so a constant whose computation never ends is an error,
+  not a compiler that hangs.
+
+```pyco
+first_of :: function(values []int) int {
+    return values[0]
+}
+
+FIRST :: first_of([]int{})   # expect error E1802 at "first_of([]int{})"
+
+main :: function() int {
+    return FIRST
+}
+```
+
+```pyco
+forever :: function(value int) int {
+    return forever(value + 1)
+}
+
+ENDLESS :: forever(0)   # expect error E9903 at "forever(0)"
+
+main :: function() int {
+    return ENDLESS
+}
+```

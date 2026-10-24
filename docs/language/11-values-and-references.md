@@ -101,7 +101,7 @@ main :: function() int {
 ## Spans
 
 `span[T]` is a view of contiguous `T`s that someone else owns: the storage of a script's array, or memory a host
-provides (stage 03 builds batch entry points on spans). A span cannot grow or shrink.
+provides, which is what a host's batches are built on ([20](20-the-host.md#batches)). A span cannot grow or shrink.
 
 - **A span is always a parameter passed by reference:** `&values span[T]` reads its elements, and
   `&mutable values span[T]` reads and writes them. A span parameter passed by value is an error (E1102), and a span

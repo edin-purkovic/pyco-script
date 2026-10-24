@@ -6,7 +6,7 @@ An enum is a type whose value is one of a fixed set of cases, each of which may 
 ## Enum definitions
 
 ```grammar
-enum_definition = type_name [ type_parameters ] "::" "enum" "{" case { "," case } [ "," ] "}" .
+enum_definition = type_name [ type_parameters ] "::" "enum" [ type_name ] "{" case { "," case } [ "," ] "}" .
 case            = name [ "(" field { "," field } [ "," ] ")" ] [ "=" expression ] .
 ```
 
@@ -53,10 +53,13 @@ main :: function() int {
 An enum whose cases carry no payload has an integer value for each case: its position from 0, or a constant integer
 written after `=`. `int(e)` (or any integer type) converts an enum to its value, and `priority(n)` converts an integer
 back, trapping with `conversion_out_of_range` when no case has that value. Hosts and saved data rely on these numbers,
-so they are part of the type. The values are `int` constants, and the enum is stored as an `int`.
+so they are part of the type. The values are constants of the enum's **underlying type**, `int` unless an integer type
+follows `enum`, and the enum is stored as one: `layer :: enum uint8 { ground, water = 4 }` is a `uint8`, so a host can
+lay out a compact field of it ([20](20-the-host.md#host-layouts)).
 
-- Explicit values are only for enums without payloads, must be constant integers that fit an `int`, and must differ;
-  anything else is an error (E0703).
+- Explicit values are only for enums without payloads, must be constant integers that fit the underlying type, and
+  must differ; anything else is an error (E0703).
+- An underlying type that is not an integer type, or one written on an enum with payloads, is an error (E0710).
 - An enum with payloads has no integer conversion (E0310).
 - Its default value, `priority{}`, is its first case.
 
@@ -81,6 +84,31 @@ main :: function() priority {
 
 ```pyco
 priority :: enum { low = 1, high = 1 }   # expect error E0703 at "1" (2)
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+layer :: enum uint8 { ground, water = 4 }
+
+main :: function() (uint8, layer, layer) {
+    return uint8(layer.water), layer(4), layer{}
+}
+# expect: 4, layer.water, layer.ground
+```
+
+```pyco
+layer :: enum uint8 { ground, deep = 300 }   # expect error E0703 at "300"
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+shape :: enum uint8 { circle(radius float), empty }   # expect error E0710 at "uint8"
 
 main :: function() int {
     return 1

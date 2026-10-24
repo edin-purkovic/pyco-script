@@ -9,7 +9,7 @@ storage until one side changes it. Any type can be an element, and any hashable 
 | Type | What it is |
 |---|---|
 | `[]T` | A dynamic array: any number of `T`s, growing and shrinking |
-| `[N]T` | A fixed array of exactly `N` `T`s, held inline; `N` is a constant integer |
+| `[N]T` | A fixed array of exactly `N` `T`s, held inline; `N` is a constant expression of an integer type ([18](18-compile-time-evaluation.md#constant-expressions)) |
 | `[K: V]` | A map from keys of type `K` to values of type `V`, kept in insertion order |
 
 - **An array literal** `[1, 2, 3]` is a `[]T` of its elements' type, or a `[N]T` where a fixed array of exactly that
@@ -114,7 +114,7 @@ are an error (E0911) whose fix writes `length()`.
 | `last()` | The last element as a `?T`, without removing it |
 | `insert(index, value)`, `remove(index)` | Insert before `index` (which may equal `length()`), or remove and return the element at `index`; trap with `index_out_of_bounds` |
 | `clear()` | Removes every element |
-| `reserve(count)` | Makes room for `count` elements in total, so pushing up to that many does not reallocate |
+| `reserve(count)` | Makes room for `count` elements in total, so pushing up to that many does not reallocate. A negative `count` traps with `negative_count` |
 | `contains(value)`, `index_of(value)` | Whether `value` is an element, and the index of its first occurrence as a `?int`; need `T` comparable |
 | `sort()` | Sorts ascending, stably (equal elements keep their order); needs `T` ordered. On floats it orders by `<`, with every NaN after every number and equal to every other NaN, and `-0.0` equal to `0.0`, so the result is fully determined |
 | `sort_by(key)` | Sorts stably by `key(element)`, where `key` is a function from the element to an ordered type ([12](12-functions-as-parameters.md)); a float key orders as in `sort()`. This is how an array of structs is sorted |
@@ -200,6 +200,15 @@ main :: function() ([]float, []string) {
 main :: function() int {
     stack := []int{}
     return stack.pop()   # expect trap array_empty
+}
+```
+
+```pyco
+main :: function() int {
+    values := []int{}
+    count := -1
+    values.reserve(count)   # expect trap negative_count
+    return values.length()
 }
 ```
 

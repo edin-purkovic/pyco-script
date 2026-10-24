@@ -15,7 +15,8 @@ from a constant's; the name is a type's, in snake_case. An alias may name an ins
 (`int_stack :: stack[int]`); generic aliases are not in this version.
 
 A type definition that depends on itself, directly or through others, is an error (E1601), reported at the first
-definition of the cycle in source order.
+definition of the cycle, taking the module's files in path order ([17](17-modules.md#modules-and-files)) and each
+file in source order.
 
 `byte` and `rune`, which old Pyco Script planned as built-in aliases, are not built in: under the shadowing ban a
 built-in name blocks every local of that name, and `byte` is the natural name of a local in any loop over bytes. A

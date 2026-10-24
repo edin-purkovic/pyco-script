@@ -16,10 +16,10 @@ results             = type | "(" type "," type { "," type } [ "," ] ")" .
 function body). Its name is in snake_case, and like every module-level definition it may be called from anywhere in
 the module, before or after it.
 
-- **Parameters** are each a name and a type, in that order, separated by a space. A parameter without a type is an
-  error (E0513): old Pyco Script allowed untyped parameters, and generics ([14](14-generics.md)) are how one function serves several
-  types with its types still declared. `name: type`, the spelling of several other languages, is an error (E0519) whose
-  fix removes the colon.
+- **Parameters** are each a name and a type, in that order, separated by a space. A parameter without a type is an error
+  (E0513): old Pyco Script allowed untyped parameters, and generics ([14](14-generics.md)) are how one function serves
+  several types with its types still declared. `name: type`, the spelling of several other languages, is an error
+  (E0519) whose fix removes the colon.
 - **Results** follow the parameter list: one type, or several in parentheses ([multiple results](#multiple-results)).
   A function with no result type returns nothing. A single result type in parentheses, `function() (int)`, is a second
   spelling of `function() int` and is an error (E0523) whose fix removes the parentheses. `->` before the result type
@@ -448,14 +448,17 @@ main :: function() int {
 
 ## Limits the host sets
 
-Three traps depend on how the host configured the VM. They are the only traps whose occurrence the host decides;
-every other result of a program is fixed by this specification.
+Three traps depend on how the host configured the VM. With the traps host functions raise
+([20](20-the-host.md#host-traps)), they are the only traps whose occurrence the host decides; every other result of a
+program is fixed by this specification. Both limits below are counted as the source writes the program, so they trap at
+the same place at every optimization level ([20](20-the-host.md#steps-and-depth)).
 
 - **`stack_overflow`.** A call that would nest deeper than the host's recursion limit traps with `stack_overflow`
-  instead of being made.
-- **`budget_exhausted`.** A host may give each entry a budget of execution steps (what counts as a step is defined with
-  the host interface). When the budget runs out, the entry traps with `budget_exhausted`. That is how a host stops a
-  loop or a recursion that never ends; without a budget, such a program runs until the host stops it.
+  instead of being made. Depth counts the calls of script functions as written, inlined ones included.
+- **`budget_exhausted`.** A host may give each entry a budget of execution steps: one step is one iteration of a loop
+  body or one call of a script function, as the source writes them. When the budget runs out, the entry traps with
+  `budget_exhausted`. That is how a host stops a loop or a recursion that never ends; without a budget, such a program
+  runs until the host stops it.
 - **`out_of_memory`.** A value that needs memory the host's allocator does not give (an array that grows, a string
   that is built) traps with `out_of_memory`. When that happens is the host's allocator's decision, which may refuse at
   any size.

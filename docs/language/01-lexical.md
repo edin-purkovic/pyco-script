@@ -68,7 +68,8 @@ A comment starts with `#` and runs to the end of the line. Inside a string or ch
 character. There are no block comments.
 
 A run of comment lines directly above a declaration, with no blank line between them and the declaration, is that
-declaration's documentation. Tools and host reflection read it; it has no effect on the program.
+declaration's documentation; when the declaration has annotations, the run stands directly above the first of them
+([19](19-annotations.md#where-annotations-go)). Tools and host reflection read it; it has no effect on the program.
 
 ```pyco
 # The square of `value`. A comment run directly above a definition documents it.
@@ -105,7 +106,7 @@ identifier    = ( letter | "_" ) { letter | decimal_digit | "_" } .
 ```
 
 An unexpected character, one that starts no token, is an error (E0105), and the compiler skips it. That includes
-`$`, `` ` `` and `\`, and `@` until stage 03 gives it a meaning.
+`$`, `` ` `` and `\`.
 
 ```pyco
 main :: function() int {
@@ -128,7 +129,8 @@ These words are reserved and cannot name anything. Using one as a name is an err
 | Words | Status |
 |---|---|
 | `break` `by` `continue` `defer` `distinct` `else` `enum` `false` `for` `function` `if` `in` `interface` `match` `mutable` `none` `return` `struct` `then` `this` `true` `while` | Keywords |
-| `async` `await` `emit` `export` `import` | Reserved for stages 03 and 04 |
+| `as` `emit` `export` `import` | Keywords: imports ([17](17-modules.md#imports)), `export` ([17](17-modules.md#export)) and `emit` ([20](20-the-host.md#events-and-emit)) |
+| `async` `await` | Reserved for stage 04 |
 | `and` `not` `or` | Reserved so that their use gets a diagnostic naming `&&`, `!` and `||` ([03](03-scalars-and-operators.md#logic)) |
 
 The names of the built-in types and functions (`int`, `float`, `min`, `assert`, ...) are not keywords. They are names
@@ -157,6 +159,7 @@ main :: function() int {
 | `[` `]` `.` | Arrays and indexing ([09](09-arrays-and-maps.md)), type arguments ([14](14-generics.md)), fields and methods ([06](06-structs-and-methods.md)) |
 | `?` `??` `?.` | Optional types, fallbacks and chaining ([08](08-optionals.md)) |
 | `=>` | The arms of a `match` ([07](07-enums-and-match.md)) |
+| `@` | Annotations ([19](19-annotations.md)) |
 
 **Trailing commas.** In every comma-separated list (parameters, arguments, the members of a struct, enum or interface,
 the elements of a literal) a comma may follow the last item. Where one goes is a matter of layout only, which the
@@ -399,10 +402,11 @@ The line ending is the only thing that ends a statement. There are no semicolons
    inside the braces of a literal ([06](06-structs-and-methods.md), [09](09-arrays-and-maps.md)) or of a struct, enum
    or interface definition, a line ending is whitespace, so a call, a parameter list or a condition
    in parentheses can run over as many lines as it needs. Inside a block's `{ }`, line endings are significant again.
-2. **A line that can end, ends.** Anywhere else, a line ending ends the current statement when the line's last token
-   is one that can end one: an identifier, a literal, `true`, `false`, `none`, `this`, `return`, `break`,
-   `continue`, `)`, `]`, `}`, `++` or `--`. After any other token, such as a binary operator, `,`, `.`, `:=`, `=`, `::`, `then` or `else`, the
-   statement continues on the next line.
+2. **A line that can end, ends.** Anywhere else, a line ending ends the current statement when the line's last token is
+   one that can end one: an identifier, a literal, `true`, `false`, `none`, `this`, `return`, `break`, `continue`, `)`,
+   `]`, `}`, `++` or `--`. After any other token, such as a binary operator, `,`, `.`, `:=`, `=`, `::`, `then` or
+   `else`, the statement continues on the next line. An annotation never ends a line: the line ending after one is
+   whitespace, so the annotation belongs to the declaration that follows ([19](19-annotations.md#where-annotations-go)).
 3. **A line never starts with a binary operator.** A line whose first token is a binary operator (`+ - * / % & | ^ <<
    >> && || == != < <= > >=`) is an error (E0122), because the previous line has already ended. The diagnostic says to
    end the previous line with the operator instead.

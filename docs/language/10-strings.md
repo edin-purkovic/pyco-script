@@ -26,7 +26,7 @@ expectations use.
 - **Methods:** `find(text)` is the byte offset of the first occurrence as a `?int`; `contains`, `starts_with` and
   `ends_with` take a string and give a `bool`; `split(separator)` gives a `[]string`; `trim()` removes leading and
   trailing spaces, tabs and line endings. Case conversion, parsing numbers and the rest are in the `strings` module
-  (stage 03).
+  ([22](22-strings.md)).
 - **At the edges.** The empty string occurs in every string: `find("")` is `0`, and `contains("")`,
   `starts_with("")` and `ends_with("")` are `true`. `split` cuts at every separator, so consecutive separators give
   empty pieces and a separator at either end an empty first or last piece, and `"".split(",")` is `[""]`.
@@ -158,6 +158,11 @@ traps and tools show values.
 | A map | `["ana": 4, "cy": 1]`, in iteration order; an empty one `[string: int]{}` |
 | A vector, a quaternion, a matrix | `vec3(1.0, 2.0, 3.0)`, `quat(0.0, 0.0, 0.0, 1.0)`, `mat3(vec3(...), vec3(...), vec3(...))` by columns |
 | A distinct type | Its conversion from the base value: `meters(2.5)` |
+| A handle | Its type and its 64 bits in hex: `test.object(0x0000000000000001)` ([20](20-the-host.md#handles)) |
+
+A type defined in another module than a root module ([20](20-the-host.md#entry-points)), a host module's included, is
+written with its module's path: `geometry.point { .x = 1.0, .y = 2.0 }`, `shapes.kind.square`. A root module's own
+types are written by their names alone, as in every example.
 
 Interpolating an interface or function value is an error (E1004).
 

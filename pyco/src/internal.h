@@ -250,8 +250,9 @@ namespace pyco
     } // namespace core
 } // namespace pyco
 
-// The containers use the allocation functions and PYCO_ASSERT above, so they come next; text uses the containers, and
-// numbers use text.
+// The containers use the allocation functions and PYCO_ASSERT above, so they come next; text uses the containers,
+// numbers use text, and the scalars use the 128-bit product and numbers' decimals.
 #include "core/containers.h"
 #include "core/text.h"
 #include "core/numbers.h"
+#include "core/scalars.h"

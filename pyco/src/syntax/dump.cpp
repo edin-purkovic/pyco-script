@@ -15,6 +15,7 @@ namespace pyco
             const tree_t *tree;
             const source::registry_t *registry;
             core::string_builder_t *out;
+            dump_options_t options;
             bool written; // false once `out` can't grow
         };
 
@@ -175,6 +176,10 @@ namespace pyco
             _position(dump, spanned.start);
             _append(dump, core::text("-"));
             _position(dump, spanned.end);
+            if (dump->options.annotate)
+            {
+                dump->written = dump->written && dump->options.annotate(dump->options.user_data, node, dump->out);
+            }
             bool operators = _shows_operators(made);
             uint32_t count = child_count(tree, node);
             for (uint32_t index = 0; index < count && dump->written; index++)
@@ -191,9 +196,9 @@ namespace pyco
             _append(dump, core::text(")"));
         }
 
-        bool dump(const tree_t *tree, const source::registry_t *registry, core::string_builder_t *out)
+        bool dump(const tree_t *tree, const source::registry_t *registry, core::string_builder_t *out, const dump_options_t &options)
         {
-            _dump_t state = {.tree = tree, .registry = registry, .out = out, .written = true};
+            _dump_t state = {.tree = tree, .registry = registry, .out = out, .options = options, .written = true};
             if (tree->nodes.count == 0)
             {
                 return true;

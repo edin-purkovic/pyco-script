@@ -38,7 +38,8 @@ namespace pyco
         constexpr uint8_t TOKEN_DOCUMENTED = 1u << 3;        // a documentation run stands directly above it
 
         // A token: 16 bytes (R6). The payload is the token's value:
-        // - an identifier's name in the compilation's interner;
+        // - an identifier's name in the compilation's interner, and a keyword's directly after `@`, where it is an
+        //   annotation's name (19);
         // - an integer's, a float's or a string part's index in its file's literal table;
         // - a character literal's Unicode scalar value itself.
         struct token_t
@@ -182,9 +183,19 @@ namespace pyco
 
         // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
 
+        // What a later stage adds to each node's line: called after the node's range, before its children, with the
+        // builder to append to. False when it can't append.
+        using annotate_function_t = bool (*)(void *user_data, uint32_t node, core::string_builder_t *out);
+
+        struct dump_options_t
+        {
+            annotate_function_t annotate; // 0 = the tree alone
+            void *user_data;
+        };
+
         // The tree as text, one node per line indented by its depth: its kind, its text for a name, a literal, an
         // operator or a member, and its range as `line:column-line:column` (K5). The format is stable: golden tests
         // compare it byte for byte. False when `out` can't grow.
-        bool dump(const tree_t *tree, const source::registry_t *registry, core::string_builder_t *out);
+        bool dump(const tree_t *tree, const source::registry_t *registry, core::string_builder_t *out, const dump_options_t &options = {});
     } // namespace syntax
 } // namespace pyco

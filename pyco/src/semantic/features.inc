@@ -1,0 +1,32 @@
+// semantic/features.inc - the features beyond M3's subset (plans/003 04 R5): every construct of docs/language that
+// the checker meets and does not support yet ends a compilation `unsupported`, naming one of these. The spec runner
+// checks its manifest's features against this list (03 R2), and each line of the manifest goes when its feature lands.
+//
+//     PYCO_FEATURE(name, chapter, milestone)
+//
+// The name is per construct family, as the manifest's lines name them; the chapter is docs/language's that defines it,
+// and the milestone the roadmap's (plans/roadmap.md) that builds it. **The milestones agree with the roadmap**: M4 is
+// data, vectors and matrices, type definitions, compile-time calls and the `math` and `strings` modules; M5 the host
+// boundary and annotations; M7 coroutines.
+
+PYCO_FEATURE(structs, 6, 4)            // struct definitions and literals, fields, default values, a type where a value goes (E0607)
+PYCO_FEATURE(methods, 6, 4)            // method definitions and calls, `this`
+PYCO_FEATURE(enums, 7, 4)              // enum definitions and cases
+PYCO_FEATURE(match, 7, 4)              // `match` and its patterns
+PYCO_FEATURE(optionals, 8, 4)          // `?T`, `none`, `??`, `?.`, and the functions that give one: `checked_*`
+PYCO_FEATURE(arrays, 9, 4)             // array types and literals, indexing and slices
+PYCO_FEATURE(maps, 9, 4)               // map types and literals
+PYCO_FEATURE(strings, 10, 4)           // `string`, string literals and interpolation
+PYCO_FEATURE(spans, 11, 4)             // `span`
+PYCO_FEATURE(function_values, 12, 4)   // function types, inline functions, a function used as a value
+PYCO_FEATURE(interfaces, 13, 4)        // interface definitions
+PYCO_FEATURE(generics, 14, 4)          // type parameters, type arguments, the constraints
+PYCO_FEATURE(vectors, 15, 4)           // the vector, quaternion and matrix types
+PYCO_FEATURE(type_definitions, 16, 4)  // aliases and `distinct` types
+PYCO_FEATURE(compile_time_calls, 18, 4) // a call of a script function in a constant expression (V15)
+PYCO_FEATURE(math_module, 21, 4)       // `import math`
+PYCO_FEATURE(strings_module, 22, 4)    // `import strings`
+PYCO_FEATURE(host_modules, 20, 5)      // a host module's import, and everything reached through it
+PYCO_FEATURE(events, 20, 5)            // `emit`
+PYCO_FEATURE(annotations, 19, 5)       // `@name` on a definition or a parameter
+PYCO_FEATURE(coroutines, 23, 7)        // `async`, `await`, task types

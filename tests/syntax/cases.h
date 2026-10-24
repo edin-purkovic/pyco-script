@@ -13,6 +13,7 @@ void parser_trees_are_well_formed(pyco::test::context_t *context);
 void parser_reads_line_endings_as_01_says(pyco::test::context_t *context);
 void parser_reports_each_of_its_diagnostics(pyco::test::context_t *context);
 void parser_reads_idioms_as_they_meant(pyco::test::context_t *context);
+void parser_reads_keywords_as_annotation_names(pyco::test::context_t *context);
 void parser_attaches_documentation(pyco::test::context_t *context);
 void parser_words_for_operators_fix_together(pyco::test::context_t *context);
 void parser_mixes_read_as_c_reads_them(pyco::test::context_t *context);

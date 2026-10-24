@@ -918,18 +918,17 @@ namespace pyco
                 return;
             }
             token_kind_t keyword = token_kind_t::end;
-            if (_keyword(text, &keyword))
-            {
-                _emit(lexer, keyword, start, at, 0, 0);
-                return;
-            }
+            bool is_keyword = _keyword(text, &keyword);
+            // A keyword directly after `@` is an annotation's name (19), so it carries its name as an identifier does.
+            const core::array_t<token_t> &tokens = lexer->tokens->tokens;
+            bool named = !is_keyword || (tokens.count > 0 && kind(tokens.data[tokens.count - 1]) == token_kind_t::at);
             core::name_t name = {};
-            if (!core::intern(lexer->interner, text, &name))
+            if (named && !core::intern(lexer->interner, text, &name))
             {
                 lexer->refused = true;
                 return;
             }
-            _emit(lexer, token_kind_t::identifier, start, at, name._value, 0);
+            _emit(lexer, is_keyword ? keyword : token_kind_t::identifier, start, at, name._value, 0);
         }
 
         // ---- punctuation --------------------------------------------------------------------------------------------

@@ -149,14 +149,16 @@ type_arguments  = "[" type { "," type } [ "," ] "]" .
 
 ```grammar
 annotations          = { annotation } .
-annotation           = "@" name [ "(" annotation_arguments ")" ] .
+annotation           = "@" annotation_name [ "(" annotation_arguments ")" ] .
+annotation_name      = name | keyword .
 annotation_arguments = annotation_argument { "," annotation_argument } [ "," ] .
 annotation_argument  = [ name "=" ] expression .
 ```
 
 - `annotations`: the annotations before a definition, a field, an enum case, a parameter or an interface member
   ([19](19-annotations.md#where-annotations-go)). The line ending after an annotation is whitespace.
-- `annotation`, `annotation_arguments`, `annotation_argument`: [19](19-annotations.md#writing-an-annotation).
+- `annotation`, `annotation_name`, `annotation_arguments`, `annotation_argument`:
+  [19](19-annotations.md#writing-an-annotation). An annotation's name may be a keyword, since the `@` marks it.
   Positional arguments come before named ones (E1904).
 
 ## Types
@@ -341,10 +343,16 @@ letter        = "a" … "z" | "A" … "Z" .
 decimal_digit = "0" … "9" .
 identifier    = letter { letter | decimal_digit | "_" }
                 | "_" ( letter | decimal_digit | "_" ) { letter | decimal_digit | "_" } .
+keyword       = "and" | "as" | "async" | "await" | "break" | "by" | "continue" | "defer" | "distinct" | "else"
+                | "emit" | "enum" | "export" | "false" | "for" | "function" | "if" | "import" | "in" | "interface"
+                | "match" | "mutable" | "none" | "not" | "or" | "return" | "struct" | "then" | "this" | "true"
+                | "while" .
 ```
 
 - `letter`, `decimal_digit`, `identifier`: [01](01-lexical.md#tokens). `_` alone is the blank, not an identifier
   ([01](01-lexical.md#identifiers)).
+- `keyword`: the reserved words ([01](01-lexical.md#keywords)). A word that is one is never an `identifier`, so it
+  is a name only as an `annotation_name`.
 
 ```grammar
 integer_literal = decimal_literal | hex_literal | binary_literal .

@@ -1,0 +1,646 @@
+// semantic/calls.cpp - the postfix forms a constant can hold (checker.h, plans/003 04 R3): conversions `T(x)`, limits
+// `T.MAXIMUM`, the universe's scalar functions and its deliberate conversions `saturating_convert[T](x)`. A suffix goes
+// by what it resolves to (Q5), and its resolution is recorded at its node for the IR builder (V2). A call of a script
+// function in a constant expression is V15's compile-time call, which M3's evaluator does not run: it ends
+// `unsupported`. Fields, indexing, methods and type arguments of generics are M4's.
+
+#include "checker.h"
+
+namespace pyco
+{
+    namespace semantic
+    {
+        using code_t = diagnostics::code_t;
+
+        // The text of a range followed by more, for a fix's replacement.
+        static core::string_view_t _joined(_checker_t *checker, core::string_view_t first, core::string_view_t second)
+        {
+            core::string_builder_t *built = _scratch(checker);
+            if (!core::append(built, first) || !core::append(built, second))
+            {
+                _refused(checker);
+            }
+            return core::view(built);
+        }
+
+        // An argument of a built-in, whose parameters are all by value: a `&mutable` marker is E0509 and a bare `&` is
+        // E0522, each with the fix that removes it (05), and the value is checked as written.
+        static _operand_t _argument(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            syntax::node_kind_t kind = _kind(context, node);
+            if (kind == syntax::node_kind_t::named_argument)
+            {
+                return ERROR_OPERAND; // E0517, the parser's
+            }
+            if (kind != syntax::node_kind_t::mutable_argument && kind != syntax::node_kind_t::reference_argument)
+            {
+                return _expression(checker, context, node, expected);
+            }
+            uint32_t inner = syntax::child(context.tree, node, 0);
+            uint32_t marker = _node(context, node).first_token;
+            source::range_t written = kind == syntax::node_kind_t::mutable_argument ? _span(_token_range(context, marker), _token_range(context, marker + 1)) : _token_range(context, marker);
+            diagnostics::report(checker->diagnostics, kind == syntax::node_kind_t::mutable_argument ? code_t::e0509 : code_t::e0522, written);
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove it: the parameter takes a value"));
+            diagnostics::edit(checker->diagnostics, {.start = written.start, .end = _range(context, inner).start}, {});
+            return _expression(checker, context, inner, expected);
+        }
+
+        // ---- conversions --------------------------------------------------------------------------------------------
+
+        _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call)
+        {
+            if (same(operand.type, TYPE_ERROR) || same(target, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            if (same(target, TYPE_BOOL))
+            {
+                if (same(operand.type, TYPE_BOOL))
+                {
+                    return operand;
+                }
+                // A number is not a truth value (03): the fix writes the comparison.
+                diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("compare with zero"));
+                diagnostics::edit(checker->diagnostics, call, _joined(checker, _text(checker, argument), core::text(" != 0")));
+                return ERROR_OPERAND;
+            }
+            if (!is_scalar(operand.type) && !is_untyped(operand.type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                return ERROR_OPERAND;
+            }
+            if (operand.value._value == 0)
+            {
+                return {.type = target, .value = {0}};
+            }
+            const constant_t constant = _constant(checker, operand.value);
+            uint64_t bits = 0;
+            if (same(constant.type, TYPE_UNTYPED_INTEGER))
+            {
+                // To an integer type within its range; to a float, rounded, which only a float32 can overflow.
+                bool converted = true;
+                if (is_integer(target))
+                {
+                    converted = core::fits(constant.integer, bit_width(target), is_signed(target), &bits);
+                }
+                else if (same(target, TYPE_FLOAT32))
+                {
+                    bool exact = false;
+                    bool finite = false;
+                    bits = core::bits_of(core::to_float32(constant.integer, &exact, &finite));
+                    converted = finite;
+                }
+                else
+                {
+                    bool exact = false;
+                    bits = core::bits_of(core::to_float64(constant.integer, &exact));
+                }
+                if (!converted)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0304, call);
+                    return ERROR_OPERAND;
+                }
+                return {.type = target, .value = _typed_value(checker, target, bits)};
+            }
+            if (same(constant.type, TYPE_UNTYPED_FLOAT))
+            {
+                if (is_float(target))
+                {
+                    if (!_take_float(checker, operand.value, target, call, true, &bits))
+                    {
+                        return ERROR_OPERAND;
+                    }
+                    return {.type = target, .value = _typed_value(checker, target, bits)};
+                }
+                const _float_detail_t detail = _float_detail(checker, operand.value);
+                if (detail.decimal)
+                {
+                    // A literal's exact value, truncated, with no float type in between (03, C1).
+                    core::exact_integer_t truncated = {};
+                    if (!core::truncate(*detail.decimal, &truncated) || !core::fits(detail.negated ? core::negate(truncated) : truncated, bit_width(target), is_signed(target), &bits))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0304, call);
+                        return ERROR_OPERAND;
+                    }
+                    return {.type = target, .value = _typed_value(checker, target, bits)};
+                }
+                // Any other untyped float is computed in its default type first (C1).
+                uint64_t single = 0;
+                if (!_take_float(checker, operand.value, TYPE_FLOAT32, call, true, &single))
+                {
+                    return ERROR_OPERAND;
+                }
+                if (_fold_convert(target, TYPE_FLOAT32, single, &bits) != core::scalar_trap_t::none)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0304, call);
+                    return ERROR_OPERAND;
+                }
+                return {.type = target, .value = _typed_value(checker, target, bits)};
+            }
+            // A typed constant, converted by the table, as the conversion runs (03).
+            if (_fold_convert(target, constant.type, constant.bits, &bits) != core::scalar_trap_t::none)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0304, call);
+                return ERROR_OPERAND;
+            }
+            if (_is_finite(constant.type, constant.bits) && !_is_finite(target, bits))
+            {
+                // float64 beyond float32's range: a conversion is an operation here (C2).
+                diagnostics::report(checker->diagnostics, code_t::e0309, call);
+                return ERROR_OPERAND;
+            }
+            return {.type = target, .value = _typed_value(checker, target, bits)};
+        }
+
+        // `T(x)`: exactly one argument (E0505), an untyped constant taking `T` directly (03).
+        static _operand_t _conversion(_checker_t *checker, const _context_t &context, type_t target, uint32_t arguments, source::range_t call)
+        {
+            _record_resolution(context, arguments, resolution_t::conversion);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            if (count != 1)
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, index), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            uint32_t argument = syntax::child(context.tree, arguments, 0);
+            _operand_t operand = _argument(checker, context, argument, target);
+            return _convert(checker, target, operand, _range(context, argument), call);
+        }
+
+        // ---- limits -------------------------------------------------------------------------------------------------
+
+        struct _limit_t
+        {
+            const char *name;
+            bool floats_only;
+            uint64_t float32_bits;
+            uint64_t float64_bits;
+        };
+
+        // 03 "Limits": an integer type's MINIMUM and MAXIMUM come from core's traits; the rest are floats' alone.
+        static const _limit_t LIMITS[] = {
+            {"MINIMUM", false, 0xFF7FFFFFu, 0xFFEFFFFFFFFFFFFFull},
+            {"MAXIMUM", false, 0x7F7FFFFFu, 0x7FEFFFFFFFFFFFFFull},
+            {"SMALLEST_NORMAL", true, 0x00800000u, 0x0010000000000000ull},
+            {"EPSILON", true, 0x34000000u, 0x3CB0000000000000ull},
+            {"INFINITY", true, 0x7F800000u, 0x7FF0000000000000ull},
+            {"NAN", true, 0x7FC00000u, 0x7FF8000000000000ull}, // the canonical quiet NaN
+        };
+
+        // Other languages' names for the two limits every numeric type has (E0317's fix).
+        static const char *const MAXIMUM_SPELLINGS[] = {"MAX", "MAX_VALUE", "max", "max_value", "maximum", "Maximum", "MaxValue"};
+        static const char *const MINIMUM_SPELLINGS[] = {"MIN", "MIN_VALUE", "min", "min_value", "minimum", "Minimum", "MinValue"};
+
+        static bool _integer_limit(type_t type, bool maximum, uint64_t *bits)
+        {
+            uint32_t width = bit_width(type);
+            if (is_signed(type))
+            {
+                uint64_t largest = (1ull << (width - 1)) - 1;
+                *bits = maximum ? largest : ~largest; // the smallest is the largest's complement, sign-extended
+            }
+            else
+            {
+                *bits = maximum ? (width == 64 ? UINT64_MAX : (1ull << width) - 1) : 0;
+            }
+            return true;
+        }
+
+        static _operand_t _limit(_checker_t *checker, const _context_t &context, type_t type, uint32_t selector)
+        {
+            const syntax::node_t &node = _node(context, selector);
+            if (syntax::kind(core::at(&context.tree->tokens.tokens, node.first_token)) == syntax::token_kind_t::question_dot)
+            {
+                _unsupported(checker, feature_t::optionals, context.file, _range(context, selector));
+                return ERROR_OPERAND;
+            }
+            source::range_t member = _token_range(context, node.last_token);
+            core::string_view_t name = _text(checker, member);
+            for (uint32_t index = 0; index < PYCO_COUNT_OF(LIMITS) && is_numeric(type); index++)
+            {
+                const _limit_t &limit = LIMITS[index];
+                if (!core::equal(name, core::text(limit.name)) || (limit.floats_only && !is_float(type)))
+                {
+                    continue;
+                }
+                uint64_t bits = 0;
+                if (is_integer(type))
+                {
+                    _integer_limit(type, index == 1, &bits);
+                }
+                else
+                {
+                    bits = same(type, TYPE_FLOAT32) ? limit.float32_bits : limit.float64_bits;
+                }
+                _record_resolution(context, selector, resolution_t::limit);
+                return {.type = type, .value = _typed_value(checker, type, bits)};
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0317, member);
+            for (uint32_t index = 0; index < PYCO_COUNT_OF(MAXIMUM_SPELLINGS) && is_numeric(type); index++)
+            {
+                bool to_maximum = core::equal(name, core::text(MAXIMUM_SPELLINGS[index]));
+                if (to_maximum || core::equal(name, core::text(MINIMUM_SPELLINGS[index])))
+                {
+                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("Pyco's name for the limit"));
+                    diagnostics::edit(checker->diagnostics, member, to_maximum ? core::text("MAXIMUM") : core::text("MINIMUM"));
+                    break;
+                }
+            }
+            return ERROR_OPERAND;
+        }
+
+        // ---- the scalar functions -----------------------------------------------------------------------------------
+
+        static uint32_t _arity(built_in_t built_in)
+        {
+            switch (built_in)
+            {
+            case built_in_t::abs:
+            case built_in_t::wrapping_neg:
+            case built_in_t::saturating_neg:
+                return 1;
+            case built_in_t::clamp:
+                return 3;
+            case built_in_t::min:
+            case built_in_t::max:
+            case built_in_t::wrapping_add:
+            case built_in_t::wrapping_sub:
+            case built_in_t::wrapping_mul:
+            case built_in_t::saturating_add:
+            case built_in_t::saturating_sub:
+            case built_in_t::saturating_mul:
+            case built_in_t::rotate_left:
+            case built_in_t::rotate_right:
+                return 2;
+            case built_in_t::none:
+            case built_in_t::saturating_convert:
+            case built_in_t::wrapping_convert:
+            case built_in_t::bit_cast:
+            case built_in_t::assertion:
+                return 1;
+            }
+            return 1;
+        }
+
+        constexpr uint32_t _MAXIMUM_ARITY = 3;
+
+        // A built-in scalar function (03 "Built-in functions"): checked like any call (E0505, E0506), values of "one
+        // type" adapting untyped constants to the typed ones and, when all are untyped, taking the default of their
+        // kind. The integer functions refuse floats (E0302) and two types (E0301).
+        static _operand_t _built_in_call(_checker_t *checker, const _context_t &context, built_in_t built_in, uint32_t arguments, source::range_t call)
+        {
+            _record_resolution(context, arguments, resolution_t::built_in_call);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            uint32_t arity = _arity(built_in);
+            _operand_t operands[_MAXIMUM_ARITY] = {};
+            uint32_t nodes[_MAXIMUM_ARITY] = {};
+            bool failed = false;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                _operand_t operand = _argument(checker, context, argument, TYPE_NONE);
+                failed = failed || same(operand.type, TYPE_ERROR);
+                if (index < _MAXIMUM_ARITY)
+                {
+                    operands[index] = operand;
+                    // A marked argument's value is its inner node, where an adaptation is recorded.
+                    syntax::node_kind_t kind = _kind(context, argument);
+                    nodes[index] = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
+                }
+            }
+            if (count != arity)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            bool one_type = built_in == built_in_t::min || built_in == built_in_t::max || built_in == built_in_t::clamp || built_in == built_in_t::abs;
+            bool rotation = built_in == built_in_t::rotate_left || built_in == built_in_t::rotate_right;
+            // The values that share one type: every argument, or a rotation's value alone.
+            uint32_t shared = rotation ? 1 : arity;
+            type_t type = TYPE_NONE;
+            bool any_float = false;
+            for (uint32_t index = 0; index < shared; index++)
+            {
+                type_t written = operands[index].type;
+                any_float = any_float || is_float(written) || same(written, TYPE_UNTYPED_FLOAT);
+                if (is_untyped(written))
+                {
+                    continue;
+                }
+                if (one_type && (!is_numeric(written) || (!same(type, TYPE_NONE) && !same(type, written))))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, nodes[index]));
+                    return ERROR_OPERAND;
+                }
+                if (!one_type && (!is_numeric(written) || is_float(written)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, call);
+                    return ERROR_OPERAND;
+                }
+                if (!one_type && !same(type, TYPE_NONE) && !same(type, written))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0301, call);
+                    return ERROR_OPERAND;
+                }
+                type = written;
+            }
+            if (!one_type && any_float)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, call);
+                return ERROR_OPERAND;
+            }
+            if (same(type, TYPE_NONE))
+            {
+                type = any_float ? TYPE_FLOAT32 : TYPE_INT32;
+            }
+            type_t count_type = TYPE_NONE;
+            if (rotation)
+            {
+                // A rotation's count is of any integer type, its own; an untyped one takes the default, `int`.
+                count_type = is_untyped(operands[1].type) ? TYPE_INT32 : operands[1].type;
+                if (!is_integer(count_type) && !same(operands[1].type, TYPE_UNTYPED_INTEGER))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, call);
+                    return ERROR_OPERAND;
+                }
+            }
+            bool constant = true;
+            uint64_t bits[_MAXIMUM_ARITY] = {};
+            for (uint32_t index = 0; index < arity; index++)
+            {
+                type_t target = rotation && index == 1 ? count_type : type;
+                if (_adapt(checker, context, nodes[index], _range(context, nodes[index]), &operands[index], target) != _adapted_t::adapted)
+                {
+                    if (operands[index].type._value != TYPE_ERROR._value)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, nodes[index]));
+                    }
+                    return ERROR_OPERAND;
+                }
+                constant = constant && operands[index].value._value != 0;
+                bits[index] = constant ? _constant(checker, operands[index].value).bits : 0;
+            }
+            if (!constant)
+            {
+                return {.type = type, .value = {0}};
+            }
+            uint64_t result = 0;
+            if (_fold_built_in(built_in, type, {.data = bits, .count = arity}, count_type, &result) != core::scalar_trap_t::none)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0308, call);
+                return ERROR_OPERAND;
+            }
+            return {.type = type, .value = _typed_value(checker, type, result)};
+        }
+
+        // ---- the deliberate conversions -----------------------------------------------------------------------------
+
+        // `saturating_convert[T](x)`, `wrapping_convert[T](x)` and `bit_cast[T](x)` (03 "Deliberate conversions"): each
+        // takes its target as a type argument, and covers only the conversions its table names (E0310, E0318).
+        static _operand_t _deliberate(_checker_t *checker, const _context_t &context, built_in_t built_in, uint32_t bracket, uint32_t arguments, source::range_t call)
+        {
+            _record_resolution(context, bracket, resolution_t::type_argument);
+            _record_resolution(context, arguments, resolution_t::built_in_call);
+            if (syntax::child_count(context.tree, bracket) != 1)
+            {
+                // A wrong number of type arguments is 14's E1405.
+                _unsupported(checker, feature_t::generics, context.file, _range(context, bracket));
+                return ERROR_OPERAND;
+            }
+            type_t target = _resolve_type(checker, context, syntax::child(context.tree, bracket, 0));
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            if (count != 1)
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, index), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            uint32_t argument = syntax::child(context.tree, arguments, 0);
+            uint32_t value_node = _kind(context, argument) == syntax::node_kind_t::mutable_argument || _kind(context, argument) == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
+            _operand_t operand = _argument(checker, context, argument, TYPE_NONE);
+            if (same(operand.type, TYPE_ERROR) || same(target, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            source::range_t value_range = _range(context, value_node);
+            uint64_t bits = 0;
+            if (built_in == built_in_t::bit_cast)
+            {
+                // An untyped constant takes its default type first, so `bit_cast[uint32](1.0)` reads a float's bits.
+                type_t default_type = same(operand.type, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : TYPE_INT32;
+                if (_adapt(checker, context, value_node, value_range, &operand, default_type) != _adapted_t::adapted)
+                {
+                    return ERROR_OPERAND;
+                }
+                if (!is_numeric(target) || !is_numeric(operand.type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                    return ERROR_OPERAND;
+                }
+                if (bit_width(target) != bit_width(operand.type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0318, call);
+                    return ERROR_OPERAND;
+                }
+                if (operand.value._value == 0)
+                {
+                    return {.type = target, .value = {0}};
+                }
+                return {.type = target, .value = _typed_value(checker, target, _fold_bit_cast(target, operand.type, _constant(checker, operand.value).bits))};
+            }
+            if (built_in == built_in_t::wrapping_convert)
+            {
+                // Between integer types alone: an untyped integer's own low bits, however large it is.
+                if (!is_integer(target) || !(is_integer(operand.type) || same(operand.type, TYPE_UNTYPED_INTEGER)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                    return ERROR_OPERAND;
+                }
+                if (operand.value._value == 0)
+                {
+                    return {.type = target, .value = {0}};
+                }
+                const constant_t constant = _constant(checker, operand.value);
+                bits = same(constant.type, TYPE_UNTYPED_INTEGER) ? _fold_wrapping_convert(target, TYPE_UINT64, core::low_bits(constant.integer)) : _fold_wrapping_convert(target, constant.type, constant.bits);
+                return {.type = target, .value = _typed_value(checker, target, bits)};
+            }
+            // saturating_convert: to an integer type from an integer or a float, or float64 to float32.
+            bool covered = is_integer(target) ? (is_numeric(operand.type) || is_untyped(operand.type)) : (same(target, TYPE_FLOAT32) && (same(operand.type, TYPE_FLOAT64) || same(operand.type, TYPE_UNTYPED_FLOAT)));
+            if (!covered)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                return ERROR_OPERAND;
+            }
+            if (operand.value._value == 0)
+            {
+                return {.type = target, .value = {0}};
+            }
+            const constant_t constant = _constant(checker, operand.value);
+            if (same(constant.type, TYPE_UNTYPED_INTEGER))
+            {
+                // The exact value, clamped.
+                if (!core::fits(constant.integer, bit_width(target), is_signed(target), &bits))
+                {
+                    _integer_limit(target, !constant.integer.negative, &bits);
+                }
+                return {.type = target, .value = _typed_value(checker, target, bits)};
+            }
+            if (same(constant.type, TYPE_UNTYPED_FLOAT))
+            {
+                const _float_detail_t detail = _float_detail(checker, operand.value);
+                if (detail.decimal && is_integer(target))
+                {
+                    // A literal keeps its exact value (C1): truncated, then clamped.
+                    core::exact_integer_t truncated = {};
+                    if (!core::truncate(*detail.decimal, &truncated) || !core::fits(detail.negated ? core::negate(truncated) : truncated, bit_width(target), is_signed(target), &bits))
+                    {
+                        _integer_limit(target, !detail.negated, &bits);
+                    }
+                    return {.type = target, .value = _typed_value(checker, target, bits)};
+                }
+                if (detail.decimal)
+                {
+                    // To float32: the exact value clamped to float32's finite range, then rounded once.
+                    constexpr float64_t largest = 3.4028234663852886e+38;
+                    float64_t wide = detail.negated ? -core::round_to_float64(*detail.decimal) : core::round_to_float64(*detail.decimal);
+                    float32_t single = wide > largest ? static_cast<float32_t>(largest) : (wide < -largest ? static_cast<float32_t>(-largest) : (detail.negated ? -core::round_to_float32(*detail.decimal) : core::round_to_float32(*detail.decimal)));
+                    return {.type = target, .value = _typed_value(checker, target, core::bits_of(single))};
+                }
+                if (!is_integer(target))
+                {
+                    // Anything else is a `float` first (C1), and float32 to float32 is not in the table.
+                    diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                    return ERROR_OPERAND;
+                }
+                uint64_t single = 0;
+                if (!_take_float(checker, operand.value, TYPE_FLOAT32, value_range, true, &single))
+                {
+                    return ERROR_OPERAND;
+                }
+                return {.type = target, .value = _typed_value(checker, target, _fold_saturating_convert(target, TYPE_FLOAT32, single))};
+            }
+            return {.type = target, .value = _typed_value(checker, target, _fold_saturating_convert(target, constant.type, constant.bits))};
+        }
+
+        // ---- postfix chains -----------------------------------------------------------------------------------------
+
+        static source::range_t _through(const _context_t &context, uint32_t node, uint32_t suffix)
+        {
+            return _span(_range(context, node), _range(context, syntax::child(context.tree, node, suffix)));
+        }
+
+        _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            PYCO_UNUSED(expected); // a postfix's value has its own type: a conversion's, a limit's or a function's
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t operand_node = syntax::child(context.tree, node, 0);
+            uint32_t first_suffix = syntax::child(context.tree, node, 1);
+            syntax::node_kind_t suffix_kind = _kind(context, first_suffix);
+            _operand_t value = ERROR_OPERAND;
+            uint32_t next = 1;
+            symbol_t symbol = _kind(context, operand_node) == syntax::node_kind_t::name ? _lookup(checker, context.module, _name(context, operand_node)) : symbol_t{0};
+            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            if (kind == symbol_kind_t::built_in_type || kind == symbol_kind_t::built_in_function || kind == symbol_kind_t::function)
+            {
+                // The name is what the suffix after it means, never a value of its own.
+                symbol_row_t &row = _row(checker, symbol);
+                row.uses++;
+                _record_symbol(context, operand_node, symbol);
+                type_t type = row.type;
+                built_in_t built_in = row.built_in;
+                if (kind == symbol_kind_t::built_in_type)
+                {
+                    _record(context, operand_node, type, {0});
+                    if (suffix_kind == syntax::node_kind_t::arguments)
+                    {
+                        value = _conversion(checker, context, type, first_suffix, _through(context, node, 1));
+                    }
+                    else if (suffix_kind == syntax::node_kind_t::selector)
+                    {
+                        value = _limit(checker, context, type, first_suffix);
+                    }
+                    else
+                    {
+                        _unsupported(checker, feature_t::generics, context.file, _through(context, node, 1));
+                    }
+                    next = 2;
+                }
+                else if (kind == symbol_kind_t::function)
+                {
+                    // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none.
+                    _unsupported(checker, suffix_kind == syntax::node_kind_t::arguments && context.requires_constant ? feature_t::compile_time_calls : feature_t::function_values, context.file, _through(context, node, 1));
+                    return ERROR_OPERAND;
+                }
+                else if (built_in == built_in_t::saturating_convert || built_in == built_in_t::wrapping_convert || built_in == built_in_t::bit_cast)
+                {
+                    if (suffix_kind != syntax::node_kind_t::bracket || count < 3 || _kind(context, syntax::child(context.tree, node, 2)) != syntax::node_kind_t::arguments)
+                    {
+                        // Without its type argument, which can't be inferred (14's E1401).
+                        _unsupported(checker, feature_t::generics, context.file, _through(context, node, 1));
+                        return ERROR_OPERAND;
+                    }
+                    value = _deliberate(checker, context, built_in, first_suffix, syntax::child(context.tree, node, 2), _through(context, node, 2));
+                    next = 3;
+                }
+                else if (suffix_kind != syntax::node_kind_t::arguments)
+                {
+                    _unsupported(checker, feature_t::function_values, context.file, _range(context, operand_node));
+                    return ERROR_OPERAND;
+                }
+                else if (built_in == built_in_t::assertion)
+                {
+                    // A check, which gives no value: no constant expression holds one (02).
+                    if (context.requires_constant)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0209, _through(context, node, 1));
+                    }
+                    return ERROR_OPERAND;
+                }
+                else
+                {
+                    value = _built_in_call(checker, context, built_in, first_suffix, _through(context, node, 1));
+                    next = 2;
+                }
+            }
+            else
+            {
+                value = _expression(checker, context, operand_node, TYPE_NONE);
+            }
+            // What follows applies to a value: a scalar has no fields, methods or elements, and is not a function.
+            for (uint32_t index = next; index < count && !same(value.type, TYPE_ERROR); index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                switch (_kind(context, suffix))
+                {
+                case syntax::node_kind_t::arguments:
+                    diagnostics::report(checker->diagnostics, code_t::e0521, _through(context, node, index - 1));
+                    return ERROR_OPERAND;
+                case syntax::node_kind_t::selector:
+                {
+                    bool optional = syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::question_dot;
+                    _unsupported(checker, optional ? feature_t::optionals : feature_t::structs, context.file, _range(context, suffix));
+                    return ERROR_OPERAND;
+                }
+                case syntax::node_kind_t::bracket:
+                    _unsupported(checker, feature_t::arrays, context.file, _range(context, suffix));
+                    return ERROR_OPERAND;
+                default:
+                    return ERROR_OPERAND;
+                }
+            }
+            return value;
+        }
+    } // namespace semantic
+} // namespace pyco

@@ -897,6 +897,7 @@ static const test::case_t CASES[] = {
     {"parser_reads_line_endings_as_01_says", parser_reads_line_endings_as_01_says},
     {"parser_reports_each_of_its_diagnostics", parser_reports_each_of_its_diagnostics},
     {"parser_reads_idioms_as_they_meant", parser_reads_idioms_as_they_meant},
+    {"parser_reads_keywords_as_annotation_names", parser_reads_keywords_as_annotation_names},
     {"parser_attaches_documentation", parser_attaches_documentation},
     {"parser_words_for_operators_fix_together", parser_words_for_operators_fix_together},
     {"parser_mixes_read_as_c_reads_them", parser_mixes_read_as_c_reads_them},

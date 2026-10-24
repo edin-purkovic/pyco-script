@@ -2860,14 +2860,15 @@ namespace pyco
         }
 
         // `@name` or `@name(arguments)`: positional arguments first, then named ones written `name = value`, each one
-        // level below. A keyword is not a name (E0119), and empty parentheses are E1903.
+        // level below. The name may be a keyword, since the `@` marks it (001/03 R3 as amended), and its token carries
+        // the name as an identifier's does. Empty parentheses are E1903.
         static uint32_t _annotation(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
             _advance(parser); // `@`
-            if (_kind(parser) != token_kind_t::identifier)
+            if (_kind(parser) != token_kind_t::identifier && !(token_flags(_kind(parser)) & TOKEN_KEYWORD))
             {
-                return token_flags(_kind(parser)) & TOKEN_KEYWORD ? _reserved(parser) : _expected(parser, core::text("an annotation's name"));
+                return _expected(parser, core::text("an annotation's name"));
             }
             uint32_t mark = _mark(parser);
             _pend(parser, _leaf(parser, node_kind_t::name));

@@ -251,8 +251,8 @@ module level or in a function body, where it is visible like a local from its de
   `2^128` (beyond that is E9902), and only the final value has to fit the type it takes. Float constant arithmetic is
   done in the type the constant takes at its use (or its own type, if typed), with IEEE operations in source order,
   exactly as the same expression would run, so folding a constant never changes a result. A constant expression that
-  divides by zero, shifts out of range, overflows a typed operand or produces an infinity or NaN is an error; the
-  codes are in [03](03-scalars-and-operators.md#constant-expressions).
+  divides by zero, shifts out of range, overflows a typed operand or makes an infinity or NaN from finite operands is
+  an error; the codes are in [03](03-scalars-and-operators.md#constant-expressions).
 - **Order.** Module-level constants may refer to constants defined later. A constant that depends on itself, directly
   or through others, is an error (E0210), reported once at the first definition of the cycle, taking the module's
   files in path order ([17](17-modules.md#modules-and-files)) and each file in source order, with a label on each

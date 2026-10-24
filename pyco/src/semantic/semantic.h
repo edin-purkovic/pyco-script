@@ -1,0 +1,331 @@
+#pragma once
+// semantic/semantic.h - the checker (plans/003 04 and 05): it turns a program's syntax trees into one resolved, typed
+// model (V2, D4), so the IR builder never reads a name or a type's spelling again. It builds on syntax/ (V1).
+//
+// A program is modules of files, the root module first (17). The checker reads them through program_t and reports into
+// a diagnostics list. What it learns is the model_t: the type table, the symbols, the folded constants, and side arrays
+// per file indexed by node (02 R2), since the tree itself is finished and flat. 003-04-1 checks the module level of each
+// module: its definitions and their names, the shadowing ban, functions' signatures, and every constant, folded. Stage
+// 05 adds bodies.
+//
+// A construct beyond M3's subset (001/01) ends the compilation `unsupported`, naming the first such feature met
+// (features.inc), and checking goes on past it with the construct in error, so every other diagnostic is still found
+// (04 R5).
+
+#include "../syntax/syntax.h"
+
+namespace pyco
+{
+    namespace semantic
+    {
+        // ---- features beyond M3's subset (features.inc) -------------------------------------------------------------
+
+        enum class feature_t : uint32_t
+        {
+            none = 0,
+#define PYCO_FEATURE(name, chapter, milestone) name,
+#include "features.inc"
+#undef PYCO_FEATURE
+        };
+
+        // Every feature but `none`, in the list's order.
+        uint32_t feature_count();
+        feature_t feature_at(uint32_t index);
+        core::string_view_t feature_name(feature_t feature); // "structs"
+        uint32_t feature_chapter(feature_t feature);         // docs/language's chapter
+        uint32_t feature_milestone(feature_t feature);       // the roadmap's milestone that builds it
+        // The feature a name such as "structs" names; false when none does.
+        bool feature_from_name(core::string_view_t name, feature_t *feature);
+
+        // ---- types (types.cpp) --------------------------------------------------------------------------------------
+
+        // A type: a handle into the compilation's type table, where each type is interned once (04 R1). Two types are
+        // the same exactly when their handles are equal; nothing compares spellings.
+        struct type_t
+        {
+            uint32_t _value;
+        };
+
+        inline bool same(type_t first, type_t second)
+        {
+            return first._value == second._value;
+        }
+
+        enum class type_kind_t : uint32_t
+        {
+            none = 0, // no type: what a statement has
+            error,    // a construct in error, accepted wherever any type is, so nothing depends on it twice (V3)
+            boolean,  // bool
+            int8,     // int8 to int64, two's complement
+            int16,
+            int32, // also written `int`, and written `int` in diagnostics
+            int64,
+            uint8, // uint8 to uint64
+            uint16,
+            uint32,
+            uint64,
+            float32, // also written `float`, and written `float` in diagnostics
+            float64,
+            untyped_integer, // an untyped integer constant (03), which takes its type where it is used
+            untyped_float,   // an untyped float constant
+            signature,       // a function's: each parameter's type and mode, then the result
+            results,         // several results, or none at all: the type of a call that has no single value (E0514)
+        };
+
+        // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
+        constexpr type_t TYPE_NONE = {0};
+        constexpr type_t TYPE_ERROR = {1};
+        constexpr type_t TYPE_BOOL = {2};
+        constexpr type_t TYPE_INT8 = {3};
+        constexpr type_t TYPE_INT16 = {4};
+        constexpr type_t TYPE_INT32 = {5};
+        constexpr type_t TYPE_INT64 = {6};
+        constexpr type_t TYPE_UINT8 = {7};
+        constexpr type_t TYPE_UINT16 = {8};
+        constexpr type_t TYPE_UINT32 = {9};
+        constexpr type_t TYPE_UINT64 = {10};
+        constexpr type_t TYPE_FLOAT32 = {11};
+        constexpr type_t TYPE_FLOAT64 = {12};
+        constexpr type_t TYPE_UNTYPED_INTEGER = {13};
+        constexpr type_t TYPE_UNTYPED_FLOAT = {14};
+        constexpr uint32_t BUILT_IN_TYPE_COUNT = 15;
+
+        // How a parameter is passed (05 "Parameters"), part of its function's signature.
+        enum class parameter_mode_t : uint32_t
+        {
+            value = 0,
+            reference,         // `&`
+            mutable_reference, // `&mutable`
+        };
+
+        // A type: its kind, and its operands from `first` on in the table's `operands`. A signature's operands are each
+        // parameter's type and mode in turn, then its result: one type, or a `results` type for none or several. A
+        // `results` type's operands are its types. M4 adds kinds, interned by their operands, not a redesign.
+        struct type_row_t
+        {
+            type_kind_t kind;
+            uint32_t first;
+            uint32_t count;
+        };
+
+        // One compilation's types. `type_table_t types = {}` is empty; the checker fills in the built-ins first.
+        struct type_table_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            core::array_t<type_row_t> rows;
+            core::array_t<uint32_t> operands;
+            core::hash_map_t<uint64_t, uint32_t> _by_hash; // a row's structural hash to the last row with it
+            core::array_t<uint32_t> _same_hash;            // each row's previous row with its hash, 0 for none
+        };
+
+        // Puts the built-in types at their handles. False when the allocator refuses.
+        bool add_built_in_types(type_table_t *table);
+        // The signature of these parameters and this result, interned. False when the allocator refuses.
+        bool intern_signature(type_table_t *table, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, type_t result, type_t *signature);
+        // The type of `types` as several results; 0 types is a call that returns nothing.
+        bool intern_results(type_table_t *table, core::view_t<const type_t> types, type_t *results);
+
+        type_kind_t kind_of(const type_table_t *table, type_t type);
+        uint32_t parameter_count(const type_table_t *table, type_t signature);
+        type_t parameter_type(const type_table_t *table, type_t signature, uint32_t index);
+        parameter_mode_t parameter_mode(const type_table_t *table, type_t signature, uint32_t index);
+        type_t result_type(const type_table_t *table, type_t signature);
+        uint32_t result_count(const type_table_t *table, type_t results);
+        type_t result_at(const type_table_t *table, type_t results, uint32_t index);
+
+        // What 03's rules ask of a type. Only the built-ins have these, so they need no table.
+        bool is_integer(type_t type);    // int8 to uint64
+        bool is_signed(type_t type);     // the signed integers
+        bool is_float(type_t type);      // float32 and float64
+        bool is_numeric(type_t type);    // integer or float
+        bool is_scalar(type_t type);     // numeric or bool
+        bool is_untyped(type_t type);    // an untyped integer or float constant
+        uint32_t bit_width(type_t type); // a scalar's bits; bool's 8
+
+        // A type as diagnostics and the dump write it: `int`, `float`, `untyped integer`,
+        // `function(int, &mutable float) (int, int)`.
+        bool append_type_name(core::string_builder_t *out, const type_table_t *table, type_t type);
+
+        // ---- symbols ------------------------------------------------------------------------------------------------
+
+        // A symbol: an index into the model's symbols, 0 for none. Ids follow the universe's order, then collection
+        // order: modules as the program gives them, their files in path order, items in source order (Q9).
+        struct symbol_t
+        {
+            uint32_t _value;
+        };
+
+        enum class symbol_kind_t : uint32_t
+        {
+            none = 0,
+            constant,               // a module-level constant: `NAME :: value`, or E0211's `NAME :: T = value`
+            function,               // a module-level function
+            parameter,              // a function's parameter
+            module_declaration,     // a `:=` at the module level (E0213), declared so its uses are quiet (02)
+            unsupported_definition, // a struct, enum, interface, alias or distinct type: M4's, its uses quiet
+            built_in_type,          // the universe's scalar types
+            built_in_function,      // the universe's functions, `built_in` says which
+            unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported
+        };
+
+        // The universe's functions (02 "The universe scope"), those M3 supports.
+        enum class built_in_t : uint32_t
+        {
+            none = 0,
+            min,
+            max,
+            clamp,
+            abs,
+            wrapping_add,
+            wrapping_sub,
+            wrapping_mul,
+            wrapping_neg,
+            saturating_add,
+            saturating_sub,
+            saturating_mul,
+            saturating_neg,
+            rotate_left,
+            rotate_right,
+            saturating_convert, // the deliberate conversions, which take a type argument
+            wrapping_convert,
+            bit_cast,
+            assertion, // `assert` (04)
+        };
+
+        constexpr uint32_t SYMBOL_EXPORTED = 1u << 0;  // written after `export` (17)
+        constexpr uint32_t SYMBOL_ERRONEOUS = 1u << 1; // in error: its type is the error type, and its uses are quiet
+        constexpr uint32_t SYMBOL_TYPE = 1u << 2;      // it names a type, supported or not, so `name :: it` is an alias
+
+        // A value: an index into the model's constants, 0 for none.
+        struct value_t
+        {
+            uint32_t _value;
+        };
+
+        struct symbol_row_t
+        {
+            symbol_kind_t kind;
+            core::name_t name;
+            uint32_t module; // the program's module, and its file, of a declared symbol; 0 for the universe's
+            uint32_t file;
+            uint32_t node;      // the declaring node: a definition, a parameter, a module-level declaration
+            uint32_t name_node; // its name's node, where diagnostics point
+            type_t type;
+            value_t value;       // a constant's
+            built_in_t built_in; // a built-in function's
+            feature_t feature;   // what an unsupported symbol is
+            uint32_t flags;      // SYMBOL_*
+            uint32_t uses;       // how many names resolve to it, so far
+        };
+
+        // ---- constants ----------------------------------------------------------------------------------------------
+
+        // A folded value (03 "Constant expressions"). A typed value is a scalar type's bits; an untyped integer is
+        // exact (V11); an untyped float is held in each float type, since it is computed in each type it is used at
+        // (02, 04 C4).
+        struct constant_t
+        {
+            type_t type;                   // a scalar type, TYPE_UNTYPED_INTEGER or TYPE_UNTYPED_FLOAT
+            uint64_t bits;                 // a typed value: an integer's two's complement sign-extended, a float's bits, a bool's 0 or 1
+            core::exact_integer_t integer; // an untyped integer
+            float32_t as_float32;          // an untyped float, in each float type
+            float64_t as_float64;
+        };
+
+        // What a postfix's suffix means, once the checker has resolved it (V2): the IR builder reads this, never the
+        // name the suffix follows.
+        enum class resolution_t : uint32_t
+        {
+            none = 0,
+            conversion,    // the arguments of `T(x)`
+            built_in_call, // the arguments of a call of a built-in function
+            type_argument, // the bracket of a deliberate conversion, `saturating_convert[uint8]`
+            limit,         // the selector of `T.MAXIMUM` and the other limits
+        };
+
+        // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.
+        struct file_model_t
+        {
+            core::array_t<symbol_t> symbols; // what a name or a declaration resolves to
+            core::array_t<type_t> types;     // an expression's type where it is used, after any adaptation (R7)
+            core::array_t<value_t> values;   // a constant expression's value, in that type
+            core::array_t<resolution_t> resolutions;
+        };
+
+        // How a compilation ended. **Unsupported is not a catalogue code** (02 R1): the compiler stopped short of a
+        // construct M3 does not have, so what it reported is held to the tags as far as it went (03 R2, 04 R5).
+        enum class status_t : uint32_t
+        {
+            compiled = 0,
+            failed,      // errors
+            unsupported, // `feature` names the first construct beyond M3's subset met, at `feature_range`
+        };
+
+        // ---- the program --------------------------------------------------------------------------------------------
+
+        // A module: its path, as the resolver named it, and its files, which follow one another in the program's list.
+        struct module_t
+        {
+            core::string_view_t path;
+            uint32_t first_file;
+            uint32_t file_count;
+        };
+
+        // What the checker reads: the modules, the root first, each with its files' trees in path order. The trees are
+        // the caller's and stay unchanged while the program and its model are read.
+        struct program_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            core::array_t<module_t> modules;
+            core::array_t<const syntax::tree_t *> files;
+        };
+
+        // Adds a module, which takes the files added after it until the next. False when the allocator refuses.
+        bool add_module(program_t *program, core::string_view_t path, uint32_t *module);
+        bool add_file(program_t *program, const syntax::tree_t *tree);
+        void destroy(program_t *program);
+
+        // ---- the model ----------------------------------------------------------------------------------------------
+
+        struct model_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            type_table_t types;
+            core::array_t<symbol_row_t> symbols; // [0] is none; the universe's come first
+            uint32_t first_declared;             // the first symbol a program declares
+            core::array_t<constant_t> constants; // [0] is none
+            core::array_t<file_model_t> files;   // the program's files, in its order
+            status_t status;
+            feature_t feature; // when unsupported
+            uint32_t feature_file;
+            source::range_t feature_range;
+        };
+
+        struct check_options_t
+        {
+            uint32_t _reserved; // 003-04-2 adds the required entry point (K5)
+        };
+
+        // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. False when
+        // an allocator refuses, with the model incomplete.
+        bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options = {});
+        void destroy(model_t *model);
+
+        // A file's side arrays, read for a node; zeros where the checker learned nothing.
+        symbol_t symbol_of(const model_t *model, uint32_t file, uint32_t node);
+        type_t type_of(const model_t *model, uint32_t file, uint32_t node);
+        value_t value_of(const model_t *model, uint32_t file, uint32_t node);
+        resolution_t resolution_of(const model_t *model, uint32_t file, uint32_t node);
+        const symbol_row_t &symbol(const model_t *model, symbol_t symbol);
+        const constant_t &constant(const model_t *model, value_t value);
+
+        // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
+
+        // The model as text, for golden tests (K6): the declared symbols in id order, each with its kind, name, place,
+        // type and value; each file's tree as syntax::dump writes it, each node's line followed by what the checker
+        // learned of it; then the status. The format is stable: tests compare it byte for byte.
+        bool dump(const model_t *model, const program_t *program, const source::registry_t *registry, const core::interner_t *interner, core::string_builder_t *out);
+        // A constant's value as the dump writes it: `21`, `-2.5`, `true`, `0.33333334 | 0.3333333333333333`.
+        bool append_constant(core::string_builder_t *out, const model_t *model, value_t value);
+    } // namespace semantic
+} // namespace pyco

@@ -1266,6 +1266,46 @@ void parser_reads_idioms_as_they_meant(test::context_t *context)
     _destroy(&parsed);
 }
 
+void parser_reads_keywords_as_annotation_names(test::context_t *context)
+{
+    // An annotation's name is any snake_case word, a keyword included, since the `@` marks it (001/03 R3 as amended):
+    // its token keeps the keyword's kind and carries the name as an identifier's does, so a host can register
+    // `@export`. Anywhere else a keyword is still not a name (E0119, in the diagnostics' table).
+    const char *source = "@export @match(1)\n@ if\nX :: 1";
+    _parsed_t parsed = {};
+    _parse(context, source, &parsed);
+    PYCO_REQUIRE(context, parsed.parsed);
+    PYCO_CHECK_EQUAL(context, diagnostics::count(&parsed.diagnostics), 0u);
+    PYCO_CHECK(context, _dumps_as(context, &parsed, source, R"dump((module 1:1-3:7
+  (definition 1:1-3:7
+    (annotation 1:1-1:8
+      (name export 1:2-1:8))
+    (annotation 1:9-1:18
+      (name match 1:10-1:15)
+      (integer 1 1:16-1:17))
+    (annotation 2:1-2:5
+      (name if 2:3-2:5))
+    (name X 3:1-3:2)
+    (integer 1 3:6-3:7)))
+)dump"));
+    const char *const names[] = {"export", "match", "if"};
+    uint32_t found = 0;
+    for (uint32_t node = 0; node < parsed.tree.nodes.count; node++)
+    {
+        if (syntax::kind(parsed.tree.nodes.data[node]) != syntax::node_kind_t::annotation || found == PYCO_COUNT_OF(names))
+        {
+            continue;
+        }
+        const syntax::token_t &token = parsed.tree.tokens.tokens.data[parsed.tree.nodes.data[syntax::child(&parsed.tree, node, 0)].first_token];
+        core::name_t name = {};
+        PYCO_REQUIRE(context, core::intern(&parsed.interner, core::text(names[found]), &name));
+        PYCO_CHECK(context, (syntax::token_flags(syntax::kind(token)) & syntax::TOKEN_KEYWORD) && token.payload == name._value);
+        found++;
+    }
+    PYCO_CHECK_EQUAL(context, found, 3u);
+    _destroy(&parsed);
+}
+
 // ---- documentation ----------------------------------------------------------------------------------------------
 
 // Whether `node` has `expected` as its documentation, or none when `expected` is null.
@@ -1406,7 +1446,7 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"main :: function() {\n    @test_note value := 1\n}", code_t::e1910, 2, 5, "@test_note", nullptr, false},
     {"@test_note\nimport math", code_t::e1910, 1, 1, "@test_note", nullptr, false},
     {"X :: 1\n@test_note", code_t::e1910, 2, 1, "@test_note", nullptr, false},
-    {"@export\nX :: 1", code_t::e0119, 1, 2, "export", nullptr, false},
+    {"@match\nmatch :: 1", code_t::e0119, 2, 1, "match", nullptr, false}, // a keyword names only an annotation
     // A ternary ends where an expression may: a statement's `,` and `}`, an index's range, a map literal's `:`.
     {"main :: function() {\n    x, y := if a then 1, 2\n}", code_t::e0417, 2, 13, "if a then 1", nullptr, false},
     {"main :: function() {\n    { x := if a then 1 }\n}", code_t::e0417, 2, 12, "if a then 1", nullptr, false},

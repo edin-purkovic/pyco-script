@@ -232,6 +232,18 @@ static const test::case_t CASES[] = {
     {"integers_format_in_every_base", integers_format_in_every_base},
     {"float_tables_are_what_they_say", float_tables_are_what_they_say},
     {"multiply_128_is_the_same_everywhere", multiply_128_is_the_same_everywhere},
+    {"eight_bit_arithmetic_matches_wide_arithmetic", eight_bit_arithmetic_matches_wide_arithmetic},
+    {"wide_arithmetic_matches_exact_integers", wide_arithmetic_matches_exact_integers},
+    {"division_edges_trap_as_03_says", division_edges_trap_as_03_says},
+    {"float_remainder_is_fmod", float_remainder_is_fmod},
+    {"float_functions_follow_ieee_2019", float_functions_follow_ieee_2019},
+    {"float_to_integer_traps_exactly_outside_the_range", float_to_integer_traps_exactly_outside_the_range},
+    {"conversions_are_03s_table", conversions_are_03s_table},
+    {"exact_integers_keep_the_2_128_bound", exact_integers_keep_the_2_128_bound},
+    {"exact_integers_fit_types_exactly", exact_integers_fit_types_exactly},
+    {"exact_integers_round_to_floats", exact_integers_round_to_floats},
+    {"exact_integers_truncate_decimals", exact_integers_truncate_decimals},
+    {"exact_integers_match_the_native_128_bit_type", exact_integers_match_the_native_128_bit_type},
 };
 
 int main(int argument_count, char **arguments)

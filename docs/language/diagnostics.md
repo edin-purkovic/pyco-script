@@ -97,7 +97,7 @@ what the fix does, and which kind it is.
 | E0306 | An integer division or remainder by a constant zero | | [Integers](03-scalars-and-operators.md#integers) |
 | E0307 | A constant shift count out of range: negative, or at least the width of a typed left operand | | [Bitwise operators and shifts](03-scalars-and-operators.md#bitwise-operators-and-shifts) |
 | E0308 | A constant expression on typed operands whose result does not fit their type | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
-| E0309 | A constant expression whose value is an infinity or NaN | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
+| E0309 | An operation in a constant expression that makes an infinity or NaN from finite operands, a conversion included | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
 | E0310 | A conversion of a number to `bool`, or a conversion (deliberate ones included) between types it does not cover | machine for `bool`: `x != 0` | [Conversions](03-scalars-and-operators.md#conversions) |
 | E0311 | A chain of comparisons, such as `low < value < high` | `low < value && value < high`: machine when no middle operand holds a call, `await` or `async`, manual otherwise | [Precedence](03-scalars-and-operators.md#precedence) |
 | E0312 | Operators that may not be combined without parentheses | machine: the parentheses C would read | [Precedence](03-scalars-and-operators.md#precedence) |

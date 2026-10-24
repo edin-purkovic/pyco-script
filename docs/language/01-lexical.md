@@ -126,7 +126,8 @@ name must be written in depends on what it names, and is stated with declaration
 
 ## Keywords
 
-These words are reserved and cannot name anything. Using one as a name is an error (E0119).
+These words are reserved and cannot name anything but an annotation, whose `@` marks its name
+([19](19-annotations.md#writing-an-annotation)). Using one as any other name is an error (E0119).
 
 | Words | Status |
 |---|---|

@@ -130,8 +130,21 @@ conversion gives when it runs: `int(2.75)` is 2 and `float(16_777_217)` is 16777
 trap, it is an error (E0304) instead. An untyped constant converted to a type takes that type directly, so
 `float64(0.1)` is the float64 nearest to 0.1, not a float32 widened, and an untyped float constant converted to an
 integer type truncates the constant's exact value, with no float type in between: `int(2147483647.0)` is 2147483647,
-while `int(float(2147483647))` is an error, because `float(2147483647)` rounds to 2^31. A conversion takes exactly one
+while `int(float(2147483647))` is an error, because `float(2147483647)` rounds to 2^31. Only a float literal, a
+constant that names one, and their negation have an exact value. Any other untyped float constant is computed in its
+default type, `float`, since float constant arithmetic is always done in some type
+([constant expressions](#constant-expressions)), and that value is truncated: `int(16777217.0)` is 16777217, while
+`int(16777217.0 * 1.0)` is 16777216, since `16777217.0` is a `float` in the product. A conversion takes exactly one
 argument (E0505).
+
+```pyco
+EXACT :: 16777217.0
+
+main :: function() (int, int, int) {
+    return int(EXACT), int(-EXACT), int(EXACT * 1.0)
+}
+# expect: 16777217, -16777217, 16777216
+```
 
 ### Deliberate conversions
 
@@ -147,8 +160,9 @@ Where a conversion must not trap, one of these says what to do instead. Each tak
 
 A deliberate conversion between types it does not cover is an error (E0310), and a `bit_cast` between types of different
 sizes, or of a type that is not a scalar, is an error (E0318). An untyped constant given to `bit_cast` takes its default
-type first, so `bit_cast[uint32](1.0)` reads a `float`'s bits. The vector forms of these functions are not in this
-version.
+type first, so `bit_cast[uint32](1.0)` reads a `float`'s bits. An untyped float constant given to `saturating_convert`
+or `checked_convert` follows `T(x)`'s rule: a literal and its negation keep their exact value, and anything else is a
+`float` first. The vector forms of these functions are not in this version.
 
 ```pyco
 main :: function() (int, int, float, int, uint8) {
@@ -462,6 +476,19 @@ the other operand's range is an error (E0304) rather than a comparison that is a
 Floats compare as IEEE 754 says: NaN is unordered, so every comparison with NaN is `false` except `!=`, which is `true`;
 `-0.0 == 0.0`; and the infinities are the smallest and largest values.
 
+Two untyped constants compared give no type to each other. Two integer constants compare exactly, as their arithmetic
+is exact, so `BIG > 0` is `true` for `BIG :: 1 << 100`. With a float constant on either side, both are computed in the
+default type, `float`, as the expression would run: `0.1 + 0.2 == 0.3` is `true`, because it compares `float`s.
+
+```pyco
+BIG :: 1 << 100
+
+main :: function() (bool, bool, bool) {
+    return BIG > 0, 0.1 + 0.2 == 0.3, float64(0.1) + float64(0.2) == float64(0.3)
+}
+# expect: true, true, false
+```
+
 ```pyco
 main :: function() (bool, bool, bool, bool) {
     zero := 0.0
@@ -517,11 +544,64 @@ time:
   the final value has to fit the type it takes (E0304). Typed operands, as in `int8(100) + int8(100)`, compute in
   their type, and a result that does not fit is an error (E0308).
 - Float constant arithmetic is computed in the type the result takes, with the IEEE operations of this chapter in source
-  order, so a folded constant is bit-identical to the same expression run. Arithmetic in a constant expression whose
-  result is an infinity or NaN is an error (E0309); naming `float.INFINITY` or `float.NAN` ([limits](#limits)) is not,
-  so `NO_LIMIT :: float.INFINITY` is a constant. A float division by a constant zero in an expression that is not
-  constant is not an error: it gives an infinity or NaN when it runs.
+  order, so a folded constant is bit-identical to the same expression run. An operation in a constant expression whose
+  operands are finite and whose result is an infinity or NaN is an error (E0309), a conversion of a typed `float64`
+  constant to `float32` beyond its range included. An operation that carries an infinity or NaN it was given is not,
+  and neither is naming `float.INFINITY` or `float.NAN` ([limits](#limits)), so `NO_LIMIT :: float.INFINITY` and
+  `NO_FLOOR :: -float.INFINITY` are constants. An untyped constant that rounds to an infinity in the type it takes is
+  E0304, as stated above. A float division by a constant zero in an expression that is not constant is not an error:
+  it gives an infinity or NaN when it runs.
 - A constant divisor of zero (E0306) and a constant shift count out of range (E0307) are errors, as stated above.
+- **An untyped float constant is computed in each type its uses give it,** and one that nothing uses in its default
+  type, `float`, so its errors are found either way. An error of the computation (E0306, E0307, E0309, E9902) is
+  reported once, at its operation, however many types give it. So is an operand that does not fit the type the
+  computation takes (E0304), at the operand, such as the integer in `16777217 * 1.0` computed as a `float`, with a
+  label at the use that gave the type. A constant's own value that does not fit the type it takes (E0304) is
+  reported at the use that gives the type, and for a constant that nothing uses, at its expression.
+
+```pyco
+NO_FLOOR :: -float.INFINITY
+STILL_INFINITE :: float.INFINITY + 1.0
+LARGE :: 1e300 # used only as a float64, so never computed as a float
+
+main :: function() (float, float, float64) {
+    return NO_FLOOR, STILL_INFINITE, LARGE
+}
+# expect: -inf, inf, 1e+300
+```
+
+```pyco
+HUGE :: float64(1e300)
+SMALLER :: float(HUGE)   # expect error E0309 at "float(HUGE)"
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+LARGE :: 1e300
+
+main :: function() (float64, float) {
+    return LARGE, LARGE   # expect error E0304 at "LARGE" (2)
+}
+```
+
+```pyco
+UNUSED :: 1e40   # expect error E0304 at "1e40"
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+ODD :: 16777217 * 1.0   # expect error E0304 at "16777217"
+
+main :: function() float {
+    return ODD
+}
+```
 
 **An expression that involves a local or a parameter is not a constant expression**, even when an optimizer could
 compute it: it runs, and traps when it runs, at every optimization level. `return 2147483647 + 1` is a compile-time

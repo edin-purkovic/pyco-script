@@ -9,7 +9,8 @@ that registration, and the host reads the resolved arguments back. What an annot
 
 ```grammar
 annotations          = { annotation } .
-annotation           = "@" name [ "(" annotation_arguments ")" ] .
+annotation           = "@" annotation_name [ "(" annotation_arguments ")" ] .
+annotation_name      = name | keyword .
 annotation_arguments = annotation_argument { "," annotation_argument } [ "," ] .
 annotation_argument  = [ name "=" ] expression .
 ```
@@ -20,9 +21,9 @@ annotation_argument  = [ name "=" ] expression .
   a named one is an error (E1904).
 - `@name()` with nothing in the parentheses is a second spelling of `@name`, and is an error (E1903) whose machine fix
   removes them.
-- The name is an identifier in snake_case. A keyword is not a name (E0119), so `@export`, which old Pyco Script used for
-  inspector fields, can't be written: it would read as the `export` that makes a definition public
-  ([17](17-modules.md#export)). A host's inspector annotation has a name of its own, such as `@inspect`.
+- The name is a word in snake_case, and may be a keyword, since the `@` marks it. So `@export`, which old Pyco Script
+  used for inspector fields, is an annotation a host may register, and the `export` that makes a definition public
+  ([17](17-modules.md#export)) means nothing there. Anywhere else a keyword is still not a name (E0119).
 
 ## Where annotations go
 
@@ -82,7 +83,7 @@ main :: function() float {
 
 ```pyco
 mover :: struct {
-    @export speed float,   # expect error E0119 at "export"
+    @export speed float,   # expect error E1901 at "@export"
 }
 
 main :: function() float {

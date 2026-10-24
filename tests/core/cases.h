@@ -86,3 +86,17 @@ void float_literals_scan_as_01_writes_them(pyco::test::context_t *context);
 void integers_format_in_every_base(pyco::test::context_t *context);
 void float_tables_are_what_they_say(pyco::test::context_t *context);
 void multiply_128_is_the_same_everywhere(pyco::test::context_t *context);
+
+// core/scalar_tests.cpp: 03's scalar operations and the exact integers of constant expressions (core/scalars.h).
+void eight_bit_arithmetic_matches_wide_arithmetic(pyco::test::context_t *context);
+void wide_arithmetic_matches_exact_integers(pyco::test::context_t *context);
+void division_edges_trap_as_03_says(pyco::test::context_t *context);
+void float_remainder_is_fmod(pyco::test::context_t *context);
+void float_functions_follow_ieee_2019(pyco::test::context_t *context);
+void float_to_integer_traps_exactly_outside_the_range(pyco::test::context_t *context);
+void conversions_are_03s_table(pyco::test::context_t *context);
+void exact_integers_keep_the_2_128_bound(pyco::test::context_t *context);
+void exact_integers_fit_types_exactly(pyco::test::context_t *context);
+void exact_integers_round_to_floats(pyco::test::context_t *context);
+void exact_integers_truncate_decimals(pyco::test::context_t *context);
+void exact_integers_match_the_native_128_bit_type(pyco::test::context_t *context);

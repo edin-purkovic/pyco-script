@@ -12,7 +12,31 @@ type_definition = type_name "::" [ "distinct" ] type .
 `tile_index :: int` makes `tile_index` another name for `int`. An alias is the same type: values of the two mix freely,
 and a diagnostic uses whichever name the source wrote. The right side is a type, which is how the definition differs
 from a constant's; the name is a type's, in snake_case. An alias may name an instantiated generic type
-(`int_stack :: stack[int]`); generic aliases are not in this version.
+(`int_stack :: stack[int]`), or a function type for the parameters that take one
+([12](12-functions-as-parameters.md#function-types-and-values)); generic aliases are not in this version.
+
+```pyco
+comparer :: function(int, int) bool
+
+descending :: function(a int, b int) bool {
+    return a > b
+}
+
+first_by :: function(values []int, before comparer) int {
+    best := values[0]
+    for value in values {
+        if before(value, best) {
+            best = value
+        }
+    }
+    return best
+}
+
+main :: function() int {
+    return first_by([3, 9, 4], descending)
+}
+# expect: 9
+```
 
 A type definition that depends on itself, directly or through others, is an error (E1601), reported at the first
 definition of the cycle, taking the module's files in path order ([17](17-modules.md#modules-and-files)) and each

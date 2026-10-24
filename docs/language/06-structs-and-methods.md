@@ -107,6 +107,13 @@ main :: function() point {
 }
 ```
 
+```pyco
+main :: function() int {
+    items := []int   # expect error E0607 at "[]int"
+    return items.length()
+}
+```
+
 ## Struct literals
 
 ```grammar

@@ -240,6 +240,8 @@ comparison_operator = "==" | "!=" | "<" | "<=" | ">" | ">=" .
 - A combination that needs parentheses is an error (E0312) at the operator that may not follow; its `machine` fix adds
   the parentheses C would read, so the meaning is the familiar one, now visible.
 - A chain of comparisons such as `low < value < high` is an error (E0311), with a fix to `low < value && value < high`.
+  The fix repeats each middle operand, so it is `machine` only when no middle operand holds a call, `await` or
+  `async`; otherwise it would run twice, and the fix is `manual`.
 - `--` is the decrement token, so a doubled minus is written with a space or parentheses: `- -x`.
 
 ```pyco
@@ -265,6 +267,16 @@ main :: function() bool {
     value := 2
     high := 3
     return low < value < high   # expect error E0311 at "<" (2)
+}
+```
+
+```pyco
+next_value :: function() int {
+    return 2
+}
+
+main :: function() bool {
+    return 1 < next_value() < 3   # expect error E0311 at "<" (2)
 }
 ```
 
@@ -466,7 +478,9 @@ not decide the result. `!` negates a `bool`. Nothing else is a truth value: an i
 (E0302 here, E0401 as a condition), and the fixes write the comparison.
 
 `and`, `or` and `not` are reserved words, and using one as an operator is an error (E0313) with a `machine` fix to
-`&&`, `||` or `!`.
+`&&`, `||` or `!`. The fix keeps what the words mean in the languages that have them, writing the parentheses Pyco's
+order then needs: `not` applies to everything up to the next `and` or `or`, so `not count == 0` becomes
+`!(count == 0)`, and `and` binds above `or`, so `a or b and c` becomes `a || (b && c)`.
 
 ```pyco
 main :: function() (bool, bool) {
@@ -483,6 +497,13 @@ main :: function() bool {
     ready := true
     armed := true
     return ready and armed   # expect error E0313 at "and"
+}
+```
+
+```pyco
+main :: function() bool {
+    count := 0
+    return not count == 0   # expect error E0313 at "not"
 }
 ```
 

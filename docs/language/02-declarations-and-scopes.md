@@ -59,7 +59,13 @@ the expression; an untyped constant gives it the constant's default type (`int`,
 any other: `small := uint8(3)`. A local can then be assigned new values of that same type.
 
 - **Every local is initialized.** `:=` is the only way to declare a local. A declaration with a written type,
-  `x: int = 5` or `x: int`, is an error (E0205) with a fix to `x := int(5)` (or `x := int(0)`).
+  `x: int = 5` or `x: int`, is an error (E0205). Its fix keeps what was meant, and is machine where that is certain:
+  - `x: T` becomes `x := T{}`, the type's default value ([06](06-structs-and-methods.md#default-values)), for every
+    type;
+  - `x: T = value` becomes `x := T(value)` when `T` is a scalar type and the value an untyped constant, and
+    `x := value` when the value already is a `T`;
+  - any other `x: T = value` gets a manual fix to `x := T(value)`, since the conversion may not exist, or may trap
+    where the author wrote a mismatch.
 - **Several at once.** `a, b := 1, 2` declares two locals, and `low, high := bounds()` declares one for each result of
   a call ([05](05-functions.md#multiple-results)). Every name on the left is new; a name that is already visible is an
   error (E0201), even when the others are new. `_` on the left discards that value
@@ -238,7 +244,9 @@ module level or in a function body, where it is visible like a local from its de
   type, is typed: it has that type everywhere. A constant whose expression is untyped, `LIMIT :: 5`, is an untyped
   constant: like a literal, it takes its type at each use, and its default type where nothing gives one
   ([03](03-scalars-and-operators.md#untyped-constants)). `true` and `false` are typed `bool`. Writing the type as
-  `LIMIT :: int64 = 5` is an error (E0211) with a fix to `LIMIT :: int64(5)`.
+  `LIMIT :: int64 = 5` is an error (E0211), whose fix follows E0205's rules: `LIMIT :: int64(5)` when the type is
+  scalar and the value an untyped constant, `NAME :: value` when the value already has the type, both machine, and a
+  manual `NAME :: T(value)` otherwise.
 - **Evaluation.** Integer constant arithmetic is exact: the magnitude of every intermediate value must be below
   `2^128` (beyond that is E9902), and only the final value has to fit the type it takes. Float constant arithmetic is
   done in the type the constant takes at its use (or its own type, if typed), with IEEE operations in source order,

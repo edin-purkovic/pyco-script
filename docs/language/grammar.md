@@ -393,12 +393,13 @@ The grammar alone reads some text two ways. Each is settled as follows.
   `parse_int[int]`). Where both readings fit, it is one bracket that the checker reads by what `x` denotes
   ([14](14-generics.md#type-arguments)). Where one fits, it is that one: `[]int` and `?int` are only types, and
   `1 + 2` and `low ..< high` only an index.
-- **`name :: ...`** is decided by what follows `::`: `function` or `async` begins a function, and `struct`, `enum`,
-  `interface` and `distinct` their definitions. With none of these, the right side is a type or an expression, and
-  the definition is a type alias or a constant by what it denotes, never by the name's case
-  ([16](16-type-definitions.md#aliases)). Before `::`, `name.name` and `name[...].name` begin a method, and `name[...]`
-  a generic type. A function body holds only constants, so a function or a type defined in one is E0212, never a
-  constant whose value is an inline function.
+- **`name :: ...`** is decided by what follows `::`. `function` or `async function` begins a function when a `{`
+  follows its signature, on its line or (E0124) the next, and a function type otherwise, so
+  `comparer :: function(int, int) bool` is an alias. `struct`, `enum`, `interface` and `distinct` begin their
+  definitions. With none of these, the right side is a type or an expression, and the definition is a type alias or a
+  constant by what it denotes, never by the name's case ([16](16-type-definitions.md#aliases)). Before `::`,
+  `name.name` and `name[...].name` begin a method, and `name[...]` a generic type. A function body holds only
+  constants, so a function or a type defined in one is E0212, never a constant whose value is an inline function.
 - **`T(x)`**, a conversion or a call, is one call, read by what `T` denotes
   ([03](03-scalars-and-operators.md#conversions)).
 - **`[` at an operand** begins an array literal (`[1, 2]`), a map literal (`["a": 1]`) when a `:` follows its first
@@ -413,39 +414,37 @@ The grammar alone reads some text two ways. Each is settled as follows.
 - **A statement that starts with an expression** is told by what follows its expressions: `:=` a declaration, `=` or a
   compound operator an assignment, `++` or `--` an increment, and the end of the statement an expression statement.
 - **`async` at an operand** begins a task type's default value before `[` (`async[int]{}`), and a start expression
-  otherwise. `function` at an operand always begins an inline function.
+  otherwise. **`function` at an operand** begins an inline function when a `{` follows its signature, on its line or
+  (E0124) the next, and a function type otherwise, as after `::`: `[string: function(int) int]{}` and
+  `stack[function(int) int]{}` are literals of types that hold one.
 - **`async`, `emit` and `await` take the longest expression they can:** `async a.b(1).c()` starts the call of `c`,
   and `await job.next()` awaits the call's result.
 
 ## Nesting
 
 **The parts of a program nest at most 256 levels deep.** A definition's parts (its annotations, parameters, results,
-fields, cases, members and body, and a constant's expression) are at level 1. A part of a part at level `n` is at
-level `n + 1`:
+fields, cases, members and body, and a constant's expression) are at level 1. **An operator adds no level:** what
+nests is what a bracket holds, what a prefix opens and what a keyword begins, each one level below the construct it
+is part of:
 
-- **an expression's parts:**
-  - **a chain is one part, however long it is.** Operators of one level of
-    [03](03-scalars-and-operators.md#precedence)'s order written in a row make a chain: `a + b - c`, `a * b / c % d`,
-    `a & b & c`, `a | b | c`, `a ^ b ^ c`, `a && b && c`, `a || b || c` and `a ?? b ?? c`. All its operands are one
-    level below it;
-  - **so is a postfix chain,** an operand with its members, indices, type arguments and calls, `a.b().c[0].d()`: the
-    operand, and what each suffix's brackets hold, are one level below it;
-  - **and so is a ternary chain,** `if a then x else if b then y else z`: every condition and arm is one level below
-    it;
-  - the operands of a comparison, a shift or a unary operator, the operand of `await`, and the call after `async`;
-  - the expression in parentheses;
-  - a literal's type, elements, entries and field values, and an interpolation's expression;
-  - an inline function's parameters, results and block;
-  - a `match`'s subject and arms, and an arm's pattern and result;
-- **a type's parts:** its element, key, value, argument, parameter and result types, and a fixed array's length;
-- **a statement's parts:** its expressions, types and blocks, and the call after `emit`. **An `if` with its
-  `else if`s is one statement,** and all its conditions and blocks are one level below it;
-- **an annotation's arguments.**
+- **what a bracket holds:** the expression in parentheses, a call's arguments, an index or type arguments, a
+  literal's elements, entries and field values, an interpolation's expression, and an annotation's arguments;
+- **the operand of a prefix:** of `-`, `!` and `~`, of `await`, and the call after `async` or `emit`;
+- **the parts of a construct a keyword begins:** a ternary's conditions and arms, a `match`'s subject and arms and
+  an arm's pattern and result, an inline function's parameters, results and block, and a statement's expressions,
+  types and blocks;
+- **a type's parts:** its element, key, value, argument, parameter and result types, and a fixed array's length.
 
-A block's statements are at the block's own level. **A part at level 257 is an error (E9907)**, reported once, at the
-first token of the first such part. The bound is on how deeply a program nests, which is how deeply a compiler
-recurses over it, never on how long flat code is: a chain of any length, an `if` with any number of `else if`s, and a
-block of any number of statements are each one level.
+**Everything an operator joins is at the operator's own level:** both operands of a binary operator, every operand of
+a chain (`a + b - c`, `a && b && c`, `a ?? b ?? c`), the operand a member, an index, type arguments or a call follow
+(`a.b().c[0].d()`), and the type a literal's `{` follows. So is the `if` after an `else`: an `if` with its `else if`s,
+in a statement or a ternary, is one construct, all its conditions and arms or blocks one level below it. A block's
+statements are at the block's own level.
+
+Every construct that adds a level begins with a token of its own, so a part's level is known at its first token.
+**A part at level 257 is an error (E9907)**, reported once, at the first token of the first such part. The bound is
+on how deeply a program nests, which is how deeply a compiler recurses over it, and never on how long flat code is: a
+chain of any length, an `if` with any number of `else if`s and a block of any number of statements add no level.
 
 ```pyco
 DEEP :: (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))   # expect error E9907 at "(" (257)
@@ -455,7 +454,8 @@ main :: function() int {
 }
 ```
 
-A sum of 300 terms is one chain, whose terms are at level 3: the body is at level 1, and so is the `return` in it.
+A sum of 300 terms is one chain at level 2, and so is each term: the body is at level 1, and so is the `return` in
+it.
 
 ```pyco
 main :: function() int {
@@ -490,6 +490,7 @@ the rules on top of it. Each is specified in its chapter; this list gathers them
 | E0517 | A named argument ([05](05-functions.md#calls)) |
 | E0522 | A bare `&` before an argument ([05](05-functions.md#parameters)) |
 | E0606, E0612 | A field value without `.name =`, and a struct literal in a header ([06](06-structs-and-methods.md#struct-literals)) |
+| E0607 | A type form where a value goes, `[]int` or `?int` ([06](06-structs-and-methods.md#default-values)) |
 | E0702 | A case without its enum's name, `.circle(1.0)`, in an expression ([07](07-enums-and-match.md#enum-definitions)) |
 | E0707 | `->` or `:` in place of `=>` ([07](07-enums-and-match.md#match)) |
 | E0912 | An empty `[]` with no type ([09](09-arrays-and-maps.md#types-and-literals)) |

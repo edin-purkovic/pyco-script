@@ -1,10 +1,9 @@
 // tests/syntax/run_tests.cpp - pyco-syntax-tests: the lexer (pyco/src/syntax/syntax.h), rule by rule of
 // docs/language 01, its recovery, and a fuzz smoke. One case lexes every example of docs/language, read from
 // PYCO_DOCS_DIRECTORY, and requires the lexer's diagnostics to be exactly the lexical ones its tags name, line by line.
+// The parser's cases are in parser_tests.cpp (cases.h), and this table lists them too.
 
-#include "test/test.h"
-
-#include <pyco/src/syntax/syntax.h>
+#include "cases.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1134,6 +1133,17 @@ static const test::case_t CASES[] = {
     {"lexer_refusal_is_reported", lexer_refusal_is_reported},
     {"lexer_survives_random_input", lexer_survives_random_input},
     {"lexer_agrees_with_every_example", lexer_agrees_with_every_example},
+    {"parser_builds_each_constructs_tree", parser_builds_each_constructs_tree},
+    {"parser_tree_reads_through_its_layout", parser_tree_reads_through_its_layout},
+    {"parser_reads_line_endings_as_01_says", parser_reads_line_endings_as_01_says},
+    {"parser_reports_each_of_its_diagnostics", parser_reports_each_of_its_diagnostics},
+    {"parser_words_for_operators_fix_together", parser_words_for_operators_fix_together},
+    {"parser_mixes_read_as_c_reads_them", parser_mixes_read_as_c_reads_them},
+    {"parser_reports_one_error_per_definition", parser_reports_one_error_per_definition},
+    {"parser_bounds_nesting_but_not_flat_code", parser_bounds_nesting_but_not_flat_code},
+    {"parser_stack_at_the_nesting_limit", parser_stack_at_the_nesting_limit},
+    {"parser_refusal_is_reported", parser_refusal_is_reported},
+    {"parser_survives_random_expressions", parser_survives_random_expressions},
 };
 
 int main(int argument_count, char **arguments)

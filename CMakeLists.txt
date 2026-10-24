@@ -70,7 +70,10 @@ pyco_add_module(diagnostics
     pyco/src/diagnostics/render_json.cpp
     pyco/src/diagnostics/render_text.cpp)
 pyco_add_module(syntax
-    pyco/src/syntax/lexer.cpp)
+    pyco/src/syntax/lexer.cpp
+    pyco/src/syntax/tree.cpp
+    pyco/src/syntax/parser.cpp
+    pyco/src/syntax/dump.cpp)
 
 set(PYCO_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_MODULES)

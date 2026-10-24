@@ -1,6 +1,6 @@
 #pragma once
-// syntax/syntax.h - tokens and the lexer (docs/language 01), the first stage of the compiler. It builds on source/ and
-// diagnostics/ (plans/003 V1); the parser (stage 02) will join it here.
+// syntax/syntax.h - tokens and the lexer (docs/language 01), the syntax tree and its parser (docs/language grammar.md),
+// the first stages of the compiler. It builds on source/ and diagnostics/ (plans/003 V1).
 //
 // A file is lexed whole into an array of tokens (plans/003 01 R6). Each lexical error gives one diagnostic and a token
 // the parser accepts where it stands, so nothing cascades (R7): an unterminated string is a string, a malformed number
@@ -94,5 +94,88 @@ namespace pyco
         // diagnostics list then says it is out of memory too, or the lexer's own allocation failed.
         bool lex(const source::registry_t *registry, uint32_t file, core::interner_t *interner, diagnostics::list_t *diagnostics, tokens_t *tokens);
         void destroy(tokens_t *tokens);
+
+        // ---- the syntax tree (nodes.inc) ----------------------------------------------------------------------------
+
+        enum class node_kind_t : uint32_t
+        {
+#define PYCO_NODE(name, dump_name, layout) name,
+#include "nodes.inc"
+#undef PYCO_NODE
+        };
+
+        // Where a node keeps its children.
+        enum class node_layout_t : uint32_t
+        {
+            leaf = 0, // none
+            one,      // `first`
+            two,      // `first`, then `second`
+            list,     // `second` of them, from `first` on in the tree's `extra`
+        };
+
+        core::string_view_t node_name(node_kind_t kind); // as the dump writes it
+        node_layout_t node_layout(node_kind_t kind);
+        uint32_t node_kind_count();
+
+        // What a node says about itself, beyond its kind; nodes.inc says which kinds have which.
+        constexpr uint8_t NODE_INCLUSIVE = 1u << 0; // a slice written `..=`
+        constexpr uint8_t NODE_ASYNC = 1u << 1;     // a function type written `async function`
+        constexpr uint8_t NODE_REFERENCE = 1u << 2; // a parameter type passed by `&`
+        constexpr uint8_t NODE_MUTABLE = 1u << 3;   // a parameter type passed by `&mutable`, with NODE_REFERENCE
+        constexpr uint8_t NODE_FORMATTED = 1u << 4; // an interpolation with a format specifier
+
+        // A node: 20 bytes (plans/003 02 R2). Its range runs from its first token's start to its last token's end, so
+        // diagnostics and the dump get its exact text from the tokens.
+        struct node_t
+        {
+            uint8_t _kind; // a node_kind_t, kept in one byte
+            uint8_t flags; // NODE_*
+            uint16_t _reserved;
+            uint32_t first_token;
+            uint32_t last_token;
+            uint32_t first;  // a child, or where a list starts in the tree's `extra`
+            uint32_t second; // a child, or how long a list is
+        };
+
+        inline node_kind_t kind(const node_t &node)
+        {
+            return static_cast<node_kind_t>(node._kind);
+        }
+
+        // One file's syntax tree (R6): its tokens, its nodes and their child lists. Node 0 is the module, which is no
+        // node's child, so no child index is ever 0. A later stage keeps what it learns of a node in an array of its
+        // own, indexed by the node.
+        struct tree_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            uint32_t file;
+            uint32_t module; // the file's module (source::file_t)
+            tokens_t tokens;
+            core::array_t<node_t> nodes;
+            core::array_t<uint32_t> extra;
+        };
+
+        // A node's children, in source order, as its layout keeps them.
+        uint32_t child_count(const tree_t *tree, uint32_t node);
+        uint32_t child(const tree_t *tree, uint32_t node, uint32_t index);
+        source::range_t range(const tree_t *tree, uint32_t node);
+
+        // The parts of a program nest at most this deep (docs/language grammar.md "Nesting"): a part deeper is E9907,
+        // and its definition is skipped. The parser recurses once per level, so this bounds its stack too.
+        constexpr uint32_t NESTING_MAXIMUM_DEPTH = 256;
+
+        // ---- the parser (parser.cpp) --------------------------------------------------------------------------------
+
+        // Lexes one file of `registry` into `tree->tokens`, as `lex` does, then parses it into `tree`, reporting each
+        // syntax error once (R3). False when an allocator refuses, with the tree incomplete.
+        bool parse(const source::registry_t *registry, uint32_t file, core::interner_t *interner, diagnostics::list_t *diagnostics, tree_t *tree);
+        void destroy(tree_t *tree);
+
+        // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
+
+        // The tree as text, one node per line indented by its depth: its kind, its text for a name, a literal, an
+        // operator or a member, and its range as `line:column-line:column` (K5). The format is stable: golden tests
+        // compare it byte for byte. False when `out` can't grow.
+        bool dump(const tree_t *tree, const source::registry_t *registry, core::string_builder_t *out);
     } // namespace syntax
 } // namespace pyco

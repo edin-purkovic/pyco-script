@@ -158,3 +158,17 @@ main :: function() int {
     return keep(function(value int) int { return value })
 }
 ```
+
+A literal's type may hold a function type, but no function value can be stored in what it makes:
+
+```pyco
+double :: function(value int) int {
+    return value * 2
+}
+
+main :: function() int {
+    actions := [string: function(int) int]{}
+    actions["twice"] = double   # expect error E1103 at "double"
+    return actions.length()
+}
+```

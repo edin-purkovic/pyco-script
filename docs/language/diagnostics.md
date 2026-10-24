@@ -72,13 +72,13 @@ what the fix does, and which kind it is.
 | E0202 | A name that is not declared | manual: `:=` in place of `=`, for an assignment | [Assignment](02-declarations-and-scopes.md#assignment) |
 | E0203 | A name used before its declaration, the label pointing at the declaration | | [Blocks and scopes](02-declarations-and-scopes.md#blocks-and-scopes) |
 | E0204 | An assignment to a constant | | [Assignment](02-declarations-and-scopes.md#assignment) |
-| E0205 | A local declared with a written type, `x: int = 5` or `x: int` | machine: `x := int(5)`, `x := int(0)` | [Local declarations](02-declarations-and-scopes.md#local-declarations) |
+| E0205 | A local declared with a written type, `x: int = 5` or `x: int` | machine: `x := T{}` for `x: T`; for `x: T = value`, `x := T(value)` when `T` is scalar and the value an untyped constant, `x := value` when it already is a `T`; manual otherwise | [Local declarations](02-declarations-and-scopes.md#local-declarations) |
 | E0206 | A constant whose name is not in UPPER_SNAKE case (with an optional leading `_`) | machine (manual on a collision): rename | [Names](02-declarations-and-scopes.md#names) |
 | E0207 | A name, other than a constant's, that is not in snake_case | machine (manual on a collision): rename | [Names](02-declarations-and-scopes.md#names) |
 | E0208 | A name containing `__` | manual: rename | [Names](02-declarations-and-scopes.md#names) |
 | E0209 | A constant whose expression is not a constant expression | | [Constants](02-declarations-and-scopes.md#constants) |
 | E0210 | A constant that depends on itself, labels on every definition in the cycle | | [Constants](02-declarations-and-scopes.md#constants) |
-| E0211 | A typed constant written `NAME :: T = value` | machine: `NAME :: T(value)` | [Constants](02-declarations-and-scopes.md#constants) |
+| E0211 | A typed constant written `NAME :: T = value` | as E0205's: machine `NAME :: T(value)` or `NAME :: value`, manual otherwise | [Constants](02-declarations-and-scopes.md#constants) |
 | E0212 | A function defined inside a function body | | [Constants](02-declarations-and-scopes.md#constants) |
 | E0213 | A `:=` declaration or a statement at the module level | manual: a constant, for a declaration whose value is constant | [The module level](02-declarations-and-scopes.md#the-module-level) |
 | W0201 | A local that is never read and never assigned | | [Unused declarations](02-declarations-and-scopes.md#unused-declarations) |
@@ -99,9 +99,9 @@ what the fix does, and which kind it is.
 | E0308 | A constant expression on typed operands whose result does not fit their type | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
 | E0309 | A constant expression whose value is an infinity or NaN | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
 | E0310 | A conversion of a number to `bool`, or a conversion (deliberate ones included) between types it does not cover | machine for `bool`: `x != 0` | [Conversions](03-scalars-and-operators.md#conversions) |
-| E0311 | A chain of comparisons, such as `low < value < high` | machine: `low < value && value < high` | [Precedence](03-scalars-and-operators.md#precedence) |
+| E0311 | A chain of comparisons, such as `low < value < high` | `low < value && value < high`: machine when no middle operand holds a call, `await` or `async`, manual otherwise | [Precedence](03-scalars-and-operators.md#precedence) |
 | E0312 | Operators that may not be combined without parentheses | machine: the parentheses C would read | [Precedence](03-scalars-and-operators.md#precedence) |
-| E0313 | `and`, `or` or `not` used as an operator | machine: `&&`, `\|\|`, `!` | [Logic](03-scalars-and-operators.md#logic) |
+| E0313 | `and`, `or` or `not` used as an operator | machine: `&&`, `\|\|`, `!`, with the parentheses the words' usual precedence implies | [Logic](03-scalars-and-operators.md#logic) |
 | E0314 | `**`, which is not an operator; the note points to `math.pow` | | [Floats](03-scalars-and-operators.md#floats) |
 | E0315 | An unknown type name; for `byte` and `rune`, the note says how to define them | machine for the known spellings: `uint32` for `uint`, `float64` for `double`, `vec3` for `Vector3`, `quat` for `Quaternion`, and so on | [Type names](03-scalars-and-operators.md#type-names) |
 | E0316 | A value of one type where another is required: an assigned or returned value | | [Operand types](03-scalars-and-operators.md#operand-types) |

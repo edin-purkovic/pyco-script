@@ -186,6 +186,14 @@ namespace pyco
 // Marks a value as deliberately unused, with the reason written beside it.
 #define PYCO_UNUSED(value) static_cast<void>(value)
 
+// Keeps a function out of its callers. Cold code, such as a diagnostic's, then takes no room in the frames of a
+// recursive descent that calls it, whose stack is bounded and measured (plans/003 02 R4).
+#if defined(_MSC_VER)
+#define PYCO_NOINLINE __declspec(noinline)
+#else
+#define PYCO_NOINLINE __attribute__((noinline))
+#endif
+
 // ---- the 128-bit product ---------------------------------------------------------------------------------------------
 // The hash and the float conversions need the full product of two 64-bit integers. A compiler's 128-bit type is used
 // only where the target multiplies 64 by 64 bits in hardware; elsewhere (32-bit x86 and ARM, wasm32) the type would be a

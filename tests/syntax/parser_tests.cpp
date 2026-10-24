@@ -1,6 +1,6 @@
 // tests/syntax/parser_tests.cpp - the parser's cases (pyco/src/syntax/parser.cpp), listed in run_tests.cpp's table: the
-// tree of every construct as its dump, each syntax diagnostic the parser owns with its fix, recovery, the nesting
-// bound and the stack it leaves (plans/003 02 R4), refusal, and a fuzz smoke.
+// tree of every construct as its dump and the invariants a tree keeps, each syntax diagnostic the parser owns with its
+// fix, recovery, the nesting bound and the stack it leaves (plans/003 02 R4), refusal, and a fuzz smoke.
 
 #include "cases.h"
 
@@ -1021,7 +1021,7 @@ void parser_builds_each_constructs_tree(test::context_t *context)
         bool right = parsed.parsed && diagnostics::count(&parsed.diagnostics) == 0 && _dumps_as(context, &parsed, golden.source, golden.dump);
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, golden.source);
+            test::fail_at(context, __FILE__, __LINE__, golden.source);
         }
         all = all && right;
         _destroy(&parsed);
@@ -1082,7 +1082,7 @@ void parser_reads_line_endings_as_01_says(test::context_t *context)
         }
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, item.source);
+            test::fail_at(context, __FILE__, __LINE__, item.source);
         }
         all = all && right;
         _destroy(&parsed);
@@ -1110,7 +1110,7 @@ void parser_reads_line_endings_as_01_says(test::context_t *context)
         right = right && syntax::kind(parsed.tree.nodes.data[syntax::child(&parsed.tree, 0, 1)]) == syntax::node_kind_t::block;
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, split.source);
+            test::fail_at(context, __FILE__, __LINE__, split.source);
         }
         _destroy(&parsed);
     }
@@ -1250,7 +1250,7 @@ void parser_reads_idioms_as_they_meant(test::context_t *context)
         right = right && _dumps_as(context, &parsed, reading.source, reading.dump);
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, reading.source);
+            test::fail_at(context, __FILE__, __LINE__, reading.source);
         }
         all = all && right;
         _destroy(&parsed);
@@ -1449,7 +1449,7 @@ void parser_reports_each_of_its_diagnostics(test::context_t *context)
         }
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, diagnosis.source);
+            test::fail_at(context, __FILE__, __LINE__, diagnosis.source);
         }
         all = all && right;
         _destroy(&parsed);
@@ -1602,7 +1602,7 @@ void parser_reports_one_error_per_statement(test::context_t *context)
         right = right && source::position(&parsed.registry, syntax::range(&parsed.tree, first).end).line == item.line;
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, item.source);
+            test::fail_at(context, __FILE__, __LINE__, item.source);
         }
         resynchronized = resynchronized && right;
         _destroy(&parsed);
@@ -1710,7 +1710,7 @@ void parser_reports_one_error_per_statement(test::context_t *context)
         bool right = parsed.parsed && diagnostics::count(&parsed.diagnostics) == recovery.diagnostics && _dumps_as(context, &parsed, recovery.source, recovery.dump);
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, recovery.source);
+            test::fail_at(context, __FILE__, __LINE__, recovery.source);
         }
         recovered = recovered && right;
         _destroy(&parsed);
@@ -1897,7 +1897,7 @@ void parser_bounds_nesting_but_not_flat_code(test::context_t *context)
         right = right && _nesting_is(context, text, static_cast<uint32_t>(strlen(shape.start) + strlen(shape.piece) * (fits + 1) + 1));
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, shape.start);
+            test::fail_at(context, __FILE__, __LINE__, shape.start);
         }
     }
     // A body of 10,000 statements and an `if` with 2,000 `else if`s are one level each.
@@ -2065,26 +2065,57 @@ void parser_refusal_is_reported(test::context_t *context)
 
 // ---- fuzz smoke ---------------------------------------------------------------------------------------------------
 
-// A tree whose nodes' tokens are in range, with no cycle, and which dumps.
+// A tree that keeps its invariants (syntax::well_formed) and dumps.
 static bool _sound(test::context_t *context, const _parsed_t *parsed)
 {
-    const syntax::tree_t *tree = &parsed->tree;
-    bool sound = parsed->parsed;
-    for (uint32_t node = 0; node < tree->nodes.count && sound; node++)
-    {
-        const syntax::node_t &shown = tree->nodes.data[node];
-        sound = shown.first_token <= shown.last_token && shown.last_token < tree->tokens.tokens.count;
-        // No child is the module, and every child comes before its parent, so the tree has no cycle.
-        for (uint32_t index = 0; index < syntax::child_count(tree, node) && sound; index++)
-        {
-            uint32_t child = syntax::child(tree, node, index);
-            sound = child != 0 && (node == 0 || child < node);
-        }
-    }
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    sound = sound && syntax::dump(tree, &parsed->registry, &out);
+    bool sound = parsed->parsed && syntax::well_formed(&parsed->tree) && syntax::dump(&parsed->tree, &parsed->registry, &out);
     core::destroy(&out);
     return sound;
+}
+
+void parser_trees_are_well_formed(test::context_t *context)
+{
+    // A parsed tree keeps what walks rely on, and well_formed refuses each way of breaking it: a kind past the table,
+    // tokens out of order or out of range, a list past `extra`, a child that is the module, and a child that is not
+    // made before its parent, which is how a cycle would start.
+    _parsed_t parsed = {};
+    _parse(context, "X :: f(a, b) < 1\n", &parsed); // a comparison has two children, and a call's arguments are a list
+    PYCO_REQUIRE(context, parsed.parsed && syntax::well_formed(&parsed.tree));
+    syntax::tree_t *tree = &parsed.tree;
+    uint32_t pair = 0;
+    for (uint32_t node = 1; node < tree->nodes.count; node++)
+    {
+        pair = syntax::node_layout(syntax::kind(tree->nodes.data[node])) == syntax::node_layout_t::two ? node : pair;
+    }
+    PYCO_REQUIRE(context, pair && syntax::node_layout(syntax::kind(tree->nodes.data[0])) == syntax::node_layout_t::list);
+    syntax::node_t kept_module = tree->nodes.data[0];
+    syntax::node_t kept_pair = tree->nodes.data[pair];
+    tree->nodes.data[pair]._kind = static_cast<uint8_t>(syntax::node_kind_count());
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    tree->nodes.data[pair] = kept_pair;
+    tree->nodes.data[pair].first_token = kept_pair.last_token + 1;
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    tree->nodes.data[pair] = kept_pair;
+    tree->nodes.data[pair].last_token = tree->tokens.tokens.count;
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    tree->nodes.data[pair] = kept_pair;
+    // The module's children may be any node but itself, so a module whose list is all of `extra` is well formed, and
+    // one entry more is wrong only for running past `extra`.
+    tree->nodes.data[0].first = 0;
+    tree->nodes.data[0].second = tree->extra.count;
+    PYCO_CHECK(context, syntax::well_formed(tree));
+    tree->nodes.data[0].second = tree->extra.count + 1;
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    tree->nodes.data[0] = kept_module;
+    tree->nodes.data[pair].first = 0;
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    tree->nodes.data[pair] = kept_pair;
+    tree->nodes.data[pair].second = pair;
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    tree->nodes.data[pair] = kept_pair;
+    PYCO_CHECK(context, syntax::well_formed(tree));
+    _destroy(&parsed);
 }
 
 void parser_survives_random_expressions(test::context_t *context)
@@ -2207,161 +2238,4 @@ void parser_survives_random_expressions(test::context_t *context)
         _destroy(&parsed);
     }
     PYCO_CHECK(context, sound);
-}
-
-// Every file of every example, one after another, and where each begins.
-struct _example_texts_t
-{
-    core::array_t<char> bytes;
-    core::array_t<uint32_t> starts;
-};
-
-static void _keep_example(test::context_t *, const example_t *example, void *state)
-{
-    _example_texts_t *texts = static_cast<_example_texts_t *>(state);
-    core::push(&texts->starts, texts->bytes.count);
-    for (uint32_t index = 0; index < example->text.length; index++)
-    {
-        core::push(&texts->bytes, example->text.data[index]);
-    }
-}
-
-void parser_survives_mutated_examples(test::context_t *context)
-{
-    // The examples of docs/language, mutated as a parser's interesting input is, nearly valid (plans/003 02 K7): a
-    // byte flipped to one the grammar turns on, a token deleted or doubled, or the file cut short. Every one must end
-    // in a tree whose ranges hold and which dumps, with no crash, no hang and no assert, the progress asserts that each
-    // item takes a token among them.
-    static const char FLIPS[] = {'{', '}', '(', ')', '[', ']', '\n', ':', '=', ' ', '.', ',', ';', '@', '-', '+', '!', '"', '\'', '#', 'x', '1'};
-    _example_texts_t texts = {.bytes = {.allocator = context->allocator}, .starts = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, for_each_example(context, _keep_example, &texts) > 400 && core::push(&texts.starts, texts.bytes.count));
-    test::random_t random = {.state = test::seed(context)};
-    uint32_t count = test::iterations(context, 3000);
-    core::array_t<char> mutated = {.allocator = context->allocator};
-    bool sound = true;
-    for (uint32_t step = 0; step < count && sound; step++)
-    {
-        uint32_t chosen = test::below(&random, texts.starts.count - 1);
-        core::string_view_t original = {.data = texts.bytes.data + texts.starts.data[chosen], .length = texts.starts.data[chosen + 1] - texts.starts.data[chosen]};
-        _parsed_t parsed = {};
-        _parse(context->allocator, original, &parsed);
-        uint32_t tokens = parsed.parsed ? parsed.tree.tokens.tokens.count - 1 : 0; // without the end
-        uint32_t base = source::file(&parsed.registry, parsed.file).base;
-        uint32_t from = 0;
-        uint32_t to = 0;
-        if (tokens)
-        {
-            const syntax::token_t &token = parsed.tree.tokens.tokens.data[test::below(&random, tokens)];
-            from = token.start._value - base;
-            to = from + token.length;
-        }
-        _destroy(&parsed);
-        core::clear(&mutated);
-        bool built = true;
-        uint32_t mutation = test::below(&random, 4);
-        uint32_t at = original.length ? test::below(&random, original.length) : 0;
-        for (uint32_t index = 0; index < original.length && built; index++)
-        {
-            char byte = original.data[index];
-            if (mutation == 0 && index == at)
-            {
-                byte = FLIPS[test::below(&random, PYCO_COUNT_OF(FLIPS))];
-            }
-            if (mutation == 1 && index >= from && index < to)
-            {
-                continue;
-            }
-            if (mutation == 3 && index == at)
-            {
-                break;
-            }
-            built = core::push(&mutated, byte);
-            if (mutation == 2 && index + 1 == to)
-            {
-                for (uint32_t copy = from; copy < to && built; copy++)
-                {
-                    built = core::push(&mutated, original.data[copy]);
-                }
-            }
-        }
-        _parse(context->allocator, {.data = mutated.data, .length = mutated.count}, &parsed);
-        sound = built && _sound(context, &parsed);
-        if (!sound)
-        {
-            printf("the parser failed on:\n%.*s\n", static_cast<int>(mutated.count), mutated.data);
-        }
-        _destroy(&parsed);
-    }
-    PYCO_CHECK(context, sound);
-    core::destroy(&mutated);
-    core::destroy(&texts.bytes);
-    core::destroy(&texts.starts);
-}
-
-// ---- every example of the specification ---------------------------------------------------------------------------
-
-// One file of an example: the parser's diagnostics, at each one's line and column, are its tags of the parser's codes,
-// and it reports no code but its own and the lexer's (plans/003 02 K6, to the column).
-static void _parse_example(test::context_t *context, const example_t *example, void *state)
-{
-    bool *agrees = static_cast<bool *>(state);
-    _parsed_t parsed = {};
-    _parse(context->allocator, example->text, &parsed);
-    core::array_t<uint32_t> expected = {.allocator = context->allocator};
-    example_tags(example->text, parser_reports, &expected);
-    core::array_t<uint32_t> reported = {.allocator = context->allocator};
-    bool own = true;
-    for (uint32_t index = 0; parsed.parsed && index < diagnostics::count(&parsed.diagnostics); index++)
-    {
-        diagnostics::diagnostic_t shown = diagnostics::diagnostic(&parsed.diagnostics, index);
-        if (lexer_reports(shown.code))
-        {
-            continue;
-        }
-        own = own && parser_reports(shown.code);
-        source::position_t position = source::position(&parsed.registry, shown.range.start);
-        core::push(&reported, position.line);
-        core::push(&reported, position.column);
-        core::push(&reported, static_cast<uint32_t>(shown.code));
-    }
-    bool same = parsed.parsed && own && expected.count == reported.count;
-    for (uint32_t index = 0; same && index < expected.count; index++)
-    {
-        same = expected.data[index] == reported.data[index];
-    }
-    if (!same)
-    {
-        // The chapter, then each list's line:code pairs, as the failure's text.
-        core::string_builder_t where = {.bytes = {.allocator = context->allocator}};
-        core::append(&where, core::text(example->chapter));
-        const core::array_t<uint32_t> *lists[] = {&expected, &reported};
-        for (uint32_t list = 0; list < 2; list++)
-        {
-            core::append(&where, core::text(list == 0 ? ": syntax diagnostics differ from the tags; tagged" : "; reported"));
-            for (uint32_t index = 0; index + 2 < lists[list]->count; index += 3)
-            {
-                core::append_byte(&where, ' ');
-                core::append_unsigned(&where, lists[list]->data[index]);
-                core::append_byte(&where, ':');
-                core::append_unsigned(&where, lists[list]->data[index + 1]);
-                core::append_byte(&where, ':');
-                core::append(&where, diagnostics::code_text(static_cast<code_t>(lists[list]->data[index + 2])));
-            }
-        }
-        core::append_byte(&where, '\0');
-        test::_check(context, false, __FILE__, __LINE__, where.bytes.count ? where.bytes.data : example->chapter);
-        core::destroy(&where);
-        *agrees = false;
-    }
-    core::destroy(&expected);
-    core::destroy(&reported);
-    _destroy(&parsed);
-}
-
-void parser_agrees_with_every_example(test::context_t *context)
-{
-    bool agrees = true;
-    uint32_t examples = for_each_example(context, _parse_example, &agrees);
-    PYCO_CHECK(context, agrees);
-    PYCO_CHECK(context, examples > 400);
 }

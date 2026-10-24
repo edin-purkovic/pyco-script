@@ -1,0 +1,221 @@
+// tests/spec/run_tests.cpp - pyco-spec-tests: the specification's own test suite (plans/003 03, V16), and the one reader
+// of docs/language (R6). Every example is compiled as far as the compiler goes and held to its tags: within the reach,
+// exactly; beyond it, pending (R3). The manifest, tests/spec/unsupported.txt, lists the examples the compiler does not
+// support yet. This file holds the table, the cases over the real docs and manifest, and what they share; cases.h
+// declares the rest.
+
+#include "cases.h"
+
+#include <stdio.h>
+
+using namespace pyco;
+
+#if !defined(PYCO_DOCS_DIRECTORY) || !defined(PYCO_DOCS_FILES) || !defined(PYCO_SPEC_MANIFEST)
+#error "PYCO_DOCS_DIRECTORY, PYCO_DOCS_FILES and PYCO_SPEC_MANIFEST must name docs/language, its files and the manifest (tests/CMakeLists.txt)"
+#endif
+
+bool read_docs(test::context_t *context, spec::specification_t *specification)
+{
+    *specification = {.allocator = context->allocator};
+    return spec::read_directory(specification, PYCO_DOCS_DIRECTORY, core::text(PYCO_DOCS_FILES));
+}
+
+void fail_at(test::context_t *context, core::string_view_t path, uint32_t line, core::string_view_t message)
+{
+    core::string_builder_t where = {.bytes = {.allocator = context->allocator}};
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool built = core::append(&where, path) && core::append(&text, message);
+    const char *where_text = built ? core::c_string(&where) : nullptr;
+    const char *message_text = built ? core::c_string(&text) : nullptr;
+    test::fail_at(context, where_text ? where_text : "docs/language", static_cast<int32_t>(line), message_text ? message_text : "a failure whose text could not be built");
+    core::destroy(&text);
+    core::destroy(&where);
+}
+
+static void _fail_problems(test::context_t *context, core::view_t<const spec::problem_t> problems)
+{
+    for (uint32_t index = 0; index < problems.count; index++)
+    {
+        fail_at(context, problems.data[index].path, problems.data[index].line, problems.data[index].message);
+    }
+}
+
+// The manifest, read against `specification`, under the path its problems name.
+static bool _read_manifest(test::context_t *context, const spec::specification_t *specification, spec::manifest_t *manifest)
+{
+    core::array_t<char> bytes = {.allocator = context->allocator};
+    *manifest = {.allocator = context->allocator};
+    bool read = spec::read_file(PYCO_SPEC_MANIFEST, &bytes) && spec::read_manifest(manifest, specification, core::text("tests/spec/unsupported.txt"), {.data = bytes.data, .length = bytes.count});
+    core::destroy(&bytes);
+    return read;
+}
+
+// ---- the real docs --------------------------------------------------------------------------------------------------
+
+static void docs_read_without_problems(test::context_t *context)
+{
+    // Everything the reader could not read, at its line: tags, places, file markers, `pyco-bytes` escapes, fences, and
+    // the README's chapter table against the directory (R1).
+    spec::specification_t specification = {};
+    PYCO_REQUIRE(context, read_docs(context, &specification));
+    _fail_problems(context, {.data = specification.problems.data, .count = specification.problems.count});
+    PYCO_CHECK(context, specification.problems.count == 0);
+    // The README, chapters 01 to 23, the grammar and the catalogue; and the examples, so a reader that found none fails.
+    PYCO_CHECK(context, specification.documents.count >= 26 && specification.examples.count > 400);
+    spec::destroy(&specification);
+}
+
+// `path line:column-line:column` for a range of an example's file, as the compiler counts positions.
+static bool _append_range(core::string_builder_t *out, const spec::specification_t *specification, const spec::compiled_t *compiled, uint32_t file, uint32_t start, uint32_t end)
+{
+    const spec::example_file_t &shown = specification->files.data[file];
+    uint32_t registered = file - specification->examples.data[shown.example].first_file;
+    source::position_t from = source::position(&compiled->registry, source::location(&compiled->registry, registered, start));
+    source::position_t to = source::position(&compiled->registry, source::location(&compiled->registry, registered, end));
+    return core::append(out, shown.path) && core::append_byte(out, ' ') && core::append_unsigned(out, from.line) && core::append_byte(out, ':') && core::append_unsigned(out, from.column) &&
+           core::append_byte(out, '-') && core::append_unsigned(out, to.line) && core::append_byte(out, ':') && core::append_unsigned(out, to.column) && core::append(out, core::text(": "));
+}
+
+static core::string_view_t _severity(diagnostics::severity_t severity)
+{
+    return core::text(severity == diagnostics::severity_t::error ? "error " : "warning ");
+}
+
+// One mismatch, at the Markdown line of the tag or of the diagnostic's start.
+static void _fail_mismatch(test::context_t *context, const spec::specification_t *specification, uint32_t example, const spec::compiled_t *compiled, const spec::mismatch_t &mismatch)
+{
+    const spec::example_t &shown = specification->examples.data[example];
+    core::string_view_t path = specification->documents.data[specification->fences.data[shown.fence].document].path;
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    uint32_t line = 0;
+    bool built = true;
+    if (mismatch.kind == spec::mismatch_kind_t::unreported)
+    {
+        const spec::tag_t &tag = specification->tags.data[mismatch.index];
+        line = spec::markdown_line(specification, example, specification->files.data[tag.file].offset + tag.at);
+        built = _append_range(&message, specification, compiled, tag.file, tag.start, tag.end) && core::append(&message, core::text("tagged ")) &&
+                core::append(&message, core::text(tag.kind == spec::tag_kind_t::error ? "error " : "warning ")) && core::append(&message, diagnostics::code_text(tag.code)) &&
+                core::append(&message, core::text(", which is not reported"));
+    }
+    else
+    {
+        const spec::reported_t &reported = compiled->reported.data[mismatch.index];
+        line = spec::markdown_line(specification, example, specification->files.data[reported.file].offset + reported.start);
+        built = _append_range(&message, specification, compiled, reported.file, reported.start, reported.end) && core::append(&message, core::text("reported ")) &&
+                core::append(&message, _severity(reported.severity)) && core::append(&message, diagnostics::code_text(reported.code)) &&
+                core::append(&message, core::text(mismatch.kind == spec::mismatch_kind_t::untagged ? ", which no tag expects" : ", a code no built phase reports (plans/003 03 R3)"));
+    }
+    fail_at(context, path, line, built ? core::view(&message) : core::text("a mismatch whose text could not be built"));
+    core::destroy(&message);
+}
+
+// A failing verdict that is about the manifest: the line to add, remove or correct.
+static void _fail_listing(test::context_t *context, const spec::specification_t *specification, uint32_t example, spec::verdict_t verdict, core::string_view_t unsupported, const spec::manifest_entry_t *entry)
+{
+    const spec::fence_t &fence = specification->fences.data[specification->examples.data[example].fence];
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    bool built = true;
+    switch (verdict)
+    {
+    case spec::verdict_t::unlisted:
+        built = core::append(&message, core::text("the compilation ends `unsupported` (")) && core::append(&message, unsupported) &&
+                core::append(&message, core::text("), and the example is not listed; add to tests/spec/unsupported.txt: ")) && spec::append_manifest_line(&message, specification, example, unsupported);
+        break;
+    case spec::verdict_t::listed_supported:
+        built = core::append(&message, core::text("the example is listed, and its compilation does not end `unsupported`; remove from tests/spec/unsupported.txt: ")) &&
+                spec::append_manifest_line(&message, specification, example, entry->feature);
+        break;
+    case spec::verdict_t::other_feature:
+        built = core::append(&message, core::text("the compilation ends `unsupported` (")) && core::append(&message, unsupported) && core::append(&message, core::text("), not as listed (")) &&
+                core::append(&message, entry->feature) && core::append(&message, core::text("); correct the line to: ")) && spec::append_manifest_line(&message, specification, example, unsupported);
+        break;
+    case spec::verdict_t::none:
+    case spec::verdict_t::passed:
+    case spec::verdict_t::pending:
+    case spec::verdict_t::listed:
+    case spec::verdict_t::failed:
+        built = core::append(&message, core::text("an example the reader could not read: docs_read_without_problems names why"));
+        break;
+    }
+    fail_at(context, specification->documents.data[fence.document].path, fence.line, built ? core::view(&message) : core::text("a failure whose text could not be built"));
+    core::destroy(&message);
+}
+
+static void every_example_agrees_with_its_tags(test::context_t *context)
+{
+    // V16's accounting, amended by R3: each example passes, is pending, fails or is listed, and the counts are printed.
+    spec::specification_t specification = {};
+    spec::manifest_t manifest = {};
+    PYCO_REQUIRE(context, read_docs(context, &specification) && _read_manifest(context, &specification, &manifest));
+    uint32_t passed = 0;
+    uint32_t pending_checker = 0;
+    uint32_t pending_run = 0;
+    uint32_t failed = 0;
+    uint32_t listed = 0;
+    bool kept = true;
+    for (uint32_t example = 0; example < specification.examples.count && kept; example++)
+    {
+        spec::judgement_t judgement = {};
+        kept = spec::judge(context->allocator, &specification, &manifest, example, &judgement);
+        spec::verdict_t verdict = judgement.verdict;
+        passed += verdict == spec::verdict_t::passed;
+        pending_checker += verdict == spec::verdict_t::pending && judgement.comparison.waits_for == spec::phase_t::checker;
+        pending_run += verdict == spec::verdict_t::pending && judgement.comparison.waits_for == spec::phase_t::run;
+        listed += verdict == spec::verdict_t::listed;
+        failed += spec::fails(verdict);
+        for (uint32_t index = 0; index < judgement.comparison.mismatches.count; index++)
+        {
+            _fail_mismatch(context, &specification, example, &judgement.compiled, judgement.comparison.mismatches.data[index]);
+        }
+        if (spec::fails(verdict) && judgement.comparison.mismatches.count == 0)
+        {
+            _fail_listing(context, &specification, example, verdict, judgement.compiled.unsupported, judgement.entry);
+        }
+        spec::destroy(&judgement);
+    }
+    printf("pyco-spec-tests: %u examples: %u passed, %u pending (%u for the checker, %u for a run), %u failed, %u listed\n", specification.examples.count, passed, pending_checker + pending_run, pending_checker,
+           pending_run, failed, listed);
+    PYCO_CHECK(context, kept && failed == 0 && specification.examples.count > 400);
+    PYCO_CHECK_EQUAL(context, passed + pending_checker + pending_run + failed + listed, specification.examples.count);
+    spec::destroy(&manifest);
+    spec::destroy(&specification);
+}
+
+static void the_manifest_is_exact(test::context_t *context)
+{
+    // Each line well formed and naming an example of its file and section, in the specification's order, none twice
+    // (R2). Whether each listed example ends `unsupported` with its feature is every_example_agrees_with_its_tags's.
+    spec::specification_t specification = {};
+    spec::manifest_t manifest = {};
+    PYCO_REQUIRE(context, read_docs(context, &specification) && _read_manifest(context, &specification, &manifest));
+    _fail_problems(context, {.data = manifest.problems.data, .count = manifest.problems.count});
+    PYCO_CHECK(context, manifest.problems.count == 0);
+    spec::destroy(&manifest);
+    spec::destroy(&specification);
+}
+
+static const test::case_t CASES[] = {
+    {"docs_read_without_problems", docs_read_without_problems},
+    {"every_example_agrees_with_its_tags", every_example_agrees_with_its_tags},
+    {"the_manifest_is_exact", the_manifest_is_exact},
+    {"reader_orders_files_by_the_chapter_table", reader_orders_files_by_the_chapter_table},
+    {"reader_splits_examples_into_files", reader_splits_examples_into_files},
+    {"reader_reads_every_kind_of_tag", reader_reads_every_kind_of_tag},
+    {"reader_decodes_pyco_bytes", reader_decodes_pyco_bytes},
+    {"reader_reports_what_it_cannot_read", reader_reports_what_it_cannot_read},
+    {"reach_tables_are_disjoint", reach_tables_are_disjoint},
+    {"examples_compile_file_by_file", examples_compile_file_by_file},
+    {"comparison_is_exact_within_the_reach", comparison_is_exact_within_the_reach},
+    {"verdicts_follow_v16", verdicts_follow_v16},
+    {"examples_are_judged_whole", examples_are_judged_whole},
+    {"manifest_hash_is_fnv1a_of_the_block_as_written", manifest_hash_is_fnv1a_of_the_block_as_written},
+    {"manifest_lines_are_read_against_the_specification", manifest_lines_are_read_against_the_specification},
+    {"codes_match_the_catalogue", codes_match_the_catalogue},
+    {"json_is_the_readmes_example", json_is_the_readmes_example},
+    {"parser_survives_mutated_examples", parser_survives_mutated_examples},
+};
+
+int main(int argument_count, char **arguments)
+{
+    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+}

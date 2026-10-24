@@ -117,10 +117,14 @@ The expectations are ordinary `#` comments, so an example is valid Pyco exactly 
 
 - **Finding tags.** A tag is the text from `# expect` to the end of its line, found wherever it stands on the line,
   even where the compiler would read it as part of something else (inside an unterminated string, say). The part of
-  the line before the tag is the line's source.
+  the line before the tag is the line's source. A line ends at a line feed, even where the compiler reads a line
+  ending before one: a lone carriage return, which the compiler reads as a line ending
+  ([01](01-lexical.md#source-text), E0103), is part of the line it stands in, so E0103's example tags it
+  `at column 15`.
 - **Quoted text.** The quoted text is matched literally against the line's source, with no escape processing. It
   may be delimited by `"` or by `'`, so either quote character can be part of it. `at "text" (2)` names the second
-  occurrence, `(3)` the third, and so on.
+  occurrence, `(3)` the third, and so on, counting every place the text starts, overlapping ones included: on a line
+  whose source holds `aaa`, `at "aa" (2)` names the `aa` that starts at the second `a`.
 - **`at column N`** in place of a quoted text names the one character at column `N` of the line (or the one byte, for
   invalid UTF-8): for characters a tag can't quote, such as a control character.
 - **`at end`** in place of a quoted text means the end of the module: the range is empty and sits after the last

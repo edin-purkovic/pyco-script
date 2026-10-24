@@ -163,6 +163,11 @@ namespace pyco
         // A declaration's documentation (01 "Comments", 19): the run directly above its first token, which is its first
         // annotation's `@` when it has annotations (plans/003 02 R5). False when it has none.
         bool documentation(const tree_t *tree, uint32_t node, documentation_t *out);
+        // Whether the tree keeps what every walk over it relies on: each node of a known kind, with its tokens in order
+        // and in range and its list of children inside `extra`, and each child a node that is not the module and was
+        // made before its parent, so no walk meets a cycle. The parser asserts these as it builds a tree; this checks a
+        // finished one, as the fuzz smokes do in every build.
+        bool well_formed(const tree_t *tree);
 
         // The parts of a program nest at most this deep (docs/language grammar.md "Nesting"): a part deeper is E9907,
         // and its definition is skipped. The parser recurses once per level, so this bounds its stack too.

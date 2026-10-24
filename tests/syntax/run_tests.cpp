@@ -1,7 +1,6 @@
 // tests/syntax/run_tests.cpp - pyco-syntax-tests: the lexer (pyco/src/syntax/syntax.h), rule by rule of
-// docs/language 01, its recovery, and a fuzz smoke. One case lexes every example of docs/language (examples.cpp), and
-// requires the lexer's diagnostics to be exactly the lexical ones its tags name, at each one's line and column.
-// The parser's cases are in parser_tests.cpp (cases.h), and this table lists them too.
+// docs/language 01, its recovery, and a fuzz smoke. The parser's cases are in parser_tests.cpp (cases.h), and this
+// table lists them too. The examples of docs/language are the spec suite's (tests/spec/, plans/003 03 R6).
 
 #include "cases.h"
 
@@ -263,7 +262,7 @@ static void integer_literals_and_their_errors(test::context_t *context)
         caught = caught && lexed.lexed && _one_at(&lexed, item.code, item.at) && lexed.tokens.tokens.count == 2 && (_token(&lexed, 0).flags & syntax::TOKEN_ERROR);
         if (!caught)
         {
-            test::_check(context, false, __FILE__, __LINE__, item.source);
+            test::fail_at(context, __FILE__, __LINE__, item.source);
         }
         _destroy(&lexed);
     }
@@ -328,7 +327,7 @@ static void integer_literals_and_their_errors(test::context_t *context)
         _destroy(&lexed);
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, item.source);
+            test::fail_at(context, __FILE__, __LINE__, item.source);
         }
         fixed = fixed && right;
     }
@@ -379,7 +378,7 @@ static void float_literals_and_their_errors(test::context_t *context)
         }
         if (!caught)
         {
-            test::_check(context, false, __FILE__, __LINE__, item.source);
+            test::fail_at(context, __FILE__, __LINE__, item.source);
         }
         _destroy(&lexed);
     }
@@ -433,7 +432,7 @@ static void strings_and_their_escapes(test::context_t *context)
         caught = caught && lexed.lexed && _one_at(&lexed, item.code, item.at) && lexed.tokens.tokens.count == 2 && (_token(&lexed, 0).flags & syntax::TOKEN_ERROR);
         if (!caught)
         {
-            test::_check(context, false, __FILE__, __LINE__, item.source);
+            test::fail_at(context, __FILE__, __LINE__, item.source);
         }
         _destroy(&lexed);
     }
@@ -610,7 +609,7 @@ static void a_folded_string_keeps_what_came_before_it(test::context_t *context)
         right = right && lexed.tokens.documentation.count == 1 && lexed.tokens.documentation.data[0].token == 3 && _is(source::text(&lexed.registry, lexed.tokens.documentation.data[0].range), "# The string.");
         if (!right)
         {
-            test::_check(context, false, __FILE__, __LINE__, item.name);
+            test::fail_at(context, __FILE__, __LINE__, item.name);
         }
         kept = kept && right;
         _destroy(&lexed);
@@ -740,7 +739,7 @@ static void source_text_errors_are_one_each(test::context_t *context)
         }
         if (!caught)
         {
-            test::_check(context, false, __FILE__, __LINE__, "a source text case");
+            test::fail_at(context, __FILE__, __LINE__, "a source text case");
         }
         _destroy(&lexed);
     }
@@ -868,55 +867,11 @@ static void lexer_survives_random_input(test::context_t *context)
         sound = lexed.lexed && _tokens_are_sound(&lexed);
         if (!sound)
         {
-            test::_check(context, false, __FILE__, __LINE__, "random input lexed unsoundly");
+            test::fail_at(context, __FILE__, __LINE__, "random input lexed unsoundly");
         }
         _destroy(&lexed);
     }
     PYCO_CHECK(context, sound);
-}
-
-// ---- every example of the specification -----------------------------------------------------------------------------
-
-// One file of an example: its lexical diagnostics, at each one's line and column, are its tags of the lexer's codes.
-static void _lex_example(test::context_t *context, const example_t *example, void *state)
-{
-    bool *agrees = static_cast<bool *>(state);
-    _lexed_t lexed = {};
-    _lex(context, example->text, &lexed);
-    core::array_t<uint32_t> expected = {.allocator = context->allocator};
-    example_tags(example->text, lexer_reports, &expected);
-    core::array_t<uint32_t> reported = {.allocator = context->allocator};
-    for (uint32_t index = 0; lexed.lexed && index < diagnostics::count(&lexed.diagnostics); index++)
-    {
-        diagnostics::diagnostic_t shown = diagnostics::diagnostic(&lexed.diagnostics, index);
-        source::position_t position = source::position(&lexed.registry, shown.range.start);
-        core::push(&reported, position.line);
-        core::push(&reported, position.column);
-        core::push(&reported, static_cast<uint32_t>(shown.code));
-    }
-    bool same = lexed.lexed && expected.count == reported.count;
-    for (uint32_t index = 0; same && index < expected.count; index++)
-    {
-        same = expected.data[index] == reported.data[index];
-    }
-    if (!same)
-    {
-        char where[160];
-        snprintf(where, sizeof(where), "%s: an example whose lexical diagnostics differ from its tags, at its line %u", example->chapter, expected.count ? expected.data[0] : (reported.count ? reported.data[0] : 0));
-        test::_check(context, false, __FILE__, __LINE__, where);
-        *agrees = false;
-    }
-    core::destroy(&expected);
-    core::destroy(&reported);
-    _destroy(&lexed);
-}
-
-static void lexer_agrees_with_every_example(test::context_t *context)
-{
-    bool agrees = true;
-    uint32_t examples = for_each_example(context, _lex_example, &agrees);
-    PYCO_CHECK(context, agrees);
-    PYCO_CHECK(context, examples > 400);
 }
 
 static const test::case_t CASES[] = {
@@ -936,9 +891,9 @@ static const test::case_t CASES[] = {
     {"the_ten_thousand_first_lexical_error_is_e9905", the_ten_thousand_first_lexical_error_is_e9905},
     {"lexer_refusal_is_reported", lexer_refusal_is_reported},
     {"lexer_survives_random_input", lexer_survives_random_input},
-    {"lexer_agrees_with_every_example", lexer_agrees_with_every_example},
     {"parser_builds_each_constructs_tree", parser_builds_each_constructs_tree},
     {"parser_tree_reads_through_its_layout", parser_tree_reads_through_its_layout},
+    {"parser_trees_are_well_formed", parser_trees_are_well_formed},
     {"parser_reads_line_endings_as_01_says", parser_reads_line_endings_as_01_says},
     {"parser_reports_each_of_its_diagnostics", parser_reports_each_of_its_diagnostics},
     {"parser_reads_idioms_as_they_meant", parser_reads_idioms_as_they_meant},
@@ -950,8 +905,6 @@ static const test::case_t CASES[] = {
     {"parser_stack_at_the_nesting_limit", parser_stack_at_the_nesting_limit},
     {"parser_refusal_is_reported", parser_refusal_is_reported},
     {"parser_survives_random_expressions", parser_survives_random_expressions},
-    {"parser_survives_mutated_examples", parser_survives_mutated_examples},
-    {"parser_agrees_with_every_example", parser_agrees_with_every_example},
 };
 
 int main(int argument_count, char **arguments)

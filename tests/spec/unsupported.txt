@@ -1,0 +1,23 @@
+# tests/spec/unsupported.txt - the examples of docs/language that the compiler does not support yet (plans/003 V16,
+# 03 R2), which pyco-spec-tests reads. A listed example must end its compilation `unsupported`, naming its line's
+# feature, so this file says only what the compiler says. The runner keeps it exact. Each of these fails and prints
+# the line to add, remove or correct: an example that ends `unsupported` and is not listed; a listed one that does
+# not end so; one that names another feature; and a line that names no example.
+#
+# Each line is `<file>#<anchor> <hash> <feature>`:
+# - <file> is the example's file of docs/language. <anchor> is the anchor of the heading the example sits under, as a
+#   link to that heading writes it, and it is empty for an example above its file's first heading.
+# - <hash> is the 64-bit FNV-1a of the example's text, written as 16 lower-case hexadecimal digits. Start from the
+#   offset basis 0xcbf29ce484222325, and for each byte, XOR the byte into the hash, then multiply the hash by the prime
+#   0x00000100000001b3, modulo 2^64. The bytes are those of the docs file from the start of the line after the
+#   opening fence up to the start of the closing fence's line: every line of the block with its line feed, the last
+#   line's included. A `pyco-bytes` block is hashed as it is written, with its escapes undecoded.
+# - <feature> is the feature the compilation names when it ends `unsupported`, a snake_case word.
+#
+# The lines are in the specification's order, each example at most once:
+# - README.md first;
+# - then the files of the README's chapter table, in the table's order;
+# - then any other file of docs/language, by name, byte by byte (a file the table does not list is a failure itself);
+# - within a file, its examples in the order they appear.
+#
+# Empty lines and lines that start with `#` are not entries.

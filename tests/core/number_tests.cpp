@@ -361,7 +361,7 @@ void float_parse_hard_cases_are_exact(test::context_t *context)
         PYCO_CHECK(context, exact);
         if (!exact)
         {
-            test::_check(context, false, __FILE__, __LINE__, text); // names the failing text
+            test::fail_at(context, __FILE__, __LINE__, text); // names the failing text
         }
     }
 }
@@ -432,7 +432,7 @@ void float_parse_matches_the_reference_at_random(test::context_t *context)
         exact = _parse_is_exact(text);
         if (!exact)
         {
-            test::_check(context, false, __FILE__, __LINE__, text);
+            test::fail_at(context, __FILE__, __LINE__, text);
         }
     }
     PYCO_CHECK(context, exact);
@@ -653,7 +653,7 @@ static bool _formats_as(test::context_t *context, float64_t value, const core::f
         core::string_view_t got = core::view(&text);
         char line[256];
         snprintf(line, sizeof(line), "%.*s is not %s", static_cast<int>(got.length), got.data, expected);
-        test::_check(context, false, __FILE__, __LINE__, line);
+        test::fail_at(context, __FILE__, __LINE__, line);
     }
     core::destroy(&text);
     return same;

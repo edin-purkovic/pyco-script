@@ -1,6 +1,6 @@
-// syntax/tree.cpp - the syntax tree's node table and its reading (syntax.h): a node's children through its layout, and
-// its range through its tokens. The parser (parser.cpp) builds trees; the dump (dump.cpp) and every later stage read
-// them only through these.
+// syntax/tree.cpp - the syntax tree's node table and its reading (syntax.h): a node's children through its layout, its
+// range through its tokens, and whether a finished tree keeps the invariants walks rely on. The parser (parser.cpp)
+// builds trees; the dump (dump.cpp) and every later stage read them only through these.
 
 #include "syntax.h"
 
@@ -68,6 +68,32 @@ namespace pyco
                 return core::at(&tree->extra, shown.first + index);
             }
             return 0;
+        }
+
+        bool well_formed(const tree_t *tree)
+        {
+            for (uint32_t node = 0; node < tree->nodes.count; node++)
+            {
+                const node_t &shown = tree->nodes.data[node];
+                if (shown._kind >= node_kind_count() || shown.first_token > shown.last_token || shown.last_token >= tree->tokens.tokens.count)
+                {
+                    return false;
+                }
+                if (node_layout(kind(shown)) == node_layout_t::list && (shown.first > tree->extra.count || shown.second > tree->extra.count - shown.first))
+                {
+                    return false;
+                }
+                // The module, node 0, is made last but numbered first; every other parent comes after its children.
+                for (uint32_t index = 0; index < child_count(tree, node); index++)
+                {
+                    uint32_t child_node = child(tree, node, index);
+                    if (child_node == 0 || child_node >= tree->nodes.count || (node != 0 && child_node >= node))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         source::range_t range(const tree_t *tree, uint32_t node)

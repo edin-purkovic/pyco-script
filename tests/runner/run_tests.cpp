@@ -64,6 +64,13 @@ static void _nested_fail_then_continue(test::context_t *context)
     PYCO_CHECK(context, true);
 }
 
+// A failure reported at a place the case names, not at its own line.
+static void _nested_fail_at(test::context_t *context)
+{
+    test::fail_at(context, "docs/language/04-statements.md", 212, "main.pyco 3:5-3:9: tagged error E0411, which is not reported");
+    PYCO_CHECK(context, true);
+}
+
 static void _nested_require_stops(test::context_t *context)
 {
     PYCO_REQUIRE(context, false);
@@ -173,6 +180,17 @@ static void failing_check_names_case_file_and_line(test::context_t *context)
     char expected[512];
     snprintf(expected, sizeof(expected), "FAIL fail_then_continue %s:%d: false\n", __FILE__, static_cast<int>(_FAILING_CHECK_LINE));
     PYCO_CHECK(context, _contains(capture, expected));
+}
+
+static void failure_at_a_named_place_is_reported_there(test::context_t *context)
+{
+    // test::fail_at: the line a failing check's is, with the case's file and line and its message, and one failed
+    // check among the case's others.
+    static const test::case_t nested[] = {{"fail_at", _nested_fail_at}};
+    _capture_t capture = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 1);
+    PYCO_CHECK(context, _contains(capture, "FAIL fail_at docs/language/04-statements.md:212: main.pyco 3:5-3:9: tagged error E0411, which is not reported\n"));
+    PYCO_CHECK(context, _contains(capture, "nested: 1 cases, 2 checks, 1 failed\n"));
 }
 
 static void failing_check_lets_the_case_continue(test::context_t *context)
@@ -416,6 +434,7 @@ static void failing_case_prints_the_seed_it_used(test::context_t *context)
 static const test::case_t CASES[] = {
     {"passing_cases_exit_zero", passing_cases_exit_zero},
     {"failing_check_names_case_file_and_line", failing_check_names_case_file_and_line},
+    {"failure_at_a_named_place_is_reported_there", failure_at_a_named_place_is_reported_there},
     {"failing_check_lets_the_case_continue", failing_check_lets_the_case_continue},
     {"failing_require_stops_the_case", failing_require_stops_the_case},
     {"check_equal_prints_both_values", check_equal_prints_both_values},

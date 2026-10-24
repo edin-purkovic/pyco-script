@@ -1,6 +1,6 @@
-// tests/diagnostics/run_tests.cpp - pyco-diagnostics-tests: the code table against docs/language/diagnostics.md, the
-// list's reporting and finishing, and the text and JSON renderers, the JSON against the docs/language README's own
-// example. The documents are read from PYCO_DOCS_DIRECTORY, which CMake sets.
+// tests/diagnostics/run_tests.cpp - pyco-diagnostics-tests: the code table, the list's reporting and finishing, and the
+// text and JSON renderers. The code table against the catalogue and the JSON against the README's own example are the
+// spec suite's, which reads docs/language (tests/spec/, plans/003 03 R6).
 //
 // `pyco-diagnostics-tests --deliberate-overlapping-edits` gives one fix two overlapping edits, which the builder's
 // assert refuses; a ctest entry runs it under lldb.
@@ -14,114 +14,12 @@
 
 using namespace pyco;
 
-#if !defined(PYCO_DOCS_DIRECTORY)
-#error "PYCO_DOCS_DIRECTORY must name docs/language (tests/CMakeLists.txt)"
-#endif
-
-// A whole file in an array the caller destroys; false when it can't be read.
-static bool _read_file(const char *name, core::array_t<char> *bytes)
-{
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/%s", PYCO_DOCS_DIRECTORY, name);
-    FILE *file = fopen(path, "rb");
-    if (!file)
-    {
-        return false;
-    }
-    char chunk[4096];
-    bool read = true;
-    while (read)
-    {
-        size_t got = fread(chunk, 1, sizeof(chunk), file);
-        for (size_t index = 0; index < got && read; index++)
-        {
-            read = core::push(bytes, chunk[index]);
-        }
-        if (got < sizeof(chunk))
-        {
-            break;
-        }
-    }
-    fclose(file);
-    return read;
-}
-
 static bool _is(core::string_view_t text, const char *expected)
 {
     return core::equal(text, core::text(expected));
 }
 
 // ---- codes ----------------------------------------------------------------------------------------------------------
-
-static void codes_match_the_catalogue(test::context_t *context)
-{
-    // diagnostics.md's tables, row by row: `| E0201 | meaning ...`. A row whose meaning begins "Retired" is a retired
-    // code, which the table must not have; every other row's code must be in the table, and every table code in the
-    // catalogue (plans/003 01 R3).
-    core::array_t<char> catalogue = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, _read_file("diagnostics.md", &catalogue));
-    core::array_t<diagnostics::code_t> listed = {.allocator = context->allocator};
-    uint32_t retired_count = 0;
-    bool all_known = true;
-    bool none_retired = true;
-    for (uint32_t at = 0; at < catalogue.count;)
-    {
-        uint32_t end = at;
-        while (end < catalogue.count && catalogue.data[end] != '\n')
-        {
-            end++;
-        }
-        core::string_view_t line = {.data = catalogue.data + at, .length = end - at};
-        at = end + 1;
-        if (line.length < 10 || line.data[0] != '|' || line.data[1] != ' ' || (line.data[2] != 'E' && line.data[2] != 'W') || line.data[7] != ' ')
-        {
-            continue;
-        }
-        core::string_view_t text = core::slice(line, 2, 7);
-        bool digits = true;
-        for (uint32_t index = 1; index < 5; index++)
-        {
-            digits = digits && text.data[index] >= '0' && text.data[index] <= '9';
-        }
-        if (!digits)
-        {
-            continue;
-        }
-        diagnostics::code_t code = diagnostics::code_t::none;
-        bool known = diagnostics::code_from_text(text, &code);
-        if (core::starts_with(core::slice(line, 8, line.length), core::text("| Retired")))
-        {
-            retired_count++;
-            none_retired = none_retired && !known;
-            continue;
-        }
-        all_known = all_known && known;
-        if (!known)
-        {
-            test::_check(context, false, __FILE__, __LINE__, "a catalogue code the table does not have");
-        }
-        else
-        {
-            PYCO_REQUIRE(context, core::push(&listed, code));
-        }
-    }
-    PYCO_CHECK(context, all_known && none_retired && retired_count == 1);
-    // The reverse: every table code is a catalogue row, once.
-    bool all_listed = true;
-    for (uint32_t index = 0; index < diagnostics::code_count(); index++)
-    {
-        diagnostics::code_t code = diagnostics::code_at(index);
-        uint32_t seen = 0;
-        for (uint32_t row = 0; row < listed.count; row++)
-        {
-            seen += listed.data[row] == code;
-        }
-        all_listed = all_listed && seen == 1;
-    }
-    PYCO_CHECK(context, all_listed && listed.count == diagnostics::code_count());
-    core::destroy(&listed);
-    core::destroy(&catalogue);
-}
 
 static void codes_give_their_text_severity_and_pattern(test::context_t *context)
 {
@@ -408,51 +306,6 @@ static void list_refusal_changes_nothing(test::context_t *context)
 
 // ---- rendering ------------------------------------------------------------------------------------------------------
 
-// The README's ```json block, the one example of its "Diagnostics" section, with the line ending that ends the output.
-static bool _readme_json(core::array_t<char> *readme, core::string_view_t *json)
-{
-    core::string_view_t whole = {.data = readme->data, .length = readme->count};
-    uint32_t start = 0;
-    uint32_t end = 0;
-    if (!core::find(whole, core::text("```json\n"), &start))
-    {
-        return false;
-    }
-    start += 8;
-    if (!core::find(core::slice(whole, start, whole.length), core::text("\n```"), &end))
-    {
-        return false;
-    }
-    *json = {.data = whole.data + start, .length = end + 1};
-    return true;
-}
-
-static void json_is_the_readmes_example(test::context_t *context)
-{
-    core::array_t<char> readme = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, _read_file("README.md", &readme));
-    core::string_view_t expected = {};
-    PYCO_REQUIRE(context, _readme_json(&readme, &expected));
-    source::registry_t registry = {.allocator = context->allocator};
-    diagnostics::list_t list = {.allocator = context->allocator};
-    uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
-    PYCO_REQUIRE(context, _report_shadowing(&list, &registry, file));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
-    core::string_builder_t json = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, diagnostics::render_json(&list, &registry, &json));
-    bool same = core::equal(core::view(&json), expected);
-    PYCO_CHECK(context, same);
-    if (!same)
-    {
-        fprintf(stderr, "rendered:\n%.*s\nexpected:\n%.*s\n", static_cast<int>(json.bytes.count), json.bytes.data, static_cast<int>(expected.length), expected.data);
-    }
-    core::destroy(&json);
-    diagnostics::destroy(&list);
-    source::destroy(&registry);
-    core::destroy(&readme);
-}
-
 static void json_escapes_and_lays_out_every_field(test::context_t *context)
 {
     // No diagnostics; then one with no labels or fixes, two notes, and a message that needs every kind of escape.
@@ -603,7 +456,6 @@ static int32_t _deliberate_overlapping_edits()
 }
 
 static const test::case_t CASES[] = {
-    {"codes_match_the_catalogue", codes_match_the_catalogue},
     {"codes_give_their_text_severity_and_pattern", codes_give_their_text_severity_and_pattern},
     {"a_report_formats_its_pattern", a_report_formats_its_pattern},
     {"additions_need_a_kept_report", additions_need_a_kept_report},
@@ -612,7 +464,6 @@ static const test::case_t CASES[] = {
     {"warnings_go_only_where_their_module_has_an_error", warnings_go_only_where_their_module_has_an_error},
     {"the_report_past_the_limit_is_e9905", the_report_past_the_limit_is_e9905},
     {"list_refusal_changes_nothing", list_refusal_changes_nothing},
-    {"json_is_the_readmes_example", json_is_the_readmes_example},
     {"json_escapes_and_lays_out_every_field", json_escapes_and_lays_out_every_field},
     {"text_shows_the_source_and_carets", text_shows_the_source_and_carets},
     {"renderer_refusal_leaves_the_output_as_it_was", renderer_refusal_leaves_the_output_as_it_was},

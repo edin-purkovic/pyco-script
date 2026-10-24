@@ -34,6 +34,9 @@
 //     PYCO_REQUIRE(context, buffer != nullptr);    records a failure and returns from the case
 //     PYCO_CHECK_EQUAL(context, count, 3);         records a failure and prints both values
 //
+// A failure whose text the case builds, or whose place is a line of some other file the case checks, is reported with
+// `test::fail_at(context, file, line, message)`: `__FILE__` and `__LINE__`, or the place in that file.
+//
 // PYCO_REQUIRE returns from the function it is written in, so it belongs in the case function itself. PYCO_CHECK_EQUAL
 // compares integers of any type, floats (with ==, so NaN is never equal to itself: check NaN with PYCO_CHECK), bools
 // and strings (by content). The expected value takes the actual value's type.
@@ -71,6 +74,10 @@ namespace pyco
         uint64_t seed(context_t *context);
         // How many iterations a randomized case runs: `--iterations=N`, or `default_count`.
         uint32_t iterations(const context_t *context, uint32_t default_count);
+        // A failure at `line` of `file`, with `message` in the place of a check's expression: one failed check, reported
+        // as a failing check is. A case gives its own `__FILE__` and `__LINE__` for a message it builds, or the place in
+        // a file it checks, as the spec suite does for the examples of docs/language.
+        void fail_at(context_t *context, const char *file, int32_t line, const char *message);
 
         // splitmix64: a small generator that is the same everywhere, so a seed names one sequence on every machine.
         struct random_t

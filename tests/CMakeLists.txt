@@ -28,12 +28,23 @@ pyco_add_suite(runner)
 pyco_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp)
 pyco_add_suite(source)
 pyco_add_suite(diagnostics)
-pyco_add_suite(syntax parser_tests.cpp examples.cpp)
-# The diagnostics suite reads the catalogue and the README's JSON example from the specification itself, so the
-# library's code table and JSON are checked against the normative text, not a copy of it; the syntax suite lexes every
-# example of it.
-target_compile_definitions(pyco-diagnostics-tests PRIVATE "PYCO_DOCS_DIRECTORY=\"${PROJECT_SOURCE_DIR}/docs/language\"")
-target_compile_definitions(pyco-syntax-tests PRIVATE "PYCO_DOCS_DIRECTORY=\"${PROJECT_SOURCE_DIR}/docs/language\"")
+pyco_add_suite(syntax parser_tests.cpp)
+pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp reader_tests.cpp accounting_tests.cpp library_tests.cpp)
+# The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
+# library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit
+# needs no rebuild (R1). The directory's .md files, globbed again at each build, are checked against the README's
+# chapter table, so a file the table misses is found; the manifest is tests/spec/unsupported.txt (R2).
+file(GLOB PYCO_DOCS_PATHS CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/docs/language/*.md")
+set(PYCO_DOCS_FILES "")
+foreach(path IN LISTS PYCO_DOCS_PATHS)
+    get_filename_component(name "${path}" NAME)
+    string(APPEND PYCO_DOCS_FILES " ${name}")
+endforeach()
+string(STRIP "${PYCO_DOCS_FILES}" PYCO_DOCS_FILES)
+target_compile_definitions(pyco-spec-tests PRIVATE
+    "PYCO_DOCS_DIRECTORY=\"${PROJECT_SOURCE_DIR}/docs/language\""
+    "PYCO_DOCS_FILES=\"${PYCO_DOCS_FILES}\""
+    "PYCO_SPEC_MANIFEST=\"${CMAKE_CURRENT_SOURCE_DIR}/spec/unsupported.txt\"")
 
 # The assert setting a build type implies, worked out here independently of the PYCO_ASSERTS option, so the core suite
 # can tell when a preset sets that option wrongly.

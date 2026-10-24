@@ -1,0 +1,289 @@
+#pragma once
+// spec/spec.h - what the spec suite's files share (plans/003 03): docs/language read into a model (reader.cpp), each
+// example compiled as far as the compiler goes and compared with its tags (expectations.cpp), and the manifest of the
+// examples the compiler does not support yet (manifest.cpp). The suite is the one reader of docs/language (R6), and
+// everything is read from text, so a case gives the reader a fixture in memory; only read_directory opens files.
+
+#include "test/test.h"
+
+#include <pyco/src/syntax/syntax.h>
+
+namespace pyco
+{
+    namespace spec
+    {
+        // ---- the specification (reader.cpp) -------------------------------------------------------------------------
+
+        // One file of docs/language, as the directory or a case gives it.
+        struct document_source_t
+        {
+            core::string_view_t name; // "04-statements.md"
+            core::string_view_t text;
+        };
+
+        struct document_t
+        {
+            core::string_view_t name;
+            core::string_view_t path; // "docs/language/04-statements.md", as failures name it (R1)
+            core::string_view_t text;
+            bool listed; // README.md itself, or a file its chapter table lists
+        };
+
+        // A fenced block, whatever its info string.
+        struct fence_t
+        {
+            uint32_t document;
+            uint32_t line;            // the opening fence's, from 1
+            core::string_view_t info; // empty for a fence without one
+            core::string_view_t body; // from the start of the line after the opening fence to the closing fence's line
+        };
+
+        enum class tag_kind_t : uint32_t
+        {
+            none = 0,
+            value,   // `# expect: <value>`
+            error,   // `# expect error <code> at <place>`
+            warning, // `# expect warning <code> at <place>`
+            trap,    // `# expect trap <name>`
+            emitted, // `# expect emitted: <events>`
+            log,     // `# expect log: "<line>"`
+        };
+
+        // One expectation (docs/language README "Examples"). A diagnostic tag's place is resolved to the range it
+        // names: the quoted text's occurrence, the one character at `column N`, or the empty range after its file's
+        // last byte for `at end`.
+        struct tag_t
+        {
+            tag_kind_t kind;
+            uint32_t file;            // in `files`
+            uint32_t at;              // where its `# expect` stands, a byte offset in its file
+            diagnostics::code_t code; // a diagnostic tag's
+            uint32_t start;           // a diagnostic tag's range, byte offsets in its file
+            uint32_t end;
+            core::string_view_t text; // what follows the kind: the value, the trap, the events, or the quoted log line
+        };
+
+        // One file of an example (README "Programs of several files"): the text before the first `# file:` line is
+        // main.pyco, and each marker line starts the next file, the marker in none of them.
+        struct example_file_t
+        {
+            uint32_t example;
+            core::string_view_t path;
+            core::string_view_t text; // its lines, each with its line feed
+            uint32_t offset;          // where it starts in its example's text
+        };
+
+        struct example_t
+        {
+            uint32_t fence;
+            bool bytes;                 // a `pyco-bytes` block
+            core::string_view_t anchor; // of the heading it sits under; empty above a file's first heading
+            core::string_view_t text;   // what is compiled: the body, a `pyco-bytes` block's escapes made bytes
+            uint64_t hash;              // of the body as written, as the manifest keys it (manifest_hash)
+            uint32_t first_file;
+            uint32_t file_count;
+            uint32_t first_tag;
+            uint32_t tag_count;
+            uint32_t first_line_start; // in `line_starts`: where each line of the body starts in `text`
+            uint32_t line_start_count;
+        };
+
+        struct heading_t
+        {
+            uint32_t document;
+            uint32_t line;
+            core::string_view_t anchor; // as GitHub makes it: lower case, letters, digits, `_` and `-`, spaces as `-`
+        };
+
+        // A row of diagnostics.md's tables, `| E0201 | meaning | ... |`, outside any fence.
+        struct catalogue_row_t
+        {
+            uint32_t line;
+            core::string_view_t code; // its text, "E0201"
+            bool retired;             // its meaning begins "Retired"
+        };
+
+        // What could not be read, at its file and line. `example` is the example's index + 1, or 0.
+        struct problem_t
+        {
+            core::string_view_t path;
+            uint32_t line;
+            uint32_t example;
+            core::string_view_t message;
+        };
+
+        // A whole file, appended to `bytes`; false when it can't be opened or read, or `bytes` can't grow.
+        bool read_file(const char *path, core::array_t<char> *bytes);
+        // A copy of `text` in `arena`, which never moves it; the empty text is kept as the empty view.
+        bool keep(core::arena_t *arena, core::string_view_t text, core::string_view_t *kept);
+        // A problem at `line` of `path`, a view that outlives the list, with its message kept in `arena`.
+        bool add_problem(core::array_t<problem_t> *problems, core::arena_t *arena, core::string_view_t path, uint32_t line, uint32_t example, core::string_view_t message);
+
+        // docs/language, read. The arrays come from `allocator` (0 = the heap), and every text, path and message lives
+        // in an arena of it, so each view stays valid until destroy.
+        struct specification_t
+        {
+            const allocator_t *allocator;
+            core::array_t<document_t> documents; // the specification's order: README.md, the chapter table's files in
+                                                 // its order, then any other by name, byte by byte
+            core::array_t<fence_t> fences;
+            core::array_t<example_t> examples; // in the specification's order
+            core::array_t<example_file_t> files;
+            core::array_t<tag_t> tags;
+            core::array_t<uint32_t> line_starts;
+            core::array_t<heading_t> headings;
+            core::array_t<catalogue_row_t> catalogue;
+            core::array_t<problem_t> problems;
+            core::arena_t _text;
+        };
+
+        // Reads the files of docs/language, given in any order: puts them in the specification's order by the README's
+        // chapter table, and reads each. What the text gets wrong is a problem; false only when an allocator refuses.
+        bool read(specification_t *specification, core::view_t<const document_source_t> sources);
+        // Reads the files `names` (separated by spaces: the CMake glob's list, R1) from `directory`, then as `read`.
+        // False when a file can't be read, too.
+        bool read_directory(specification_t *specification, const char *directory, core::string_view_t names);
+        void destroy(specification_t *specification);
+        // The line of the Markdown file that byte `offset` of an example's text came from.
+        uint32_t markdown_line(const specification_t *specification, uint32_t example, uint32_t offset);
+        // The `ordinal`-th example (from 0) under the heading `anchor` of the file `document`; false when there is none.
+        bool find_example(const specification_t *specification, core::string_view_t document, core::string_view_t anchor, uint32_t ordinal, uint32_t *example);
+
+        // ---- comparing an example with its tags (expectations.cpp) --------------------------------------------------
+
+        // What an expectation belongs to, in the order the compiler runs (R3).
+        enum class phase_t : uint32_t
+        {
+            none = 0,
+            lexer,
+            parser,
+            checker, // every code no built phase's table holds, until stage 04 adds its table
+            run,     // the outcome, trap, emitted and log tags (stage 09)
+        };
+
+        // Whether `phase`'s table holds `code`. The tables are the reach: each stage that adds a phase adds its table.
+        bool reports(phase_t phase, diagnostics::code_t code);
+        phase_t phase_of(diagnostics::code_t code);
+        bool built(phase_t phase); // the lexer and the parser, in this stage
+
+        // A diagnostic as the comparison sees it.
+        struct reported_t
+        {
+            uint32_t file; // in the specification's `files`
+            uint32_t start;
+            uint32_t end;
+            diagnostics::code_t code;
+            diagnostics::severity_t severity;
+        };
+
+        // An example compiled as far as the compiler goes: in this stage, each of its files lexed and parsed, each as a
+        // module of its own (R8), and the diagnostics finished into the list's order.
+        struct compiled_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            source::registry_t registry;  // the example's files, in its order
+            core::interner_t interner;
+            diagnostics::list_t diagnostics;
+            core::array_t<reported_t> reported;
+            core::string_view_t unsupported; // the feature, when the compilation ended `unsupported` (R1); none can yet
+        };
+
+        // False when an allocator refused.
+        bool compile(const specification_t *specification, uint32_t example, compiled_t *compiled);
+        void destroy(compiled_t *compiled);
+
+        enum class mismatch_kind_t : uint32_t
+        {
+            none = 0,
+            unreported, // a tag within the reach that no diagnostic matches
+            untagged,   // a diagnostic of a built phase that no tag matches
+            unreached,  // a diagnostic of a code no built phase reports
+        };
+
+        struct mismatch_t
+        {
+            mismatch_kind_t kind;
+            uint32_t index; // the tag's, in the specification's `tags`, or the diagnostic's, in `reported`
+        };
+
+        struct comparison_t
+        {
+            core::array_t<mismatch_t> mismatches;
+            phase_t waits_for; // the first phase not built that one of its expectations belongs to; none = nothing pending
+        };
+
+        // Within the reach, exactly: each tag of a built phase's code matches one diagnostic of the same code,
+        // severity, file and whole range, and each diagnostic one tag (R7). Beyond the reach, pending. False when an
+        // allocator refused.
+        bool compare(const specification_t *specification, uint32_t example, core::view_t<const reported_t> reported, comparison_t *comparison);
+        void destroy(comparison_t *comparison);
+
+        // ---- the manifest (manifest.cpp) ----------------------------------------------------------------------------
+
+        // The manifest's hash: 64-bit FNV-1a, as tests/spec/unsupported.txt's header defines it.
+        uint64_t manifest_hash(core::string_view_t bytes);
+
+        // A line of the manifest: `<file>#<anchor> <hash> <feature>`.
+        struct manifest_entry_t
+        {
+            uint32_t line;
+            core::string_view_t file;
+            core::string_view_t anchor;
+            uint64_t hash;
+            core::string_view_t feature;
+            uint32_t example; // the example it names, + 1; 0 when it names none
+        };
+
+        struct manifest_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            core::array_t<manifest_entry_t> entries;
+            core::array_t<problem_t> problems; // at the manifest's lines
+            core::arena_t _text;
+        };
+
+        // Reads the manifest `text`, found at `path`, against the specification: each line well formed and naming an
+        // example of its file and section, the lines in the specification's order, no example twice. False only when
+        // an allocator refuses.
+        bool read_manifest(manifest_t *manifest, const specification_t *specification, core::string_view_t path, core::string_view_t text);
+        void destroy(manifest_t *manifest);
+        // The manifest's entry for `example`, or 0.
+        const manifest_entry_t *entry_for(const manifest_t *manifest, uint32_t example);
+        // The line that lists `example` with `feature`.
+        bool append_manifest_line(core::string_builder_t *out, const specification_t *specification, uint32_t example, core::string_view_t feature);
+
+        // ---- the verdict (expectations.cpp) -------------------------------------------------------------------------
+
+        enum class verdict_t : uint32_t
+        {
+            none = 0,
+            passed,           // every expectation checked, and each held
+            pending,          // each expectation within the reach held, and some wait beyond it (R3)
+            listed,           // ended `unsupported` naming its line's feature, with every expectation before that held
+            failed,           // a mismatch, or an example the reader could not read: listed or not
+            unlisted,         // ended `unsupported` and is not in the manifest: its line is to be added
+            listed_supported, // in the manifest, and did not end `unsupported`: its line is to be removed
+            other_feature,    // ended `unsupported` naming another feature than its line's: the line is to be corrected
+        };
+
+        // V16's verdict for an example, from what the reader made of it, its comparison, the feature its compilation
+        // ended `unsupported` with (empty when it did not), and its manifest entry (0 when unlisted).
+        verdict_t verdict(bool read, const comparison_t *comparison, core::string_view_t unsupported, const manifest_entry_t *entry);
+        // Whether a verdict fails the suite.
+        bool fails(verdict_t verdict);
+
+        // One example compiled, compared and given its verdict, with what a failure's message needs.
+        struct judgement_t
+        {
+            compiled_t compiled;
+            comparison_t comparison;
+            const manifest_entry_t *entry; // the example's line in the manifest, or 0
+            bool read;                     // no problem of the reader's names the example
+            verdict_t verdict;
+        };
+
+        // Judges `example` against `manifest`, allocating from `allocator`. False when an allocator refused.
+        bool judge(const allocator_t *allocator, const specification_t *specification, const manifest_t *manifest, uint32_t example, judgement_t *judgement);
+        void destroy(judgement_t *judgement);
+    } // namespace spec
+} // namespace pyco

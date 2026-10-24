@@ -340,6 +340,11 @@ namespace pyco
             return context->_iterations ? context->_iterations : default_count;
         }
 
+        void fail_at(context_t *context, const char *file, int32_t line, const char *message)
+        {
+            _check(context, false, file, line, message);
+        }
+
         uint64_t next(random_t *random)
         {
             random->state += 0x9E3779B97F4A7C15ull;

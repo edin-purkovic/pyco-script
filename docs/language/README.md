@@ -13,10 +13,20 @@ compiler, the VM and every test are built against.
 | 03 | [Scalars and operators](03-scalars-and-operators.md) | `bool`, the integer and float types, conversions, every operator, the scalar built-ins, formatting |
 | 04 | [Statements](04-statements.md) | Expression statements, assignment, `if`, the ternary, loops, labels, `defer`, `assert`, unreachable code |
 | 05 | [Functions](05-functions.md) | Definitions, parameters and references, calls, returns and multiple results, recursion |
+| 06 | [Structs and methods](06-structs-and-methods.md) | Struct definitions, default values, literals, fields, methods and `this` |
+| 07 | [Enums and match](07-enums-and-match.md) | Enums with and without payloads, `match`, patterns, exhaustiveness |
+| 08 | [Optionals](08-optionals.md) | `?T`, `none`, unwrapping with `if`, `??`, `unwrap()` and `?.` |
+| 09 | [Arrays and maps](09-arrays-and-maps.md) | `[]T`, `[N]T`, `[K: V]`, their operations, and iteration |
+| 10 | [Strings](10-strings.md) | Strings, format specifiers, and the text form of every value |
+| 11 | [Values and references](11-values-and-references.md) | Copying and destroying, equality, exclusivity, spans |
+| 12 | [Functions as parameters](12-functions-as-parameters.md) | Function types, inline functions, captures |
+| 13 | [Interfaces](13-interfaces.md) | Interface definitions, implicit satisfaction, interface values |
+| 14 | [Generics](14-generics.md) | Type parameters, constraints, inference |
+| 15 | [Vectors and matrices](15-vectors-and-matrices.md) | `vec2` to `vec4`, `ivec2` to `ivec4`, `quat`, `mat3`, `mat4` |
+| 16 | [Type definitions](16-type-definitions.md) | Aliases and distinct types |
 | | [Diagnostics](diagnostics.md) | The catalogue of every diagnostic code |
 
-Structs, enums, optionals, arrays, maps, strings beyond literals, interfaces and generics come with stage 02 of the
-specification plan; modules, annotations and the host boundary with stage 03; coroutines with stage 04.
+Modules, annotations and the host boundary come with stage 03 of the specification plan; coroutines with stage 04.
 
 ## Normative terms
 
@@ -34,8 +44,8 @@ This specification is normative. Its words mean exactly this:
 
 **Every operation is defined for every input.** Nothing in Pyco is undefined, unspecified or implementation-defined:
 an operation produces its stated result or traps with a named trap, and the result is the same on every machine, at
-every optimization level and in every build configuration. Two traps, `stack_overflow` and `budget_exhausted`, are the
-only ones whose occurrence depends on the host's configuration ([05](05-functions.md#limits-the-host-sets)).
+every optimization level and in every build configuration. Three traps, `stack_overflow`, `budget_exhausted` and
+`out_of_memory`, are the only ones whose occurrence depends on the host's configuration ([05](05-functions.md#limits-the-host-sets)).
 
 ## Grammar notation
 
@@ -86,7 +96,7 @@ The expectations are ordinary `#` comments, so an example is valid Pyco exactly 
 
 | Tag | Meaning |
 |---|---|
-| `# expect: <value>` | The module compiles without errors (any warnings have tags of their own) and `main` returns `<value>`, written as interpolation formats it ([03](03-scalars-and-operators.md#formatting)). Several results are separated by `, `. A string result is written in double quotes, with `\\`, `\"`, `\n`, `\t`, `\r` and `\0` escaped, any other control character written as `\xNN`, and every other character, braces included, as itself. It sits on a line of its own, once per example. |
+| `# expect: <value>` | The module compiles without errors (any warnings have tags of their own) and `main` returns `<value>`, written in its text form ([10](10-strings.md#the-text-form-of-a-value)). Several results are separated by `, `. A string result is written as a string inside another value is: in double quotes, with `\\`, `\"`, `\n`, `\t`, `\r` and `\0` escaped, any other control character written as `\xNN`, and every other character, braces included, as itself. It sits on a line of its own, once per example. |
 | `# expect error E0201 at "text"` | The compiler reports error E0201 whose primary range covers exactly the first occurrence of `text` on this line. |
 | `# expect warning W0201 at "text"` | The same for a warning. |
 | `# expect trap integer_overflow` | The module compiles without errors, and running `main` traps with `integer_overflow` at an operation on this line. |
@@ -106,8 +116,10 @@ The expectations are ordinary `#` comments, so an example is valid Pyco exactly 
 - **Exactly these.** An example lists every diagnostic the module produces, no more and no fewer. A module that has
   an error reports no warnings ([diagnostics](diagnostics.md#errors-and-warnings-together)), so an example with an
   error lists only errors.
-- **The runner's limits.** The runner gives every example a recursion limit and a step budget, so an example that
-  recurses or loops without end traps with `stack_overflow` or `budget_exhausted` instead of running forever.
+- **The runner's limits.** The runner gives every example a recursion limit, a step budget and an allocator that
+  refuses to hold more than 256 MiB at once, so an example that recurses or loops without end, or asks for more memory
+  than that, traps with `stack_overflow`, `budget_exhausted` or `out_of_memory` instead of running forever or
+  exhausting the machine.
 
 A few rules are about bytes that a Markdown file cannot hold, such as a NUL byte or invalid UTF-8. Those examples
 are fenced with the info string `pyco-bytes`. Inside one, `\xNN` (two hexadecimal digits) stands for the byte `NN`

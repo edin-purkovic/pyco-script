@@ -84,7 +84,8 @@ compound_operator = "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=
 ```
 
 `target = value` stores a value of the target's type (E0316 otherwise) in an existing variable: a local, or a
-`&mutable` parameter (stage 02 adds fields and elements). What is not a variable cannot be assigned: a constant
+`&mutable` parameter, or a field or element of one ([06](06-structs-and-methods.md#fields),
+[09](09-arrays-and-maps.md#indexing-and-slicing)). What is not a variable cannot be assigned: a constant
 (E0204), a by-value parameter (E0507), a `&` parameter (E0512), a loop variable (E0408), and anything else, such as a
 call (E0413).
 
@@ -97,7 +98,7 @@ call (E0413).
 
 **Evaluation order.** Everything evaluates left to right in source order: the operands of an operator, the arguments
 of a call, the values of a multiple assignment. In an assignment, the parts of the target that are expressions (an
-index, from stage 02) are evaluated before the value.
+index) are evaluated before the value.
 
 ```pyco
 main :: function() (int, int, int) {
@@ -305,7 +306,8 @@ range         = expression ( "..<" | "..=" ) expression .
 - **Bounds.** Both bounds have one integer type; untyped constants adapt, and two untyped bounds are `int`. Bounds of
   different types are an error (E0301), and bounds that are not integers are an error (E0409). Both are evaluated
   once, `first` then `last`, before the first iteration.
-- **Values.** The loop visits each value once, ascending by 1. `first ..< last` is empty when `first >= last`, and
+- **Values.** The loop visits each value once, ascending by 1 (a step of another size, or a descending one, is written
+  with `by`, [09](09-arrays-and-maps.md#iteration)). `first ..< last` is empty when `first >= last`, and
   `first ..= last` is empty when `first > last`. A range that ends at the largest value of its type visits that value
   and ends: the loop never computes a value past the end, so it never overflows.
 - **The loop variable** is a new binding for each iteration, holding that iteration's value, with the bounds' type. It is
@@ -320,8 +322,8 @@ range         = expression ( "..<" | "..=" ) expression .
 - `for { }` without a range is not a loop (E0412), and its fix is `while { }`. The compiler then reads it as
   `while { }`.
 - Old Pyco Script's C-style `for` and its `for { }` are dropped: ranges and `while` say the same things with fewer
-  ways to get them wrong. Iterating over collections, and reverse and stepped iteration, come with collections in
-  stage 02.
+  ways to get them wrong. Iterating over arrays, maps, spans and strings, and the two-variable form
+  `for index, item in items`, are in [09](09-arrays-and-maps.md#iteration).
 
 ```pyco
 main :: function() (int, int, int) {

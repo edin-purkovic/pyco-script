@@ -41,10 +41,12 @@ zeros (`0.0` and `-0.0`), both infinities and NaN.
 
 ### Type names
 
-The types above, and `string` (stage 02), are the scalar type names. A name in a type's place that is none of them is
-an error (E0315). Its fix names the Pyco type for the spellings other languages use: `uint` and `unsigned` become
-`uint32`, `double` becomes `float64`, `long` becomes `int64`, `short` becomes `int16`, and `i32`, `u8`, `f32`, `f64` and
-their kin become `int32`, `uint8`, `float32` and `float64`.
+The types above are the scalar type names; `string`, the vector and matrix types and the types a module defines are
+the others. A name in a type's place that is none of them is an error (E0315). Its fix names the Pyco type for the
+spellings other languages use: `uint` and `unsigned` become `uint32`, `double` becomes `float64`, `long` becomes
+`int64`, `short` becomes `int16`, `i32`, `u8`, `f32`, `f64` and their kin become `int32`, `uint8`, `float32` and
+`float64`, and `Vector3`, `Vec3`, `float3` and `Quaternion` and their kin become `vec3` and `quat`
+([15](15-vectors-and-matrices.md)).
 
 ```pyco
 half :: function(count uint) int {   # expect error E0315 at "uint"
@@ -128,8 +130,24 @@ trap, it is an error (E0304) instead. An untyped constant converted to a type ta
 `float64(0.1)` is the float64 nearest to 0.1, not a float32 widened, and an untyped float constant converted to an
 integer type truncates the constant's exact value, with no float type in between: `int(2147483647.0)` is 2147483647,
 while `int(float(2147483647))` is an error, because `float(2147483647)` rounds to 2^31. A conversion takes exactly one
-argument (E0505). Conversions that reinterpret bits, truncate or
-saturate on purpose are spelled once explicit type arguments exist (stage 02).
+argument (E0505).
+
+### Deliberate conversions
+
+Where a conversion must not trap, one of these says what to do instead. Each takes its target type as a type argument
+([14](14-generics.md#type-arguments)), and given a constant argument each is a constant expression.
+
+| Function | From, to | Result |
+|---|---|---|
+| `checked_convert[T](x)` | Any conversion `T(x)` | `T(x)` as a `?T`, and `none` where `T(x)` would trap |
+| `saturating_convert[T](x)` | An integer or a float to an integer type, or `float64` to `float32` | The value clamped to `T.MINIMUM` to `T.MAXIMUM`, a float first truncated toward zero; NaN gives 0 |
+| `wrapping_convert[T](x)` | An integer type to another | The low bits: the value modulo `2^width`, read as two's complement, the conversion counterpart of `wrapping_add` |
+| `bit_cast[T](x)` | Between two scalar types of one size (`float32`, `int32`, `uint32`; `float64`, `int64`, `uint64`; `int8`, `uint8`; `int16`, `uint16`) | The same bits read as `T`; a NaN gives the canonical quiet NaN's bits, so NaN bits stay unobservable |
+
+A deliberate conversion between types it does not cover is an error (E0310), and a `bit_cast` between types of different
+sizes, or of a type that is not a scalar, is an error (E0318). An untyped constant given to `bit_cast` takes its default
+type first, so `bit_cast[uint32](1.0)` reads a `float`'s bits. The vector forms of these functions are not in this
+version.
 
 ```pyco
 main :: function() (int, int, float, int, uint8) {
@@ -191,16 +209,20 @@ meaning C-family languages disagree on, or that C gets wrong, need parentheses:
    (`a | b | c`). Their operands are unary expressions: mixing two different operators of this group, chaining shifts
    (`a << b << c`), or mixing any of them with arithmetic (`a + b << 2`, `x << n + 1`, `mask & a * b`) needs
    parentheses.
-5. **Comparison** `==` `!=` `<` `<=` `>` `>=`, one level, non-associative. Bitwise expressions bind above it, so
+5. **Fallback** `??` ([08](08-optionals.md)), chaining with itself to the right (`a ?? b ?? c` is `a ?? (b ?? c)`). It
+   binds below everything above it and above the comparisons, so `lookup(key) ?? 0 > limit` is
+   `(lookup(key) ?? 0) > limit`, and `count ?? 0 + 1` is `count ?? (0 + 1)`.
+6. **Comparison** `==` `!=` `<` `<=` `>` `>=`, one level, non-associative. Bitwise expressions bind above it, so
    `flags & MASK == 0` means `(flags & MASK) == 0` (in C it means `flags & (MASK == 0)`).
-6. **Logic** `&&` and `||`. Each chains with itself; mixing them needs parentheses.
-7. **The ternary** `if c then a else b` binds loosest ([04](04-statements.md#the-ternary)). Its arms extend as far right
+7. **Logic** `&&` and `||`. Each chains with itself; mixing them needs parentheses.
+8. **The ternary** `if c then a else b` binds loosest ([04](04-statements.md#the-ternary)). Its arms extend as far right
    as they can, and a ternary used as an operand is written in parentheses.
 
 ```grammar
 expression    = ternary | logic .
 logic         = comparison { "&&" comparison } | comparison { "||" comparison } .
-comparison    = operand [ comparison_operator operand ] .
+comparison    = fallback [ comparison_operator fallback ] .
+fallback      = operand [ "??" fallback ] .
 operand       = arithmetic | bitwise | shift .
 arithmetic    = term { ( "+" | "-" ) term } .
 term          = unary { ( "*" | "/" | "%" ) unary } .
@@ -281,8 +303,8 @@ main :: function() int {
 
 - **`+`, `-`, `*`** give the exact result, and **trap with `integer_overflow`** when it does not fit the operands'
   type, signed and unsigned alike: with `count` a `uint32` holding 0, `count - 1` traps, it does not wrap. Wrapping arithmetic is spelled with
-  `wrapping_add` and its kin ([built-in functions](#built-in-functions)); checked forms, which report overflow as a
-  value, and saturating forms come with stage 02.
+  `wrapping_add` and its kin ([built-in functions](#built-in-functions)); `checked_add` gives the result as an optional,
+  and `saturating_add` clamps it to the type's range.
 - **Unary `-`** negates; negating the smallest value of a signed type traps with `integer_overflow`. Unary `-` on an
   unsigned type is an error (E0303), because it could only give 0 or trap; the fix offers `0 - x` or `wrapping_neg(x)`.
 - **`/`** truncates toward zero. **`%`** gives the remainder with the sign of the dividend, so that
@@ -350,8 +372,8 @@ operands' type; unary `-` flips the sign. **Floats never trap.** Division by zer
 - **Each operation rounds on its own.** No operation is fused with another (no fused multiply-add), reassociated, or
   carried out at a wider precision, at any optimization level. A program therefore gives the same float results on
   every machine.
-- **NaN bits are never observable.** Formatting writes every NaN as `nan`, and the conversions that expose bits
-  (stage 02) give the canonical quiet NaN, `0x7FC00000` for `float32` and `0x7FF8000000000000` for `float64`. That is
+- **NaN bits are never observable.** Formatting writes every NaN as `nan`, and any operation that exposes a float's
+  bits gives the canonical quiet NaN, `0x7FC00000` for `float32` and `0x7FF8000000000000` for `float64`. That is
   why results stay identical across machines that produce different NaN bits.
 
 ```pyco
@@ -470,8 +492,9 @@ time:
   the final value has to fit the type it takes (E0304). Typed operands, as in `int8(100) + int8(100)`, compute in
   their type, and a result that does not fit is an error (E0308).
 - Float constant arithmetic is computed in the type the result takes, with the IEEE operations of this chapter in
-  source order, so a folded constant is bit-identical to the same expression run. A constant expression whose value
-  is an infinity or NaN is an error (E0309). A float division by a constant zero in an expression that is not constant
+  source order, so a folded constant is bit-identical to the same expression run. Arithmetic in a constant
+  expression whose result is an infinity or NaN is an error (E0309); naming `float.INFINITY` or `float.NAN`
+  ([limits](#limits)) is not, so `NO_LIMIT :: float.INFINITY` is a constant. A float division by a constant zero in an expression that is not constant
   is not an error: it gives an infinity or NaN when it runs.
 - A constant divisor of zero (E0306) and a constant shift count out of range (E0307) are errors, as stated above.
 
@@ -516,6 +539,11 @@ default of the kind (`float` if any is a float constant).
 | `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)` | Two values of one integer type | The exact result reduced modulo `2^width` into the type, as two's complement hardware gives it |
 | `wrapping_neg(a)` | One integer value | `wrapping_sub(0, a)`, for signed and unsigned types |
 | `rotate_left(x, count)`, `rotate_right(x, count)` | A value of any integer type and a count of any integer type | `x`'s bits rotated by `count` modulo the width; a negative count rotates the other way. Never traps |
+| `checked_add(a, b)`, `checked_sub(a, b)`, `checked_mul(a, b)`, `checked_neg(a)` | Values of one integer type | The exact result as a `?T`, and `none` where the operator would trap |
+| `saturating_add(a, b)`, `saturating_sub(a, b)`, `saturating_mul(a, b)`, `saturating_neg(a)` | Values of one integer type | The exact result clamped to the type's range |
+
+The `wrapping_*`, `checked_*` and `saturating_*` functions take integers; a float is E0302, and operands of two types
+E0301.
 
 `assert` is in the universe scope too ([04](04-statements.md#assert)). Everything else, from `sqrt` to the vector
 functions, is in the `math` module (stage 03).
@@ -550,6 +578,62 @@ main :: function() (float, float, float, int) {
 main :: function() int {
     minimum := -2147483648
     return abs(minimum)   # expect trap integer_overflow
+}
+```
+
+```pyco
+main :: function() (?int8, ?int8, int8, uint8, ?uint8, uint8, int8, uint32) {
+    big := int8(100)
+    return checked_add(big, 27), checked_add(big, 28), saturating_add(big, 100), saturating_sub(uint8(3), 10),
+        checked_convert[uint8](300), saturating_convert[uint8](-5), wrapping_convert[int8](200), bit_cast[uint32](1.0)
+}
+# expect: 127, none, 127, 0, none, 0, -56, 1065353216
+```
+
+```pyco
+main :: function() (int, int, float, int32) {
+    zero := 0.0
+    huge := float64(1e300)
+    return saturating_convert[int](zero / zero), saturating_convert[int](1e20), saturating_convert[float](huge), bit_cast[int32](zero / zero)
+}
+# expect: 0, 2147483647, 3.4028235e+38, 2143289344
+```
+
+```pyco
+main :: function() uint64 {
+    return bit_cast[uint64](1.0)   # expect error E0318 at "bit_cast[uint64](1.0)"
+}
+```
+
+## Limits
+
+Each scalar type names its limits as typed constants: `int8.MINIMUM`, `T.MAXIMUM`.
+
+| Constant | Integer types | `float32` (`float`) and `float64` |
+|---|---|---|
+| `MINIMUM` | The smallest value | The most negative finite value, `-MAXIMUM` |
+| `MAXIMUM` | The largest value | The largest finite value |
+| `SMALLEST_NORMAL` | | The smallest positive normal value |
+| `EPSILON` | | The difference between 1 and the next value |
+| `INFINITY`, `NAN` | | Positive infinity, and the canonical quiet NaN |
+
+A generic function reaches them through a type parameter constrained to `numeric` ([14](14-generics.md)). A name the
+type does not have is an error (E0317); `MAX`, `MIN`, `max_value` and the other spellings of other languages get a fix
+to `MAXIMUM` or `MINIMUM`. Unlike C's `FLT_MIN`, `float.MINIMUM` is the most negative value, not the smallest positive
+one.
+
+```pyco
+NO_LIMIT :: float.INFINITY
+
+main :: function() (int8, int8, uint16, float, float, float, bool) {
+    return int8.MINIMUM, int8.MAXIMUM, uint16.MAXIMUM, float.MAXIMUM, float.EPSILON, NO_LIMIT, float.NAN != float.NAN
+}
+# expect: -128, 127, 65535, 3.4028235e+38, 1.1920929e-07, inf, true
+```
+
+```pyco
+main :: function() int {
+    return int.MAX   # expect error E0317 at "MAX"
 }
 ```
 

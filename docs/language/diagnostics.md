@@ -9,7 +9,10 @@ the rule and shows an example that triggers it.
 - `E` and four digits is an **error**: the module does not compile. `W` and four digits is a **warning**: the module
   compiles and runs exactly as it would without it.
 - The first two digits name the chapter that defines the code: `01` lexical structure, `02` declarations and scopes,
-  `03` scalars and operators, `04` statements, `05` functions. Later chapters continue the series, and `99` is the
+  `03` scalars and operators, `04` statements, `05` functions, `06` structs and methods, `07` enums and match, `08`
+  optionals, `09` arrays and maps, `10` strings, `11` values and references, `12` functions as parameters, `13`
+  interfaces, `14` generics, `15` vectors and matrices, `16` type definitions. Later chapters continue the series, and
+  `99` is the
   implementation limits.
 - A code is never reused and never renumbered. A code that is retired stays in this file, marked retired, so its
   number is never given to anything else. No code has been retired.
@@ -86,7 +89,7 @@ what the fix does, and which kind it is.
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
 | E0301 | The operands of a binary operator (or a range's bounds) have different types, the labels naming each type | manual: a conversion | [Operand types](03-scalars-and-operators.md#operand-types) |
-| E0302 | An operator applied to a type it is not defined for; the note names the likely intent | manual: `x == 0` for `!` on an integer | [Operand types](03-scalars-and-operators.md#operand-types) |
+| E0302 | An operator applied to a type it is not defined for; the note names the likely intent, and for `==` on a type holding an interface or function value, the field that blocks it | manual: `x == 0` for `!` on an integer | [Operand types](03-scalars-and-operators.md#operand-types) |
 | E0303 | Unary `-` on an unsigned type | manual: `0 - x` or `wrapping_neg(x)` | [Integers](03-scalars-and-operators.md#integers) |
 | E0304 | A constant that does not fit the type it takes, an integer constant not exactly representable in the float type it takes, or a conversion of a constant that would trap | | [Untyped constants](03-scalars-and-operators.md#untyped-constants) |
 | E0305 | A float constant where an integer type is required | | [Untyped constants](03-scalars-and-operators.md#untyped-constants) |
@@ -94,13 +97,15 @@ what the fix does, and which kind it is.
 | E0307 | A constant shift count out of range: negative, or at least the width of a typed left operand | | [Bitwise operators and shifts](03-scalars-and-operators.md#bitwise-operators-and-shifts) |
 | E0308 | A constant expression on typed operands whose result does not fit their type | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
 | E0309 | A constant expression whose value is an infinity or NaN | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
-| E0310 | A conversion of a number to `bool` | machine: `x != 0` | [Conversions](03-scalars-and-operators.md#conversions) |
+| E0310 | A conversion of a number to `bool`, or a conversion (deliberate ones included) between types it does not cover | machine for `bool`: `x != 0` | [Conversions](03-scalars-and-operators.md#conversions) |
 | E0311 | A chain of comparisons, such as `low < value < high` | machine: `low < value && value < high` | [Precedence](03-scalars-and-operators.md#precedence) |
 | E0312 | Operators that may not be combined without parentheses | machine: the parentheses C would read | [Precedence](03-scalars-and-operators.md#precedence) |
 | E0313 | `and`, `or` or `not` used as an operator | machine: `&&`, `\|\|`, `!` | [Logic](03-scalars-and-operators.md#logic) |
 | E0314 | `**`, which is not an operator; the note points to `math.pow` | | [Floats](03-scalars-and-operators.md#floats) |
-| E0315 | An unknown type name | machine for the known spellings: `uint32` for `uint`, `float64` for `double`, and so on | [Type names](03-scalars-and-operators.md#type-names) |
+| E0315 | An unknown type name; for `byte` and `rune`, the note says how to define them | machine for the known spellings: `uint32` for `uint`, `float64` for `double`, `vec3` for `Vector3`, `quat` for `Quaternion`, and so on | [Type names](03-scalars-and-operators.md#type-names) |
 | E0316 | A value of one type where another is required: an assigned or returned value | | [Operand types](03-scalars-and-operators.md#operand-types) |
+| E0317 | A limit a scalar type does not have, such as `int.MAX` | machine for the known spellings: `MAXIMUM`, `MINIMUM` | [Limits](03-scalars-and-operators.md#limits) |
+| E0318 | A `bit_cast` between types of different sizes, or of a type that is not a scalar | | [Deliberate conversions](03-scalars-and-operators.md#deliberate-conversions) |
 
 ## 04 Statements
 
@@ -143,7 +148,7 @@ what the fix does, and which kind it is.
 | E0508 | A `&mutable` argument without its marker | machine: insert `&mutable` | [Parameters](05-functions.md#parameters) |
 | E0509 | A `&mutable` marker on an argument whose parameter is not `&mutable` | machine: remove it | [Parameters](05-functions.md#parameters) |
 | E0510 | A `&mutable` argument that is not an assignable variable | | [Parameters](05-functions.md#parameters) |
-| E0511 | A variable passed as `&mutable` and again by reference in the same call | | [Parameters](05-functions.md#parameters) |
+| E0511 | A `&mutable` argument (a mutable method's receiver included) that overlaps another argument passed by reference in the same call: the same variable, or overlapping paths | | [Parameters](05-functions.md#parameters), [Exclusivity](11-values-and-references.md#exclusivity) |
 | E0512 | An assignment to a `&` parameter | manual: make it `&mutable` | [Parameters](05-functions.md#parameters) |
 | E0513 | A parameter without a type | | [Definitions](05-functions.md#definitions) |
 | E0514 | A call returning several values, or none, used as one value; or a call returning none discarded with `_ =` | | [Multiple results](05-functions.md#multiple-results) |
@@ -158,6 +163,127 @@ what the fix does, and which kind it is.
 | E0523 | A single result type in parentheses | machine: remove them | [Definitions](05-functions.md#definitions) |
 | W0501 | A parameter the function never uses | manual: start its name with `_` | [Parameters](05-functions.md#parameters) |
 
+## 06 Structs and methods
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E0601 | Two fields of one struct with the same name | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
+| E0602 | A field default that is not a constant expression | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
+| E0603 | A struct or enum that contains itself by value, directly or through an optional or a fixed array | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
+| E0604 | A field or method the type does not have; the note names the nearest one | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
+| E0605 | A field named twice in a literal | | [Struct literals](06-structs-and-methods.md#struct-literals) |
+| E0606 | A literal value without its field's `.name =` | machine where the field is clear: add the names | [Struct literals](06-structs-and-methods.md#struct-literals) |
+| E0607 | A type used where a value is expected | machine: append `{}` | [Default values](06-structs-and-methods.md#default-values) |
+| E0608 | An assignment to a field of `this` in a method that is not `mutable` | machine: `mutable function` | [Methods](06-structs-and-methods.md#methods) |
+| E0609 | A mutable method called on a receiver that can't be assigned | | [Methods](06-structs-and-methods.md#methods) |
+| E0610 | A method named like a field or another method of its type | | [Methods](06-structs-and-methods.md#methods) |
+| E0611 | A method on a built-in type, or on a name that is not a type | | [Methods](06-structs-and-methods.md#methods) |
+| E0612 | A struct literal in the header of an `if`, `while`, `for` or `match` without parentheses | machine: add them | [Struct literals](06-structs-and-methods.md#struct-literals) |
+| E0613 | `this` outside a method | | [Methods](06-structs-and-methods.md#methods) |
+| E0614 | A `:=` declaration in a method of a name that is a member of `this`'s type | machine: `this.name = ...` | [Methods](06-structs-and-methods.md#methods) |
+
+## 07 Enums and match
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E0701 | Two cases of one enum with the same name | | [Enum definitions](07-enums-and-match.md#enum-definitions) |
+| E0702 | A case in an expression without its enum's name | machine: add the name | [Enum definitions](07-enums-and-match.md#enum-definitions) |
+| E0703 | An explicit case value that is not a distinct constant integer within `int`, or one on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
+| E0704 | A `match` that does not cover every value; the cases missing are listed | machine: add an arm for each | [match](07-enums-and-match.md#match) |
+| E0705 | A pattern that names the wrong number of payload fields | | [match](07-enums-and-match.md#match) |
+| E0706 | A pattern that is not a case of the value's enum, or a constant of another type | | [match](07-enums-and-match.md#match) |
+| E0707 | `->` or `:` in place of `=>` | machine: `=>` | [match](07-enums-and-match.md#match) |
+| E0708 | An arm of a `match` expression of another type than the others, or with no value | | [match](07-enums-and-match.md#match) |
+| E0709 | A pattern for a case with a payload written without it | machine: `_` for each field | [match](07-enums-and-match.md#match) |
+| W0701 | An arm that can never be reached | | [match](07-enums-and-match.md#match) |
+
+## 08 Optionals
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E0801 | `none` where nothing gives it a type | manual: `?int{}` and kin | [The type](08-optionals.md#the-type) |
+| E0802 | An optional used where its value is needed | manual: `??` or `if value :=` | [The type](08-optionals.md#the-type) |
+| E0803 | `if name := expression` with an expression that is not an optional | | [Getting the value out](08-optionals.md#getting-the-value-out) |
+| E0804 | `?.` or `??` with something other than an optional on its left | | [Getting the value out](08-optionals.md#getting-the-value-out) |
+
+## 09 Arrays and maps
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E0901 | A constant index outside a fixed array's length | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
+| E0902 | An array literal of another length where a fixed array is expected | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
+| E0903 | An array literal whose elements have different types | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
+| E0904 | A key type that is not hashable, such as a float; the note says why | | [Operations](09-arrays-and-maps.md#operations) |
+| E0905 | A compound assignment to a map element | machine: `m[k] = (m[k] ?? V{}) + value` and kin | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
+| E0906 | A constant key written twice in a map literal | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
+| E0907 | A `for` over something that can't be iterated | | [Iteration](09-arrays-and-maps.md#iteration) |
+| E0908 | A `by` step that is a constant zero | | [Iteration](09-arrays-and-maps.md#iteration) |
+| E0909 | A reference loop over something that is not a variable, or a field or element of one | | [Iteration](09-arrays-and-maps.md#iteration) |
+| E0910 | An index that is not an integer | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
+| E0911 | `len()`, `size()`, `count` or `length` without parentheses | machine: `length()` | [Operations](09-arrays-and-maps.md#operations) |
+| E0912 | An empty array literal `[]` | machine where the context gives the type: `[]T{}` | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
+
+## 10 Strings
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1001 | Indexing a string; the note names `byte(i)` and the `for` loop | | [Strings](10-strings.md#strings) |
+| E1002 | An unknown format specifier | machine for `.2f` and kin: `.2` | [Format specifiers](10-strings.md#format-specifiers) |
+| E1003 | A format specifier that does not suit the value's type | | [Format specifiers](10-strings.md#format-specifiers) |
+| E1004 | An interface or function value interpolated, which has no text form | | [The text form of a value](10-strings.md#the-text-form-of-a-value) |
+| E1005 | `split` with a constant empty separator | | [Strings](10-strings.md#strings) |
+
+## 11 Values and references
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1101 | A use, inside a reference loop, of a path that overlaps the collection it iterates | | [Exclusivity](11-values-and-references.md#exclusivity) |
+| E1102 | A span parameter passed by value | machine: `&` | [Spans](11-values-and-references.md#spans) |
+| E1103 | A span, function value or reference stored, returned or captured; the message names the escape | | [Value semantics](11-values-and-references.md#value-semantics) |
+
+## 12 Functions as parameters
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1201 | An assignment to a captured variable inside an inline function | | [Captures](12-functions-as-parameters.md#captures) |
+| E1202 | A method used as a value | manual: an inline function that calls it | [Function types and values](12-functions-as-parameters.md#function-types-and-values) |
+
+## 13 Interfaces
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1301 | A value whose type does not satisfy the interface it converts to; the member missing or different is named | | [Satisfying an interface](13-interfaces.md#satisfying-an-interface) |
+| E1302 | Two members of one interface with the same name | | [Interface definitions](13-interfaces.md#interface-definitions) |
+| E1303 | A member of an interface that is not a method | | [Interface definitions](13-interfaces.md#interface-definitions) |
+
+## 14 Generics
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1401 | A type parameter the call does not let the compiler infer | machine: write the type arguments | [Type arguments](14-generics.md#type-arguments) |
+| E1402 | A type parameter inferred as two different types, both named | | [Type arguments](14-generics.md#type-arguments) |
+| E1403 | A type argument that does not meet a constraint; the missing method or operator is named | | [Type arguments](14-generics.md#type-arguments) |
+| E1404 | An operation in a generic body that its constraints do not allow | machine: add the constraint | [Constraints](14-generics.md#constraints) |
+| E1405 | A wrong number of type arguments | | [Type parameters](14-generics.md#type-parameters) |
+| E1406 | A generic type written without its type arguments | | [Type parameters](14-generics.md#type-parameters) |
+| E1407 | A method of a generic type whose receiver does not restate the type parameters | machine: `stack[T].push` | [Type parameters](14-generics.md#type-parameters) |
+
+## 15 Vectors and matrices
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1501 | A swizzle that names a component twice, assigned | | [Components and swizzles](15-vectors-and-matrices.md#components-and-swizzles) |
+| E1502 | A swizzle that mixes `xyzw` and `rgba` names | | [Components and swizzles](15-vectors-and-matrices.md#components-and-swizzles) |
+| E1503 | A component the vector does not have | | [Components and swizzles](15-vectors-and-matrices.md#components-and-swizzles) |
+| E1504 | A constructor given too many or too few components | | [Construction](15-vectors-and-matrices.md#construction) |
+
+## 16 Type definitions
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E1601 | A type definition that depends on itself; labels on every definition in the cycle | | [Aliases](16-type-definitions.md#aliases) |
+| E1602 | `distinct` before something that is not a type | | [Distinct types](16-type-definitions.md#distinct-types) |
+
 ## 99 Implementation limits
 
 | Code | Meaning | Defined in |
@@ -166,8 +292,9 @@ what the fix does, and which kind it is.
 | E9902 | An integer constant expression with an intermediate magnitude of `2^128` or more | [Constants](02-declarations-and-scopes.md#constants) |
 
 A compiler has other limits, each of which will be an `E99xx` error rather than a crash, whatever the input: how
-deeply expressions and blocks nest, the parameters and results of one function, the locals of one function, the
-length of a string literal, and the size of a source file. Milestone M3 sets their numbers and gives them codes and
+deeply expressions, blocks and type arguments nest, the parameters and results of one function, the locals of one
+function, the fields of a struct, the cases of an enum, the type parameters of a generic, the length of a fixed array
+and of a string literal, and the size of a source file. Milestone M3 sets their numbers and gives them codes and
 examples; until then they have no codes.
 
 ## Traps
@@ -177,12 +304,20 @@ the call stack ([README](README.md#normative-terms)).
 
 | Trap | Raised by | Defined in |
 |---|---|---|
-| `integer_overflow` | Integer `+`, `-`, `*` and their compound and `++`/`--` forms, unary `-` and `abs` of the smallest signed value, and the smallest signed value divided by -1, when the exact result does not fit | [Integers](03-scalars-and-operators.md#integers) |
-| `division_by_zero` | Integer `/` and `%` by zero | [Integers](03-scalars-and-operators.md#integers) |
+| `integer_overflow` | Integer `+`, `-`, `*` and their compound and `++`/`--` forms, unary `-` and `abs` of the smallest signed value, and the smallest signed value divided by -1, when the exact result does not fit; per component on integer vectors | [Integers](03-scalars-and-operators.md#integers), [Operators](15-vectors-and-matrices.md#operators) |
+| `division_by_zero` | Integer `/` and `%` by zero, per component on integer vectors | [Integers](03-scalars-and-operators.md#integers) |
 | `shift_out_of_range` | A shift count that is negative or at least the width of the shifted type | [Bitwise operators and shifts](03-scalars-and-operators.md#bitwise-operators-and-shifts) |
-| `conversion_out_of_range` | A conversion whose value the target type can't hold, including a float NaN or infinity converted to an integer | [Conversions](03-scalars-and-operators.md#conversions) |
+| `conversion_out_of_range` | A conversion whose value the target type can't hold, including a float NaN or infinity converted to an integer, an integer converted to an enum that has no case for it, and a vector component | [Conversions](03-scalars-and-operators.md#conversions), [Enums without payloads](07-enums-and-match.md#enums-without-payloads), [Construction](15-vectors-and-matrices.md#construction) |
+| `index_out_of_bounds` | An index, slice or byte offset outside its array, span or string | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
+| `array_empty` | `pop()` on an empty array | [Operations](09-arrays-and-maps.md#operations) |
+| `none_unwrapped` | `unwrap()` on an empty optional | [Getting the value out](08-optionals.md#getting-the-value-out) |
+| `string_boundary` | A string slice whose end falls inside a character's bytes | [Strings](10-strings.md#strings) |
+| `invalid_step` | A `for` whose `by` step is zero when the loop starts | [Iteration](09-arrays-and-maps.md#iteration) |
+| `empty_separator` | `split` with an empty separator | [Strings](10-strings.md#strings) |
 | `assertion_failed` | An `assert` whose condition is false | [assert](04-statements.md#assert) |
 | `stack_overflow` | A call deeper than the host's recursion limit | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 | `budget_exhausted` | An entry that runs out of the step budget the host gave it | [Limits the host sets](05-functions.md#limits-the-host-sets) |
+| `out_of_memory` | A value that needs memory the host's allocator does not give | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 
-`stack_overflow` and `budget_exhausted` are the only traps whose occurrence depends on the host's configuration.
+`stack_overflow`, `budget_exhausted` and `out_of_memory` are the only traps whose occurrence depends on the host's
+configuration.

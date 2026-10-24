@@ -1,0 +1,362 @@
+# 09 Arrays and maps
+
+Pyco has three containers: the dynamic array `[]T`, the fixed array `[N]T` and the map `[K: V]`. Each is a value, so
+copying one gives a copy ([11](11-values-and-references.md)); dynamic arrays and maps make that copy cheap by sharing
+storage until one side changes it. Any type can be an element, and any hashable type a key.
+
+## Types and literals
+
+| Type | What it is |
+|---|---|
+| `[]T` | A dynamic array: any number of `T`s, growing and shrinking |
+| `[N]T` | A fixed array of exactly `N` `T`s, held inline; `N` is a constant integer |
+| `[K: V]` | A map from keys of type `K` to values of type `V`, kept in insertion order |
+
+- **An array literal** `[1, 2, 3]` is a `[]T` of its elements' type, or a `[N]T` where a fixed array of exactly that
+  length is expected; a literal of another length there is an error (E0902). Its elements have one type (untyped
+  constants adapt); elements of different types are an error (E0903). An empty `[]` has no element to give it a type
+  and is an error (E0912) whose fix writes `[]T{}`, with `T` from the context where there is one.
+- **A map literal** `["ana": 3, "bo": 5]` lists keys and values. A constant key written twice is an error (E0906).
+- **The empty containers** are default values ([06](06-structs-and-methods.md#default-values)): `[]int{}`,
+  `[4]float{}` (four zeros), `[string: int]{}`.
+- Literals of constants are constant expressions: `PRIMES :: [2, 3, 5, 7]`.
+
+```pyco
+squares :: function() [3]int {
+    return [1, 4]   # expect error E0902 at "[1, 4]"
+}
+
+main :: function() int {
+    return squares()[0]
+}
+```
+
+```pyco
+main :: function() int {
+    mixed := [1, "two"]   # expect error E0903 at '"two"'
+    return 0
+}
+```
+
+```pyco
+main :: function() int {
+    counts := ["a": 1, "a": 2]   # expect error E0906 at '"a"' (2)
+    return 0
+}
+```
+
+## Indexing and slicing
+
+- **`items[i]`** is the element at `i`, counted from 0. `i` may be of any integer type (E0910 otherwise). An index
+  outside `0` to `length() - 1` **traps with `index_out_of_bounds`**; a constant index outside a fixed array's length
+  is an error (E0901).
+- **`items[i] = value`** replaces an element. If the array shares its storage with a copy, it is first given storage
+  of its own, so the copy does not change.
+- **`items[first ..< last]`** and **`items[first ..= last]`** are a new `[]T` of those elements. A slice shares
+  storage with its array until either changes, so making one costs O(1). A range outside the array traps with
+  `index_out_of_bounds`.
+- **`scores[key]`** reads a map's value as a `?V`: `none` when the key is missing, never a trap. **`scores[key] =
+  value`** inserts the key, or replaces its value. Because the read is an optional, a compound assignment to a map
+  element (`scores["ana"] += 1`) is an error (E0905) whose fix writes `scores["ana"] = (scores["ana"] ?? 0) + 1`.
+
+```pyco
+main :: function() ([4]int, int, []int) {
+    grid := [4]int{}
+    grid[2] = 7
+    numbers := [10, 20, 30, 40]
+    return grid, grid.length(), numbers[1 ..= 2]
+}
+# expect: [0, 0, 7, 0], 4, [20, 30]
+```
+
+```pyco
+main :: function() int {
+    numbers := [1, 2, 3]
+    position := 3
+    return numbers[position]   # expect trap index_out_of_bounds
+}
+```
+
+```pyco
+main :: function() int {
+    grid := [4]int{}
+    return grid[4]   # expect error E0901 at "4"
+}
+```
+
+```pyco
+main :: function() int {
+    numbers := [1, 2, 3]
+    return numbers[1.5]   # expect error E0910 at "1.5"
+}
+```
+
+```pyco
+main :: function() int {
+    counts := [string: int]{}
+    counts["a"] += 1   # expect error E0905 at 'counts["a"] += 1'
+    return counts.length()
+}
+```
+
+## Operations
+
+The operations of the containers are methods ([06](06-structs-and-methods.md#methods)). The ones that change the
+container need an assignable receiver (E0609). `length()` is the size of every container (and of a string,
+[10](10-strings.md)); `len()`, `size()`, `count` and `length` without parentheses, the spellings of other languages,
+are an error (E0911) whose fix writes `length()`.
+
+| Arrays | |
+|---|---|
+| `length()` | The number of elements |
+| `push(value)` | Appends; amortized O(1) |
+| `pop()` | Removes and returns the last element; **traps with `array_empty`** when there is none |
+| `last()` | The last element as a `?T`, without removing it |
+| `insert(index, value)`, `remove(index)` | Insert before `index` (which may equal `length()`), or remove and return the element at `index`; trap with `index_out_of_bounds` |
+| `clear()` | Removes every element |
+| `reserve(count)` | Makes room for `count` elements in total, so pushing up to that many does not reallocate |
+| `contains(value)`, `index_of(value)` | Whether `value` is an element, and the index of its first occurrence as a `?int`; need `T` comparable |
+| `sort()` | Sorts ascending, stably (equal elements keep their order); needs `T` ordered. On floats it orders by `<`, with every NaN after every number and equal to every other NaN, and `-0.0` equal to `0.0`, so the result is fully determined |
+| `sort_by(key)` | Sorts stably by `key(element)`, where `key` is a function from the element to an ordered type ([12](12-functions-as-parameters.md)); a float key orders as in `sort()`. This is how an array of structs is sorted |
+| `reversed()` | A copy in reverse order |
+| `swap(i, j)` | Exchanges two elements, which two `&mutable` arguments could not ([11](11-values-and-references.md#exclusivity)) |
+
+A fixed array has `length()`, indexing, slicing, `contains`, `index_of`, `sort`, `reversed` and `swap`; it never
+changes length.
+
+| Maps | |
+|---|---|
+| `length()` | The number of keys |
+| `contains(key)` | Whether the key is present |
+| `remove(key)` | Removes the key and returns its value as a `?V` |
+| `clear()` | Removes every key |
+| `keys()`, `values()` | The keys, or the values, as an array in iteration order |
+
+**Map order is insertion order.** Iteration, `keys()` and `values()` give the keys in the order they were first
+inserted. Removing a key keeps the others in order, and assigning to a key that is present keeps its place. A
+program's result never depends on hashing.
+
+**Keys** are of a hashable type: integer types, `bool`, `string`, an enum without payloads, the integer vectors
+`ivec2` to `ivec4` (grid coordinates), and structs and enums made only of these. A float, a float vector, or anything
+holding one is not a key (E0904): NaN is unequal to itself and `-0.0` equal to `0.0`, so neither could be found again
+reliably.
+
+```pyco
+main :: function() ([]int, int, int, ?int) {
+    numbers := [3, 1, 2]
+    numbers.push(5)
+    numbers.sort()
+    last := numbers.pop()
+    copy := numbers
+    copy[0] = 100
+    return numbers, last, copy[0], numbers.index_of(3)
+}
+# expect: [1, 2, 3], 5, 100, 2
+```
+
+```pyco
+main :: function() ([string: int], ?int, ?int, []string) {
+    scores := ["ana": 3, "bo": 5]
+    scores["cy"] = 1
+    scores["ana"] = 4
+    removed := scores.remove("bo")
+    return scores, scores["cy"], removed, scores.keys()
+}
+# expect: ["ana": 4, "cy": 1], 1, 5, ["ana", "cy"]
+```
+
+```pyco
+main :: function() ([ivec2: string], ?string) {
+    tiles := [ivec2: string]{}
+    tiles[ivec2(1, 2)] = "wall"
+    return tiles, tiles[ivec2(0, 0)]
+}
+# expect: [ivec2(1, 2): "wall"], none
+```
+
+```pyco
+player :: struct { name string, score int }
+
+by_score :: function(entry player) int {
+    return entry.score
+}
+
+main :: function() ([]float, []string) {
+    zero := 0.0
+    values := [2.0, zero / zero, -zero, 1.0, zero]
+    values.sort()
+    players := [player { .name = "ana", .score = 3 }, player { .name = "bo", .score = 1 }, player { .name = "cy", .score = 3 }]
+    players.sort_by(by_score)
+    names := []string{}
+    for entry in players {
+        names.push(entry.name)
+    }
+    return values, names
+}
+# expect: [-0.0, 0.0, 1.0, 2.0, nan], ["bo", "ana", "cy"]
+```
+
+```pyco
+main :: function() int {
+    stack := []int{}
+    return stack.pop()   # expect trap array_empty
+}
+```
+
+```pyco
+main :: function() int {
+    items := []   # expect error E0912 at "[]"
+    return 0
+}
+```
+
+```pyco
+main :: function() int {
+    weights := [float: int]{}   # expect error E0904 at "float"
+    return weights.length()
+}
+```
+
+```pyco
+main :: function() int {
+    numbers := [1, 2, 3]
+    return numbers.len()   # expect error E0911 at "len"
+}
+```
+
+## Iteration
+
+```grammar
+for_statement = [ label ":" ] "for" [ name "," ] [ "&" [ "mutable" ] ] ( name | "_" ) "in" iterable block .
+iterable      = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] .
+```
+
+`for` runs its body once for each element of an array, fixed array, span ([11](11-values-and-references.md#spans)) or
+map, or for each value of a range ([04](04-statements.md#for)). Iterating anything else is an error (E0907).
+
+| Form | Each iteration |
+|---|---|
+| `for item in items` | `item` is a copy of the element |
+| `for index, item in items` | `index` is the element's position, from 0, as an `int`, and `item` the element |
+| `for &item in items` | `item` reads the element in place, never copying it |
+| `for &mutable item in items` | `item` is the element itself: assigning it changes the array |
+| `for value in scores`, `for key, value in scores` | Over a map, in insertion order: its values, or its keys and values (also with `&` and `&mutable` before `value`) |
+
+- **The position comes first** in the two-variable form, as it does in Go, Python and Rust: `for index, item`,
+  `for key, value`. Old Pyco Script put the value first; an author used to the common order would then swap the two
+  without any error whenever they have one type (`[]int`, `[int: int]`), so Pyco follows the common order instead.
+  Indices and keys are always read-only.
+- **A by-value loop iterates the collection as it was when the loop began.** Taking that snapshot costs O(1), because
+  the storage is shared. The body may change the collection (push to it, sort it, assign it); the loop goes on over
+  the snapshot, and the change costs one copy of the storage, only if it happens.
+- **A reference loop (`&item`, `&mutable item`) holds the collection exclusively** while it runs: anything else in the
+  body that uses the collection is an error ([11](11-values-and-references.md#exclusivity)). That is what lets `item`
+  be the element itself. Its subject must be a variable, or a field or element of one; a reference loop over a
+  temporary is an error (E0909).
+- **No write is ever lost.** Before a `&mutable` loop starts, the array is given storage of its own if it shares any,
+  and each `item` is then the element in that storage. A write through `item` changes the array at once, so it stays
+  however the loop ends: at its end, by `break`, by `continue` or by `return`. (Old Pyco Script lost the write in
+  `for &mutable x in a { x = 99; break }`; the first example below is that loop.)
+- **Steps.** `for value in first ..< last by step` and `..= last by step` count by `step`, any nonzero integer of the
+  bounds' type. A negative step counts down, from `first` toward `last`: `5 ..= 1 by -2` is 5, 3, 1. A step that is a
+  constant zero is an error (E0908); one that is zero when the loop starts **traps with `invalid_step`**. The loop never
+  computes a value past its end, so it never overflows. Without `by`, the step is 1.
+- To iterate an array backwards, iterate `items.reversed()` or count down over its indices.
+
+```pyco
+main :: function() int {
+    a := [1, 2, 3]
+    for &mutable x in a {
+        x = 99
+        break
+    }
+    return a[0]
+}
+# expect: 99
+```
+
+```pyco
+main :: function() (int, int, string) {
+    values := [10, 20, 30]
+    weighted := 0
+    for index, value in values {
+        weighted += index * value
+    }
+    for &mutable value in values {
+        value += 1
+    }
+    order := ""
+    for key, count in ["x": 1, "y": 2] {
+        order += "{key}{count}"
+    }
+    return weighted, values[2], order
+}
+# expect: 80, 31, "x1y2"
+```
+
+```pyco
+main :: function() []int {
+    list := [1, 2]
+    for item in list {
+        list.push(item * 10)
+    }
+    return list
+}
+# expect: [1, 2, 10, 20]
+```
+
+```pyco
+main :: function() (string, string) {
+    down := ""
+    for value in 5 ..= 1 by -2 {
+        down += "{value}"
+    }
+    up := ""
+    for value in 0 ..< 10 by 3 {
+        up += "{value}"
+    }
+    return down, up
+}
+# expect: "531", "0369"
+```
+
+```pyco
+main :: function() int {
+    total := 0
+    step := 0
+    for value in 0 ..< 5 by step {   # expect trap invalid_step
+        total += value
+    }
+    return total
+}
+```
+
+```pyco
+main :: function() int {
+    total := 0
+    for value in 0 ..< 5 by 0 {   # expect error E0908 at "0" (2)
+        total += value
+    }
+    return total
+}
+```
+
+```pyco
+main :: function() int {
+    total := 0
+    for item in 5 {   # expect error E0907 at "5"
+        total += item
+    }
+    return total
+}
+```
+
+```pyco
+main :: function() int {
+    total := 0
+    for &mutable item in [1, 2] {   # expect error E0909 at "[1, 2]"
+        total += item
+    }
+    return total
+}
+```

@@ -1,0 +1,335 @@
+# 06 Structs and methods
+
+A struct is a named group of fields. Like every type in Pyco it is a value: assigning one, passing it or returning it
+gives the receiver its own copy ([11](11-values-and-references.md)). Methods are functions attached to a type, reached
+through a value of it, and they read the value's fields through `this`.
+
+## Struct definitions
+
+```grammar
+struct_definition = type_name "::" "struct" "{" [ field { "," field } [ "," ] ] "}" .
+field             = name type [ "=" expression ] .
+```
+
+`player :: struct { name string, health int = 100, position vec3 }` defines a struct type at the module level. Its
+name is in snake_case, like every type's.
+
+- **Fields** are each a name and a type, separated by commas. The braces of a definition are like a literal's: line
+  endings inside them are whitespace ([01](01-lexical.md#how-statements-end)), so a definition over several lines puts a
+  comma after each field. A trailing comma is allowed, in this list as in every comma-separated list.
+- Two fields of one struct with the same name are an error (E0601).
+- **A field's default** follows `=` and is a constant expression of the field's type
+  ([02](02-declarations-and-scopes.md#constants)); anything else is an error (E0602). A field without one takes its
+  type's default value.
+- **A struct may not contain itself by value**, directly or through an optional (`?node`) or a fixed array (`[4]node`),
+  because its size would be infinite (E0603, reported once for the type, at the first field in source order through
+  which it contains itself). `[]node` and `[string: node]` hold their elements elsewhere and are allowed.
+- **Layout.** A struct's fields are laid out as C lays out a struct of the same fields: in declaration order, each at
+  its type's alignment, with the size rounded up to the largest alignment. A host can therefore declare the same struct
+  in C++ and share memory with a script, when its fields are scalars, vectors, matrices, and structs made of these
+  ([15](15-vectors-and-matrices.md) gives the vector and matrix layouts). How strings, arrays, maps, optionals, enums
+  and interface values look to a host is specified with the host boundary (stage 03).
+
+```pyco
+player :: struct {
+    name string = "nobody",
+    health int = 100,
+    position vec3,
+}
+
+main :: function() (string, int, float) {
+    ana := player { .name = "ana" }
+    ana.position.y = 2.0
+    nobody := player{}
+    return ana.name, nobody.health, ana.position.y
+}
+# expect: "ana", 100, 2.0
+```
+
+```pyco
+point :: struct { x int, x int }   # expect error E0601 at "x" (2)
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+roll :: function() int {
+    return 4
+}
+
+dice :: struct { seed int = roll() }   # expect error E0602 at "roll()"
+
+main :: function() int {
+    return dice{}.seed
+}
+```
+
+```pyco
+node :: struct { value int, next ?node }   # expect error E0603 at "?node"
+
+main :: function() int {
+    return 1
+}
+```
+
+## Default values
+
+**`T{}` is the default value of every type `T`**, a struct or not:
+
+| Type | `T{}` |
+|---|---|
+| A struct | Every field at its default, or at its type's default where it has none |
+| Integers, floats | `0`, `0.0` |
+| `bool`, `string` | `false`, `""` |
+| `?T` | `none` ([08](08-optionals.md)) |
+| `[]T`, `[K: V]` | Empty ([09](09-arrays-and-maps.md)) |
+| `[N]T` | `N` elements, each `T{}` |
+| An enum without payloads | Its first case ([07](07-enums-and-match.md)) |
+| `vec2`, `vec3`, `vec4` and the integer vectors | Every component zero |
+| `quat`, `mat3`, `mat4` | The identity ([15](15-vectors-and-matrices.md)) |
+
+The default value is always a valid value of its type, which is why a quaternion's is the identity, not zero. Generic
+code relies on it ([14](14-generics.md)): `total := T{}` works for every `T`.
+
+**A type is not a value.** Old Pyco Script wrote `p := point` for a new point and `items := []int` for an empty array;
+in Pyco a type name where a value is expected is an error (E0607) whose fix appends `{}`.
+
+```pyco
+point :: struct { x int, y int }
+
+main :: function() point {
+    spot := point   # expect error E0607 at "point"
+    return spot
+}
+```
+
+## Struct literals
+
+```grammar
+struct_literal = type "{" [ field_value { "," field_value } [ "," ] ] "}" .
+field_value    = "." name "=" expression .
+```
+
+`point { .x = 1, .y = 2 }` is a value of the struct `point`. Each field is named with a leading `.`, in any order, and
+a field not named takes its default, so `point{}` is the default value.
+
+- A field the struct does not have is an error (E0604), with a note naming the nearest field.
+- A field named twice is an error (E0605).
+- A field written without its `.` (`point { x = 1 }`), or a value with no field name at all (`point { 1, 2 }`), is an
+  error (E0606) whose fix adds the names. User structs have no positional literals; vectors have constructors
+  ([15](15-vectors-and-matrices.md)).
+- In the header of an `if`, `while`, `for` or `match`, `name {` opens the body ([01](01-lexical.md#how-statements-end)),
+  so a struct literal there is written in parentheses; without them it is an error (E0612) whose fix adds them.
+- A literal whose field values are all constant is a constant expression, so `ORIGIN :: point{}` is a constant.
+
+```pyco
+point :: struct { x int, y int }
+
+ORIGIN :: point{}
+
+main :: function() (point, bool) {
+    spot := point { .y = 2 }
+    return spot, spot == ORIGIN
+}
+# expect: point { .x = 0, .y = 2 }, false
+```
+
+```pyco
+point :: struct { x int, y int }
+
+main :: function() point {
+    return point { .x = 1, .x = 2 }   # expect error E0605 at ".x" (2)
+}
+```
+
+```pyco
+point :: struct { x int, y int }
+
+main :: function() point {
+    return point { x = 1 }   # expect error E0606 at "x = 1"
+}
+```
+
+```pyco
+point :: struct { x int, y int }
+
+main :: function() int {
+    spot := point{}
+    if spot == point { .x = 1 } {   # expect error E0612 at "point { .x = 1 }"
+        return 1
+    }
+    return 0
+}
+```
+
+## Fields
+
+`value.field` reads a field, of any value: a variable, a returned value, an element. A field of a variable, or of a
+field or element of one, can be assigned, and so can a field of a field to any depth: `player.position.x = 100.0`.
+
+- A field the type does not have is an error (E0604), with the nearest field named.
+- Writing a field of a constant is the constant error (E0204); a field of a parameter, the parameter's (E0507, E0512).
+
+```pyco
+point :: struct { x int, y int }
+
+main :: function() int {
+    spot := point{}
+    return spot.z   # expect error E0604 at "z"
+}
+```
+
+## Methods
+
+```grammar
+method_definition = type_name [ type_parameters ] "." name "::" [ "mutable" ] "function"
+                    "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
+```
+
+`counter.next :: function() int { ... }` defines a method of the type `counter`. A method is called through a value of
+its type, `ticks.next()`, and inside it that value is `this`.
+
+- **`this` is a reference to the value the method was called on**, never a copy. In a plain method it is read-only:
+  assigning a field of `this` is an error (E0608) whose fix makes the method `mutable function`.
+- **A `mutable function` may change `this`.** `counter.advance :: mutable function() { ... }`. Modifiers of a function
+  stand before the word `function` (stage 04 adds `async` in the same place).
+- **A mutable method's receiver must be assignable**: a local, a `&mutable` parameter, or a field or element of one. A
+  `&` or by-value parameter, a constant, a loop variable or a temporary is an error (E0609), and so is `this` in a plain
+  method, which is read-only (`this.advance()` there is E0609). The receiver is not marked
+  at the call: `ticks.advance()`, like `items.push(x)`, already names what changes. (A `&mutable` argument of a free
+  function is still marked, [05](05-functions.md#parameters).)
+- **Fields are reached only through `this.`.** A bare name is never a field. When a bare name that nothing declares
+  matches a field of `this`, the undefined-name error (E0202) notes "did you mean `this.value`?": old Pyco Script
+  turned such a name into a new local, which then quietly went unused.
+- **A local never takes a member's name.** Inside a method, a `:=` declaration of a name that is a field or method of
+  `this`'s type, in a multiple declaration or an `if` binding as well, is an error (E0614) whose fix writes
+  `this.name = ...`: old Pyco Script made such a name a local, which the rest of the method then read where the field
+  was meant. A parameter may share a field's name (`this.value = value`), because a parameter can't be assigned.
+- **One namespace for members.** A type's fields and methods share their names: a method named like a field, or two
+  methods with one name, is an error (E0610).
+- **Methods belong to their type.** A method is defined in the module that defines its type (stage 03), on a type a
+  script declares: a struct, an enum ([07](07-enums-and-match.md)), a distinct type ([16](16-type-definitions.md)) or a
+  generic type ([14](14-generics.md)). Defining one on a built-in type, or on a name that is not a type, is an error
+  (E0611).
+- A method calls another as `this.other()`, and calls chain: `first.add(second).scale(2)`.
+- `this` outside a method is an error (E0613).
+- Functions attached to a type without a value (`vec3.zero()`) are not in this version; a plain function does that.
+
+```pyco
+counter :: struct { value int, step int = 1 }
+
+counter.next :: function() int {
+    return this.value + this.step
+}
+
+counter.advance :: mutable function() {
+    this.value = this.next()
+}
+
+counter.set :: mutable function(value int) {
+    this.value = value
+}
+
+main :: function() int {
+    ticks := counter { .step = 2 }
+    ticks.set(10)
+    ticks.advance()
+    ticks.advance()
+    return ticks.value
+}
+# expect: 14
+```
+
+```pyco
+counter :: struct { value int }
+
+counter.reset :: function() {
+    this.value = 0   # expect error E0608 at "this.value"
+}
+
+main :: function() int {
+    ticks := counter{}
+    ticks.reset()
+    return ticks.value
+}
+```
+
+```pyco
+counter :: struct { value int }
+
+counter.advance :: mutable function() {
+    this.value += 1
+}
+
+run :: function(ticks counter) int {
+    ticks.advance()   # expect error E0609 at "ticks"
+    return ticks.value
+}
+
+main :: function() int {
+    return run(counter{})
+}
+```
+
+```pyco
+counter :: struct { value int }
+
+counter.reset :: mutable function() {
+    value = 0   # expect error E0202 at "value"
+}
+
+main :: function() int {
+    ticks := counter{}
+    ticks.reset()
+    return ticks.value
+}
+```
+
+```pyco
+counter :: struct { value int }
+
+counter.reset :: mutable function() {
+    value := 0   # expect error E0614 at "value"
+    this.value = value
+}
+
+main :: function() int {
+    ticks := counter{}
+    ticks.reset()
+    return ticks.value
+}
+```
+
+```pyco
+counter :: struct { value int }
+
+counter.value :: function() int {   # expect error E0610 at "value"
+    return 1
+}
+
+main :: function() int {
+    return counter{}.value
+}
+```
+
+```pyco
+int.doubled :: function() int {   # expect error E0611 at "int"
+    return 2
+}
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+half :: function() int {
+    return this.value   # expect error E0613 at "this"
+}
+
+main :: function() int {
+    return half()
+}
+```

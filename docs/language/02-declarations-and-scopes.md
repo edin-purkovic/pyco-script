@@ -5,7 +5,7 @@ agree on which one was meant:
 
 | Syntax | What it does |
 |---|---|
-| `name :: definition` | **Defines** something fixed at compile time: a function, a constant (and, from stage 02, a type) |
+| `name :: definition` | **Defines** something fixed at compile time: a function, a constant, a type |
 | `name := expression` | **Declares** a new local variable and gives it its first value |
 | `name = expression` | **Assigns** a new value to a local that already exists |
 
@@ -151,7 +151,7 @@ definitions never share a name, so there is no overloading.
 The rule is about visibility, not spelling. Two sibling blocks may each declare the same name, and so may an inner
 block that ends before the enclosing block declares it, because neither name is visible where the other is declared.
 A name reached through a module (`math.sqrt`, stage 03) occupies nothing, and fields and methods are never in scope
-on their own (stage 02 reaches them through a value or `this.`).
+on their own ([06](06-structs-and-methods.md) reaches them through a value or `this.`).
 
 Old Pyco Script let an inner block shadow an outer name, and its compiler then overwrote the outer variable at every
 optimization level. Banning the declaration removes the question.
@@ -202,10 +202,15 @@ so a script can never redefine one, and a reader always knows what `max(...)` me
 | Kind | Names |
 |---|---|
 | Types, which double as conversions ([03](03-scalars-and-operators.md#conversions)) | `bool` `int` `int8` `int16` `int32` `int64` `uint8` `uint16` `uint32` `uint64` `float` `float32` `float64` `string` |
-| Scalar functions ([03](03-scalars-and-operators.md#built-in-functions)) | `min` `max` `clamp` `abs` `wrapping_add` `wrapping_sub` `wrapping_mul` `wrapping_neg` `rotate_left` `rotate_right` |
+| Vector and matrix types ([15](15-vectors-and-matrices.md)) | `vec2` `vec3` `vec4` `ivec2` `ivec3` `ivec4` `quat` `mat3` `mat4` |
+| Generic types ([08](08-optionals.md), [11](11-values-and-references.md#spans)) | `optional` (the type `?T` names) `span` |
+| Constraints ([14](14-generics.md#constraints)) | `comparable` `ordered` `numeric` `integer` `hashable` |
+| Scalar functions ([03](03-scalars-and-operators.md#built-in-functions)) | `min` `max` `clamp` `abs` `wrapping_add` `wrapping_sub` `wrapping_mul` `wrapping_neg` `checked_add` `checked_sub` `checked_mul` `checked_neg` `saturating_add` `saturating_sub` `saturating_mul` `saturating_neg` `rotate_left` `rotate_right` |
+| Deliberate conversions ([03](03-scalars-and-operators.md#deliberate-conversions)) | `checked_convert` `saturating_convert` `wrapping_convert` `bit_cast` |
 | Checks ([04](04-statements.md#assert)) | `assert` |
 
-The universe stays this small on purpose, and every one of its names matches its counterpart in shader languages.
+The universe stays this small on purpose: its functions are a fixed few, every one named as in shader languages, and
+everything else it holds is a type, whose names no script would give a local.
 Functions that will keep growing in number, such as `sqrt`, `sin`, `floor` and the vector functions, live in the
 `math` module (stage 03), which a script imports and may use unqualified through a selective import. Adding a
 function to `math` therefore never breaks a script that already uses that name for something else.
@@ -221,8 +226,8 @@ module level or in a function body, where it is visible like a local from its de
 
 - **Constant expressions.** The expression is a constant expression: literals; other constants; the operators of
   [03](03-scalars-and-operators.md) applied to constants; a ternary whose condition and arms are constant;
-  conversions of constants; and the scalar functions of the universe scope (`min`, `max`, `clamp`, `abs`, `wrapping_*`
-  and `rotate_*`) applied to constants. Anything else in it (a local, a parameter, a call of a script function, an
+  conversions of constants; and the scalar functions and deliberate conversions of the universe scope (`min`, `max`,
+  `clamp`, `abs`, `wrapping_*`, `checked_*`, `saturating_*`, `rotate_*`, `bit_cast`) applied to constants. Anything else in it (a local, a parameter, a call of a script function, an
   interpolated string) is an error (E0209). Whether script functions can run at compile time is decided in stage 03.
 - **Typed and untyped.** A constant whose expression is a conversion, `LIMIT :: int64(5)`, or any expression with a
   type, is typed: it has that type everywhere. A constant whose expression is untyped, `LIMIT :: 5`, is an untyped
@@ -240,8 +245,7 @@ module level or in a function body, where it is visible like a local from its de
   label on each other definition in it.
 - **Fixed.** Assigning to a constant is an error (E0204).
 
-Functions are defined only at the module level; a function (or, from stage 02, a type) defined in a function body is
-an error (E0212).
+Functions and types are defined only at the module level; one defined in a function body is an error (E0212).
 
 ```pyco
 SPEED :: 4 # untyped: an int here, a float where a float is needed
@@ -325,8 +329,8 @@ every use in the module.
 
 | What it names | Case | Pattern |
 |---|---|---|
-| Locals, parameters, functions, labels; from stage 02 on, types, fields, methods and modules | snake_case | `[a-z_][a-z0-9_]*` |
-| Constants (`::` definitions that are not functions or types); from stage 02 on, type parameters | UPPER_SNAKE | `_?[A-Z][A-Z0-9_]*` |
+| Locals, parameters, functions, labels, types, fields, methods, enum cases and modules | snake_case | `[a-z_][a-z0-9_]*` |
+| Constants (`::` definitions that are not functions or types) and type parameters | UPPER_SNAKE | `_?[A-Z][A-Z0-9_]*` |
 
 - A constant written in another case is an error (E0206); any other name written in another case is an error (E0207).
 - A name that contains `__` is an error (E0208): two underscores in a row are kept for names the compiler generates.

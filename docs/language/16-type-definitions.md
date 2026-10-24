@@ -1,0 +1,107 @@
+# 16 Type definitions
+
+Besides structs, enums and interfaces, a module can give a type another name (an alias), or make a new type with an
+existing type's representation that does not mix with it (a distinct type).
+
+```grammar
+type_definition = type_name "::" [ "distinct" ] type .
+```
+
+## Aliases
+
+`tile_index :: int` makes `tile_index` another name for `int`. An alias is the same type: values of the two mix freely,
+and a diagnostic uses whichever name the source wrote. The right side is a type, which is how the definition differs
+from a constant's; the name is a type's, in snake_case. An alias may name an instantiated generic type
+(`int_stack :: stack[int]`); generic aliases are not in this version.
+
+A type definition that depends on itself, directly or through others, is an error (E1601), reported at the first
+definition of the cycle in source order.
+
+`byte` and `rune`, which old Pyco Script planned as built-in aliases, are not built in: under the shadowing ban a
+built-in name blocks every local of that name, and `byte` is the natural name of a local in any loop over bytes. A
+module that wants one defines it: `byte :: uint8`. Used without a definition, either is E0315, whose note says so.
+
+## Distinct types
+
+`meters :: distinct float` makes a new type with `float`'s representation and operators, which **never mixes with
+`float`, or with another distinct type, without a conversion**. That catches the mistakes units and spaces invite:
+seconds added to frames, a local position passed where a world position belongs.
+
+- **Conversions** go both ways and cost nothing: `meters(2.5)`, `float(distance)`.
+- **Operators** are the base type's, between two values of the distinct type, and give the distinct type:
+  `meters + meters` is `meters`. An untyped constant adapts like beside any typed operand (`distance * 2.0`); a value of
+  the base type does not, and mixing them is an error (E0301) with a conversion as its fix.
+- **Methods** may be defined on a distinct type, as on any type a script declares. A distinct struct has the base's
+  fields but none of its methods.
+- `position :: distinct vec3` keeps the vector operators, swizzles and constructors. Its components and swizzles have
+  the base's types: of a `color :: distinct vec4`, `tint.rgb` is a `vec3` and `tint.r` a `float`.
+- The right side of `distinct` must be a type (E1602).
+
+```pyco
+meters :: distinct float
+seconds :: distinct float
+tile_index :: int
+
+seconds.milliseconds :: function() float {
+    return float(this) * 1000.0
+}
+
+speed :: function(distance meters, time seconds) float {
+    return float(distance) / float(time)
+}
+
+main :: function() (float, meters, int, float) {
+    run := meters(100.0)
+    run += meters(10.0)
+    first := tile_index(3)
+    return speed(run, seconds(10.0)), run * 2.0, first + 1, seconds(0.25).milliseconds()
+}
+# expect: 11.0, meters(220.0), 4, 250.0
+```
+
+```pyco
+color :: distinct vec4
+
+main :: function() (vec3, float, color) {
+    tint := color(vec4(0.25, 0.5, 0.75, 1.0))
+    return tint.rgb, tint.a, tint * 2.0
+}
+# expect: vec3(0.25, 0.5, 0.75), 1.0, color(vec4(0.5, 1.0, 1.5, 2.0))
+```
+
+```pyco
+meters :: distinct float
+seconds :: distinct float
+
+main :: function() float {
+    total := meters(1.0) + seconds(1.0)   # expect error E0301 at "meters(1.0) + seconds(1.0)"
+    return 0.0
+}
+```
+
+```pyco
+first_type :: second_type   # expect error E1601 at "first_type"
+second_type :: first_type
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+half :: distinct 0.5   # expect error E1602 at "0.5"
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+checksum :: function(value byte) int {   # expect error E0315 at "byte"
+    return 0
+}
+
+main :: function() int {
+    return checksum(1)
+}
+```

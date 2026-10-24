@@ -1,0 +1,297 @@
+# 07 Enums and match
+
+An enum is a type whose value is one of a fixed set of cases, each of which may carry values of its own (its payload).
+`match` takes a value apart by its case, and the compiler checks that every case is handled.
+
+## Enum definitions
+
+```grammar
+enum_definition = type_name [ type_parameters ] "::" "enum" "{" case { "," case } [ "," ] "}" .
+case            = name [ "(" field { "," field } [ "," ] ")" ] [ "=" expression ] .
+```
+
+`shape :: enum { circle(radius float), rectangle(width float, height float), empty }` defines an enum. Each case is a
+name, with its payload declared like a parameter list. As with struct fields, the cases are separated by commas and
+the braces are a literal's.
+
+- Two cases with one name are an error (E0701).
+- An enum may not contain itself by value, as a struct may not (E0603); `[]tree` gives the indirection a recursive
+  enum needs.
+- Methods may be defined on an enum like on a struct ([06](06-structs-and-methods.md#methods)), and `this` is the enum
+  value.
+
+**A value is built by naming its enum and its case:** `shape.circle(2.0)`, `shape.empty`. The payload's values are
+positional and all required, like a call's arguments (E0505, E0506). A case without its enum's name in an expression
+(`.circle(2.0)`) is an error (E0702) whose fix adds it: the leading-dot form is for patterns only.
+
+```pyco
+color :: enum { red, red }   # expect error E0701 at "red" (2)
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+shape :: enum { circle(radius float), empty }
+
+main :: function() shape {
+    return .circle(1.0)   # expect error E0702 at ".circle"
+}
+```
+
+```pyco
+tree :: enum { leaf, branch(left tree, right tree) }   # expect error E0603 at "tree" (2)
+
+main :: function() int {
+    return 1
+}
+```
+
+## Enums without payloads
+
+An enum whose cases carry no payload has an integer value for each case: its position from 0, or a constant integer
+written after `=`. `int(e)` (or any integer type) converts an enum to its value, and `priority(n)` converts an integer
+back, trapping with `conversion_out_of_range` when no case has that value. Hosts and saved data rely on these numbers,
+so they are part of the type. The values are `int` constants, and the enum is stored as an `int`.
+
+- Explicit values are only for enums without payloads, must be constant integers that fit an `int`, and must differ;
+  anything else is an error (E0703).
+- An enum with payloads has no integer conversion (E0310).
+- Its default value, `priority{}`, is its first case.
+
+```pyco
+priority :: enum { low = 1, normal = 5, high = 10 }
+
+main :: function() (int, priority, priority) {
+    level := priority(5)
+    return int(priority.high), level, priority{}
+}
+# expect: 10, priority.normal, priority.low
+```
+
+```pyco
+priority :: enum { low = 1, normal = 5, high = 10 }
+
+main :: function() priority {
+    value := 7
+    return priority(value)   # expect trap conversion_out_of_range
+}
+```
+
+```pyco
+priority :: enum { low = 1, high = 1 }   # expect error E0703 at "1" (2)
+
+main :: function() int {
+    return 1
+}
+```
+
+## match
+
+```grammar
+match   = "match" expression "{" arm { arm } "}" .
+arm     = pattern "=>" ( expression | statement | block ) .
+pattern = "." name [ "(" binding { "," binding } ")" ] | constant | constant ( "..<" | "..=" ) constant | "_" .
+binding = name | "_" .
+```
+
+`match value { ... }` compares a value with each arm's pattern in order and runs the first arm that matches. Its body
+is a block, so each arm stands on a line of its own ([01](01-lexical.md#how-statements-end)): `pattern => result`.
+`->` or `:` in place of `=>`, the spellings of other languages, is an error (E0707) with a fix.
+
+**Patterns:**
+
+- **`.case(bindings)`** matches a case of the value's enum. Each payload field is bound, in order, to a name, which
+  obeys the shadowing ban, or to `_` to ignore it. Every field is listed: a pattern naming the wrong number is an error
+  (E0705), and a case with a payload written without one (`.circle`) is an error (E0709) whose fix adds `_` for each
+  field.
+- **`.case`** alone matches a case that has no payload.
+- **A constant** (an integer, character, string or bool) matches an equal value, and **a range of integer constants**
+  (`1 ..= 3`) matches every value in it.
+- **`_`** matches anything.
+- A pattern that is not a case of the value's enum, or a constant of another type, is an error (E0706).
+
+**Exhaustiveness.** A `match` must cover every value its subject can have: every case of an enum, both values of a
+`bool`, and the whole range of an integer type, which its constants and ranges may cover without a `_`; a match on
+strings needs a `_` arm. One that does not is an error (E0704) that lists what is
+missing, with a fix that adds those arms. An arm that can never be reached, because an earlier arm or `_` already
+covers everything it matches, is a warning (W0701).
+
+On an enum that will grow, prefer listing every case to writing `_`: when a case is added, every `match` without `_`
+reports it until it is handled, where a `_` would take the new case silently.
+
+**As an expression,** a `match` gives the value of the arm that ran. Every arm is then an expression, and all have one
+type (untyped constants adapt, as with the ternary); an arm of another type, or one with no value, is an error
+(E0708). **As a statement,** each arm is a statement or a block.
+
+```pyco
+PI :: 3.14159
+
+shape :: enum {
+    circle(radius float),
+    rectangle(width float, height float),
+    empty,
+}
+
+shape.area :: function() float {
+    return match this {
+        .circle(radius) => PI * radius * radius
+        .rectangle(width, height) => width * height
+        .empty => 0.0
+    }
+}
+
+main :: function() (float, float, float) {
+    return shape.circle(1.0).area(), shape.rectangle(2.0, 3.0).area(), shape.empty.area()
+}
+# expect: 3.14159, 6.0, 0.0
+```
+
+```pyco
+describe :: function(count int) string {
+    return match count {
+        0 => "none"
+        1 ..= 3 => "few"
+        _ => "many"
+    }
+}
+
+main :: function() (string, string, string) {
+    return describe(0), describe(2), describe(40)
+}
+# expect: "none", "few", "many"
+```
+
+```pyco
+half :: function(value uint8) string {
+    return match value {
+        0 ..< 128 => "low"
+        128 ..= 255 => "high"
+    }
+}
+
+main :: function() (string, string) {
+    return half(5), half(200)
+}
+# expect: "low", "high"
+```
+
+```pyco
+main :: function() int {
+    total := 0
+    for index in 0 ..< 4 {
+        match index % 2 == 0 {
+            true => total += 10
+            false => {
+                total += 1
+            }
+        }
+    }
+    return total
+}
+# expect: 22
+```
+
+```pyco
+shape :: enum { circle(radius float), empty }
+
+shape.area :: function() float {
+    return match this {   # expect error E0704 at "match"
+        .circle(radius) => radius * radius
+    }
+}
+
+main :: function() float {
+    return shape.empty.area()
+}
+```
+
+```pyco
+shape :: enum { rectangle(width float, height float), empty }
+
+shape.area :: function() float {
+    return match this {
+        .rectangle(width) => width   # expect error E0705 at ".rectangle(width)"
+        .empty => 0.0
+    }
+}
+
+main :: function() float {
+    return shape.empty.area()
+}
+```
+
+```pyco
+shape :: enum { circle(radius float), empty }
+
+shape.area :: function() float {
+    return match this {
+        .square(side) => side * side   # expect error E0706 at ".square(side)"
+        _ => 0.0
+    }
+}
+
+main :: function() float {
+    return shape.empty.area()
+}
+```
+
+```pyco
+shape :: enum { circle(radius float), empty }
+
+shape.area :: function() float {
+    return match this {
+        .circle(radius) => radius * radius
+        .empty -> 0.0   # expect error E0707 at "->"
+    }
+}
+
+main :: function() float {
+    return shape.empty.area()
+}
+```
+
+```pyco
+shape :: enum { circle(radius float), empty }
+
+shape.label :: function() float {
+    return match this {
+        .circle(radius) => radius
+        .empty => "none"   # expect error E0708 at '"none"'
+    }
+}
+
+main :: function() float {
+    return shape.empty.label()
+}
+```
+
+```pyco
+shape :: enum { circle(radius float), empty }
+
+shape.area :: function() float {
+    return match this {
+        .circle => 1.0   # expect error E0709 at ".circle"
+        .empty => 0.0
+    }
+}
+
+main :: function() float {
+    return shape.empty.area()
+}
+```
+
+```pyco
+describe :: function(count int) string {
+    return match count {
+        _ => "any"
+        0 => "none"   # expect warning W0701 at "0 =>"
+    }
+}
+
+main :: function() string {
+    return describe(0)
+}
+# expect: "any"
+```

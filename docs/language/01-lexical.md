@@ -104,8 +104,8 @@ decimal_digit = "0" … "9" .
 identifier    = ( letter | "_" ) { letter | decimal_digit | "_" } .
 ```
 
-An unexpected character, one that starts no token, is an error (E0105), and the compiler skips it. In this chapter
-that includes `$`, `` ` ``, `\`, `@` and `?`; later chapters give `@` and `?` meanings.
+An unexpected character, one that starts no token, is an error (E0105), and the compiler skips it. That includes
+`$`, `` ` `` and `\`, and `@` until stage 03 gives it a meaning.
 
 ```pyco
 main :: function() int {
@@ -127,8 +127,8 @@ These words are reserved and cannot name anything. Using one as a name is an err
 
 | Words | Status |
 |---|---|
-| `break` `continue` `defer` `else` `false` `for` `function` `if` `in` `mutable` `return` `then` `true` `while` | Keywords of this stage |
-| `async` `await` `emit` `enum` `export` `import` `interface` `match` `struct` `this` | Reserved for later chapters |
+| `break` `by` `continue` `defer` `distinct` `else` `enum` `false` `for` `function` `if` `in` `interface` `match` `mutable` `none` `return` `struct` `then` `this` `true` `while` | Keywords |
+| `async` `await` `emit` `export` `import` | Reserved for stages 03 and 04 |
 | `and` `not` `or` | Reserved so that their use gets a diagnostic naming `&&`, `!` and `||` ([03](03-scalars-and-operators.md#logic)) |
 
 The names of the built-in types and functions (`int`, `float`, `min`, `assert`, ...) are not keywords. They are names
@@ -153,8 +153,14 @@ main :: function() int {
 | `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | Compound assignment ([04](04-statements.md#assignment)) |
 | `++` `--` | Increment and decrement statements ([04](04-statements.md#increment-and-decrement)) |
 | `..<` `..=` | Ranges ([04](04-statements.md#for)) |
-| `(` `)` `{` `}` `,` `:` | Grouping, calls, blocks, lists, labels |
-| `[` `]` `.` | Used from chapter 02 on (indexing, generics, fields, qualified names) |
+| `(` `)` `{` `}` `,` `:` | Grouping, calls, blocks, lists, labels, map types and literals |
+| `[` `]` `.` | Arrays and indexing ([09](09-arrays-and-maps.md)), type arguments ([14](14-generics.md)), fields and methods ([06](06-structs-and-methods.md)) |
+| `?` `??` `?.` | Optional types, fallbacks and chaining ([08](08-optionals.md)) |
+| `=>` | The arms of a `match` ([07](07-enums-and-match.md)) |
+
+**Trailing commas.** In every comma-separated list (parameters, arguments, the members of a struct, enum or interface,
+the elements of a literal) a comma may follow the last item. Where one goes is a matter of layout only, which the
+formatter (milestone M8) will settle: a trailing comma exactly when the closing bracket stands on a line of its own.
 
 These are tokens only so that their use gets a precise diagnostic: `;` (E0106), `//` and `/*` (E0120), `**` (E0314),
 `..` (E0410) and `->` (E0518).
@@ -252,7 +258,8 @@ exponent      = "e" [ "+" | "-" ] decimals .
   once, correctly (to nearest, ties to even), to the float type it finally takes, and never through a wider type
   first. A literal too large for that type is an error (E0304); a literal too small for it rounds to zero, or to a
   denormal, like any other.
-- Infinities and NaN are not literals. They come from arithmetic or from the `math` module (stage 03).
+- Infinities and NaN are not literals. They are `float.INFINITY` and `float.NAN` (and the same for `float64`,
+  [03](03-scalars-and-operators.md#limits)), or come from arithmetic.
 
 ```pyco
 main :: function() float {
@@ -287,9 +294,7 @@ line ending stands for itself; a raw tab is allowed.
   is an error (E0114).
 - Raw strings and multi-line strings are not in this version of the language.
 
-The value of a string literal has the type `string`. Strings are specified in stage 02; until then a string can be a
-literal, an interpolation, a value that is passed, returned or bound with `:=`, and a result written in an
-expectation.
+The value of a string literal has the type `string`, specified in [10](10-strings.md).
 
 ```pyco
 main :: function() string {
@@ -321,9 +326,11 @@ main :: function() string {
 
 Inside a string literal, `{expression}` is replaced by the expression's value, formatted as stated in
 [03](03-scalars-and-operators.md#formatting). Any expression may be interpolated, including one that holds string
-literals of its own, as long as it has no line ending inside the braces; spaces around it are ignored. This chapter's
-types that can be interpolated are the integer and float types, `bool` and `string` (stage 02 extends the list and
-adds format specifiers). `{{` and `}}` stand for literal braces.
+literals of its own, as long as it has no line ending inside the braces; spaces around it are ignored. The
+interpolation ends at the `}` that closes its `{`, counting the brackets and braces of anything inside it, so
+`"{point { .x = 1 }}"` interpolates a struct literal. Every value
+except interface and function values can be interpolated, as its text form, and a format specifier may follow the
+expression ([10](10-strings.md#format-specifiers)). `{{` and `}}` stand for literal braces.
 
 - A `}` that closes nothing is an error (E0115), with a fix to `}}`.
 - An empty `{}`, a `{` whose line ends before its `}`, or a `{` the string ends inside, is an error (E0116).
@@ -389,11 +396,12 @@ main :: function() int {
 The line ending is the only thing that ends a statement. There are no semicolons.
 
 1. **Inside brackets, newlines are whitespace.** The innermost open bracket decides: inside `( )` and `[ ]`, and
-   inside the braces of a literal (stage 02), a line ending is whitespace, so a call, a parameter list or a condition
+   inside the braces of a literal ([06](06-structs-and-methods.md), [09](09-arrays-and-maps.md)) or of a struct, enum
+   or interface definition, a line ending is whitespace, so a call, a parameter list or a condition
    in parentheses can run over as many lines as it needs. Inside a block's `{ }`, line endings are significant again.
 2. **A line that can end, ends.** Anywhere else, a line ending ends the current statement when the line's last token
-   is one that can end one: an identifier, a literal, `true`, `false`, `return`, `break`, `continue`, `)`, `]`, `}`,
-   `++` or `--`. After any other token, such as a binary operator, `,`, `.`, `:=`, `=`, `::`, `then` or `else`, the
+   is one that can end one: an identifier, a literal, `true`, `false`, `none`, `this`, `return`, `break`,
+   `continue`, `)`, `]`, `}`, `++` or `--`. After any other token, such as a binary operator, `,`, `.`, `:=`, `=`, `::`, `then` or `else`, the
    statement continues on the next line.
 3. **A line never starts with a binary operator.** A line whose first token is a binary operator (`+ - * / % & | ^ <<
    >> && || == != < <= > >=`) is an error (E0122), because the previous line has already ended. The diagnostic says to
@@ -403,8 +411,8 @@ The line ending is the only thing that ends a statement. There are no semicolons
    (E0123). The compiler then reads it as if a line ending stood before it.
 6. **One layout for blocks.** The `{` that opens a block is on the same line as its header (the `if`, `while`, `for`,
    `defer` or function signature), and an `else` is on the same line as the `}` before it. Anything else is an error,
-   E0124 or E0125, each with a fix. In the header of an `if`, `while` or `for`, `name {` always opens the body; a struct
-   literal there (stage 02) is written in parentheses.
+   E0124 or E0125, each with a fix. In the header of an `if`, `while`, `for` or `match`, `name {` always opens the body;
+   a struct literal there is written in parentheses ([06](06-structs-and-methods.md#struct-literals)).
 7. **No semicolons.** `;` is an error (E0106) whose fix removes it, or replaces it with a line break where two
    statements share the line. Old Pyco Script allowed semicolons as optional terminators; Pyco drops them so that every
    statement has one spelling. There is no backslash line continuation either.
@@ -430,6 +438,18 @@ main :: function() int {
                      42)
 }
 # expect: 42
+```
+
+`none` and `this` end a line like a name does:
+
+```pyco
+main :: function() (?int, int) {
+    nothing := ?int{}
+    nothing = none
+    count := 1
+    return nothing, count
+}
+# expect: none, 1
 ```
 
 A `return` at the end of its line is a bare `return`, so a value meant to be returned has to start on the same line:

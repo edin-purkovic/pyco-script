@@ -10,13 +10,14 @@ it). Run one heavy process at a time: one preset's build or suites, never two at
 | `debug` | Debug, `-O0 -g` | on | Writing and debugging; the default |
 | `dev` | RelWithDebInfo, `-O2 -g` | on | Optimized code with asserts on: what the optimizer does to the library, with its checks still in |
 | `release` | Release, `-O3` | off | What a host ships; the build benchmarks use |
-| `sanitize` | Debug at `-O1` with `-fsanitize=address,undefined -fno-sanitize-recover=all` | on | Memory errors and undefined behavior in Pyco's C++. Any finding stops the program with a nonzero exit, so it fails its suite |
+| `sanitize` | Debug at `-O1` with `-fsanitize=address,undefined -fno-sanitize-recover=all` | on | Memory errors and undefined behavior in Pyco's C++. Any finding stops the program with exit status 1, so it fails its suite. The suites set `abort_on_error=0`, so a finding never calls abort() and no crash report is written |
 | `gcc` | Debug, with `g++-15` | on | **Unverified.** gcc is not installed on this machine, and installing it needs the user's approval. Until a run of it is recorded here, a claim that Pyco builds with gcc is untested |
 
 Each preset builds into `build/<preset>/`. Every preset uses the same warnings and code generation
 (`cmake/pyco_flags.cmake`): C++20, no exceptions, no RTTI, warnings as errors, and `-ffp-contract=off` with no fast-math
-flags, because the language promises the same float results on every machine. Leaks are covered by the tracking
-allocator (plan 002, stage 02), not by the sanitizer: LeakSanitizer does not run on macOS arm64.
+flags, because the language promises the same float results on every machine. Leaks are caught by the tracking
+allocator every case runs under ([below](#memory-in-the-suites)), not by the sanitizer: LeakSanitizer does not run on
+macOS arm64.
 
 ## Build and run
 
@@ -37,16 +38,40 @@ build/debug/bin/pyco-core-tests --list                   # the names
 ```
 
 Exit codes: 0 when every selected case passed, 1 when one failed, 2 for a usage error (an unknown option, a bad case
-table, or a name or prefix that matches no case).
+table, a name or prefix that matches no case, or `--break-at=` without a number of 1 or more).
+
+## Memory in the suites
+
+Every case runs under a fresh tracking allocator, `context->allocator`, and allocates through it. When the case ends,
+the runner checks it, and each finding is a failure of the case:
+
+```
+FAIL <case> memory: free of a pointer that is not allocated here (freed twice, or never allocated)
+FAIL <case> memory: allocation #3 (16 bytes) freed or reallocated with size 24
+FAIL <case> memory: allocation #3 (16 bytes, alignment 16) freed or reallocated with alignment 32
+FAIL <case> memory: allocation #3 (16 bytes) written past its end
+FAIL <case> leak: allocation #3, 16 bytes
+```
+
+A free of a pointer the tracker does not hold, or with the wrong size or alignment, is recorded and refused, never
+passed on to the heap, so the case goes on. A block written past its end is recorded and still freed. Up to 8 leaks are
+listed, oldest first. Allocations are numbered from 1 in each case, so `--break-at=N` with that one case selected
+traps at the allocation a line names, and the debugger shows what made it:
+
+```sh
+perl -e 'alarm 60; exec @ARGV' lldb --batch -o run -k "bt 8" -k quit -- build/debug/bin/pyco-core-tests some_case --break-at=3 < /dev/null
+```
 
 ## What ctest runs
 
 | Entry | What it checks | Presets |
 |---|---|---|
-| `pyco-runner-tests` | The test runner: reports, filters, exit codes, bad tables | all |
-| `pyco-core-tests` | `PYCO_COUNT_OF`, `PYCO_UNUSED`, the assert setting against the build type, a disabled assert never evaluating its condition, float arithmetic not fused | all |
+| `pyco-runner-tests` | The test runner: reports, filters, exit codes, bad tables, memory and leak reports, `--break-at=` | all |
+| `pyco-core-tests` | `PYCO_COUNT_OF`, `PYCO_UNUSED`, the assert setting against the build type, a disabled assert never evaluating its condition, float arithmetic not fused; allocation: the wrappers, the heap at every alignment, the heap's direct path (`HEAP_MALLOC_ALIGNMENT`), arenas (alignment, growth that never moves a block, rewind, in-place reallocation and where it stops, a parent's failure) and the tracking allocator (leaks, misuse, guards, `fail_at`, churn) | all |
 | `pyco-runner-reports-a-failure` | A deliberately failing case ends the real process with exit code 1 and names its case, file and line | all |
 | `pyco-assert-reports-and-traps` | A failing `PYCO_ASSERT`, run under lldb: one line with file, line, condition and message, then a trap | asserts on, on macOS |
+| `pyco-break-at-traps` | A tracking allocator's `break_at`, run under lldb: the `break_at 2 reached` line, then a trap in `_deliberate_break_at` (in Release and MinSizeRel, where it is inlined into `main`, any frame #1) | on macOS |
+| `pyco-sanitizer-options-ASAN`, `pyco-sanitizer-options-UBSAN` | Each runtime, asked with `help=1`, prints `abort_on_error` as false: the options in `tests/test/sanitizer_options.cpp` are in effect | `sanitize` |
 | `pyco-config-override-check` | The configuration override is found through the include path (the check is that it builds) | all |
 
 Also part of every build, not of ctest: the **dependency check**, which fails the build when `libpyco.a` needs a symbol
@@ -84,5 +109,10 @@ Rows no suite can check on this machine:
 - **MSVC.** The flags in `cmake/pyco_flags.cmake` are written but have never been built; the assert's `__fastfail`
   branch too. A Windows machine has to build every target and run every suite.
 - **The dependency check on MSVC**, where there is no nm: `dumpbin /symbols pyco.lib` and the same allowlist.
-- **The failing-assert row off macOS**, where the ctest entry is not registered: run the command above under the
-  platform's debugger and look for the `PYCO_ASSERT failed:` line and the stop.
+- **The dependency check with GNU nm** (Linux): a weak undefined symbol, which GNU nm marks `w` or `v`, must count as
+  needed. A library member holding a weak reference to a symbol outside the allowlist must fail the check.
+- **`HEAP_MALLOC_ALIGNMENT` on other targets**: an asserts-on run of the core suite there checks every block malloc
+  returns against it. The default assumes malloc gives what the compiler declares for operator new.
+- **The failing-assert and break_at rows off macOS**, where their ctest entries are not registered: run
+  `--deliberate-assert` and `--deliberate-break-at` under the platform's debugger and look for the `PYCO_ASSERT failed:`
+  or `break_at 2 reached` line and the stop.

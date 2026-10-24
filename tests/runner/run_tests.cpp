@@ -99,6 +99,61 @@ static uint32_t _line_count(const _capture_t &capture)
     return lines;
 }
 
+// Each misuse of memory the runner reports, one per nested case. They allocate from the case's own tracker, as any
+// case does.
+static void _nested_clean(test::context_t *context)
+{
+    void *block = core::allocate(context->allocator, 24);
+    PYCO_CHECK(context, block != nullptr);
+    core::free(context->allocator, block, 24);
+}
+
+static void _nested_leak(test::context_t *context)
+{
+    void *kept = core::allocate(context->allocator, 24);
+    PYCO_CHECK(context, kept != nullptr);
+}
+
+static void _nested_double_free(test::context_t *context)
+{
+    void *block = core::allocate(context->allocator, 16);
+    core::free(context->allocator, block, 16);
+    core::free(context->allocator, block, 16);
+}
+
+static void _nested_foreign_free(test::context_t *context)
+{
+    uint32_t local = 0;
+    core::free(context->allocator, &local, sizeof(local), alignof(uint32_t));
+}
+
+static void _nested_wrong_size(test::context_t *context)
+{
+    void *block = core::allocate(context->allocator, 16);
+    core::free(context->allocator, block, 8);
+    core::free(context->allocator, block, 16);
+}
+
+static void _nested_wrong_alignment(test::context_t *context)
+{
+    void *block = core::allocate(context->allocator, 16);
+    core::free(context->allocator, block, 16, 32);
+    core::free(context->allocator, block, 16);
+}
+
+static void _nested_overrun(test::context_t *context)
+{
+    uint8_t *block = static_cast<uint8_t *>(core::allocate(context->allocator, 16));
+    block[16] = 0;
+    core::free(context->allocator, block, 16);
+}
+
+static void _nested_overrun_kept(test::context_t *context)
+{
+    uint8_t *block = static_cast<uint8_t *>(core::allocate(context->allocator, 16));
+    block[17] = 0;
+}
+
 // ---- the cases ------------------------------------------------------------------------------------------------------
 
 static void passing_cases_exit_zero(test::context_t *context)
@@ -269,6 +324,42 @@ static void bad_tables_are_usage_errors(test::context_t *context)
     PYCO_CHECK_EQUAL(context, _run_nested(no_function, PYCO_COUNT_OF(no_function), &capture), 2);
 }
 
+static void memory_misuse_fails_the_case(test::context_t *context)
+{
+    static const test::case_t nested[] = {
+        {"clean", _nested_clean},
+        {"leak", _nested_leak},
+        {"double_free", _nested_double_free},
+        {"foreign_free", _nested_foreign_free},
+        {"wrong_size", _nested_wrong_size},
+        {"wrong_alignment", _nested_wrong_alignment},
+        {"overrun", _nested_overrun},
+        {"overrun_kept", _nested_overrun_kept},
+    };
+    _capture_t capture = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 1);
+    PYCO_CHECK(context, !_contains(capture, "FAIL clean "));
+    PYCO_CHECK(context, _contains(capture, "FAIL leak leak: allocation #1, 24 bytes\n"));
+    PYCO_CHECK(context, _contains(capture, "FAIL double_free memory: free of a pointer that is not allocated here (freed twice, or never allocated)\n"));
+    PYCO_CHECK(context, _contains(capture, "FAIL foreign_free memory: free of a pointer that is not allocated here"));
+    PYCO_CHECK(context, _contains(capture, "FAIL wrong_size memory: allocation #1 (16 bytes) freed or reallocated with size 8\n"));
+    PYCO_CHECK(context, _contains(capture, "FAIL wrong_alignment memory: allocation #1 (16 bytes, alignment 16) freed or reallocated with alignment 32\n"));
+    PYCO_CHECK(context, _contains(capture, "FAIL overrun memory: allocation #1 (16 bytes) written past its end\n"));
+    PYCO_CHECK(context, _contains(capture, "FAIL overrun_kept memory: allocation #1 (16 bytes) written past its end\n"));
+    PYCO_CHECK(context, _contains(capture, "FAIL overrun_kept leak: allocation #1, 16 bytes\n"));
+    PYCO_CHECK(context, _contains(capture, "nested: 8 cases, "));
+    PYCO_CHECK(context, _contains(capture, ", 7 failed\n"));
+}
+
+static void break_at_needs_a_number(test::context_t *context)
+{
+    static const test::case_t nested[] = {{"alpha", _nested_pass}};
+    _capture_t capture = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--break-at=0"), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--break-at=x"), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--break-at=99999"), 0); // no allocation reaches it
+}
+
 // ---- the table ------------------------------------------------------------------------------------------------------
 
 static const test::case_t CASES[] = {
@@ -285,6 +376,8 @@ static const test::case_t CASES[] = {
     {"unknown_option_is_a_usage_error", unknown_option_is_a_usage_error},
     {"list_prints_names_and_runs_nothing", list_prints_names_and_runs_nothing},
     {"bad_tables_are_usage_errors", bad_tables_are_usage_errors},
+    {"memory_misuse_fails_the_case", memory_misuse_fails_the_case},
+    {"break_at_needs_a_number", break_at_needs_a_number},
 };
 
 // What `--deliberate-failure` runs: one check that fails, so the real process's exit code and report can be checked.

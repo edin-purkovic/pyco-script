@@ -7,9 +7,17 @@ target_include_directories(pyco-test PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-test PUBLIC pyco)
 pyco_configure_target(pyco-test)
 
+# pyco_add_suite(<suite> [more sources]): tests/<suite>/run_tests.cpp, which holds the suite's table and main, and the
+# suite's other source files, named relative to its folder. With the sanitizers on, every suite also gets their
+# options (test/sanitizer_options.cpp) as a source of its own: Apple's linker does not let a definition from an archive
+# member replace the sanitizer runtime's weak default, so in pyco-test it would be ignored.
 function(pyco_add_suite suite)
     set(target pyco-${suite}-tests)
-    add_executable(${target} ${suite}/run_tests.cpp)
+    list(TRANSFORM ARGN PREPEND "${suite}/" OUTPUT_VARIABLE sources)
+    add_executable(${target} ${suite}/run_tests.cpp ${sources})
+    if(PYCO_SANITIZE AND NOT MSVC)
+        target_sources(${target} PRIVATE test/sanitizer_options.cpp)
+    endif()
     target_link_libraries(${target} PRIVATE pyco-test pyco)
     pyco_configure_target(${target})
     add_dependencies(${target} pyco-dependency-check)
@@ -17,7 +25,7 @@ function(pyco_add_suite suite)
 endfunction()
 
 pyco_add_suite(runner)
-pyco_add_suite(core)
+pyco_add_suite(core allocation_tests.cpp)
 
 # The assert setting a build type implies, worked out here independently of the PYCO_ASSERTS option, so the core suite
 # can tell when a preset sets that option wrongly.
@@ -39,21 +47,62 @@ add_test(NAME pyco-runner-reports-a-failure
 # condition and the message, then a trap, with the backtrace lldb prints after it reaching the assert's caller. It
 # traps, so it runs under lldb (CLAUDE.md), which macOS has; elsewhere this row is done by hand
 # (docs/claude/verification.md).
-if(PYCO_ASSERTS AND APPLE)
+if(APPLE)
     find_program(PYCO_LLDB lldb)
-    if(PYCO_LLDB)
-        add_test(NAME pyco-assert-reports-and-traps
-            COMMAND "${CMAKE_COMMAND}"
+endif()
+if(PYCO_ASSERTS AND PYCO_LLDB)
+    add_test(NAME pyco-assert-reports-and-traps
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-core-tests>"
+            -DARGUMENT=--deliberate-assert
+            "-DDEBUGGER=${PYCO_LLDB}"
+            "-DEXPECTED_OUTPUT_1=PYCO_ASSERT failed: [^:]*run_tests.cpp:[0-9]+: argument_count < 0: this assert fails on purpose"
+            "-DEXPECTED_OUTPUT_2=stop reason = "
+            "-DEXPECTED_OUTPUT_3=frame #1: .*_deliberate_assert" # frame #1 exists only once the backtrace has run
+            "-DFORBIDDEN_OUTPUT=exited with status"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+    set_tests_properties(pyco-assert-reports-and-traps PROPERTIES TIMEOUT 120)
+endif()
+
+# The tracking allocator's break_at, end to end: allocation 2 of `pyco-core-tests --deliberate-break-at` must report
+# itself and trap with the allocation's caller on the stack, which is how a leak's allocation is found again. It traps,
+# so it runs under lldb, as the assert row does.
+# Without debug info (Release, MinSizeRel) the caller is inlined into main and has no name in the backtrace, so there
+# the row only requires that the backtrace ran.
+if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
+    set(PYCO_BREAK_AT_FRAME "frame #1: ")
+else()
+    set(PYCO_BREAK_AT_FRAME "frame #[0-9]+: .*_deliberate_break_at")
+endif()
+if(PYCO_LLDB)
+    add_test(NAME pyco-break-at-traps
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-core-tests>"
+            -DARGUMENT=--deliberate-break-at
+            "-DDEBUGGER=${PYCO_LLDB}"
+            "-DEXPECTED_OUTPUT_1=pyco tracking allocator: break_at 2 reached"
+            "-DEXPECTED_OUTPUT_2=stop reason = "
+            "-DEXPECTED_OUTPUT_3=${PYCO_BREAK_AT_FRAME}"
+            "-DFORBIDDEN_OUTPUT=exited with status"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+    set_tests_properties(pyco-break-at-traps PROPERTIES TIMEOUT 120)
+endif()
+
+# The sanitizers' options as every suite sets them (test/sanitizer_options.cpp): help=1 makes each runtime print every option
+# with its current value, and abort_on_error must read false, so a finding exits with status 1 rather than calling
+# abort(), which on macOS would write a crash report. The description between the name and the value has no `C`.
+if(PYCO_SANITIZE AND NOT MSVC)
+    foreach(sanitizer IN ITEMS ASAN UBSAN)
+        add_test(NAME pyco-sanitizer-options-${sanitizer}
+            COMMAND "${CMAKE_COMMAND}" -E env ${sanitizer}_OPTIONS=help=1
+                "${CMAKE_COMMAND}"
                 "-DBINARY=$<TARGET_FILE:pyco-core-tests>"
-                -DARGUMENT=--deliberate-assert
-                "-DDEBUGGER=${PYCO_LLDB}"
-                "-DEXPECTED_OUTPUT_1=PYCO_ASSERT failed: [^:]*run_tests.cpp:[0-9]+: argument_count < 0: this assert fails on purpose"
-                "-DEXPECTED_OUTPUT_2=stop reason = "
-                "-DEXPECTED_OUTPUT_3=frame #1: .*_deliberate_assert" # frame #1 exists only once the backtrace has run
-                "-DFORBIDDEN_OUTPUT=exited with status"
+                -DARGUMENT=--list
+                -DEXPECTED_EXIT=0
+                "-DEXPECTED_OUTPUT_1=abort_on_error[^C]*Current Value: false"
+                "-DFORBIDDEN_OUTPUT=abort_on_error[^C]*Current Value: true"
                 -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
-        set_tests_properties(pyco-assert-reports-and-traps PROPERTIES TIMEOUT 120)
-    endif()
+    endforeach()
 endif()
 
 # The configuration override: this builds only if <pyco/pyco.h> found config/override/pyco_config.h through the include

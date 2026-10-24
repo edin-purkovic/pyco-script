@@ -4,6 +4,8 @@
 
 #include "test.h"
 
+#include <pyco/src/internal.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -86,6 +88,94 @@ namespace pyco
             return argument[0] == '-' && argument[1] == '-';
         }
 
+        // `--break-at=N`: N in decimal, at least 1. Returns false for anything else.
+        static bool _break_at(const char *argument, uint64_t *number)
+        {
+            const char *prefix = "--break-at=";
+            size_t prefix_length = strlen(prefix);
+            if (strncmp(argument, prefix, prefix_length) != 0 || !argument[prefix_length])
+            {
+                return false;
+            }
+            uint64_t value = 0;
+            for (const char *digit = argument + prefix_length; *digit; digit++)
+            {
+                if (*digit < '0' || *digit > '9' || value > (UINT64_MAX - 9) / 10)
+                {
+                    return false;
+                }
+                value = value * 10 + static_cast<uint64_t>(*digit - '0');
+            }
+            *number = value;
+            return value > 0;
+        }
+
+        // One recorded misuse, as the text after "memory: ".
+        static void _describe(char *text, size_t size, const core::tracking_error_t &error)
+        {
+            unsigned long long sequence = error.sequence;
+            unsigned long long block_size = error.size;
+            unsigned long long given = error.given;
+            switch (error.kind)
+            {
+            case core::tracking_error_kind_t::none:
+                snprintf(text, size, "no error");
+                return;
+            case core::tracking_error_kind_t::unknown_free:
+                snprintf(text, size, "free of a pointer that is not allocated here (freed twice, or never allocated)");
+                return;
+            case core::tracking_error_kind_t::unknown_reallocate:
+                snprintf(text, size, "reallocate of a pointer that is not allocated here (freed, or never allocated)");
+                return;
+            case core::tracking_error_kind_t::size_mismatch:
+                snprintf(text, size, "allocation #%llu (%llu bytes) freed or reallocated with size %llu", sequence, block_size, given);
+                return;
+            case core::tracking_error_kind_t::alignment_mismatch:
+                snprintf(text, size, "allocation #%llu (%llu bytes, alignment %llu) freed or reallocated with alignment %llu", sequence, block_size,
+                         static_cast<unsigned long long>(error.alignment), given);
+                return;
+            case core::tracking_error_kind_t::guard_damaged:
+                snprintf(text, size, "allocation #%llu (%llu bytes) written past its end", sequence, block_size);
+                return;
+            }
+        }
+
+        constexpr uint32_t _REPORTED_LEAKS = 8;
+
+        // A case's memory, once it has returned: every recorded misuse, then every block still live, each a FAIL line.
+        static void _report_memory(context_t *context, core::tracking_allocator_t *tracking)
+        {
+            char line[_LINE_SIZE];
+            core::check(tracking);
+            uint32_t error_count = core::error_count(tracking);
+            for (uint32_t index = 0; index < error_count && index < core::TRACKING_KEPT_ERRORS; index++)
+            {
+                char description[_LINE_SIZE / 2];
+                _describe(description, sizeof(description), core::error(tracking, index));
+                snprintf(line, sizeof(line), "FAIL %s memory: %s", context->_case_name, description);
+                _write(context->_output, line);
+            }
+            if (error_count > core::TRACKING_KEPT_ERRORS)
+            {
+                snprintf(line, sizeof(line), "FAIL %s memory: and %u more errors", context->_case_name, error_count - core::TRACKING_KEPT_ERRORS);
+                _write(context->_output, line);
+            }
+            core::tracking_leak_t leaks[_REPORTED_LEAKS];
+            uint32_t leak_count = core::leaks(tracking, leaks, _REPORTED_LEAKS);
+            for (uint32_t index = 0; index < leak_count && index < _REPORTED_LEAKS; index++)
+            {
+                snprintf(line, sizeof(line), "FAIL %s leak: allocation #%llu, %llu bytes", context->_case_name, static_cast<unsigned long long>(leaks[index].sequence),
+                         static_cast<unsigned long long>(leaks[index].size));
+                _write(context->_output, line);
+            }
+            if (leak_count > _REPORTED_LEAKS)
+            {
+                snprintf(line, sizeof(line), "FAIL %s leak: and %u more", context->_case_name, leak_count - _REPORTED_LEAKS);
+                _write(context->_output, line);
+            }
+            context->_failure_count += error_count + leak_count;
+        }
+
         // Whether the command line selects a case: every case when it names none, otherwise the cases a filter matches.
         static bool _selected(const char *name, int32_t argument_count, const char *const *arguments)
         {
@@ -143,6 +233,7 @@ namespace pyco
             }
 
             bool list = false;
+            uint64_t break_at = 0;
             for (int32_t argument = 1; argument < argument_count; argument++)
             {
                 const char *text = arguments[argument];
@@ -153,7 +244,11 @@ namespace pyco
                         list = true;
                         continue;
                     }
-                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, case names, and prefixes ending in *)", program, text);
+                    if (_break_at(text, &break_at))
+                    {
+                        continue;
+                    }
+                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --break-at=N, case names, and prefixes ending in *)", program, text);
                     _write(output, line);
                     return 2;
                 }
@@ -192,8 +287,12 @@ namespace pyco
                 {
                     continue;
                 }
-                context_t context = {._case_name = entry.name, ._output = output};
+                core::tracking_allocator_t tracking = {.break_at = break_at};
+                allocator_t tracked = core::allocator_of(&tracking);
+                context_t context = {.allocator = &tracked, ._case_name = entry.name, ._output = output};
                 entry.run(&context);
+                _report_memory(&context, &tracking);
+                core::destroy(&tracking);
                 cases_run++;
                 checks += context._check_count;
                 if (context._failure_count > 0)

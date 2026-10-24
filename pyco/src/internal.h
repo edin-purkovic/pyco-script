@@ -2,9 +2,10 @@
 // internal.h - the seams between Pyco's modules: what several of them share and no host sees. The library's sources
 // include it as "../internal.h", and the test suites as <pyco/src/internal.h>.
 //
-// It holds the three macros every module uses. They are macros only because the preprocessor is needed: PYCO_ASSERT
-// for __FILE__, __LINE__ and the condition's text, PYCO_COUNT_OF for an unevaluated operand that works on any array
-// in a constant expression, and PYCO_UNUSED so the reason stands where the value is marked.
+// It holds the three macros every module uses, and the core module's allocation: the wrappers every allocation goes
+// through, arenas, and the tracking allocator tests run under. The macros are macros only because the preprocessor is
+// needed: PYCO_ASSERT for __FILE__, __LINE__ and the condition's text, PYCO_COUNT_OF for an unevaluated operand that
+// works on any array in a constant expression, and PYCO_UNUSED so the reason stands where the value is marked.
 
 #include <pyco/pyco.h>
 
@@ -24,6 +25,136 @@ namespace pyco
     // is what refuses a pointer, which `sizeof(a) / sizeof(a[0])` would accept and miscount.
     template <typename T, size_t N>
     char (&_count_of(T (&array)[N]))[N];
+
+    namespace core
+    {
+        constexpr bool is_power_of_two(size_t value)
+        {
+            return value != 0 && (value & (value - 1)) == 0;
+        }
+
+        // A configuration copy (pyco_config.h) may change these; what the code below relies on is checked here.
+        static_assert(is_power_of_two(DEFAULT_ALIGNMENT) && is_power_of_two(MAXIMUM_ALIGNMENT), "Pyco's alignments must be powers of two");
+        static_assert(DEFAULT_ALIGNMENT >= alignof(void *) && DEFAULT_ALIGNMENT <= MAXIMUM_ALIGNMENT, "DEFAULT_ALIGNMENT must fit a pointer and MAXIMUM_ALIGNMENT");
+        static_assert(is_power_of_two(HEAP_MALLOC_ALIGNMENT) && HEAP_MALLOC_ALIGNMENT >= alignof(void *) && HEAP_MALLOC_ALIGNMENT <= MAXIMUM_ALIGNMENT, "HEAP_MALLOC_ALIGNMENT must be a power of two from a pointer's alignment to MAXIMUM_ALIGNMENT");
+        static_assert(ARENA_FIRST_CHUNK_SIZE >= 1024 && ARENA_FIRST_CHUNK_SIZE <= ARENA_LARGEST_CHUNK_SIZE, "an arena's chunk sizes must grow from at least 1 KiB");
+
+        // ---- allocation (core/allocator.cpp) ------------------------------------------------------------------------
+
+        // The only way the library allocates. A null allocator is the heap (pyco.h). They assert the allocator
+        // contract, apply DEFAULT_ALIGNMENT, refuse a size so large that rounding it would overflow (returning 0, as
+        // for any failure), and copy when the allocator has no `reallocate`. `reallocate` of a null pointer with an
+        // old size of 0 allocates; `free` of a null pointer does nothing.
+        void *allocate(const allocator_t *allocator, size_t size, size_t alignment = DEFAULT_ALIGNMENT);
+        void *reallocate(const allocator_t *allocator, void *pointer, size_t old_size, size_t new_size, size_t alignment = DEFAULT_ALIGNMENT);
+        void free(const allocator_t *allocator, void *pointer, size_t size, size_t alignment = DEFAULT_ALIGNMENT);
+
+        // ---- arenas (core/arena.cpp) --------------------------------------------------------------------------------
+
+        // Bump allocation in chunks taken from a parent allocator. Nothing is freed on its own: an arena gives memory
+        // back by rewinding to a marker, by resetting, and by being destroyed. Chunks are never moved, so an allocation
+        // never moves either. `arena_t arena = {}` is a valid empty arena over the heap with the default chunk sizes;
+        // `{.parent = allocator}` names another parent.
+        struct arena_chunk_t;
+
+        struct arena_t
+        {
+            const allocator_t *parent; // 0 = the heap
+            size_t first_chunk_size;   // 0 = ARENA_FIRST_CHUNK_SIZE
+            size_t largest_chunk_size; // 0 = ARENA_LARGEST_CHUNK_SIZE
+            arena_chunk_t *_current;   // the chunk allocations come from; its `_previous` chain holds the earlier ones
+            arena_chunk_t *_spare;     // chunks a rewind released, kept for reuse until trim or destroy
+            size_t _offset;            // bytes of the current chunk's data in use
+            size_t _next_chunk_size;   // the size of the next chunk taken from the parent; 0 = not started
+            size_t _floor;             // the position of the most recent mark, set back by rewind (allocator_of)
+        };
+
+        // A position in an arena, to rewind to.
+        struct arena_marker_t
+        {
+            arena_chunk_t *_chunk;
+            size_t _offset;
+            size_t _position;
+        };
+
+        void *allocate(arena_t *arena, size_t size, size_t alignment = DEFAULT_ALIGNMENT);
+        arena_marker_t mark(arena_t *arena);
+        // Gives back everything allocated since `marker` was taken. Rewinding to a marker that a later rewind already
+        // went past is an assert. The chunks it releases stay with the arena for reuse, so an arena rewound per frame
+        // or per job settles at no parent calls at all; with asserts on, the memory given back is filled with 0xDD.
+        void rewind(arena_t *arena, arena_marker_t marker);
+        void reset(arena_t *arena);   // rewinds to the start
+        void trim(arena_t *arena);    // returns the chunks kept for reuse to the parent
+        void destroy(arena_t *arena); // returns every chunk to the parent; the arena keeps its configuration
+        // The arena as an allocator, for containers that live in it: `free` does nothing, and `reallocate` grows the
+        // arena's most recent allocation in place when its chunk has room and it was made after the most recent mark
+        // (a block from before a mark, grown in place, would be partly given back by a rewind to it), and shrinks any
+        // block in place without giving memory back. It refers to the arena, which must outlive it.
+        allocator_t allocator_of(arena_t *arena);
+
+        // ---- the tracking allocator (core/tracking_allocator.cpp) ---------------------------------------------------
+
+        // Wraps a parent and checks every call made through it: what it records is reported, never trapped on, so a
+        // test that misuses memory fails with a report instead of crashing. Every test case runs under one. It is
+        // not thread-safe.
+        enum class tracking_error_kind_t : uint32_t
+        {
+            none = 0,
+            unknown_free,       // a free of a pointer that is not live here: freed twice, or never allocated here
+            unknown_reallocate, // the same for a reallocate
+            size_mismatch,      // a free or reallocate whose size is not the block's
+            alignment_mismatch, // the same for the alignment
+            guard_damaged,      // the 16 bytes after a block were written: an overrun
+        };
+
+        struct tracking_error_t
+        {
+            tracking_error_kind_t kind;
+            uint64_t sequence; // the block's allocation number; 0 when the pointer is unknown
+            size_t size;       // the block's size and alignment, when it is known
+            size_t alignment;
+            size_t given; // for a mismatch, the size or alignment the call gave
+        };
+
+        struct tracking_leak_t
+        {
+            uint64_t sequence;
+            size_t size;
+            size_t alignment;
+        };
+
+        constexpr uint32_t TRACKING_KEPT_ERRORS = 16; // the first errors are kept in full; the rest are counted
+        constexpr size_t TRACKING_GUARD_SIZE = 16;
+
+        struct tracking_record_t;
+
+        struct tracking_allocator_t
+        {
+            const allocator_t *parent; // 0 = the heap
+            uint64_t fail_at;          // 0 = never; otherwise the allocation with this number (counting from 1) returns 0
+            uint64_t break_at;         // 0 = never; otherwise that allocation traps, so a debugger shows who made it
+            tracking_record_t *_records;
+            uint32_t _capacity;
+            uint32_t _live;
+            uint64_t _sequence;
+            size_t _live_bytes;
+            size_t _peak_bytes;
+            tracking_error_t _errors[TRACKING_KEPT_ERRORS];
+            uint32_t _error_count;
+        };
+
+        allocator_t allocator_of(tracking_allocator_t *tracking);
+        uint32_t live_count(const tracking_allocator_t *tracking);
+        size_t live_bytes(const tracking_allocator_t *tracking);
+        size_t peak_bytes(const tracking_allocator_t *tracking);
+        uint64_t allocation_count(const tracking_allocator_t *tracking); // every allocate and reallocate made, failed ones included
+        // The live blocks, in allocation order, up to `capacity` of them; returns how many there are in all.
+        uint32_t leaks(const tracking_allocator_t *tracking, tracking_leak_t *leaks, uint32_t capacity);
+        uint32_t error_count(const tracking_allocator_t *tracking);                   // every error, kept or not
+        tracking_error_t error(const tracking_allocator_t *tracking, uint32_t index); // index < min(error_count, TRACKING_KEPT_ERRORS)
+        void check(tracking_allocator_t *tracking);                                   // checks every live block's guard, recording any damage
+        void destroy(tracking_allocator_t *tracking);                                 // returns the live blocks to the parent and frees the table
+    } // namespace core
 } // namespace pyco
 
 // Checks an invariant of Pyco's own code. The condition is always compiled, so it type-checks and counts as a use in

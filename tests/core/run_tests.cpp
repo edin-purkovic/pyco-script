@@ -1,8 +1,9 @@
 // core/run_tests.cpp - pyco-core-tests: the macros of pyco/src/internal.h and the build settings they and the VM depend
-// on. `pyco-core-tests --deliberate-assert` fails a PYCO_ASSERT on purpose; a ctest entry runs it under lldb and checks
-// the report and the trap (tests/CMakeLists.txt).
+// on, and the table of every case in the suite (the allocation cases are core/allocation_tests.cpp).
+// `pyco-core-tests --deliberate-assert` fails a PYCO_ASSERT on purpose and `--deliberate-break-at` reaches a tracking
+// allocator's break_at; ctest entries run each under lldb and check the report and the trap (tests/CMakeLists.txt).
 
-#include "test/test.h"
+#include "cases.h"
 
 #include <pyco/src/internal.h>
 
@@ -97,6 +98,19 @@ static void float_arithmetic_is_not_contracted(test::context_t *context)
     PYCO_CHECK_EQUAL(context, precise * precise - (1.0 + 0x1p-26), 0.0);
 }
 
+// What `--deliberate-break-at` runs: allocation 2 of a tracker with break_at 2 traps.
+static int32_t _deliberate_break_at()
+{
+    core::tracking_allocator_t tracking = {.break_at = 2};
+    allocator_t view = core::allocator_of(&tracking);
+    void *first = core::allocate(&view, 8);
+    void *second = core::allocate(&view, 8);
+    PYCO_UNUSED(second); // allocation 2 traps, so this is never reached
+    core::free(&view, first, 8);
+    core::destroy(&tracking);
+    return 3;
+}
+
 // ---- the table ------------------------------------------------------------------------------------------------------
 
 static const test::case_t CASES[] = {
@@ -105,6 +119,26 @@ static const test::case_t CASES[] = {
     {"assert_setting_matches_the_build", assert_setting_matches_the_build},
     {"assert_evaluates_its_condition_only_when_on", assert_evaluates_its_condition_only_when_on},
     {"float_arithmetic_is_not_contracted", float_arithmetic_is_not_contracted},
+    {"heap_malloc_alignment_holds_the_default", heap_malloc_alignment_holds_the_default},
+    {"heap_aligns_every_alignment", heap_aligns_every_alignment},
+    {"reallocate_without_a_reallocate_copies", reallocate_without_a_reallocate_copies},
+    {"huge_requests_are_refused", huge_requests_are_refused},
+    {"arena_zero_value_uses_the_heap", arena_zero_value_uses_the_heap},
+    {"arena_aligns_every_alignment", arena_aligns_every_alignment},
+    {"arena_growth_never_moves_a_block", arena_growth_never_moves_a_block},
+    {"arena_large_request_gets_its_own_chunk", arena_large_request_gets_its_own_chunk},
+    {"arena_rewind_reuses_its_chunks", arena_rewind_reuses_its_chunks},
+    {"arena_rewind_fills_released_memory", arena_rewind_fills_released_memory},
+    {"arena_reallocates_its_last_block_in_place", arena_reallocates_its_last_block_in_place},
+    {"arena_growth_in_place_stops_at_the_last_mark", arena_growth_in_place_stops_at_the_last_mark},
+    {"arena_parent_failure_changes_nothing", arena_parent_failure_changes_nothing},
+    {"tracking_counts_and_lists_leaks", tracking_counts_and_lists_leaks},
+    {"tracking_records_misuse_without_passing_it_on", tracking_records_misuse_without_passing_it_on},
+    {"tracking_check_finds_damage_on_live_blocks", tracking_check_finds_damage_on_live_blocks},
+    {"tracking_fail_at_fails_that_allocation", tracking_fail_at_fails_that_allocation},
+    {"tracking_survives_churn", tracking_survives_churn},
+    {"tracking_fills_freed_memory", tracking_fills_freed_memory},
+    {"case_allocator_is_tracked", case_allocator_is_tracked},
 };
 
 int main(int argument_count, char **arguments)
@@ -112,6 +146,10 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-assert") == 0)
     {
         return _deliberate_assert(argument_count);
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-break-at") == 0)
+    {
+        return _deliberate_break_at();
     }
     return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
 }

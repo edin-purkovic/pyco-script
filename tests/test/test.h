@@ -18,6 +18,12 @@
 // `--list` prints the names. The exit code is 0 when every case passed, 1 when one failed, and 2 for a usage error,
 // a filter that matches no case included, so a misspelt name never passes.
 //
+// Every case runs under a tracking allocator of its own, `context->allocator`, and a case passes only if, when it
+// returns, it has freed everything it allocated from it and misused nothing: each leak and each misuse (a double or
+// foreign free, a wrong size or alignment, a write past a block's end) is a FAIL line of its own. A leak's line names
+// the allocation's number; rerunning that one case with `--break-at=N` traps at allocation N, so a debugger shows
+// what made it (docs/claude/verification.md).
+//
 // Checks take the case's context first, like every function of a module takes its context:
 //
 //     PYCO_CHECK(context, count > 0);              records a failure and goes on
@@ -43,10 +49,11 @@ namespace pyco
             void *user_data;
         };
 
-        // What a case receives. It holds the runner's record of the case; 002/02 adds the allocator a case allocates
-        // from, checked for leaks when the case ends.
+        // What a case receives: the allocator it allocates from, checked when the case ends, and the runner's record of
+        // the case.
         struct context_t
         {
+            const allocator_t *allocator;
             const char *_case_name;
             uint32_t _check_count;
             uint32_t _failure_count;

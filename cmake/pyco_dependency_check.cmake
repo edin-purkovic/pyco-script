@@ -3,20 +3,24 @@
 # where MACHO says the archive holds Mach-O objects, whose symbols carry one extra leading underscore.
 #
 # Embedding Pyco costs one static library with no dependencies (roadmap D8): no C++ standard library, no exceptions,
-# no RTTI, nothing but the C functions listed below. This reads every symbol the archive leaves undefined and fails
-# when one is outside that list, so a stray `new`, a `std::` call or a `throw` breaks the build where it is written.
+# no RTTI, nothing but the C functions listed below. This reads every symbol the archive needs and does not define
+# itself, and fails when one is outside that list, so a stray `new`, a `std::` call or a `throw` breaks the build where
+# it is written.
 
 if(NOT NM OR NOT ARCHIVE)
     message(FATAL_ERROR "pyco_dependency_check.cmake needs -DNM=<nm> and -DARCHIVE=<archive>")
 endif()
 
+# `nm -g` lists every external symbol of every member: `address type name` for one a member defines, `U name` for one
+# it needs. A symbol one member needs and another defines is the library's own, so only what no member defines is a
+# dependency.
 execute_process(
-    COMMAND "${NM}" -u "${ARCHIVE}"
+    COMMAND "${NM}" -g "${ARCHIVE}"
     OUTPUT_VARIABLE listing
     ERROR_VARIABLE errors
     RESULT_VARIABLE result)
 if(NOT result EQUAL 0)
-    message(FATAL_ERROR "pyco dependency check: `${NM} -u ${ARCHIVE}` failed (${result}): ${errors}")
+    message(FATAL_ERROR "pyco dependency check: `${NM} -g ${ARCHIVE}` failed (${result}): ${errors}")
 endif()
 
 # Undefined symbols the library may use, after the one leading underscore Mach-O adds is removed. memcpy and its kin
@@ -27,39 +31,59 @@ set(allowed
     fprintf stderr __stderrp
     malloc realloc free
     __chkstk_darwin __stack_chk_fail __stack_chk_guard)
-# Prefixes that always fail, whatever the allowlist says: the C++ standard library (_ZSt, _ZNSt, _ZNKSt), operator new
-# and delete (_Znw, _Zna, _Zdl, _Zda), exceptions (__cxa_, __gxx_personality, _Unwind_) and RTTI or virtual tables
-# (_ZTI, _ZTS, _ZTV).
+# Prefixes that always fail, needed or defined, whatever the allowlist says: the C++ standard library (_ZSt, _ZNSt,
+# _ZNKSt), operator new and delete (_Znw, _Zna, _Zdl, _Zda), exceptions (__cxa_, __gxx_personality, _Unwind_) and RTTI
+# or virtual tables (_ZTI, _ZTS, _ZTV).
 set(forbidden_pattern "^(_ZSt|_ZNSt|_ZNKSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|__gxx_personality|_Unwind_|_ZTI|_ZTS|_ZTV)")
 # The sanitizer runtime, allowed only where the sanitizers are built in.
 set(sanitizer_pattern "^(__asan_|__ubsan_|__sanitizer_|__lsan_)")
 
 string(REPLACE "\n" ";" lines "${listing}")
+set(defined "")
+set(needed "")
 set(violations "")
 set(member "")
 foreach(line IN LISTS lines)
-    string(STRIP "${line}" line)
-    if(line STREQUAL "")
+    string(STRIP "${line}" stripped)
+    if(stripped STREQUAL "")
         continue()
     endif()
     # nm names each archive member as `libpyco.a(file.o):` before its symbols.
-    if(line MATCHES ":$")
-        set(member "${line}")
+    if(stripped MATCHES ":$")
+        set(member "${stripped}")
         continue()
     endif()
-    # GNU and llvm nm print `U symbol`; Apple's nm prints the symbol alone.
-    string(REGEX REPLACE "^U[ \t]+" "" symbol "${line}")
+    if(NOT stripped MATCHES "^([0-9a-fA-F]+[ \t]+)?([A-Za-z])[ \t]+(.+)$")
+        continue()
+    endif()
+    set(type "${CMAKE_MATCH_2}")
+    set(symbol "${CMAKE_MATCH_3}")
     if(MACHO)
         # Exactly one underscore: string(REGEX REPLACE "^_" ...) would match again at each new start and strip them all.
         string(REGEX REPLACE "^_(.*)$" "\\1" symbol "${symbol}")
     endif()
     if(symbol MATCHES "${forbidden_pattern}")
         list(APPEND violations "${member} ${symbol} (forbidden)")
-    elseif(SANITIZE AND symbol MATCHES "${sanitizer_pattern}")
-        continue()
-    elseif(NOT symbol IN_LIST allowed)
-        list(APPEND violations "${member} ${symbol}")
+    # `U` is undefined. GNU nm marks a weak undefined symbol `w` or `v` (a weak defined one is `W` or `V`), and a weak
+    # reference is still a dependency: counted as defined, it would pass unchecked. MATCHES is case-sensitive.
+    elseif(type MATCHES "^[Uwv]$")
+        list(APPEND needed "${member}|${symbol}")
+    else()
+        list(APPEND defined "${symbol}")
     endif()
+endforeach()
+
+foreach(entry IN LISTS needed)
+    string(REGEX MATCH "^(.*)\\|(.*)$" ignored "${entry}")
+    set(member "${CMAKE_MATCH_1}")
+    set(symbol "${CMAKE_MATCH_2}")
+    if(symbol IN_LIST defined OR symbol IN_LIST allowed)
+        continue()
+    endif()
+    if(SANITIZE AND symbol MATCHES "${sanitizer_pattern}")
+        continue()
+    endif()
+    list(APPEND violations "${member} ${symbol}")
 endforeach()
 
 if(violations)
@@ -67,4 +91,4 @@ if(violations)
     message(FATAL_ERROR "pyco dependency check: libpyco.a needs symbols outside its allowlist "
                         "(cmake/pyco_dependency_check.cmake):\n  ${report}")
 endif()
-message(STATUS "pyco dependency check: every undefined symbol of ${ARCHIVE} is allowed")
+message(STATUS "pyco dependency check: every symbol ${ARCHIVE} needs from outside is allowed")

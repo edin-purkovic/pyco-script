@@ -1,11 +1,18 @@
 #pragma once
 // config/override/pyco_config.h - an embedding program's own copy of pyco_config.h, as the override check builds
-// against it (config/override_check.cpp). A real copy defines every constant the library's copy defines; this one also
+// against it (config/override_check.cpp). Like any copy it defines every constant the library's copy defines; it also
 // defines a marker the library's copy lacks, so the check can tell which copy pyco.h included.
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace pyco
 {
+    constexpr size_t DEFAULT_ALIGNMENT = 16;
+    constexpr size_t MAXIMUM_ALIGNMENT = 4096;
+    constexpr size_t HEAP_MALLOC_ALIGNMENT = __STDCPP_DEFAULT_NEW_ALIGNMENT__ > alignof(max_align_t) ? __STDCPP_DEFAULT_NEW_ALIGNMENT__ : alignof(max_align_t);
+    constexpr size_t ARENA_FIRST_CHUNK_SIZE = 64 * 1024;
+    constexpr size_t ARENA_LARGEST_CHUNK_SIZE = 16 * 1024 * 1024;
+
     constexpr uint32_t _CONFIG_OVERRIDE_MARKER = 7;
 } // namespace pyco

@@ -111,7 +111,7 @@ format_specifier = [ "0" ] [ width ] [ "." precision ] [ "x" | "b" | "e" ] .
 
 | Part | Meaning | For |
 |---|---|---|
-| `width` | At least this many characters, padded on the left with spaces, or with zeros after a leading `0`; a negative number's `-` comes first and counts in the width (`{-5:03}` is `-05`) | Integers, floats |
+| `width` | At least this many characters, padded on the left with spaces, or with zeros after a leading `0`; a negative number's `-` comes first and counts in the width (`{-5:03}` is `-05`). An infinity or NaN is always padded with spaces, since `000inf` would read as a number | Integers, floats |
 | `.precision` | Exactly this many digits after the point, rounded to nearest with ties to even on the value's exact binary form | Floats |
 | `x`, `b` | Hexadecimal (lower case) or binary digits, with a `-` for a negative value | Integers |
 | `e` | Scientific form, with the shortest digits (or `precision` digits after the point), and the exponent as in [03](03-scalars-and-operators.md#formatting) | Floats |
@@ -159,6 +159,7 @@ traps and tools show values.
 | A vector, a quaternion, a matrix | `vec3(1.0, 2.0, 3.0)`, `quat(0.0, 0.0, 0.0, 1.0)`, `mat3(vec3(...), vec3(...), vec3(...))` by columns |
 | A distinct type | Its conversion from the base value: `meters(2.5)` |
 | A handle | Its type and its 64 bits in hex: `test.object(0x0000000000000001)` ([20](20-the-host.md#handles)) |
+| A task | Its type and its serial within its root: `async[int](1)`, and `async[int](0)` for the zero handle ([23](23-coroutines.md#what-a-task-handle-is)) |
 
 A type defined in another module than a root module ([20](20-the-host.md#entry-points)), a host module's included, is
 written with its module's path: `geometry.point { .x = 1.0, .y = 2.0 }`, `shapes.kind.square`. A root module's own

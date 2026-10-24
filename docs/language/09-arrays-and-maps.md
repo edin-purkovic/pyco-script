@@ -120,6 +120,7 @@ are an error (E0911) whose fix writes `length()`.
 | `sort_by(key)` | Sorts stably by `key(element)`, where `key` is a function from the element to an ordered type ([12](12-functions-as-parameters.md)); a float key orders as in `sort()`. This is how an array of structs is sorted |
 | `reversed()` | A copy in reverse order |
 | `swap(i, j)` | Exchanges two elements, which two `&mutable` arguments could not ([11](11-values-and-references.md#exclusivity)) |
+| `race()` | On an array of tasks, an async method: waits for the first to finish, returns its index and results, and cancels the rest ([23](23-coroutines.md#race)) |
 
 A fixed array has `length()`, indexing, slicing, `contains`, `index_of`, `sort`, `reversed` and `swap`; it never
 changes length.

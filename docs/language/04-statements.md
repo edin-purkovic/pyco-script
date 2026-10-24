@@ -515,7 +515,9 @@ leaves: by reaching its end, by `break`, by `continue` or by `return`.
 - A deferred block may not leave itself: `return`, and a `break` or `continue` for a loop outside the deferred block,
   are errors in it (E0416). A loop entirely inside the deferred block may use them.
 - **Deferred blocks do not run when the program traps**: a trap stops the entry at once
-  ([README](README.md#normative-terms)). Coroutine cancellation (stage 04) runs them.
+  ([README](README.md#normative-terms)). Cancelling a coroutine runs them
+  ([23](23-coroutines.md#cancellation)), so a deferred block can't wait or start a task: `await` and `async` in one are
+  errors (E2308).
 
 ```pyco
 main :: function() int {

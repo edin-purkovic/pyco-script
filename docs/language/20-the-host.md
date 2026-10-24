@@ -31,7 +31,9 @@ error, never a script's. The host API refuses:
 - a host value type whose fields are misaligned, out of its size, overlapping or not shareable
   ([below](#host-value-types));
 - a host module whose path is `math` or `strings`, and a second annotation with a registered name
-  ([19](19-annotations.md#registration)).
+  ([19](19-annotations.md#registration));
+- an `awaitable` host function that is also `may_call_script`, or whose result is not a task type, and the misuses of
+  coroutine roots [23](23-coroutines.md#steps-depth-and-events) lists.
 
 ## Host types
 
@@ -275,6 +277,8 @@ touch. What each promises a script's author:
 - **`may_call_script`:** the function may run script code before it returns, a function value it was given or another
   entry point ([below](#nested-entries)). The verifier knows such a call can reenter, and exclusivity
   ([11](11-values-and-references.md#exclusivity)) is checked at it as for any call with `&mutable` arguments.
+- **`awaitable`:** the function starts a wait that the host finishes later, between entries, and returns it as a task
+  ([23](23-coroutines.md#host-awaitables)). It runs no script, so it is never also `may_call_script`.
 
 ```pyco
 import test
@@ -321,8 +325,9 @@ emit_statement = "emit" call .
   for strings and arrays, [11](11-values-and-references.md#value-semantics)), and returns. **It never runs script
   code**: a host that starts an entry from inside its sink gets an error from the host API instead.
 - **What a script may rely on:** the events one entry emits reach the sink in the order they were emitted, each with
-  its arguments' values at the `emit`; in a batch, element by element in index order ([below](#batches)). What runs in
-  response, and when, is the host's.
+  its arguments' values at the `emit`; in a batch, element by element in index order ([below](#batches)); and those of
+  one coroutine root in the order they were emitted across all its entries
+  ([23](23-coroutines.md#steps-depth-and-events)). What runs in response, and when, is the host's.
 - `emit` can't run at compile time ([18](18-compile-time-evaluation.md#calls-at-compile-time)). Events declared by a
   script are not in this version.
 
@@ -387,11 +392,14 @@ main :: function() int {
   - every registered entry point counts as used (W0203).
 - **A generic function is not an entry point:** there is no instance of it to call. A registration that names one is
   E2007, and a run-time lookup of one fails.
+- **An async function or method can be an entry**, which the host starts and then resumes as often as the coroutine
+  waits ([23](23-coroutines.md#async-entries)). A registration says whether the entry is async, and an entry of the
+  other kind is E2007.
 - **A host that registers nothing** can still look up any function of a root module when it runs the program. The
   lookup checks the function's signature against the host's typed binding, and fails the lookup on a mismatch: a call is
   never made with the wrong types.
-- The example runner registers `main` as required, with no parameters and any results, and the test host's annotation
-  `@test_entry` marks entry points of the signature `function()`.
+- The example runner registers `main` as required, with no parameters and any results, async or not, and the test
+  host's annotation `@test_entry` marks entry points of the signature `function()`.
 
 ```pyco
 import test
@@ -457,6 +465,8 @@ memory, and needs no syntax of its own.
   zero overlaps nothing. The VM checks this at every entry, from each argument's base and length, and refuses the
   call with an error to the host, so a host's mistake is an error, never silent aliasing.
 - Element types are shareable ([below](#host-layouts)). Results go to output spans the host provides, one per result.
+- **A batch's function is never async** ([23](23-coroutines.md#steps-depth-and-events)): a batch is a loop of calls,
+  and suspending one element would need a state per element.
 - **A function over spans is an ordinary entry too:** `integrate :: function(&mutable positions span[vec3], ...)` loops
   itself, for code that needs neighbours or a sum. A batch is for code that doesn't.
 
@@ -511,7 +521,9 @@ Here `main` does what a host does:
 What the script may rely on:
 
 - the state holds only its own fields;
-- the host writes it only between entries, never during one;
+- the host writes it only between entries, never during one, and that holds between the entries of an async entry
+  too: after an `await`, a mutable async method's `this` reads what the host wrote
+  ([23](23-coroutines.md#async-methods));
 - a `&mutable this` is exclusive for its call ([11](11-values-and-references.md#exclusivity)).
 
 The host copies and destroys state values only with the type's own copy and destroy, since they may hold strings and
@@ -536,6 +548,7 @@ A type is **shareable** when it is made only of the kinds below other than spans
 | A string, an array, a map | One opaque value the size and alignment of a pointer. A host reads and builds them only through the API, never by layout. All zero bits are the empty value: `""`, `[]T{}`, the empty map |
 | An interface value | Two opaque words the size of a pointer, through the API |
 | A handle | 64 bits |
+| A task handle | Two 64-bit words, the root's identity and the task's serial; all zero bits are the zero handle ([23](23-coroutines.md#what-a-task-handle-is)) |
 | A span, a reference, a function value | Never in memory: at a call they are arguments, a span as a pointer and a length |
 
 - **Copying and destroying.** A value of a type that holds a string, an array, a map or an interface value is copied and
@@ -559,14 +572,17 @@ program, so they trap at the same place at every optimization level:
 
 - **one step is one iteration of a loop body or one call of a script function**, as written: a call the optimizer
   inlines still counts as one, and a loop it unrolls counts each iteration;
-- **depth counts the calls of script functions as written**, inlined ones included.
+- **depth counts the calls of script functions as written**, inlined ones included;
+- **an entry that resumes a coroutine** counts both from where its tasks stopped
+  ([23](23-coroutines.md#steps-depth-and-events)), with the budget the host passes for that entry.
 
 ### Nested entries
 
 A `may_call_script` host function may start another entry on the same execution context before it returns. The nested
 entry shares the outer entry's depth, since they share one stack, and runs with the step budget the host passes it. A
 trap in a nested entry ends that entry and returns to the host function as an error, which it may handle or turn into a
-trap of its own: a trap never passes through host code unseen.
+trap of its own: a trap never passes through host code unseen. An `awaitable` host function never starts one, since
+the host finishes its wait between entries ([23](23-coroutines.md#host-awaitables)).
 
 ## Reflection
 
@@ -575,7 +591,9 @@ What a host can see of a compiled program, read-only and the same for every valu
 - every module, with its exported and private definitions;
 - each type's size, alignment and fields (name, type and offset), its default value and whether that is all zero bytes,
   and its copy and destroy functions;
-- each function's signature;
+- each function's signature, with whether it is async;
+- each async entry's state size and alignment, and the fingerprint of each suspension point
+  ([23](23-coroutines.md#saving-a-suspended-state));
 - every annotation, with its resolved arguments ([19](19-annotations.md#reflection));
 - documentation comments ([01](01-lexical.md#comments));
 - the entry points it registered and where they are.

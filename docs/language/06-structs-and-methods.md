@@ -186,17 +186,19 @@ main :: function() int {
 ## Methods
 
 ```grammar
-method_definition = type_name [ type_parameters ] "." name "::" [ "mutable" ] "function"
+method_definition = type_name [ type_parameters ] "." name "::" [ "mutable" ] [ "async" ] "function"
                     "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
 ```
 
 `counter.next :: function() int { ... }` defines a method of the type `counter`. A method is called through a value of
 its type, `ticks.next()`, and inside it that value is `this`.
 
-- **`this` is a reference to the value the method was called on**, never a copy. In a plain method it is read-only:
+- **`this` is a reference to the value the method was called on**, never a copy, except in an async method
+  ([23](23-coroutines.md#async-methods)). In a plain method it is read-only:
   assigning a field of `this` is an error (E0608) whose fix makes the method `mutable function`.
 - **A `mutable function` may change `this`.** `counter.advance :: mutable function() { ... }`. Modifiers of a function
-  stand before the word `function` (stage 04 adds `async` in the same place).
+  stand before the word `function`, `async` among them, which makes a method a coroutine
+  ([23](23-coroutines.md#async-methods)): `door.swing :: mutable async function()`.
 - **A mutable method's receiver must be assignable**: a local, a `&mutable` parameter, or a field or element of one. A
   `&` or by-value parameter, a constant, a loop variable or a temporary is an error (E0609), and so is `this` in a plain
   method, which is read-only (`this.advance()` there is E0609). The receiver is not marked

@@ -106,7 +106,8 @@ identifier    = ( letter | "_" ) { letter | decimal_digit | "_" } .
 ```
 
 An unexpected character, one that starts no token, is an error (E0105), and the compiler skips it. That includes
-`$`, `` ` `` and `\`.
+`$`, `` ` `` and `\`. A run of unexpected characters with nothing between them is one error, as a run of invalid bytes
+is ([Source text](#source-text)).
 
 ```pyco
 main :: function() int {
@@ -130,7 +131,7 @@ These words are reserved and cannot name anything. Using one as a name is an err
 |---|---|
 | `break` `by` `continue` `defer` `distinct` `else` `enum` `false` `for` `function` `if` `in` `interface` `match` `mutable` `none` `return` `struct` `then` `this` `true` `while` | Keywords |
 | `as` `emit` `export` `import` | Keywords: imports ([17](17-modules.md#imports)), `export` ([17](17-modules.md#export)) and `emit` ([20](20-the-host.md#events-and-emit)) |
-| `async` `await` | Reserved for stage 04 |
+| `async` `await` | Keywords: coroutines ([23](23-coroutines.md)) |
 | `and` `not` `or` | Reserved so that their use gets a diagnostic naming `&&`, `!` and `||` ([03](03-scalars-and-operators.md#logic)) |
 
 The names of the built-in types and functions (`int`, `float`, `min`, `assert`, ...) are not keywords. They are names
@@ -337,7 +338,12 @@ expression ([10](10-strings.md#format-specifiers)). `{{` and `}}` stand for lite
 
 - A `}` that closes nothing is an error (E0115), with a fix to `}}`.
 - An empty `{}`, a `{` whose line ends before its `}`, or a `{` the string ends inside, is an error (E0116).
-- A string with an interpolation is not a constant expression.
+- **`#` inside the braces starts a comment,** as anywhere in code, and the comment runs to the end of the line. The
+  interpolation is then unclosed on its line (E0116), and the diagnostic's note names the `#`, since a `}` may still be
+  visible on the line.
+- A string with an interpolation is a constant expression when every part of it is
+  ([18](18-compile-time-evaluation.md#constant-expressions)): `"{PI}"` is one, and gives the text it would at run
+  time.
 
 ```pyco
 main :: function() string {
@@ -357,6 +363,13 @@ main :: function() string {
 ```pyco
 main :: function() string {
     return "value: {}"   # expect error E0116 at "{}"
+}
+```
+
+```pyco
+main :: function() string {
+    count := 3
+    return "count: {count # how many}"   # expect error E0116 at "{"
 }
 ```
 

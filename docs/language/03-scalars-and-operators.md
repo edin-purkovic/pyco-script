@@ -203,7 +203,8 @@ main :: function() bool {
 Pyco's precedence is a partial order rather than one table. The familiar levels are kept, and the combinations whose
 meaning C-family languages disagree on, or that C gets wrong, need parentheses:
 
-1. **Unary** `-` `!` `~` bind tightest. `-x * y` is `(-x) * y`.
+1. **Unary** `-` `!` `~` bind tightest, and so does `await` ([23](23-coroutines.md#awaiting-in-place)). `-x * y` is
+   `(-x) * y`.
 2. **Multiplication** `*` `/` `%`, left to right.
 3. **Addition** `+` `-`, left to right.
 4. **Bitwise** `&`, `|`, `^`, and **shifts** `<<`, `>>`. Each of `&`, `|` and `^` chains with itself, left to right
@@ -229,8 +230,8 @@ arithmetic    = term { ( "+" | "-" ) term } .
 term          = unary { ( "*" | "/" | "%" ) unary } .
 bitwise       = unary { "&" unary } | unary { "|" unary } | unary { "^" unary } .
 shift         = unary ( "<<" | ">>" ) unary .
-unary         = { "-" | "!" | "~" } primary .
-primary       = literal | name | call | "(" expression ")" .
+unary         = { "-" | "!" | "~" | "await" } primary .
+primary       = literal | name | call | start_expression | "(" expression ")" .
 comparison_operator = "==" | "!=" | "<" | "<=" | ">" | ">=" .
 ```
 

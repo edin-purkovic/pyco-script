@@ -7,7 +7,8 @@ result. The signature is the contract the reader, the author and the compiler al
 ## Definitions
 
 ```grammar
-function_definition = name "::" "function" "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
+function_definition = name "::" [ "async" ] "function"
+                      "(" [ parameter { "," parameter } [ "," ] ] ")" [ results ] block .
 parameter           = [ "&" [ "mutable" ] ] name type .
 results             = type | "(" type "," type { "," type } [ "," ] ")" .
 ```
@@ -25,6 +26,8 @@ the module, before or after it.
   spelling of `function() int` and is an error (E0523) whose fix removes the parentheses. `->` before the result type
   is an error (E0518) whose fix removes it.
 - `fn`, `func`, `fun` and `def` in the place of `function` are an error (E0520) with a fix to `function`.
+- **`async` before `function`** makes the function a coroutine, which can wait and is called with `await` or `async`
+  ([23](23-coroutines.md#async-functions)).
 - Parameter names obey the shadowing ban: two parameters of one function, or a parameter and a module-level
   definition, never share a name (E0201).
 - **No overloading:** a module has one definition per name (E0201), so a call always means one function. There are no

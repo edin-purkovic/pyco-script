@@ -57,7 +57,8 @@ main :: function() (string, string, int, int) {
   locals, loops and calls, and the result is the one it would have at run time: results never depend on where or how a
   program runs ([README](README.md#normative-terms)).
 - **What can't run at compile time:** a host function, whose implementation need not exist where the program is
-  compiled; `emit` ([20](20-the-host.md#events-and-emit)); and a coroutine (stage 04). When compile-time evaluation
+  compiled; `emit` ([20](20-the-host.md#events-and-emit)); and a coroutine, which a constant can't wait for
+  ([23](23-coroutines.md#not-in-this-version)). When compile-time evaluation
   reaches one, it stops with an error at the constant (E1801), with a label on each call of the stack, as E1802 has.
   The rule is about the path the evaluation takes, not about the code it could take: a host call on a branch not taken
   is fine, a call through a function value or an interface value is followed to where it goes, and a function that

@@ -14,6 +14,7 @@ member               = name "::" [ "mutable" ] function_signature .
 `shape :: interface { area :: function() float, grow :: mutable function(factor float) }` defines an interface. Each
 member is a method signature, written as a method is defined ([06](06-structs-and-methods.md#methods)), with
 `mutable` where the method may change its value. The members are separated by commas, and the braces are a literal's.
+A member can't be async in this version (E2312, [23](23-coroutines.md#not-in-this-version)).
 
 - Two members with one name are an error (E1302).
 - An interface has no fields: a member that is not a method is an error (E1303).

@@ -23,6 +23,9 @@ inline_function = "function" "(" [ parameter { "," parameter } [ "," ] ] ")" [ r
   function's are ([05](05-functions.md#definitions)).
 - **Built-in methods take them too:** an array's `sort_by(key)` ([09](09-arrays-and-maps.md#operations)).
 - **Calling** a function parameter is calling a function: `transform(value)`, checked like any call.
+- **Async functions are not values** in this version, and there are no async function types: an async function or
+  method passed as a function value, and `async` in a function type, are an error (E2311)
+  ([23](23-coroutines.md#not-in-this-version)).
 - **Methods are not values** in this version: `ticks.next` without a call is an error (E1202). An inline function that
   calls the method does the same: `function() int { return ticks.next() }`.
 
@@ -41,7 +44,7 @@ argument is evaluated, it is a by-value use: a variable captured by an inline ar
 another call, but storing it in a variable, a field or an element, returning it, or capturing it in another inline
 function is an error (E1103), naming the escape. A stored function would outlive the frame its captures came from:
 without a garbage collector that would need ownership rules, and it would keep a suspended coroutine's state from
-being plain data that can be saved and carried across a reload (stage 04).
+being plain data that can be saved and carried across a reload ([23](23-coroutines.md#saving-a-suspended-state)).
 
 Because a function value never outlives its call, it needs no allocation: its captures stay in the caller's frame.
 

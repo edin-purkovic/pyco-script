@@ -12,8 +12,8 @@ the rule and shows an example that triggers it.
   `03` scalars and operators, `04` statements, `05` functions, `06` structs and methods, `07` enums and match, `08`
   optionals, `09` arrays and maps, `10` strings, `11` values and references, `12` functions as parameters, `13`
   interfaces, `14` generics, `15` vectors and matrices, `16` type definitions, `17` modules, `18` compile-time
-  evaluation, `19` annotations, `20` the host. The `math` and `strings` modules (21 and 22) have no codes of their own.
-  Later chapters continue the series, and `99` is the implementation limits.
+  evaluation, `19` annotations, `20` the host, `23` coroutines. The `math` and `strings` modules (21 and 22) have no
+  codes of their own. Later chapters continue the series, and `99` is the implementation limits.
 - A code is never reused and never renumbered. A code that is retired stays in this file, marked retired, so its
   number is never given to anything else. One code has been retired: E0602.
 
@@ -24,7 +24,8 @@ the rule and shows an example that triggers it.
 - **One mistake is reported once.** A construct in error (an undefined name, a parameter without a type, an operation
   on mismatched types) takes an error type that is accepted wherever any type is, so nothing that depends on it is
   reported again. Every independent error is reported.
-- **A host may treat warnings as errors.** A warning treated that way keeps its `W` code.
+- **A host may treat warnings as errors.** A warning treated that way keeps its `W` code, and its severity is
+  `error`.
 
 ## Fixes
 
@@ -41,7 +42,7 @@ what the fix does, and which kind it is.
 | E0102 | A NUL byte in the source | | [Source text](01-lexical.md#source-text) |
 | E0103 | A carriage return not followed by a line feed | machine: replace it with a line feed | [Source text](01-lexical.md#source-text) |
 | E0104 | A non-ASCII character outside a string, a character literal or a comment | | [Source text](01-lexical.md#source-text) |
-| E0105 | An unexpected character, one that starts no token | | [Tokens](01-lexical.md#tokens) |
+| E0105 | An unexpected character, one that starts no token; a run of them is one error | | [Tokens](01-lexical.md#tokens) |
 | E0106 | A `;` | machine: remove it, or replace it with a line break between two statements | [How statements end](01-lexical.md#how-statements-end) |
 | E0107 | A decimal literal with a leading zero, such as `017` | manual: remove the leading zeros | [Integer literals](01-lexical.md#integer-literals) |
 | E0108 | A `_` in a numeric literal that is not between two digits | machine: remove it | [Integer literals](01-lexical.md#integer-literals) |
@@ -52,7 +53,7 @@ what the fix does, and which kind it is.
 | E0113 | An unknown escape sequence, such as `\d` | | [String literals](01-lexical.md#string-literals) |
 | E0114 | An escape of a value it can't have: `\x80` to `\xFF`, a surrogate, a value above `\u{10FFFF}`, a malformed `\u{}` | | [String literals](01-lexical.md#string-literals) |
 | E0115 | A `}` in a string that closes no interpolation | machine: `}}` | [Interpolation](01-lexical.md#interpolation) |
-| E0116 | An empty `{}`, or an interpolation not closed on its line or in its string | | [Interpolation](01-lexical.md#interpolation) |
+| E0116 | An empty `{}`, or an interpolation not closed on its line or in its string, a `#` inside it included, which the note names | | [Interpolation](01-lexical.md#interpolation) |
 | E0117 | A character literal holding more than one character | manual: double quotes | [Character literals](01-lexical.md#character-literals) |
 | E0118 | An empty or unterminated character literal | | [Character literals](01-lexical.md#character-literals) |
 | E0119 | A reserved word used as a name | | [Keywords](01-lexical.md#keywords) |
@@ -310,7 +311,7 @@ what the fix does, and which kind it is.
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E1801 | A constant expression that reaches a host function, `emit` or a coroutine; labels on each call of the chain | | [Calls at compile time](18-compile-time-evaluation.md#calls-at-compile-time) |
+| E1801 | A constant expression that reaches a host function, `emit` or a coroutine; labels on each call of the stack | | [Calls at compile time](18-compile-time-evaluation.md#calls-at-compile-time) |
 | E1802 | A trap while a constant is computed, naming the trap; labels on the calls of the stack | | [Traps and limits](18-compile-time-evaluation.md#traps-and-limits) |
 | E1803 | A constant whose value is an interface value | | [What a constant can hold](18-compile-time-evaluation.md#what-a-constant-can-hold) |
 
@@ -341,6 +342,23 @@ what the fix does, and which kind it is.
 | E2006 | A required entry point the host registered that the root module does not have | | [Entry points](20-the-host.md#entry-points) |
 | E2007 | An entry point whose signature is not the one the host registered; the note shows that one | | [Entry points](20-the-host.md#entry-points) |
 
+## 23 Coroutines
+
+| Code | Meaning | Fix | Defined in |
+|---|---|---|---|
+| E2301 | A call of an async function or method without `await` or `async` | machine, inside an async function: insert `await` | [Async functions](23-coroutines.md#async-functions) |
+| E2302 | `await` outside an async function, an inline function's body included | | [Async functions](23-coroutines.md#async-functions) |
+| E2303 | A task dropped: `async f()`, or a call of an awaitable host function, as a statement | machine: `_ = `; for an awaitable, also manual: insert `await` | [Starting a task](23-coroutines.md#starting-a-task), [Host awaitables](23-coroutines.md#host-awaitables) |
+| E2304 | `async f()`, or a call of an awaitable host function, outside an async function | | [Starting a task](23-coroutines.md#starting-a-task) |
+| E2305 | A cycle of in-place awaits, at the `await` that closes it; labels on the cycle's other `await`s | manual: `await async` | [Awaiting in place](23-coroutines.md#awaiting-in-place) |
+| E2306 | A parameter of an async function that is not by value: `&`, `&mutable`, a span or a function value | | [Async functions](23-coroutines.md#async-functions) |
+| E2307 | An `await` while a reference is live: after a reference argument of the same call, in a `for &` or `for &mutable` body, or in the value of a compound assignment through a mutable async method's `this`; a label on the reference | | [What may be live across an await](23-coroutines.md#what-may-be-live-across-an-await) |
+| E2308 | `await` or `async` in a `defer` block | | [Cancellation](23-coroutines.md#cancellation) |
+| E2309 | A `mutable` async method started as a task, or called on anything but `this` | | [Async methods](23-coroutines.md#async-methods) |
+| E2310 | `await` of something that is not a call of an async function or method, a task or a `race()`; `async` before a call of a function that is not async | | [Awaiting in place](23-coroutines.md#awaiting-in-place) |
+| E2311 | An async function type, or an async function or method passed as a function value | | [Not in this version](23-coroutines.md#not-in-this-version) |
+| E2312 | An async interface member | | [Not in this version](23-coroutines.md#not-in-this-version) |
+
 ## 99 Implementation limits
 
 | Code | Meaning | Defined in |
@@ -367,13 +385,15 @@ the call stack ([README](README.md#normative-terms)).
 | `shift_out_of_range` | A shift count that is negative or at least the width of the shifted type | [Bitwise operators and shifts](03-scalars-and-operators.md#bitwise-operators-and-shifts) |
 | `conversion_out_of_range` | A conversion whose value the target type can't hold, including a float NaN or infinity converted to an integer, an integer converted to an enum that has no case for it, and a vector component | [Conversions](03-scalars-and-operators.md#conversions), [Enums without payloads](07-enums-and-match.md#enums-without-payloads), [Construction](15-vectors-and-matrices.md#construction) |
 | `index_out_of_bounds` | An index, slice or byte offset outside its array, span or string | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
-| `array_empty` | `pop()` on an empty array | [Operations](09-arrays-and-maps.md#operations) |
+| `array_empty` | `pop()` on an empty array, and `race()` on an empty array of tasks | [Operations](09-arrays-and-maps.md#operations), [race](23-coroutines.md#race) |
 | `none_unwrapped` | `unwrap()` on an empty optional | [Getting the value out](08-optionals.md#getting-the-value-out) |
 | `string_boundary` | A string slice whose end falls inside a character's bytes | [Strings](10-strings.md#strings) |
 | `invalid_step` | A `for` whose `by` step is zero when the loop starts | [Iteration](09-arrays-and-maps.md#iteration) |
 | `empty_separator` | `split` with an empty separator | [Strings](10-strings.md#strings) |
 | `negative_count` | A count below zero where a count is required: an array's `reserve`, `strings.repeat` | [Operations](09-arrays-and-maps.md#operations), [Case, repeating, joining and padding](22-strings.md#case-repeating-joining-and-padding) |
 | `assertion_failed` | An `assert` whose condition is false | [assert](04-statements.md#assert) |
+| `deadlock` | An entry of a coroutine root that ends with the root unfinished and no wait on a host awaitable pending under it, reported at the root task's `await` | [A root nothing can wake](23-coroutines.md#a-root-nothing-can-wake) |
+| `task_gone` | An `await` of a task that was cancelled, or whose results an earlier `await` took; a `race()` with such a task, or whose tasks all became gone while it waited | [Awaiting a task](23-coroutines.md#awaiting-a-task), [race](23-coroutines.md#race) |
 | `stack_overflow` | A call deeper than the host's recursion limit | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 | `budget_exhausted` | An entry that runs out of the step budget the host gave it | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 | `out_of_memory` | A value that needs memory the host's allocator does not give | [Limits the host sets](05-functions.md#limits-the-host-sets) |

@@ -30,9 +30,8 @@ compiler, the VM and every test are built against.
 | 20 | [The host](20-the-host.md) | Host modules, types and functions, events and `emit`, entry points, batches, state, layouts |
 | 21 | [The `math` module](21-math.md) | Every `math` function, to the bit |
 | 22 | [The `strings` module](22-strings.md) | Parsing numbers, case, joining and padding, bytes |
+| 23 | [Coroutines](23-coroutines.md) | Async functions, `await`, tasks, `race`, cancellation, async entries and host awaitables |
 | | [Diagnostics](diagnostics.md) | The catalogue of every diagnostic code |
-
-Coroutines come with stage 04 of the specification plan.
 
 ## Normative terms
 
@@ -43,7 +42,7 @@ This specification is normative. Its words mean exactly this:
   an error never runs.
 - **is a warning (Wnnnn)** means the compiler reports that code and still compiles the program. A warning never
   changes what a program does. A host may ask for warnings to be treated as errors; a warning treated that way keeps
-  its `W` code.
+  its `W` code, and its severity is `error`.
 - **traps with `name`** means the operation stops the running entry and reports the trap `name` with the source
   position of the operation that trapped and the call stack. Nothing after the trap runs, and `defer` blocks do not run
   ([04](04-statements.md#defer)). What the host then does with the script is the host's business.
@@ -98,7 +97,8 @@ main :: function() int {
 **Every ```` ```pyco ```` block is an example and is run**; there are no illustration-only Pyco blocks. Each is a
 complete program: one module, or several written as files ([below](#programs-of-several-files)). The runner is a host
 ([the test host](#the-runners-test-host)): it registers `main` as the one required entry point
-([20](20-the-host.md#entry-points)) and, if the program compiles, calls `main` with no arguments.
+([20](20-the-host.md#entry-points)) and, if the program compiles, calls `main` with no arguments. An async `main`
+([23](23-coroutines.md)) it drives to its end, turn by turn ([below](#the-runners-test-host)).
 
 The expectations are ordinary `#` comments, so an example is valid Pyco exactly as written and can be copied out:
 
@@ -126,7 +126,7 @@ The expectations are ordinary `#` comments, so an example is valid Pyco exactly 
 - **Exactly these.** An example lists every diagnostic the module produces, no more and no fewer. A module that has
   an error reports no warnings ([diagnostics](diagnostics.md#errors-and-warnings-together)), so an example with an
   error lists only errors.
-- **The runner's limits.** The runner gives every example a recursion limit, a step budget and an allocator that
+- **The runner's limits.** The runner gives every entry a recursion limit, a step budget and an allocator that
   refuses to hold more than 256 MiB at once, so an example that recurses or loops without end, or asks for more memory
   than that, traps with `stack_overflow`, `budget_exhausted` or `out_of_memory` instead of running forever or
   exhausting the machine.
@@ -191,6 +191,7 @@ the module of the [shadowing example](02-declarations-and-scopes.md#the-shadowin
 
 ```json
 {
+  "version": 1,
   "diagnostics": [
     {
       "code": "E0201",
@@ -235,6 +236,10 @@ the module of the [shadowing example](02-declarations-and-scopes.md#the-shadowin
 
 Every field is always present; `labels`, `notes` and `fixes` may be empty arrays. Messages are plain text.
 
+**What is promised.** The codes and the fields are promised; the message text is not, and may be improved in any
+release, so a tool keys on `code`. A field may be added in any release. Removing a field, or changing what one means,
+is a new `version`, which a tool checks before it reads the rest.
+
 ## Reading this specification
 
 The chapters build on each other in order. Each states its rules, then shows them. Where a rule exists to catch a
@@ -263,8 +268,19 @@ example starts with no objects, an empty log and no events.
 | `test.refuse()` | Traps with the host trap `test.refused` |
 | `test.run_batch(kernel function(&mutable int, int), &mutable values span[int], step int)` | `may_call_script`: runs `kernel` over `values` as a batch ([20](20-the-host.md#batches)), with `step` as the second argument for every element |
 | `test.happened(value int)` | An event, which `# expect emitted:` tags check |
+| `test.turns(count int) async[]` | `awaitable` ([23](23-coroutines.md#host-awaitables)): finishes `count` turns after the turn it is called in, or one turn after when `count` is below 1 |
+| `test.never() async[]` | `awaitable`: never finishes, so a task that awaits it waits until it is cancelled |
+| `test.keep(job async[int])` | Keeps a copy of `job`, replacing the one kept before. No effect declared |
+| `test.kept() async[int]` | `reads`: the task last kept, or the zero handle |
 | `@test_range(low float, high float)` | An annotation for fields and parameters |
 | `@test_note(text string = "")` | An annotation for every target, repeatable |
 | `@test_level(value test.level)` | An annotation for functions |
 | `@test_entry` | An annotation for functions, registered as marking an entry point of the signature `function()` |
-| `main` | A required entry point: no parameters, any results |
+| `main` | A required entry point: no parameters, any results, async or not |
+
+**Turns.** An async `main` is the root of its example ([23](23-coroutines.md#async-entries)). The runner starts it, in
+turn 0, and then, while it has not finished, begins turn after turn, counting from 1. At the start of each turn it
+finishes every `test.turns` wait due in that turn, in the order the waits began, and then resumes the root. `main`'s
+results, when it finishes, are the example's result. An entry that leaves `main` unfinished with no wait pending traps
+with `deadlock` ([23](23-coroutines.md#a-root-nothing-can-wake)). A `main` that waits only on `test.never()` never
+finishes, so it fails the example, which no tag expects.

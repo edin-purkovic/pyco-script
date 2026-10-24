@@ -13,11 +13,11 @@ What is where in the repository, and the one rule each part keeps.
 | `cmake/pyco_expect_run.cmake` | Runs a program, under lldb when it is expected to trap, and checks its exit code and output, for the failure-path test entries |
 | `pyco/pyco.h` | **The public header**, and the only one a host includes: namespace `pyco` and nothing that depends on how the library was built. So far `allocator_t` and `heap_allocator()` |
 | `pyco/config/pyco_config.h` | The compile-time configuration; a host overrides it by pointing `PYCO_CONFIG_DIRECTORY` at a copy |
-| `pyco/src/internal.h` | The seams between modules: `PYCO_ASSERT`, `PYCO_COUNT_OF`, `PYCO_UNUSED`, the allocation wrappers, arenas, the tracking allocator, and what else several modules share |
-| `pyco/src/core/` | The core module: `assert.cpp` (a failed assert), `allocator.cpp` (the wrappers every allocation goes through), `heap_allocator.cpp` (the default allocator, on malloc), `arena.cpp`, `tracking_allocator.cpp`. Plan 002 adds containers, strings and hashing |
-| `tests/test/` | The test runner, the `pyco-test` library (namespace `pyco::test`, macros `PYCO_CHECK`, `PYCO_REQUIRE`, `PYCO_CHECK_EQUAL`). Each case runs under a fresh tracking allocator, `context->allocator`. `sanitizer_options.cpp` is compiled into each suite itself when the sanitizers are on |
+| `pyco/src/internal.h` | The seams between modules: `PYCO_ASSERT`, `PYCO_COUNT_OF`, `PYCO_UNUSED`, the allocation wrappers, arenas, the tracking allocator, the containers (it includes `core/containers.h` last), and what else several modules share |
+| `pyco/src/core/` | The core module: `assert.cpp` (a failed assert), `allocator.cpp` (the wrappers every allocation goes through), `heap_allocator.cpp` (the default allocator, on malloc), `arena.cpp`, `tracking_allocator.cpp`, and `containers.h` (views, arrays, the hash map and the pool, all templates). Plan 002 adds strings and hashing |
+| `tests/test/` | The test runner, the `pyco-test` library (namespace `pyco::test`, macros `PYCO_CHECK`, `PYCO_REQUIRE`, `PYCO_CHECK_EQUAL`). Each case runs under a fresh tracking allocator, `context->allocator`, and draws from `random_t` seeded with `seed(context)`. `sanitizer_options.cpp` is compiled into each suite itself when the sanitizers are on |
 | `tests/runner/` | `pyco-runner-tests`: the runner tested on tables of its own |
-| `tests/core/` | `pyco-core-tests`: the internal macros and the build settings they and the VM rely on (`run_tests.cpp`), and allocation (`allocation_tests.cpp`); `cases.h` declares the cases kept outside `run_tests.cpp` |
+| `tests/core/` | `pyco-core-tests`: the internal macros and the build settings they and the VM rely on (`run_tests.cpp`), allocation (`allocation_tests.cpp`) and the containers (`container_tests.cpp`); `cases.h` declares the cases kept outside `run_tests.cpp` |
 | `tests/config/` | `pyco-config-override-check`: builds only if the configuration override is found through the include path |
 | `docs/language/` | The language specification, which is normative ([README](../language/README.md)) |
 | `docs/claude/` | This file and [verification.md](verification.md) |
@@ -35,6 +35,8 @@ What is where in the repository, and the one rule each part keeps.
   that, review the include side.
 - **Every allocation names its allocator.** Library code allocates through `core::allocate`, `core::reallocate` and
   `core::free` with a `const allocator_t *`, where null means the heap; only `heap_allocator.cpp` calls malloc.
+  Containers hold their allocator and no call takes one. An arena or a tracker is neither moved nor copied once
+  `allocator_of` has been called, since the view it returns is its own.
 - **A host's configuration replaces the library's whole file.** `pyco.h` includes `<pyco_config.h>` by name, so the
   include path decides; `PYCO_CONFIG_DIRECTORY` is on the library's PUBLIC include path, so library and host agree.
 - **Suites are folders.** `tests/<suite>/run_tests.cpp` lists its cases in one table and is built as

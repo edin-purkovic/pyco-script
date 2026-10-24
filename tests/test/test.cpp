@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 namespace pyco
 {
@@ -88,10 +89,10 @@ namespace pyco
             return argument[0] == '-' && argument[1] == '-';
         }
 
-        // `--break-at=N`: N in decimal, at least 1. Returns false for anything else.
-        static bool _break_at(const char *argument, uint64_t *number)
+        // `<prefix>N`, N in decimal from `minimum` to `maximum`. Returns false for anything else, the option's name
+        // included, so a misspelt option is an unknown one.
+        static bool _number_option(const char *argument, const char *prefix, uint64_t minimum, uint64_t maximum, uint64_t *number)
         {
-            const char *prefix = "--break-at=";
             size_t prefix_length = strlen(prefix);
             if (strncmp(argument, prefix, prefix_length) != 0 || !argument[prefix_length])
             {
@@ -106,8 +107,12 @@ namespace pyco
                 }
                 value = value * 10 + static_cast<uint64_t>(*digit - '0');
             }
+            if (value < minimum || value > maximum)
+            {
+                return false;
+            }
             *number = value;
-            return value > 0;
+            return true;
         }
 
         // One recorded misuse, as the text after "memory: ".
@@ -234,6 +239,9 @@ namespace pyco
 
             bool list = false;
             uint64_t break_at = 0;
+            uint64_t seed = 0;
+            bool seeded = false;
+            uint64_t iterations = 0;
             for (int32_t argument = 1; argument < argument_count; argument++)
             {
                 const char *text = arguments[argument];
@@ -244,11 +252,16 @@ namespace pyco
                         list = true;
                         continue;
                     }
-                    if (_break_at(text, &break_at))
+                    if (_number_option(text, "--break-at=", 1, UINT64_MAX, &break_at) || _number_option(text, "--iterations=", 1, UINT32_MAX, &iterations))
                     {
                         continue;
                     }
-                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --break-at=N, case names, and prefixes ending in *)", program, text);
+                    if (_number_option(text, "--seed=", 0, UINT64_MAX, &seed))
+                    {
+                        seeded = true;
+                        continue;
+                    }
+                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --break-at=N, --seed=N, --iterations=N, case names, and prefixes ending in *)", program, text);
                     _write(output, line);
                     return 2;
                 }
@@ -277,6 +290,10 @@ namespace pyco
                 return 0;
             }
 
+            if (!seeded)
+            {
+                seed = core::mix64(static_cast<uint64_t>(time(nullptr)));
+            }
             uint32_t cases_run = 0;
             uint32_t checks = 0;
             uint32_t cases_failed = 0;
@@ -288,8 +305,8 @@ namespace pyco
                     continue;
                 }
                 core::tracking_allocator_t tracking = {.break_at = break_at};
-                allocator_t tracked = core::allocator_of(&tracking);
-                context_t context = {.allocator = &tracked, ._case_name = entry.name, ._output = output};
+                const allocator_t *tracked = core::allocator_of(&tracking);
+                context_t context = {.allocator = tracked, ._case_name = entry.name, ._output = output, ._seed = seed, ._iterations = static_cast<uint32_t>(iterations)};
                 entry.run(&context);
                 _report_memory(&context, &tracking);
                 core::destroy(&tracking);
@@ -298,12 +315,43 @@ namespace pyco
                 if (context._failure_count > 0)
                 {
                     cases_failed++;
+                    if (context._seed_used)
+                    {
+                        unsigned long long shown = seed;
+                        snprintf(line, sizeof(line), "%s: case %s used seed %llu; --seed=%llu repeats it", program, entry.name, shown, shown);
+                        _write(output, line);
+                    }
                 }
             }
 
             snprintf(line, sizeof(line), "%s: %u cases, %u checks, %u failed", program, cases_run, checks, cases_failed);
             _write(output, line);
             return cases_failed > 0 ? 1 : 0;
+        }
+
+        uint64_t seed(context_t *context)
+        {
+            context->_seed_used = true;
+            return context->_seed;
+        }
+
+        uint32_t iterations(const context_t *context, uint32_t default_count)
+        {
+            return context->_iterations ? context->_iterations : default_count;
+        }
+
+        uint64_t next(random_t *random)
+        {
+            random->state += 0x9E3779B97F4A7C15ull;
+            uint64_t value = random->state;
+            value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ull;
+            value = (value ^ (value >> 27)) * 0x94D049BB133111EBull;
+            return value ^ (value >> 31);
+        }
+
+        uint32_t below(random_t *random, uint32_t bound)
+        {
+            return static_cast<uint32_t>(((next(random) >> 32) * bound) >> 32);
         }
 
         bool _check(context_t *context, bool passed, const char *file, int32_t line, const char *expression)

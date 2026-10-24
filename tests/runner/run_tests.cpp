@@ -360,6 +360,57 @@ static void break_at_needs_a_number(test::context_t *context)
     PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--break-at=99999"), 0); // no allocation reaches it
 }
 
+static void _nested_seed_and_iterations(test::context_t *context)
+{
+    PYCO_CHECK_EQUAL(context, test::seed(context), 5u);
+    PYCO_CHECK_EQUAL(context, test::iterations(context, 100), 3u);
+}
+
+static void _nested_default_iterations(test::context_t *context)
+{
+    PYCO_CHECK_EQUAL(context, test::iterations(context, 100), 100u);
+}
+
+static void _nested_seeded_failure(test::context_t *context)
+{
+    test::random_t random = {.state = test::seed(context)};
+    PYCO_CHECK(context, test::next(&random) == 0); // fails for every seed but a vanishing few
+}
+
+static void _nested_unseeded_failure(test::context_t *context)
+{
+    PYCO_CHECK(context, false);
+}
+
+static void seed_and_iterations_reach_the_case(test::context_t *context)
+{
+    static const test::case_t given[] = {{"given", _nested_seed_and_iterations}};
+    static const test::case_t defaulted[] = {{"defaulted", _nested_default_iterations}};
+    _capture_t capture = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(given, PYCO_COUNT_OF(given), &capture, "--seed=5", "--iterations=3"), 0);
+    PYCO_CHECK_EQUAL(context, _run_nested(defaulted, PYCO_COUNT_OF(defaulted), &capture), 0);
+}
+
+static void seed_and_iterations_need_numbers(test::context_t *context)
+{
+    static const test::case_t nested[] = {{"alpha", _nested_pass}};
+    _capture_t capture = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=x"), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed="), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--iterations=0"), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--iterations=4294967296"), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=0"), 0);
+}
+
+static void failing_case_prints_the_seed_it_used(test::context_t *context)
+{
+    static const test::case_t nested[] = {{"seeded", _nested_seeded_failure}, {"unseeded", _nested_unseeded_failure}};
+    _capture_t capture = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=77"), 1);
+    PYCO_CHECK(context, _contains(capture, "nested: case seeded used seed 77; --seed=77 repeats it\n"));
+    PYCO_CHECK(context, !_contains(capture, "case unseeded used seed"));
+}
+
 // ---- the table ------------------------------------------------------------------------------------------------------
 
 static const test::case_t CASES[] = {
@@ -378,6 +429,9 @@ static const test::case_t CASES[] = {
     {"bad_tables_are_usage_errors", bad_tables_are_usage_errors},
     {"memory_misuse_fails_the_case", memory_misuse_fails_the_case},
     {"break_at_needs_a_number", break_at_needs_a_number},
+    {"seed_and_iterations_reach_the_case", seed_and_iterations_reach_the_case},
+    {"seed_and_iterations_need_numbers", seed_and_iterations_need_numbers},
+    {"failing_case_prints_the_seed_it_used", failing_case_prints_the_seed_it_used},
 };
 
 // What `--deliberate-failure` runs: one check that fails, so the real process's exit code and report can be checked.

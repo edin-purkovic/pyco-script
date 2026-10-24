@@ -228,7 +228,8 @@ namespace pyco
         {
             reset(arena);
             trim(arena);
-            *arena = {.parent = arena->parent, .first_chunk_size = arena->first_chunk_size, .largest_chunk_size = arena->largest_chunk_size};
+            // The view stays: containers may still hold it, and the arena it points at is still a valid empty one.
+            *arena = {.parent = arena->parent, .first_chunk_size = arena->first_chunk_size, .largest_chunk_size = arena->largest_chunk_size, ._view = arena->_view};
         }
 
         static void *_arena_allocate(void *user_data, size_t size, size_t alignment)
@@ -278,9 +279,10 @@ namespace pyco
             PYCO_UNUSED(alignment);
         }
 
-        allocator_t allocator_of(arena_t *arena)
+        const allocator_t *allocator_of(arena_t *arena)
         {
-            return {.allocate = _arena_allocate, .reallocate = _arena_reallocate, .free = _arena_free, .user_data = arena};
+            arena->_view = {.allocate = _arena_allocate, .reallocate = _arena_reallocate, .free = _arena_free, .user_data = arena};
+            return &arena->_view;
         }
     } // namespace core
 } // namespace pyco

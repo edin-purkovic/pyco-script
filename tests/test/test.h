@@ -24,6 +24,10 @@
 // the allocation's number; rerunning that one case with `--break-at=N` traps at allocation N, so a debugger shows
 // what made it (docs/claude/verification.md).
 //
+// A randomized case draws from `random_t`, seeded with `seed(context)`: the run's seed, `--seed=N` or else a fresh one
+// from the clock. When such a case fails, the runner prints the seed with it, and `--seed=N` repeats the run exactly.
+// `iterations(context, default_count)` is how long it runs: `--iterations=N` when given, else its default.
+//
 // Checks take the case's context first, like every function of a module takes its context:
 //
 //     PYCO_CHECK(context, count > 0);              records a failure and goes on
@@ -58,7 +62,24 @@ namespace pyco
             uint32_t _check_count;
             uint32_t _failure_count;
             output_t _output;
+            uint64_t _seed;
+            uint32_t _iterations; // 0 = the case's default
+            bool _seed_used;
         };
+
+        // The run's seed, for a case's random_t. A case that asks for it has the seed printed with its failures.
+        uint64_t seed(context_t *context);
+        // How many iterations a randomized case runs: `--iterations=N`, or `default_count`.
+        uint32_t iterations(const context_t *context, uint32_t default_count);
+
+        // splitmix64: a small generator that is the same everywhere, so a seed names one sequence on every machine.
+        struct random_t
+        {
+            uint64_t state;
+        };
+
+        uint64_t next(random_t *random);
+        uint32_t below(random_t *random, uint32_t bound); // in [0, bound), bound at least 1
 
         using case_function_t = void (*)(context_t *context);
 

@@ -265,9 +265,10 @@ namespace pyco
             }
         }
 
-        allocator_t allocator_of(tracking_allocator_t *tracking)
+        const allocator_t *allocator_of(tracking_allocator_t *tracking)
         {
-            return {.allocate = _tracking_allocate, .reallocate = _tracking_reallocate, .free = _tracking_free, .user_data = tracking};
+            tracking->_view = {.allocate = _tracking_allocate, .reallocate = _tracking_reallocate, .free = _tracking_free, .user_data = tracking};
+            return &tracking->_view;
         }
 
         uint32_t live_count(const tracking_allocator_t *tracking)
@@ -352,7 +353,7 @@ namespace pyco
             {
                 core::free(tracking->parent, tracking->_records, sizeof(tracking_record_t) * tracking->_capacity, alignof(tracking_record_t));
             }
-            *tracking = {.parent = tracking->parent, .fail_at = tracking->fail_at, .break_at = tracking->break_at};
+            *tracking = {.parent = tracking->parent, .fail_at = tracking->fail_at, .break_at = tracking->break_at, ._view = tracking->_view};
         }
     } // namespace core
 } // namespace pyco

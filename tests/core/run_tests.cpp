@@ -1,7 +1,9 @@
 // core/run_tests.cpp - pyco-core-tests: the macros of pyco/src/internal.h and the build settings they and the VM depend
-// on, and the table of every case in the suite (the allocation cases are core/allocation_tests.cpp).
-// `pyco-core-tests --deliberate-assert` fails a PYCO_ASSERT on purpose and `--deliberate-break-at` reaches a tracking
-// allocator's break_at; ctest entries run each under lldb and check the report and the trap (tests/CMakeLists.txt).
+// on, and the table of every case in the suite (the allocation cases are core/allocation_tests.cpp, the container
+// cases core/container_tests.cpp). `pyco-core-tests --deliberate-assert` fails a PYCO_ASSERT on purpose,
+// `--deliberate-break-at` reaches a tracking allocator's break_at, and `--deliberate-out-of-bounds` and
+// `--deliberate-change-during-iteration` trip the containers' asserts; ctest entries run each under lldb and check the
+// report and the trap (tests/CMakeLists.txt).
 
 #include "cases.h"
 
@@ -102,12 +104,47 @@ static void float_arithmetic_is_not_contracted(test::context_t *context)
 static int32_t _deliberate_break_at()
 {
     core::tracking_allocator_t tracking = {.break_at = 2};
-    allocator_t view = core::allocator_of(&tracking);
-    void *first = core::allocate(&view, 8);
-    void *second = core::allocate(&view, 8);
+    const allocator_t *view = core::allocator_of(&tracking);
+    void *first = core::allocate(view, 8);
+    void *second = core::allocate(view, 8);
     PYCO_UNUSED(second); // allocation 2 traps, so this is never reached
-    core::free(&view, first, 8);
+    core::free(view, first, 8);
     core::destroy(&tracking);
+    return 3;
+}
+
+// What `--deliberate-out-of-bounds` runs: core::at one past the end of an array. The returns are reached only in a
+// build with asserts off.
+static int32_t _deliberate_out_of_bounds()
+{
+    core::array_t<int32_t> values = {};
+    if (!core::push(&values, 1))
+    {
+        return 4;
+    }
+    int32_t past = core::at(&values, 1);
+    PYCO_UNUSED(past); // the read above traps
+    core::destroy(&values);
+    return 3;
+}
+
+// What `--deliberate-change-during-iteration` runs: a new key inserted while a cursor walks the map.
+static int32_t _deliberate_change_during_iteration()
+{
+    core::hash_map_t<uint32_t, uint32_t> map = {};
+    if (!core::insert(&map, 1u, 10u) || !core::insert(&map, 2u, 20u))
+    {
+        return 4;
+    }
+    core::hash_map_cursor_t cursor = {};
+    core::hash_map_entry_t<uint32_t, uint32_t> entry = {};
+    bool first = core::next(&map, &cursor, &entry);
+    bool inserted = core::insert(&map, 3u, 30u);
+    bool second = core::next(&map, &cursor, &entry); // traps
+    PYCO_UNUSED(first);
+    PYCO_UNUSED(inserted);
+    PYCO_UNUSED(second);
+    core::destroy(&map);
     return 3;
 }
 
@@ -139,6 +176,31 @@ static const test::case_t CASES[] = {
     {"tracking_survives_churn", tracking_survives_churn},
     {"tracking_fills_freed_memory", tracking_fills_freed_memory},
     {"case_allocator_is_tracked", case_allocator_is_tracked},
+    {"array_zero_value_uses_the_heap", array_zero_value_uses_the_heap},
+    {"array_grows_by_doubling", array_grows_by_doubling},
+    {"array_edits_keep_their_order", array_edits_keep_their_order},
+    {"array_reserve_and_resize_are_exact", array_reserve_and_resize_are_exact},
+    {"array_push_of_its_own_element", array_push_of_its_own_element},
+    {"view_reads_and_writes_an_array", view_reads_and_writes_an_array},
+    {"array_in_an_arena_grows_in_place", array_in_an_arena_grows_in_place},
+    {"array_refusal_changes_nothing", array_refusal_changes_nothing},
+    {"hash_map_zero_value_is_empty", hash_map_zero_value_is_empty},
+    {"hash_map_inserts_finds_and_removes", hash_map_inserts_finds_and_removes},
+    {"hash_map_matches_a_model", hash_map_matches_a_model},
+    {"hash_map_iteration_is_the_same_for_the_same_seed", hash_map_iteration_is_the_same_for_the_same_seed},
+    {"hash_map_takes_keys_of_every_kind", hash_map_takes_keys_of_every_kind},
+    {"hash_map_refusal_changes_nothing", hash_map_refusal_changes_nothing},
+    {"hash_map_counts_only_changes_that_move_entries", hash_map_counts_only_changes_that_move_entries},
+    {"hash_map_iteration_allows_replacing_values", hash_map_iteration_allows_replacing_values},
+    {"hash_map_grows_exactly_at_its_load_limit", hash_map_grows_exactly_at_its_load_limit},
+    {"hash_map_capacity_edges", hash_map_capacity_edges},
+    {"pool_zero_value_and_null_handle", pool_zero_value_and_null_handle},
+    {"pool_refuses_stale_and_foreign_handles", pool_refuses_stale_and_foreign_handles},
+    {"pool_retires_a_slot_whose_generation_would_wrap", pool_retires_a_slot_whose_generation_would_wrap},
+    {"pool_slots_never_move", pool_slots_never_move},
+    {"pool_matches_a_model", pool_matches_a_model},
+    {"pool_refusal_changes_nothing", pool_refusal_changes_nothing},
+    {"allocator_of_gives_each_allocator_its_own_view", allocator_of_gives_each_allocator_its_own_view},
 };
 
 int main(int argument_count, char **arguments)
@@ -150,6 +212,14 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-break-at") == 0)
     {
         return _deliberate_break_at();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-out-of-bounds") == 0)
+    {
+        return _deliberate_out_of_bounds();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-change-during-iteration") == 0)
+    {
+        return _deliberate_change_during_iteration();
     }
     return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
 }

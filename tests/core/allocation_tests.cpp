@@ -92,7 +92,7 @@ void heap_aligns_every_alignment(test::context_t *context)
 void reallocate_without_a_reallocate_copies(test::context_t *context)
 {
     core::tracking_allocator_t parent = {};
-    allocator_t without = core::allocator_of(&parent);
+    allocator_t without = *core::allocator_of(&parent); // a copy, to take its reallocate away
     without.reallocate = nullptr;
     void *block = core::reallocate(&without, nullptr, 0, 32); // reallocating nothing allocates
     PYCO_REQUIRE(context, block != nullptr);
@@ -113,11 +113,11 @@ void huge_requests_are_refused(test::context_t *context)
     // Sizes whose rounding would overflow are refused before any allocator sees them, so the heap's own limits (and
     // the sanitizer's, which would stop the program) never come into it.
     core::tracking_allocator_t parent = {};
-    allocator_t tracked = core::allocator_of(&parent);
+    const allocator_t *tracked = core::allocator_of(&parent);
     const allocator_t *none = nullptr;
     PYCO_CHECK(context, core::allocate(none, SIZE_MAX - 4, 16) == nullptr);
-    PYCO_CHECK(context, core::allocate(&tracked, SIZE_MAX, 1) == nullptr);
-    core::arena_t arena = {.parent = &tracked};
+    PYCO_CHECK(context, core::allocate(tracked, SIZE_MAX, 1) == nullptr);
+    core::arena_t arena = {.parent = tracked};
     PYCO_CHECK(context, core::allocate(&arena, SIZE_MAX - 8) == nullptr);
     PYCO_CHECK_EQUAL(context, core::allocation_count(&parent), 0u);
     core::destroy(&arena);
@@ -140,8 +140,8 @@ void arena_zero_value_uses_the_heap(test::context_t *context)
 void arena_aligns_every_alignment(test::context_t *context)
 {
     core::tracking_allocator_t parent = {};
-    allocator_t tracked = core::allocator_of(&parent);
-    core::arena_t arena = {.parent = &tracked, .first_chunk_size = 2048};
+    const allocator_t *tracked = core::allocator_of(&parent);
+    core::arena_t arena = {.parent = tracked, .first_chunk_size = 2048};
     void *blocks[13] = {};
     uint32_t count = 0;
     for (size_t alignment = 1; alignment <= MAXIMUM_ALIGNMENT; alignment *= 2)
@@ -164,8 +164,8 @@ void arena_aligns_every_alignment(test::context_t *context)
 void arena_growth_never_moves_a_block(test::context_t *context)
 {
     core::tracking_allocator_t parent = {};
-    allocator_t tracked = core::allocator_of(&parent);
-    core::arena_t arena = {.parent = &tracked};
+    const allocator_t *tracked = core::allocator_of(&parent);
+    core::arena_t arena = {.parent = tracked};
     constexpr uint32_t COUNT = 5000;
     constexpr size_t SIZE = 400;
     void **blocks = static_cast<void **>(core::allocate(context->allocator, sizeof(void *) * COUNT));
@@ -193,8 +193,8 @@ void arena_growth_never_moves_a_block(test::context_t *context)
 void arena_large_request_gets_its_own_chunk(test::context_t *context)
 {
     core::tracking_allocator_t parent = {};
-    allocator_t tracked = core::allocator_of(&parent);
-    core::arena_t arena = {.parent = &tracked, .first_chunk_size = 1024, .largest_chunk_size = 4096};
+    const allocator_t *tracked = core::allocator_of(&parent);
+    core::arena_t arena = {.parent = tracked, .first_chunk_size = 1024, .largest_chunk_size = 4096};
     void *small = core::allocate(&arena, 64);
     PYCO_REQUIRE(context, small != nullptr);
     _fill(small, 64, 9);
@@ -213,8 +213,8 @@ void arena_large_request_gets_its_own_chunk(test::context_t *context)
 void arena_rewind_reuses_its_chunks(test::context_t *context)
 {
     core::tracking_allocator_t parent = {};
-    allocator_t tracked = core::allocator_of(&parent);
-    core::arena_t arena = {.parent = &tracked, .first_chunk_size = 1024, .largest_chunk_size = 4096};
+    const allocator_t *tracked = core::allocator_of(&parent);
+    core::arena_t arena = {.parent = tracked, .first_chunk_size = 1024, .largest_chunk_size = 4096};
     void *kept = core::allocate(&arena, 64);
     PYCO_REQUIRE(context, kept != nullptr);
     _fill(kept, 64, 5);
@@ -268,21 +268,21 @@ void arena_rewind_fills_released_memory(test::context_t *context)
 void arena_reallocates_its_last_block_in_place(test::context_t *context)
 {
     core::arena_t arena = {};
-    allocator_t view = core::allocator_of(&arena);
-    void *block = core::allocate(&view, 64);
+    const allocator_t *view = core::allocator_of(&arena);
+    void *block = core::allocate(view, 64);
     PYCO_REQUIRE(context, block != nullptr);
     _fill(block, 64, 2);
-    void *grown = core::reallocate(&view, block, 64, 128);
+    void *grown = core::reallocate(view, block, 64, 128);
     PYCO_CHECK(context, grown == block); // the last block, with room after it
-    void *other = core::allocate(&view, 16);
+    void *other = core::allocate(view, 16);
     PYCO_REQUIRE(context, other != nullptr);
-    void *moved = core::reallocate(&view, grown, 128, 256);
+    void *moved = core::reallocate(view, grown, 128, 256);
     PYCO_REQUIRE(context, moved != nullptr);
     PYCO_CHECK(context, moved != grown); // no longer the last block
     PYCO_CHECK(context, _filled(moved, 64, 2));
-    void *shrunk = core::reallocate(&view, moved, 256, 32);
+    void *shrunk = core::reallocate(view, moved, 256, 32);
     PYCO_CHECK(context, shrunk == moved);
-    core::free(&view, other, 16); // does nothing
+    core::free(view, other, 16); // does nothing
     core::destroy(&arena);
 }
 
@@ -291,17 +291,17 @@ void arena_growth_in_place_stops_at_the_last_mark(test::context_t *context)
     // A block from before a mark that grew in place would end past the mark, and a rewind to the mark would give its
     // end back while it is still in use: the next allocation would overwrite it.
     core::arena_t arena = {.parent = context->allocator};
-    allocator_t view = core::allocator_of(&arena);
-    void *block = core::allocate(&view, 16);
+    const allocator_t *view = core::allocator_of(&arena);
+    void *block = core::allocate(view, 16);
     PYCO_REQUIRE(context, block != nullptr);
     _fill(block, 16, 3);
     core::arena_marker_t marker = core::mark(&arena);
-    void *grown = core::reallocate(&view, block, 16, 32);
+    void *grown = core::reallocate(view, block, 16, 32);
     PYCO_REQUIRE(context, grown != nullptr);
     PYCO_CHECK(context, grown != block); // it starts before the mark, so it moves
     PYCO_CHECK(context, _filled(grown, 16, 3));
     core::rewind(&arena, marker); // gives back the grown copy, made after the mark
-    void *next = core::allocate(&view, 16);
+    void *next = core::allocate(view, 16);
     PYCO_REQUIRE(context, next != nullptr);
     _fill(next, 16, 9);
     uintptr_t block_start = reinterpret_cast<uintptr_t>(block);
@@ -309,24 +309,24 @@ void arena_growth_in_place_stops_at_the_last_mark(test::context_t *context)
     PYCO_CHECK(context, next_start >= block_start + 16 || next_start + 16 <= block_start);
     PYCO_CHECK(context, _filled(block, 16, 3));
     // A block made after the mark still grows in place.
-    void *later = core::reallocate(&view, next, 16, 48);
+    void *later = core::reallocate(view, next, 16, 48);
     PYCO_CHECK(context, later == next);
     // A rewind puts the floor back at its marker: once a later mark has been rewound past, a block made after the
     // earlier one grows in place again.
     core::mark(&arena);
-    PYCO_REQUIRE(context, core::allocate(&view, 16) != nullptr);
+    PYCO_REQUIRE(context, core::allocate(view, 16) != nullptr);
     core::rewind(&arena, marker);
-    void *again = core::allocate(&view, 16);
+    void *again = core::allocate(view, 16);
     PYCO_REQUIRE(context, again != nullptr);
-    PYCO_CHECK(context, core::reallocate(&view, again, 16, 32) == again);
+    PYCO_CHECK(context, core::reallocate(view, again, 16, 32) == again);
     core::destroy(&arena);
 }
 
 void arena_parent_failure_changes_nothing(test::context_t *context)
 {
     core::tracking_allocator_t parent = {};
-    allocator_t tracked = core::allocator_of(&parent);
-    core::arena_t arena = {.parent = &tracked, .first_chunk_size = 1024};
+    const allocator_t *tracked = core::allocator_of(&parent);
+    core::arena_t arena = {.parent = tracked, .first_chunk_size = 1024};
     PYCO_REQUIRE(context, core::allocate(&arena, 64) != nullptr);
     parent.fail_at = core::allocation_count(&parent) + 1;
     core::arena_marker_t before = core::mark(&arena);
@@ -344,14 +344,14 @@ void arena_parent_failure_changes_nothing(test::context_t *context)
 void tracking_counts_and_lists_leaks(test::context_t *context)
 {
     core::tracking_allocator_t outer = {};
-    allocator_t outer_view = core::allocator_of(&outer);
-    core::tracking_allocator_t inner = {.parent = &outer_view};
-    allocator_t inner_view = core::allocator_of(&inner);
-    void *first = core::allocate(&inner_view, 10);
-    void *second = core::allocate(&inner_view, 20);
-    void *third = core::allocate(&inner_view, 30);
+    const allocator_t *outer_view = core::allocator_of(&outer);
+    core::tracking_allocator_t inner = {.parent = outer_view};
+    const allocator_t *inner_view = core::allocator_of(&inner);
+    void *first = core::allocate(inner_view, 10);
+    void *second = core::allocate(inner_view, 20);
+    void *third = core::allocate(inner_view, 30);
     PYCO_REQUIRE(context, first && second && third);
-    core::free(&inner_view, second, 20);
+    core::free(inner_view, second, 20);
     PYCO_CHECK_EQUAL(context, core::live_count(&inner), 2u);
     PYCO_CHECK_EQUAL(context, core::live_bytes(&inner), 40u);
     PYCO_CHECK_EQUAL(context, core::peak_bytes(&inner), 60u);
@@ -369,27 +369,27 @@ void tracking_counts_and_lists_leaks(test::context_t *context)
 void tracking_records_misuse_without_passing_it_on(test::context_t *context)
 {
     core::tracking_allocator_t outer = {};
-    allocator_t outer_view = core::allocator_of(&outer);
-    core::tracking_allocator_t inner = {.parent = &outer_view};
-    allocator_t inner_view = core::allocator_of(&inner);
-    void *freed = core::allocate(&inner_view, 16);
+    const allocator_t *outer_view = core::allocator_of(&outer);
+    core::tracking_allocator_t inner = {.parent = outer_view};
+    const allocator_t *inner_view = core::allocator_of(&inner);
+    void *freed = core::allocate(inner_view, 16);
     PYCO_REQUIRE(context, freed != nullptr);
-    core::free(&inner_view, freed, 16);
+    core::free(inner_view, freed, 16);
     uint32_t parent_live = core::live_count(&outer);
-    core::free(&inner_view, freed, 16); // twice
+    core::free(inner_view, freed, 16); // twice
     uint32_t local = 0;
-    core::free(&inner_view, &local, sizeof(local), alignof(uint32_t)); // never allocated here
-    PYCO_CHECK_EQUAL(context, core::live_count(&outer), parent_live);  // neither reached the parent
-    void *block = core::allocate(&inner_view, 16);
+    core::free(inner_view, &local, sizeof(local), alignof(uint32_t)); // never allocated here
+    PYCO_CHECK_EQUAL(context, core::live_count(&outer), parent_live); // neither reached the parent
+    void *block = core::allocate(inner_view, 16);
     PYCO_REQUIRE(context, block != nullptr);
-    core::free(&inner_view, block, 8);      // the wrong size: refused, the block stays
-    core::free(&inner_view, block, 16, 32); // the wrong alignment: refused
+    core::free(inner_view, block, 8);      // the wrong size: refused, the block stays
+    core::free(inner_view, block, 16, 32); // the wrong alignment: refused
     PYCO_CHECK_EQUAL(context, core::live_count(&inner), 1u);
-    core::free(&inner_view, block, 16);
-    uint8_t *overrun = static_cast<uint8_t *>(core::allocate(&inner_view, 16));
+    core::free(inner_view, block, 16);
+    uint8_t *overrun = static_cast<uint8_t *>(core::allocate(inner_view, 16));
     PYCO_REQUIRE(context, overrun != nullptr);
-    overrun[16] = 0;                      // the first guard byte
-    core::free(&inner_view, overrun, 16); // recorded, and still freed
+    overrun[16] = 0;                     // the first guard byte
+    core::free(inner_view, overrun, 16); // recorded, and still freed
     PYCO_CHECK_EQUAL(context, core::live_count(&inner), 0u);
     PYCO_REQUIRE(context, core::error_count(&inner) == 5);
     PYCO_CHECK(context, core::error(&inner, 0).kind == core::tracking_error_kind_t::unknown_free);
@@ -407,8 +407,8 @@ void tracking_records_misuse_without_passing_it_on(test::context_t *context)
 void tracking_check_finds_damage_on_live_blocks(test::context_t *context)
 {
     core::tracking_allocator_t tracking = {};
-    allocator_t view = core::allocator_of(&tracking);
-    uint8_t *block = static_cast<uint8_t *>(core::allocate(&view, 24));
+    const allocator_t *view = core::allocator_of(&tracking);
+    uint8_t *block = static_cast<uint8_t *>(core::allocate(view, 24));
     PYCO_REQUIRE(context, block != nullptr);
     block[24 + 3] = 0; // inside the guard, past the block
     core::check(&tracking);
@@ -420,20 +420,20 @@ void tracking_check_finds_damage_on_live_blocks(test::context_t *context)
 void tracking_fail_at_fails_that_allocation(test::context_t *context)
 {
     core::tracking_allocator_t tracking = {.fail_at = 2};
-    allocator_t view = core::allocator_of(&tracking);
-    void *first = core::allocate(&view, 8);
-    void *second = core::allocate(&view, 8);
-    void *third = core::allocate(&view, 8);
+    const allocator_t *view = core::allocator_of(&tracking);
+    void *first = core::allocate(view, 8);
+    void *second = core::allocate(view, 8);
+    void *third = core::allocate(view, 8);
     PYCO_CHECK(context, first != nullptr && second == nullptr && third != nullptr);
     PYCO_CHECK_EQUAL(context, core::allocation_count(&tracking), 3u);
     PYCO_CHECK_EQUAL(context, core::live_count(&tracking), 2u);
-    void *grown = core::reallocate(&view, first, 8, 64); // allocation 4
+    void *grown = core::reallocate(view, first, 8, 64); // allocation 4
     PYCO_REQUIRE(context, grown != nullptr);
     tracking.fail_at = 5;
-    PYCO_CHECK(context, core::reallocate(&view, grown, 64, 128) == nullptr); // allocation 5, refused: the block stays
+    PYCO_CHECK(context, core::reallocate(view, grown, 64, 128) == nullptr); // allocation 5, refused: the block stays
     PYCO_CHECK_EQUAL(context, core::live_bytes(&tracking), 64u + 8u);
-    core::free(&view, grown, 64);
-    core::free(&view, third, 8);
+    core::free(view, grown, 64);
+    core::free(view, third, 8);
     core::destroy(&tracking);
 }
 
@@ -442,19 +442,19 @@ void tracking_survives_churn(test::context_t *context)
     // Hundreds of blocks freed in an order unlike the one they were made in, across the table's growth: every lookup
     // after a removal still finds its block, which only holds if removal keeps the table's probe chains whole.
     core::tracking_allocator_t tracking = {};
-    allocator_t view = core::allocator_of(&tracking);
+    const allocator_t *view = core::allocator_of(&tracking);
     constexpr uint32_t COUNT = 600;
     void **blocks = static_cast<void **>(core::allocate(context->allocator, sizeof(void *) * COUNT));
     PYCO_REQUIRE(context, blocks != nullptr);
     for (uint32_t block_index = 0; block_index < COUNT; block_index++)
     {
-        blocks[block_index] = core::allocate(&view, 8 + block_index % 40);
+        blocks[block_index] = core::allocate(view, 8 + block_index % 40);
     }
     for (uint32_t pass = 0; pass < 3; pass++)
     {
         for (uint32_t block_index = pass; block_index < COUNT; block_index += 3)
         {
-            core::free(&view, blocks[block_index], 8 + block_index % 40);
+            core::free(view, blocks[block_index], 8 + block_index % 40);
         }
     }
     PYCO_CHECK_EQUAL(context, core::error_count(&tracking), 0u);
@@ -468,13 +468,13 @@ void tracking_fills_freed_memory(test::context_t *context)
 {
     // Over an arena, whose free gives nothing back, freed bytes can still be read, and show the fill.
     core::arena_t arena = {};
-    allocator_t arena_view = core::allocator_of(&arena);
-    core::tracking_allocator_t tracking = {.parent = &arena_view};
-    allocator_t view = core::allocator_of(&tracking);
-    uint8_t *block = static_cast<uint8_t *>(core::allocate(&view, 32));
+    const allocator_t *arena_view = core::allocator_of(&arena);
+    core::tracking_allocator_t tracking = {.parent = arena_view};
+    const allocator_t *view = core::allocator_of(&tracking);
+    uint8_t *block = static_cast<uint8_t *>(core::allocate(view, 32));
     PYCO_REQUIRE(context, block != nullptr);
     memset(block, 0x11, 32);
-    core::free(&view, block, 32);
+    core::free(view, block, 32);
     PYCO_CHECK(context, _all_bytes(block, 32, 0xDD));
     core::destroy(&tracking);
     core::destroy(&arena);

@@ -25,7 +25,7 @@ function(pyco_add_suite suite)
 endfunction()
 
 pyco_add_suite(runner)
-pyco_add_suite(core allocation_tests.cpp)
+pyco_add_suite(core allocation_tests.cpp container_tests.cpp)
 
 # The assert setting a build type implies, worked out here independently of the PYCO_ASSERTS option, so the core suite
 # can tell when a preset sets that option wrongly.
@@ -62,6 +62,29 @@ if(PYCO_ASSERTS AND PYCO_LLDB)
             "-DFORBIDDEN_OUTPUT=exited with status"
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
     set_tests_properties(pyco-assert-reports-and-traps PROPERTIES TIMEOUT 120)
+endif()
+
+# The containers' asserts, end to end, as the row above: `--deliberate-<what>` must report `report` and trap, with
+# `caller` on the stack. The frame is not #0, so it shows only once lldb's backtrace has run.
+function(pyco_add_container_assert_row name what report caller)
+    add_test(NAME ${name}
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-core-tests>"
+            -DARGUMENT=--deliberate-${what}
+            "-DDEBUGGER=${PYCO_LLDB}"
+            "-DEXPECTED_OUTPUT_1=${report}"
+            "-DEXPECTED_OUTPUT_2=stop reason = "
+            "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*${caller}"
+            "-DFORBIDDEN_OUTPUT=exited with status"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+    set_tests_properties(${name} PROPERTIES TIMEOUT 120)
+endfunction()
+if(PYCO_ASSERTS AND PYCO_LLDB)
+    pyco_add_container_assert_row(pyco-at-checks-bounds out-of-bounds
+        "PYCO_ASSERT failed: [^:]*containers.h:[0-9]+: index < array->count: an index inside the array" _deliberate_out_of_bounds)
+    pyco_add_container_assert_row(pyco-iteration-checks-changes change-during-iteration
+        "PYCO_ASSERT failed: [^:]*containers.h:[0-9]+: cursor->_modifications == map->_modifications: a hash map unchanged during its iteration"
+        _deliberate_change_during_iteration)
 endif()
 
 # The tracking allocator's break_at, end to end: allocation 2 of `pyco-core-tests --deliberate-break-at` must report

@@ -38,7 +38,17 @@ build/debug/bin/pyco-core-tests --list                   # the names
 ```
 
 Exit codes: 0 when every selected case passed, 1 when one failed, 2 for a usage error (an unknown option, a bad case
-table, a name or prefix that matches no case, or `--break-at=` without a number of 1 or more).
+table, a name or prefix that matches no case, `--break-at=` or `--iterations=` without a number of 1 or more, or
+`--seed=` without a number).
+
+**Randomized cases** (the hash map's and the pool's against their reference models) run on fixed seeds plus the run's
+own: `--seed=N`, or a fresh one from the clock. A failing case that used the seed is followed by
+`<program>: case <name> used seed N; --seed=N repeats it`. `--iterations=N` sets how long each runs; the default is
+short enough for every preset, and long runs go on `release`:
+
+```sh
+build/release/bin/pyco-core-tests --iterations=1000000 hash_map_matches_a_model pool_matches_a_model
+```
 
 ## Memory in the suites
 
@@ -66,10 +76,11 @@ perl -e 'alarm 60; exec @ARGV' lldb --batch -o run -k "bt 8" -k quit -- build/de
 
 | Entry | What it checks | Presets |
 |---|---|---|
-| `pyco-runner-tests` | The test runner: reports, filters, exit codes, bad tables, memory and leak reports, `--break-at=` | all |
-| `pyco-core-tests` | `PYCO_COUNT_OF`, `PYCO_UNUSED`, the assert setting against the build type, a disabled assert never evaluating its condition, float arithmetic not fused; allocation: the wrappers, the heap at every alignment, the heap's direct path (`HEAP_MALLOC_ALIGNMENT`), arenas (alignment, growth that never moves a block, rewind, in-place reallocation and where it stops, a parent's failure) and the tracking allocator (leaks, misuse, guards, `fail_at`, churn) | all |
+| `pyco-runner-tests` | The test runner: reports, filters, exit codes, bad tables, memory and leak reports, `--break-at=`, `--seed=` and `--iterations=` | all |
+| `pyco-core-tests` | `PYCO_COUNT_OF`, `PYCO_UNUSED`, the assert setting against the build type, a disabled assert never evaluating its condition, float arithmetic not fused; allocation: the wrappers, the heap at every alignment, the heap's direct path (`HEAP_MALLOC_ALIGNMENT`), arenas (alignment, growth that never moves a block, rewind, in-place reallocation and where it stops, a parent's failure) and the tracking allocator (leaks, misuse, guards, `fail_at`, churn); the containers: arrays and views, the hash map and the pool against reference models, which hash map changes count as moving entries, the hash map's sizing edges and its growth at the load limit, every refusal under a `fail_at` sweep, and allocator views | all |
 | `pyco-runner-reports-a-failure` | A deliberately failing case ends the real process with exit code 1 and names its case, file and line | all |
 | `pyco-assert-reports-and-traps` | A failing `PYCO_ASSERT`, run under lldb: one line with file, line, condition and message, then a trap | asserts on, on macOS |
+| `pyco-at-checks-bounds`, `pyco-iteration-checks-changes` | The containers' asserts, run under lldb: `core::at` past the end, and a hash map changed during its iteration, each reporting its `PYCO_ASSERT failed:` line and trapping with the caller on the stack | asserts on, on macOS |
 | `pyco-break-at-traps` | A tracking allocator's `break_at`, run under lldb: the `break_at 2 reached` line, then a trap in `_deliberate_break_at` (in Release and MinSizeRel, where it is inlined into `main`, any frame #1) | on macOS |
 | `pyco-sanitizer-options-ASAN`, `pyco-sanitizer-options-UBSAN` | Each runtime, asked with `help=1`, prints `abort_on_error` as false: the options in `tests/test/sanitizer_options.cpp` are in effect | `sanitize` |
 | `pyco-config-override-check` | The configuration override is found through the include path (the check is that it builds) | all |
@@ -113,6 +124,7 @@ Rows no suite can check on this machine:
   needed. A library member holding a weak reference to a symbol outside the allowlist must fail the check.
 - **`HEAP_MALLOC_ALIGNMENT` on other targets**: an asserts-on run of the core suite there checks every block malloc
   returns against it. The default assumes malloc gives what the compiler declares for operator new.
-- **The failing-assert and break_at rows off macOS**, where their ctest entries are not registered: run
-  `--deliberate-assert` and `--deliberate-break-at` under the platform's debugger and look for the `PYCO_ASSERT failed:`
-  or `break_at 2 reached` line and the stop.
+- **The failing-assert, container-assert and break_at rows off macOS**, where their ctest entries are not registered:
+  run `--deliberate-assert`, `--deliberate-out-of-bounds`, `--deliberate-change-during-iteration` and
+  `--deliberate-break-at` under the platform's debugger and look for the `PYCO_ASSERT failed:` or `break_at 2 reached`
+  line and the stop.

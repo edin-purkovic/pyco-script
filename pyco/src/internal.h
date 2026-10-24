@@ -3,9 +3,10 @@
 // include it as "../internal.h", and the test suites as <pyco/src/internal.h>.
 //
 // It holds the three macros every module uses, and the core module's allocation: the wrappers every allocation goes
-// through, arenas, and the tracking allocator tests run under. The macros are macros only because the preprocessor is
-// needed: PYCO_ASSERT for __FILE__, __LINE__ and the condition's text, PYCO_COUNT_OF for an unevaluated operand that
-// works on any array in a constant expression, and PYCO_UNUSED so the reason stands where the value is marked.
+// through, arenas, and the tracking allocator tests run under. The core module's containers follow, from
+// core/containers.h. The macros are macros only because the preprocessor is needed: PYCO_ASSERT for __FILE__,
+// __LINE__ and the condition's text, PYCO_COUNT_OF for an unevaluated operand that works on any array in a constant
+// expression, and PYCO_UNUSED so the reason stands where the value is marked.
 
 #include <pyco/pyco.h>
 
@@ -55,6 +56,8 @@ namespace pyco
         // back by rewinding to a marker, by resetting, and by being destroyed. Chunks are never moved, so an allocation
         // never moves either. `arena_t arena = {}` is a valid empty arena over the heap with the default chunk sizes;
         // `{.parent = allocator}` names another parent.
+        //
+        // An arena is neither moved nor copied once allocator_of has been called: the view it returns points at it.
         struct arena_chunk_t;
 
         struct arena_t
@@ -67,6 +70,7 @@ namespace pyco
             size_t _offset;            // bytes of the current chunk's data in use
             size_t _next_chunk_size;   // the size of the next chunk taken from the parent; 0 = not started
             size_t _floor;             // the position of the most recent mark, set back by rewind (allocator_of)
+            allocator_t _view;         // what allocator_of returns the address of
         };
 
         // A position in an arena, to rewind to.
@@ -89,14 +93,15 @@ namespace pyco
         // The arena as an allocator, for containers that live in it: `free` does nothing, and `reallocate` grows the
         // arena's most recent allocation in place when its chunk has room and it was made after the most recent mark
         // (a block from before a mark, grown in place, would be partly given back by a rewind to it), and shrinks any
-        // block in place without giving memory back. It refers to the arena, which must outlive it.
-        allocator_t allocator_of(arena_t *arena);
+        // block in place without giving memory back. The view is the arena's own, so it lives exactly as long as the
+        // arena: a container can hold the pointer for as long as it holds memory from the arena.
+        const allocator_t *allocator_of(arena_t *arena);
 
         // ---- the tracking allocator (core/tracking_allocator.cpp) ---------------------------------------------------
 
         // Wraps a parent and checks every call made through it: what it records is reported, never trapped on, so a
         // test that misuses memory fails with a report instead of crashing. Every test case runs under one. It is
-        // not thread-safe.
+        // not thread-safe, and like an arena it is neither moved nor copied once allocator_of has been called.
         enum class tracking_error_kind_t : uint32_t
         {
             none = 0,
@@ -141,9 +146,11 @@ namespace pyco
             size_t _peak_bytes;
             tracking_error_t _errors[TRACKING_KEPT_ERRORS];
             uint32_t _error_count;
+            allocator_t _view; // what allocator_of returns the address of
         };
 
-        allocator_t allocator_of(tracking_allocator_t *tracking);
+        const allocator_t *allocator_of(tracking_allocator_t *tracking); // the tracker's own view, as an arena's
+
         uint32_t live_count(const tracking_allocator_t *tracking);
         size_t live_bytes(const tracking_allocator_t *tracking);
         size_t peak_bytes(const tracking_allocator_t *tracking);
@@ -178,3 +185,6 @@ namespace pyco
 
 // Marks a value as deliberately unused, with the reason written beside it.
 #define PYCO_UNUSED(value) static_cast<void>(value)
+
+// The containers use the allocation functions and PYCO_ASSERT above, so they come last.
+#include "core/containers.h"

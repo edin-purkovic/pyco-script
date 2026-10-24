@@ -225,6 +225,7 @@ PYCO_CODE(e1711, "the import makes a cycle")
 PYCO_CODE(e1712, "the module path `{0}` is reserved or taken")
 PYCO_CODE(e1713, "the module has no exported `{0}`")
 PYCO_CODE(e1714, "an import with both `as` and a list of names")
+PYCO_CODE(e1715, "`{0}` is a module, not a value or a type")
 PYCO_CODE(w1701, "nothing uses the module `{0}`")
 PYCO_CODE(w1702, "nothing uses `{0}`")
 

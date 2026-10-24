@@ -151,6 +151,21 @@ static const test::case_t CASES[] = {
     {"long_chains_resolve_on_their_own_stack", long_chains_resolve_on_their_own_stack},
     {"checking_is_deterministic", checking_is_deterministic},
     {"checker_refusal_is_reported", checker_refusal_is_reported},
+    {"resolver_finds_modules_by_17s_rules", resolver_finds_modules_by_17s_rules},
+    {"files_are_registered_in_their_program_modules", files_are_registered_in_their_program_modules},
+    {"paths_that_name_nothing_are_reported", paths_that_name_nothing_are_reported},
+    {"import_cycles_are_one_report_per_component", import_cycles_are_one_report_per_component},
+    {"imports_follow_the_shadowing_ban", imports_follow_the_shadowing_ban},
+    {"exports_are_checked_where_they_are_reached", exports_are_checked_where_they_are_reached},
+    {"repeated_imports_bind_their_names", repeated_imports_bind_their_names},
+    {"repeated_imports_are_fixed_as_17_says", repeated_imports_are_fixed_as_17_says},
+    {"imports_reach_constants_across_modules", imports_reach_constants_across_modules},
+    {"unsupported_modules_end_the_compilation", unsupported_modules_end_the_compilation},
+    {"the_required_entry_point_is_checked", the_required_entry_point_is_checked},
+    {"the_dump_shows_imports", the_dump_shows_imports},
+    {"long_import_chains_resolve_on_their_own_stack", long_import_chains_resolve_on_their_own_stack},
+    {"resolver_refusal_is_reported", resolver_refusal_is_reported},
+    {"checker_stack_at_the_nesting_limit", checker_stack_at_the_nesting_limit},
 };
 
 int main(int argument_count, char **arguments)

@@ -1,5 +1,6 @@
-// semantic/program.cpp - what the checker reads and what it gives (semantic.h): programs, the model's accessors and its
-// lifetime, and the list of features beyond M3's subset (features.inc).
+// semantic/program.cpp - what the checker reads and what it gives (semantic.h): programs built by hand and their
+// lifetime (resolver.cpp builds them from a source), the model's accessors and its lifetime, and the list of features
+// beyond M3's subset (features.inc).
 
 #include "semantic.h"
 
@@ -89,8 +90,15 @@ namespace pyco
 
         void destroy(program_t *program)
         {
+            for (uint32_t tree = 0; tree < program->trees.count; tree++)
+            {
+                syntax::destroy(&core::at(&program->trees, tree));
+            }
+            core::destroy(&program->trees);
             core::destroy(&program->modules);
             core::destroy(&program->files);
+            core::destroy(&program->imports);
+            core::destroy(&program->_paths);
         }
 
         // ---- the model ----------------------------------------------------------------------------------------------

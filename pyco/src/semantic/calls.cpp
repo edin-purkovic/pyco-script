@@ -25,6 +25,17 @@ namespace pyco
 
         // An argument of a built-in, whose parameters are all by value: a `&mutable` marker is E0509 and a bare `&` is
         // E0522, each with the fix that removes it (05), and the value is checked as written.
+        PYCO_NOINLINE static void _marked_argument(_checker_t *checker, const _context_t &context, uint32_t node, syntax::node_kind_t kind, uint32_t inner)
+        {
+            uint32_t marker = _node(context, node).first_token;
+            source::range_t written = kind == syntax::node_kind_t::mutable_argument ? _span(_token_range(context, marker), _token_range(context, marker + 1)) : _token_range(context, marker);
+            diagnostics::report(checker->diagnostics, kind == syntax::node_kind_t::mutable_argument ? code_t::e0509 : code_t::e0522, written);
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove it: the parameter takes a value"));
+            diagnostics::edit(checker->diagnostics, {.start = written.start, .end = _range(context, inner).start}, {});
+        }
+
+        // Each frame that stays live across a recursion keeps little, and what follows the recursion is a function of
+        // its own (K3, as the expression checker's are).
         static _operand_t _argument(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
             syntax::node_kind_t kind = _kind(context, node);
@@ -37,17 +48,13 @@ namespace pyco
                 return _expression(checker, context, node, expected);
             }
             uint32_t inner = syntax::child(context.tree, node, 0);
-            uint32_t marker = _node(context, node).first_token;
-            source::range_t written = kind == syntax::node_kind_t::mutable_argument ? _span(_token_range(context, marker), _token_range(context, marker + 1)) : _token_range(context, marker);
-            diagnostics::report(checker->diagnostics, kind == syntax::node_kind_t::mutable_argument ? code_t::e0509 : code_t::e0522, written);
-            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove it: the parameter takes a value"));
-            diagnostics::edit(checker->diagnostics, {.start = written.start, .end = _range(context, inner).start}, {});
+            _marked_argument(checker, context, node, kind, inner);
             return _expression(checker, context, inner, expected);
         }
 
         // ---- conversions --------------------------------------------------------------------------------------------
 
-        _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call)
+        PYCO_NOINLINE _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call)
         {
             if (same(operand.type, TYPE_ERROR) || same(target, TYPE_ERROR))
             {
@@ -154,7 +161,7 @@ namespace pyco
         }
 
         // `T(x)`: exactly one argument (E0505), an untyped constant taking `T` directly (03).
-        static _operand_t _conversion(_checker_t *checker, const _context_t &context, type_t target, uint32_t arguments, source::range_t call)
+        PYCO_NOINLINE static _operand_t _conversion(_checker_t *checker, const _context_t &context, type_t target, uint32_t arguments, source::range_t call)
         {
             _record_resolution(context, arguments, resolution_t::conversion);
             uint32_t count = syntax::child_count(context.tree, arguments);
@@ -211,7 +218,7 @@ namespace pyco
             return true;
         }
 
-        static _operand_t _limit(_checker_t *checker, const _context_t &context, type_t type, uint32_t selector)
+        PYCO_NOINLINE static _operand_t _limit(_checker_t *checker, const _context_t &context, type_t type, uint32_t selector)
         {
             const syntax::node_t &node = _node(context, selector);
             if (syntax::kind(core::at(&context.tree->tokens.tokens, node.first_token)) == syntax::token_kind_t::question_dot)
@@ -292,36 +299,10 @@ namespace pyco
         // A built-in scalar function (03 "Built-in functions"): checked like any call (E0505, E0506), values of "one
         // type" adapting untyped constants to the typed ones and, when all are untyped, taking the default of their
         // kind. The integer functions refuse floats (E0302) and two types (E0301).
-        static _operand_t _built_in_call(_checker_t *checker, const _context_t &context, built_in_t built_in, uint32_t arguments, source::range_t call)
+        // The value of a call of `built_in` on its checked arguments, as many as it takes.
+        PYCO_NOINLINE static _operand_t _built_in_value(_checker_t *checker, const _context_t &context, built_in_t built_in, _operand_t *operands, const uint32_t *nodes, source::range_t call)
         {
-            _record_resolution(context, arguments, resolution_t::built_in_call);
-            uint32_t count = syntax::child_count(context.tree, arguments);
             uint32_t arity = _arity(built_in);
-            _operand_t operands[_MAXIMUM_ARITY] = {};
-            uint32_t nodes[_MAXIMUM_ARITY] = {};
-            bool failed = false;
-            for (uint32_t index = 0; index < count; index++)
-            {
-                uint32_t argument = syntax::child(context.tree, arguments, index);
-                _operand_t operand = _argument(checker, context, argument, TYPE_NONE);
-                failed = failed || same(operand.type, TYPE_ERROR);
-                if (index < _MAXIMUM_ARITY)
-                {
-                    operands[index] = operand;
-                    // A marked argument's value is its inner node, where an adaptation is recorded.
-                    syntax::node_kind_t kind = _kind(context, argument);
-                    nodes[index] = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
-                }
-            }
-            if (count != arity)
-            {
-                diagnostics::report(checker->diagnostics, code_t::e0505, call);
-                return ERROR_OPERAND;
-            }
-            if (failed)
-            {
-                return ERROR_OPERAND;
-            }
             bool one_type = built_in == built_in_t::min || built_in == built_in_t::max || built_in == built_in_t::clamp || built_in == built_in_t::abs;
             bool rotation = built_in == built_in_t::rotate_left || built_in == built_in_t::rotate_right;
             // The values that share one type: every argument, or a rotation's value alone.
@@ -402,11 +383,45 @@ namespace pyco
             return {.type = type, .value = _typed_value(checker, type, result)};
         }
 
+        PYCO_NOINLINE static _operand_t _built_in_call(_checker_t *checker, const _context_t &context, built_in_t built_in, uint32_t arguments, source::range_t call)
+        {
+            _record_resolution(context, arguments, resolution_t::built_in_call);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            _operand_t operands[_MAXIMUM_ARITY] = {};
+            uint32_t nodes[_MAXIMUM_ARITY] = {};
+            bool failed = false;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                _operand_t operand = _argument(checker, context, argument, TYPE_NONE);
+                failed = failed || same(operand.type, TYPE_ERROR);
+                if (index < _MAXIMUM_ARITY)
+                {
+                    operands[index] = operand;
+                    // A marked argument's value is its inner node, where an adaptation is recorded.
+                    syntax::node_kind_t kind = _kind(context, argument);
+                    nodes[index] = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
+                }
+            }
+            if (count != _arity(built_in))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            return _built_in_value(checker, context, built_in, operands, nodes, call);
+        }
+
         // ---- the deliberate conversions -----------------------------------------------------------------------------
 
         // `saturating_convert[T](x)`, `wrapping_convert[T](x)` and `bit_cast[T](x)` (03 "Deliberate conversions"): each
         // takes its target as a type argument, and covers only the conversions its table names (E0310, E0318).
-        static _operand_t _deliberate(_checker_t *checker, const _context_t &context, built_in_t built_in, uint32_t bracket, uint32_t arguments, source::range_t call)
+        PYCO_NOINLINE static _operand_t _deliberate_value(_checker_t *checker, const _context_t &context, built_in_t built_in, type_t target, uint32_t value_node, _operand_t operand, source::range_t call);
+
+        PYCO_NOINLINE static _operand_t _deliberate(_checker_t *checker, const _context_t &context, built_in_t built_in, uint32_t bracket, uint32_t arguments, source::range_t call)
         {
             _record_resolution(context, bracket, resolution_t::type_argument);
             _record_resolution(context, arguments, resolution_t::built_in_call);
@@ -434,6 +449,12 @@ namespace pyco
             {
                 return ERROR_OPERAND;
             }
+            return _deliberate_value(checker, context, built_in, target, value_node, operand, call);
+        }
+
+        // A deliberate conversion of its checked argument to `target`.
+        static _operand_t _deliberate_value(_checker_t *checker, const _context_t &context, built_in_t built_in, type_t target, uint32_t value_node, _operand_t operand, source::range_t call)
+        {
             source::range_t value_range = _range(context, value_node);
             uint64_t bits = 0;
             if (built_in == built_in_t::bit_cast)
@@ -541,84 +562,73 @@ namespace pyco
             return _span(_range(context, node), _range(context, syntax::child(context.tree, node, suffix)));
         }
 
-        _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        // A postfix whose callee is the built-in type `type`, at `callee_node`, with its first suffix at `callee`: a
+        // conversion, a limit, or a generic type's instance. `*next` is the suffix after what it took.
+        PYCO_NOINLINE static _operand_t _type_postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t type, uint32_t callee, uint32_t callee_node, uint32_t *next)
         {
-            PYCO_UNUSED(expected); // a postfix's value has its own type: a conversion's, a limit's or a function's
-            uint32_t count = syntax::child_count(context.tree, node);
-            uint32_t operand_node = syntax::child(context.tree, node, 0);
-            uint32_t first_suffix = syntax::child(context.tree, node, 1);
+            uint32_t first_suffix = syntax::child(context.tree, node, callee);
             syntax::node_kind_t suffix_kind = _kind(context, first_suffix);
-            _operand_t value = ERROR_OPERAND;
-            uint32_t next = 1;
-            symbol_t symbol = _kind(context, operand_node) == syntax::node_kind_t::name ? _lookup(checker, context.module, _name(context, operand_node)) : symbol_t{0};
-            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
-            if (kind == symbol_kind_t::built_in_type || kind == symbol_kind_t::built_in_function || kind == symbol_kind_t::function)
+            _record(context, callee_node, type, {0});
+            *next = callee + 1;
+            if (suffix_kind == syntax::node_kind_t::arguments)
             {
-                // The name is what the suffix after it means, never a value of its own.
-                symbol_row_t &row = _row(checker, symbol);
-                row.uses++;
-                _record_symbol(context, operand_node, symbol);
-                type_t type = row.type;
-                built_in_t built_in = row.built_in;
-                if (kind == symbol_kind_t::built_in_type)
-                {
-                    _record(context, operand_node, type, {0});
-                    if (suffix_kind == syntax::node_kind_t::arguments)
-                    {
-                        value = _conversion(checker, context, type, first_suffix, _through(context, node, 1));
-                    }
-                    else if (suffix_kind == syntax::node_kind_t::selector)
-                    {
-                        value = _limit(checker, context, type, first_suffix);
-                    }
-                    else
-                    {
-                        _unsupported(checker, feature_t::generics, context.file, _through(context, node, 1));
-                    }
-                    next = 2;
-                }
-                else if (kind == symbol_kind_t::function)
-                {
-                    // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none.
-                    _unsupported(checker, suffix_kind == syntax::node_kind_t::arguments && context.requires_constant ? feature_t::compile_time_calls : feature_t::function_values, context.file, _through(context, node, 1));
-                    return ERROR_OPERAND;
-                }
-                else if (built_in == built_in_t::saturating_convert || built_in == built_in_t::wrapping_convert || built_in == built_in_t::bit_cast)
-                {
-                    if (suffix_kind != syntax::node_kind_t::bracket || count < 3 || _kind(context, syntax::child(context.tree, node, 2)) != syntax::node_kind_t::arguments)
-                    {
-                        // Without its type argument, which can't be inferred (14's E1401).
-                        _unsupported(checker, feature_t::generics, context.file, _through(context, node, 1));
-                        return ERROR_OPERAND;
-                    }
-                    value = _deliberate(checker, context, built_in, first_suffix, syntax::child(context.tree, node, 2), _through(context, node, 2));
-                    next = 3;
-                }
-                else if (suffix_kind != syntax::node_kind_t::arguments)
-                {
-                    _unsupported(checker, feature_t::function_values, context.file, _range(context, operand_node));
-                    return ERROR_OPERAND;
-                }
-                else if (built_in == built_in_t::assertion)
-                {
-                    // A check, which gives no value: no constant expression holds one (02).
-                    if (context.requires_constant)
-                    {
-                        diagnostics::report(checker->diagnostics, code_t::e0209, _through(context, node, 1));
-                    }
-                    return ERROR_OPERAND;
-                }
-                else
-                {
-                    value = _built_in_call(checker, context, built_in, first_suffix, _through(context, node, 1));
-                    next = 2;
-                }
+                return _conversion(checker, context, type, first_suffix, _through(context, node, callee));
             }
-            else
+            if (suffix_kind == syntax::node_kind_t::selector)
             {
-                value = _expression(checker, context, operand_node, TYPE_NONE);
+                return _limit(checker, context, type, first_suffix);
             }
-            // What follows applies to a value: a scalar has no fields, methods or elements, and is not a function.
+            _unsupported(checker, feature_t::generics, context.file, _through(context, node, callee));
+            return ERROR_OPERAND;
+        }
+
+        // A postfix whose callee is a function, of the script or built in (`built_in`, none for the script's): a call
+        // of a built-in, a deliberate conversion with its type argument, or what M3 does not have of the rest.
+        PYCO_NOINLINE static _operand_t _function_postfix(_checker_t *checker, const _context_t &context, uint32_t node, symbol_kind_t kind, built_in_t built_in, uint32_t callee, uint32_t callee_node, uint32_t *next)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t first_suffix = syntax::child(context.tree, node, callee);
+            syntax::node_kind_t suffix_kind = _kind(context, first_suffix);
+            if (kind == symbol_kind_t::function)
+            {
+                // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none.
+                _unsupported(checker, suffix_kind == syntax::node_kind_t::arguments && context.requires_constant ? feature_t::compile_time_calls : feature_t::function_values, context.file, _through(context, node, callee));
+                return ERROR_OPERAND;
+            }
+            if (built_in == built_in_t::saturating_convert || built_in == built_in_t::wrapping_convert || built_in == built_in_t::bit_cast)
+            {
+                if (suffix_kind != syntax::node_kind_t::bracket || count < callee + 2 || _kind(context, syntax::child(context.tree, node, callee + 1)) != syntax::node_kind_t::arguments)
+                {
+                    // Without its type argument, which can't be inferred (14's E1401).
+                    _unsupported(checker, feature_t::generics, context.file, _through(context, node, callee));
+                    return ERROR_OPERAND;
+                }
+                *next = callee + 2;
+                return _deliberate(checker, context, built_in, first_suffix, syntax::child(context.tree, node, callee + 1), _through(context, node, callee + 1));
+            }
+            if (suffix_kind != syntax::node_kind_t::arguments)
+            {
+                _unsupported(checker, feature_t::function_values, context.file, _range(context, callee_node));
+                return ERROR_OPERAND;
+            }
+            if (built_in == built_in_t::assertion)
+            {
+                // A check, which gives no value: no constant expression holds one (02).
+                if (context.requires_constant)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0209, _through(context, node, callee));
+                }
+                return ERROR_OPERAND;
+            }
+            *next = callee + 1;
+            return _built_in_call(checker, context, built_in, first_suffix, _through(context, node, callee));
+        }
+
+        // What follows a value, from suffix `next` on: a scalar has no fields, methods or elements, and is not a
+        // function.
+        PYCO_NOINLINE static _operand_t _value_suffixes(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t next, _operand_t value)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
             for (uint32_t index = next; index < count && !same(value.type, TYPE_ERROR); index++)
             {
                 uint32_t suffix = syntax::child(context.tree, node, index);
@@ -641,6 +651,82 @@ namespace pyco
                 }
             }
             return value;
+        }
+
+        // A module's name where a value goes, `shapes()`, `shapes[0]` or `shapes?.area`: it is reached through its
+        // exports alone (E1715).
+        PYCO_NOINLINE static void _module_called(_checker_t *checker, const _context_t &context, uint32_t operand_node, symbol_t symbol)
+        {
+            _row(checker, symbol).uses++;
+            _record_symbol(context, operand_node, symbol);
+            if (!(_row(checker, symbol).flags & SYMBOL_ERRONEOUS))
+            {
+                _module_used(checker, context, operand_node);
+            }
+        }
+
+        // The callee a postfix names, by a name or a qualified name, `shapes.area`, whose selector then stands for it,
+        // then what its suffixes make. Its frame, live across the arguments' checking, keeps the callee alone (K3).
+        _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            PYCO_UNUSED(expected); // a postfix's value has its own type: a conversion's, a limit's or a function's
+            uint32_t operand_node = syntax::child(context.tree, node, 0);
+            uint32_t callee = 1; // the first suffix after the callee
+            uint32_t callee_node = operand_node;
+            symbol_t symbol = {0};
+            symbol_t found = {0};
+            symbol_t module = {0};
+            if (_is_qualified(checker, context, node, &module))
+            {
+                _row(checker, module).uses++;
+                _record_symbol(context, operand_node, module);
+                symbol = _export(checker, context, node, module, true);
+                if (symbol._value == 0)
+                {
+                    return ERROR_OPERAND;
+                }
+                callee = 2;
+                callee_node = syntax::child(context.tree, node, 1);
+                _record_resolution(context, callee_node, resolution_t::export_name);
+                if (syntax::child_count(context.tree, node) == 2)
+                {
+                    return _symbol_operand(checker, context, callee_node, symbol);
+                }
+            }
+            else if (_kind(context, operand_node) == syntax::node_kind_t::name)
+            {
+                found = _lookup(checker, context, _name(context, operand_node));
+                symbol = _meaning(checker, found);
+                if (symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::module_name)
+                {
+                    _module_called(checker, context, operand_node, symbol);
+                    return ERROR_OPERAND;
+                }
+            }
+            _operand_t value = ERROR_OPERAND;
+            uint32_t next = callee;
+            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            if (kind == symbol_kind_t::built_in_type || kind == symbol_kind_t::built_in_function || kind == symbol_kind_t::function)
+            {
+                // The name is what the suffix after it means, never a value of its own.
+                if (found._value != 0 && found._value != symbol._value)
+                {
+                    _row(checker, found).uses++; // the import's own use
+                }
+                _row(checker, symbol).uses++;
+                _record_symbol(context, callee_node, symbol);
+                value = kind == symbol_kind_t::built_in_type ? _type_postfix(checker, context, node, _row(checker, symbol).type, callee, callee_node, &next)
+                                                             : _function_postfix(checker, context, node, kind, _row(checker, symbol).built_in, callee, callee_node, &next);
+            }
+            else if (callee == 2)
+            {
+                value = _symbol_operand(checker, context, callee_node, symbol);
+            }
+            else
+            {
+                value = _expression(checker, context, operand_node, TYPE_NONE);
+            }
+            return _value_suffixes(checker, context, node, next, value);
         }
     } // namespace semantic
 } // namespace pyco

@@ -2,8 +2,9 @@
 // semantic/checker.h - the seams between the checker's files, which no other module sees: the checker's state, and the
 // functions each file gives the others.
 //
-//   declarations.cpp  check(): the module-level pass, its collection of definitions, names, the shadowing ban,
-//                     module-level statements (E0213) and signatures
+//   declarations.cpp  check(): the module-level pass, its collection of definitions and of each file's imports, names,
+//                     the shadowing ban, qualified names, module-level statements (E0213), signatures and the entry
+//                     point (E2006, E2007)
 //   constants.cpp     constants resolved in dependency order on the resolution's own stack, E0210's cycles, typed
 //                     definitions (E0211), and untyped float constants nothing uses
 //   expressions.cpp   the expression checker: every form a constant can hold, typed by 03's rules and folded
@@ -13,6 +14,8 @@
 //   types.cpp         the type table
 //   program.cpp       programs, models and the feature list
 //   dump.cpp          the model as text
+//
+// resolver.cpp, which finds a program from its root file, is public API of its own and needs none of these seams.
 
 #include "semantic.h"
 
@@ -82,6 +85,12 @@ namespace pyco
             core::hash_map_t<core::name_t, bool> undefined; // names whose E0202 the module level has reported (V3)
         };
 
+        // A file's imports (17): between its module's scope and its functions', one file's never reaching another's.
+        struct _file_scope_t
+        {
+            core::hash_map_t<core::name_t, symbol_t> names; // a module name or an imported name
+        };
+
         // One frame of the resolution's stack: a constant, and the next of its dependencies to visit.
         struct _resolution_frame_t
         {
@@ -96,12 +105,15 @@ namespace pyco
             core::interner_t *interner;
             diagnostics::list_t *diagnostics;
             model_t *model;
+            const check_options_t *options;
             const allocator_t *allocator;
             bool refused; // an allocation was refused, so the model is incomplete
             core::hash_map_t<core::name_t, symbol_t> universe;
-            core::array_t<_module_scope_t> scopes; // per module
-            core::array_t<uint32_t> file_modules;  // each file's module
-            core::array_t<_declared_t> declared;   // per symbol
+            core::array_t<_module_scope_t> scopes;    // per module
+            core::array_t<_file_scope_t> file_scopes; // per file
+            uint32_t next_import;                     // collection's place in the program's imports
+            core::array_t<uint32_t> file_modules;     // each file's module
+            core::array_t<_declared_t> declared;      // per symbol
             core::array_t<symbol_t> dependencies;
             core::array_t<_resolution_frame_t> frames;
             core::array_t<symbol_t> components; // Tarjan's stack
@@ -141,8 +153,20 @@ namespace pyco
         core::name_t _name(const _context_t &context, uint32_t name_node);
         const syntax::node_t &_node(const _context_t &context, uint32_t node);
         syntax::node_kind_t _kind(const _context_t &context, uint32_t node);
-        // The symbol a name means where the module level sees it: the module's scope, then the universe.
-        symbol_t _lookup(_checker_t *checker, uint32_t module, core::name_t name);
+        // The symbol a scope holds for a name where the module level of `context`'s file sees it: the file's imports,
+        // the module's scope, then the universe.
+        symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name);
+        // What a symbol a scope holds means: an imported name the definition it names; anything else, an imported name
+        // in error among them, itself.
+        symbol_t _meaning(const _checker_t *checker, symbol_t symbol);
+        // The export a qualified name reaches, `shapes.area`: `postfix`'s operand is a name of the module name
+        // `module`, and its first suffix a `.` selector. 0 when the module has no such export, which is E1713 at the
+        // use when `report`, or when the module name is in error, quietly.
+        symbol_t _export(_checker_t *checker, const _context_t &context, uint32_t postfix, symbol_t module, bool report);
+        // Whether `postfix` is a qualified name: a name of a module name, then a `.` selector.
+        bool _is_qualified(_checker_t *checker, const _context_t &context, uint32_t postfix, symbol_t *module);
+        // E1715: a module's name where a value or a type goes.
+        void _module_used(_checker_t *checker, const _context_t &context, uint32_t name_node);
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row);
         symbol_row_t &_row(_checker_t *checker, symbol_t symbol);
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value);
@@ -172,6 +196,9 @@ namespace pyco
         // Checks an expression and folds it when its operands are constant. `expected` is the type its context gives
         // an untyped constant (03's five rules), or TYPE_NONE; the caller adapts the result.
         _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        // What a use of `symbol` at `node` gives as a value, `symbol` being what the name or qualified name means: a
+        // constant's value, resolved first if it is not yet, or the error type, reported where the symbol is no value.
+        _operand_t _symbol_operand(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol);
 
         enum class _adapted_t : uint32_t
         {

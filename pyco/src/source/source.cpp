@@ -94,6 +94,11 @@ namespace pyco
             return result;
         }
 
+        void set_module(registry_t *registry, uint32_t file, uint32_t module)
+        {
+            core::at(&registry->_files, file).module = module;
+        }
+
         uint32_t file_count(const registry_t *registry)
         {
             return registry->_files.count;

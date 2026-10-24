@@ -172,6 +172,8 @@ namespace pyco
                     }
                     core::destroy(&message);
                 }
+                // An entry outlives the text it was read from: its views are the manifest's own.
+                kept = kept && keep(&manifest->_text, entry.file, &entry.file) && keep(&manifest->_text, entry.anchor, &entry.anchor) && keep(&manifest->_text, entry.feature, &entry.feature);
                 kept = kept && core::push(&manifest->entries, entry);
             }
             return kept;

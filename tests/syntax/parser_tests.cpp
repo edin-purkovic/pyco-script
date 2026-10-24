@@ -1398,6 +1398,7 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"X :: if a then b c else d", code_t::e0121, 1, 18, "c", nullptr, false},
     {"X :: if a then 1 2", code_t::e0121, 1, 18, "2", nullptr, false},
     {"X :: if a then 1, 2", code_t::e0121, 1, 17, ",", nullptr, false},
+    {"import shapes { }", code_t::e0121, 1, 17, "}", nullptr, false},
     // 003-02-2: the line rules (01 "How statements end"), each read as 01 says after its report.
     {"X :: 1;", code_t::e0106, 1, 7, ";", "X :: 1", true},
     {"main :: function() {\n    a := 1; b := 2\n}", code_t::e0106, 2, 11, ";", "main :: function() {\n    a := 1\n    b := 2\n}", true},

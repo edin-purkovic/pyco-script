@@ -23,3 +23,22 @@ void the_dump_shows_the_model(pyco::test::context_t *context);
 void long_chains_resolve_on_their_own_stack(pyco::test::context_t *context);
 void checking_is_deterministic(pyco::test::context_t *context);
 void checker_refusal_is_reported(pyco::test::context_t *context);
+
+// semantic/module_tests.cpp: programs of several modules, found by the standard resolver over a source in memory: 17's
+// rules for paths and the import graph, file scopes, exports and qualified names, the modules M3 does not have, and the
+// required entry point (K5).
+void resolver_finds_modules_by_17s_rules(pyco::test::context_t *context);
+void files_are_registered_in_their_program_modules(pyco::test::context_t *context);
+void paths_that_name_nothing_are_reported(pyco::test::context_t *context);
+void import_cycles_are_one_report_per_component(pyco::test::context_t *context);
+void imports_follow_the_shadowing_ban(pyco::test::context_t *context);
+void exports_are_checked_where_they_are_reached(pyco::test::context_t *context);
+void repeated_imports_bind_their_names(pyco::test::context_t *context);
+void repeated_imports_are_fixed_as_17_says(pyco::test::context_t *context);
+void imports_reach_constants_across_modules(pyco::test::context_t *context);
+void unsupported_modules_end_the_compilation(pyco::test::context_t *context);
+void the_required_entry_point_is_checked(pyco::test::context_t *context);
+void the_dump_shows_imports(pyco::test::context_t *context);
+void long_import_chains_resolve_on_their_own_stack(pyco::test::context_t *context);
+void resolver_refusal_is_reported(pyco::test::context_t *context);
+void checker_stack_at_the_nesting_limit(pyco::test::context_t *context);

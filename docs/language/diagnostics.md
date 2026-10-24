@@ -295,7 +295,7 @@ what the fix does, and which kind it is.
 | E1703 | A module path that is both a file and a directory of files | | [Modules and files](17-modules.md#modules-and-files) |
 | E1704 | A module path naming a file that belongs to a directory module the program also imports | | [Modules and files](17-modules.md#modules-and-files) |
 | E1705 | A selectively imported name the module does not have or does not export; the note says which | | [Imports](17-modules.md#imports) |
-| E1706 | A second import of the same form of one module in a file | machine: remove it | [Imports](17-modules.md#imports) |
+| E1706 | A second import of the same form of one module in a file | machine: remove it, adding the names it lists that no earlier list has to the first list, or writing the first import's name at each use of its own name | [Imports](17-modules.md#imports) |
 | E1707 | `from m import a`, the spelling of other languages | machine: `import m { a }` | [Imports](17-modules.md#imports) |
 | E1708 | An exported method of a private type | | [Export](17-modules.md#export) |
 | E1709 | A private type in an exported definition's signature | machine: export the type | [Export](17-modules.md#export) |
@@ -304,6 +304,7 @@ what the fix does, and which kind it is.
 | E1712 | A module path that is reserved or taken: `math`, `strings`, or a host module's | | [The import graph](17-modules.md#the-import-graph) |
 | E1713 | A name reached through a module that the module does not export or does not have; the note says which | | [Imports](17-modules.md#imports) |
 | E1714 | An import with both `as` and a list of names | | [Imports](17-modules.md#imports) |
+| E1715 | A module's name used where a value or a type goes; the note says it is reached through its exports | | [Imports](17-modules.md#imports) |
 | W1701 | An import whose module nothing in the file uses | machine: remove it | [Imports](17-modules.md#imports) |
 | W1702 | A selectively imported name that nothing uses | machine: remove it | [Imports](17-modules.md#imports) |
 

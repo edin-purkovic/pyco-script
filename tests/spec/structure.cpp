@@ -1,6 +1,7 @@
 // spec/structure.cpp - the structural checks of docs/language (plans/003 03 R5), which check_spec.py made before them:
-// fences, where tags stand and one outcome, `main`, the catalogue's codes and traps, the grammar's agreement (001/05),
-// links, anchors unique within a file (K5), and the prose width. Each reads only the model the reader built
+// fences, where tags stand and one outcome, the catalogue's codes and traps, the grammar's agreement (001/05), links,
+// anchors unique within a file (K5), and the prose width. That every example has `main` is the compiler's own E2006
+// since 003-04-2 (04 K5, 03 R5). Each reads only the model the reader built
 // (reader.cpp), and reports a problem at its file and line.
 
 #include "spec.h"
@@ -221,91 +222,6 @@ namespace pyco
                     kept = core::append(&message, core::text("an example has one `# expect emitted:` tag at most, listing every event it emits; this one has ")) &&
                            core::append_unsigned(&message, emitted) && _problem(findings, path, fence_line, example + 1, &message);
                 }
-            }
-            return kept;
-        }
-
-        // ---- main ---------------------------------------------------------------------------------------------------
-
-        // The text of token `index` of `tree`, or the empty text past its end.
-        static core::string_view_t _token_text(const syntax::tree_t *tree, const source::registry_t *registry, uint32_t index)
-        {
-            if (index >= tree->tokens.tokens.count)
-            {
-                return {};
-            }
-            const syntax::token_t &token = tree->tokens.tokens.data[index];
-            return source::text(registry, {.start = token.start, .end = {._value = token.start._value + token.length}});
-        }
-
-        // Whether `text`, parsed alone, defines the function `main` at its top level: a function definition whose name,
-        // after its annotations, is `main`, or, where the parser could not read the definition and made it an error
-        // item, one whose tokens begin `main :: function` or `main :: async function` (01's E0121 example at the end
-        // of a file is one). False in `*parsed` when an allocator refused.
-        static bool _defines_main(const allocator_t *allocator, core::string_view_t text, bool *parsed)
-        {
-            source::registry_t registry = {.allocator = allocator};
-            core::interner_t interner = {.allocator = allocator};
-            diagnostics::list_t list = {.allocator = allocator};
-            syntax::tree_t tree = {.allocator = allocator};
-            uint32_t file = 0;
-            *parsed = source::add_file(&registry, core::text("main.pyco"), text, 0, &file) == source::add_result_t::added && syntax::parse(&registry, file, &interner, &list, &tree);
-            bool found = false;
-            for (uint32_t index = 0; *parsed && tree.nodes.count && index < syntax::child_count(&tree, 0) && !found; index++)
-            {
-                uint32_t item = syntax::child(&tree, 0, index);
-                if (syntax::kind(tree.nodes.data[item]) == syntax::node_kind_t::error)
-                {
-                    uint32_t first = tree.nodes.data[item].first_token;
-                    bool asynchronous = _is(_token_text(&tree, &registry, first + 2), "async");
-                    found = _is(_token_text(&tree, &registry, first), "main") && _is(_token_text(&tree, &registry, first + 1), "::") &&
-                            _is(_token_text(&tree, &registry, first + (asynchronous ? 3 : 2)), "function");
-                    continue;
-                }
-                if (syntax::kind(tree.nodes.data[item]) != syntax::node_kind_t::function_definition)
-                {
-                    continue;
-                }
-                for (uint32_t part = 0; part < syntax::child_count(&tree, item); part++)
-                {
-                    uint32_t name = syntax::child(&tree, item, part);
-                    if (syntax::kind(tree.nodes.data[name]) == syntax::node_kind_t::annotation)
-                    {
-                        continue;
-                    }
-                    found = syntax::kind(tree.nodes.data[name]) == syntax::node_kind_t::name && _is(source::text(&registry, syntax::range(&tree, name)), "main");
-                    break;
-                }
-            }
-            syntax::destroy(&tree);
-            diagnostics::destroy(&list);
-            core::destroy(&interner);
-            source::destroy(&registry);
-            return found;
-        }
-
-        bool check_main(const specification_t *specification, findings_t *findings)
-        {
-            _ready(findings);
-            bool kept = true;
-            for (uint32_t example = 0; example < specification->examples.count && kept; example++)
-            {
-                const example_t &shown = specification->examples.data[example];
-                // E2006 is the error for a program without the entry point the runner requires.
-                bool lacks_main = false;
-                for (uint32_t index = 0; index < shown.tag_count; index++)
-                {
-                    lacks_main = lacks_main || specification->tags.data[shown.first_tag + index].code == diagnostics::code_t::e2006;
-                }
-                if (lacks_main || !shown.file_count)
-                {
-                    continue;
-                }
-                bool parsed = false;
-                bool found = _defines_main(findings->allocator, specification->files.data[shown.first_file].text, &parsed);
-                kept = parsed && (found ||
-                                  _problem(findings, _path_of(specification, example), specification->fences.data[shown.fence].line, example + 1,
-                                           core::text("an example whose main.pyco defines no function `main`, which only E2006's example may lack")));
             }
             return kept;
         }
@@ -1034,7 +950,7 @@ namespace pyco
 
         bool check_structure(const specification_t *specification, findings_t *findings)
         {
-            return check_fences(specification, findings) && check_outcomes(specification, findings) && check_main(specification, findings) && check_codes(specification, findings) &&
+            return check_fences(specification, findings) && check_outcomes(specification, findings) && check_codes(specification, findings) &&
                    check_traps(specification, findings) && check_grammar(specification, findings) && check_links(specification, findings) && check_anchors(specification, findings) &&
                    check_prose(specification, findings);
         }

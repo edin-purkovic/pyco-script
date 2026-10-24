@@ -4511,7 +4511,8 @@ namespace pyco
                 _advance(parser);
                 parser->brackets++;
                 uint32_t names_mark = _mark(parser);
-                while (!parser->skipping && _kind(parser) != token_kind_t::right_brace)
+                // A list holds a name at least (17's grammar), so `{ }` is E0121 at its `}`; a comma may end it.
+                for (bool first = true; !parser->skipping && (first || _kind(parser) != token_kind_t::right_brace); first = false)
                 {
                     _pend(parser, _definition_name(parser, core::text("a name")));
                     if (_kind(parser) != token_kind_t::comma)

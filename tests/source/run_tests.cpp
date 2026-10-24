@@ -1,5 +1,5 @@
-// tests/source/run_tests.cpp - pyco-source-tests: the source registry (pyco/src/source/source.h): files, line tables,
-// locations and positions, the 2^31 limit and refusals.
+// tests/source/run_tests.cpp - pyco-source-tests: the source registry (pyco/src/source/source.h): files and their
+// modules, line tables, locations and positions, the 2^31 limit and refusals.
 
 #include "test/test.h"
 
@@ -111,6 +111,24 @@ static void locations_are_one_space_across_files(test::context_t *context)
     source::destroy(&registry);
 }
 
+static void files_keep_the_module_they_are_given(test::context_t *context)
+{
+    // A file's module is the caller's identity, given when it is added and changed only by set_module, which a resolver
+    // calls once its program is assembled. Nothing else about the file moves.
+    source::registry_t registry = {.allocator = context->allocator};
+    uint32_t first = 0;
+    uint32_t second = 0;
+    PYCO_REQUIRE(context, source::add_file(&registry, core::text("first.pyco"), core::text("a\nb"), 3, &first) == source::add_result_t::added);
+    PYCO_REQUIRE(context, source::add_file(&registry, core::text("second.pyco"), core::text("c"), 3, &second) == source::add_result_t::added);
+    PYCO_CHECK(context, source::file(&registry, first).module == 3 && source::file(&registry, second).module == 3);
+    source::set_module(&registry, first, 1);
+    PYCO_CHECK(context, source::file(&registry, first).module == 1 && source::file(&registry, second).module == 3);
+    const source::file_t &moved = source::file(&registry, first);
+    PYCO_CHECK(context, _is(moved.path, "first.pyco") && _is(moved.text, "a\nb") && moved.base == 1 && moved.line_count == 2);
+    PYCO_CHECK_EQUAL(context, source::file(&registry, second).base, 5u);
+    source::destroy(&registry);
+}
+
 static void registry_refusal_changes_nothing(test::context_t *context)
 {
     bool clean = true;
@@ -194,6 +212,7 @@ static const test::case_t CASES[] = {
     {"an_empty_file_has_one_line_and_its_end", an_empty_file_has_one_line_and_its_end},
     {"columns_count_code_points", columns_count_code_points},
     {"locations_are_one_space_across_files", locations_are_one_space_across_files},
+    {"files_keep_the_module_they_are_given", files_keep_the_module_they_are_given},
     {"registry_refusal_changes_nothing", registry_refusal_changes_nothing},
     {"sources_stay_below_two_to_the_31", sources_stay_below_two_to_the_31},
 };

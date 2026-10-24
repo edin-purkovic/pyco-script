@@ -115,8 +115,14 @@ module_path        = name { "." name } .
 - **Selective.** `import geometry { point, distance }` binds exactly the names listed, for use without the module's
   name. It works alike for types, functions, constants and events, and it does not bind `geometry`.
 - A file may hold one import of each form for one module, so `import geometry` and `import geometry { point }` can stand
-  together. A second import of the same form is an error (E1706) whose machine fix removes it. An import with both `as`
-  and a list of names is an error (E1714).
+  together. A second import of the same form is an error (E1706), whose machine fix keeps what it binds:
+  - one that binds nothing an earlier import of the module does not is removed;
+  - one that lists names no earlier list has is removed, and those names are added to the first list;
+  - one that binds the module under a name of its own is removed, and the first import's name is written at each use
+    of its name. The shadowing ban keeps that correct, since nothing in the file can take the first import's name.
+
+  An import with both `as` and a list of names is an error (E1714). It takes part in no comparison for E1706, since
+  which form it keeps is what fixing it decides.
 - **Imports come first** in a file, before any definition: an import after a definition is an error (E1701) whose
   machine fix moves it to the top. A reader finds a file's dependencies in one place.
 - **Imports belong to their file.** They occupy a file scope between the module scope and the scopes of functions, so
@@ -124,6 +130,8 @@ module_path        = name { "." name } .
   ([02](02-declarations-and-scopes.md#the-shadowing-ban)): a module name or a selectively imported name equal to a
   module-level definition anywhere in the module, to another import's name, or to a local in that file is an error
   (E0201), with both places labelled. The names reached through a qualified import (`queries.raycast`) occupy nothing.
+- **A module's name is not a value or a type:** only what the module exports is reached through it. The name alone
+  where a value or a type goes, or called, is an error (E1715), whose note says to reach an export, `shapes.name`.
 - **Selective imports are checked at the import.** A name the module does not have, or does not export, is an error at
   that name (E1705), whose note says "exists but is not exported" when that is the case. A qualified name the module
   does not export or does not have, `shapes.scale`, is an error at its use (E1713), with the same note.
@@ -228,6 +236,18 @@ scale :: function(value int) int {
 
 ```pyco
 import shapes
+
+main :: function() int {
+    return shapes   # expect error E1715 at "shapes"
+}
+# file: shapes.pyco
+export area :: function(width int, height int) int {
+    return width * height
+}
+```
+
+```pyco
+import shapes
 import shapes   # expect error E1706 at "import shapes"
 
 main :: function() int {
@@ -236,6 +256,26 @@ main :: function() int {
 # file: shapes.pyco
 export area :: function(width int, height int) int {
     return width * height
+}
+```
+
+The fix of this one adds `perimeter` to the first list, `import shapes { area, perimeter }`, and removes the second
+import:
+
+```pyco
+import shapes { area }
+import shapes { area, perimeter }   # expect error E1706 at "import shapes { area, perimeter }"
+
+main :: function() int {
+    return area(2, 3) + perimeter(2, 3)
+}
+# file: shapes.pyco
+export area :: function(width int, height int) int {
+    return width * height
+}
+
+export perimeter :: function(width int, height int) int {
+    return 2 * (width + height)
 }
 ```
 

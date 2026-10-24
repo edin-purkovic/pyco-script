@@ -2,11 +2,12 @@
 // semantic/semantic.h - the checker (plans/003 04 and 05): it turns a program's syntax trees into one resolved, typed
 // model (V2, D4), so the IR builder never reads a name or a type's spelling again. It builds on syntax/ (V1).
 //
-// A program is modules of files, the root module first (17). The checker reads them through program_t and reports into
-// a diagnostics list. What it learns is the model_t: the type table, the symbols, the folded constants, and side arrays
-// per file indexed by node (02 R2), since the tree itself is finished and flat. 003-04-1 checks the module level of each
-// module: its definitions and their names, the shadowing ban, functions' signatures, and every constant, folded. Stage
-// 05 adds bodies.
+// A program is modules of files, the root module first (17). The resolver (resolver.cpp) finds them from the root's
+// imports by 17's standard rules, through a source the host gives, and the checker reads them through program_t and
+// reports into a diagnostics list. What it learns is the model_t: the type table, the symbols, the folded constants,
+// and side arrays per file indexed by node (02 R2), since the tree itself is finished and flat. Stage 04 checks the
+// module level of each module: its imports, its definitions and their names, the shadowing ban, functions'
+// signatures, every constant, folded, and the required entry point. Stage 05 adds bodies.
 //
 // A construct beyond M3's subset (001/01) ends the compilation `unsupported`, naming the first such feature met
 // (features.inc), and checking goes on past it with the construct in error, so every other diagnostic is still found
@@ -162,10 +163,13 @@ namespace pyco
             function,               // a module-level function
             parameter,              // a function's parameter
             module_declaration,     // a `:=` at the module level (E0213), declared so its uses are quiet (02)
+            unreadable_definition,  // a definition the parser could not read, `NAME :: ...`, declared so its uses are quiet
             unsupported_definition, // a struct, enum, interface, alias or distinct type: M4's, its uses quiet
             built_in_type,          // the universe's scalar types
             built_in_function,      // the universe's functions, `built_in` says which
             unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported
+            module_name,            // a qualified import's name in its file (17): `target_module` is what it reaches
+            imported_name,          // a selectively imported name in its file: `target` is what it names
         };
 
         // The universe's functions (02 "The universe scope"), those M3 supports.
@@ -211,11 +215,13 @@ namespace pyco
             uint32_t node;      // the declaring node: a definition, a parameter, a module-level declaration
             uint32_t name_node; // its name's node, where diagnostics point
             type_t type;
-            value_t value;       // a constant's
-            built_in_t built_in; // a built-in function's
-            feature_t feature;   // what an unsupported symbol is
-            uint32_t flags;      // SYMBOL_*
-            uint32_t uses;       // how many names resolve to it, so far
+            value_t value;          // a constant's
+            built_in_t built_in;    // a built-in function's
+            feature_t feature;      // what an unsupported symbol is, or the module an unsupported import names
+            uint32_t flags;         // SYMBOL_*
+            uint32_t uses;          // how many names resolve to it, so far
+            symbol_t target;        // an imported name's: the definition it names; 0 when its import is in error
+            uint32_t target_module; // a module name's: the program's module it reaches
         };
 
         // ---- constants ----------------------------------------------------------------------------------------------
@@ -241,6 +247,7 @@ namespace pyco
             built_in_call, // the arguments of a call of a built-in function
             type_argument, // the bracket of a deliberate conversion, `saturating_convert[uint8]`
             limit,         // the selector of `T.MAXIMUM` and the other limits
+            export_name,   // the selector of `shapes.area`, a module's export reached through its name (17)
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.
@@ -266,24 +273,78 @@ namespace pyco
         // A module: its path, as the resolver named it, and its files, which follow one another in the program's list.
         struct module_t
         {
-            core::string_view_t path;
+            core::string_view_t path; // dotted: "physics.queries"; the root's is its file's, "main"
             uint32_t first_file;
             uint32_t file_count;
         };
 
-        // What the checker reads: the modules, the root first, each with its files' trees in path order. The trees are
-        // the caller's and stay unchanged while the program and its model are read.
+        // What an import names, as the resolver found it (17, 20).
+        enum class import_kind_t : uint32_t
+        {
+            none = 0, // nothing it can use: the resolver reported why (E1702, E1703, E1704, E1712)
+            module,   // a script module of the program, `module` says which
+            host,     // a module the host declares: M5's, so the compilation ends `unsupported` with host_modules
+            math,     // the built-in `math` (21): M4's, math_module
+            strings,  // the built-in `strings` (22): M4's, strings_module
+        };
+
+        // One import of one file.
+        struct import_t
+        {
+            uint32_t file; // the importing file, in the program's list
+            uint32_t node; // its import node
+            import_kind_t kind;
+            uint32_t module; // a script module's, in the program's list
+        };
+
+        // What the checker reads: the modules, the root first and the rest in path order, each with its files' trees in
+        // path order, and every file's imports in the files' order and then source order. A program the resolver made
+        // owns its trees, in `trees`; one built by hand points at the caller's, which stay unchanged while the program
+        // and its model are read. A file's place in the program's list is not its registry file, which its tree names.
         struct program_t
         {
             const allocator_t *allocator; // 0 = the heap
             core::array_t<module_t> modules;
             core::array_t<const syntax::tree_t *> files;
+            core::array_t<import_t> imports;
+            core::array_t<syntax::tree_t> trees; // the resolver's, which `files` points into
+            core::arena_t _paths;                // the modules' dotted paths, the resolver's
         };
 
         // Adds a module, which takes the files added after it until the next. False when the allocator refuses.
         bool add_module(program_t *program, core::string_view_t path, uint32_t *module);
         bool add_file(program_t *program, const syntax::tree_t *tree);
         void destroy(program_t *program);
+
+        // ---- the resolver (resolver.cpp) ----------------------------------------------------------------------------
+
+        // Where a program's files come from: the host's storage, read through three calls, so Pyco never assumes a file
+        // system (17 "Modules and files"). The example runner gives an example's files, and pycoc (M8) a directory.
+        // Paths are from the program's root directory, joined by `/`.
+        struct resolver_source_t
+        {
+            void *user_data;
+            // Appends each `.pyco` file directly in `directory` ("gfx", or "" for the root directory) to `paths`, as a
+            // path ("gfx/mesh.pyco"), in any order: the resolver sorts them (V13). A directory that does not exist
+            // lists nothing. Each path must stay unchanged until the compilation's registry is destroyed, since the
+            // registry keeps it. False only when `paths` can't grow.
+            bool (*list)(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths);
+            // A listed file's text, which must stay unchanged as long as its path; false when it can't be read.
+            bool (*read)(void *user_data, core::string_view_t path, core::string_view_t *text);
+            // Whether the host declares a module of this dotted path (20 "Host modules").
+            bool (*is_host_module)(void *user_data, core::string_view_t path);
+        };
+
+        // Resolves the program whose root module is the file `root` ("main.pyco") by 17's standard rules:
+        // - `a.b` is the file `a/b.pyco`, or else every `.pyco` file directly in `a/b/`; both is E1703, neither E1702;
+        // - a file that a directory module the program imports holds is not a module of its own as well (E1704);
+        // - `math`, `strings` and the host's modules are not script modules: a script module of such a path, or a
+        //   host's module of `math` or `strings`, is E1712;
+        // - an import cycle is E1711, once per strongly connected component of the import graph.
+        // Each file read is added to `registry` and parsed into the program's trees, with its diagnostics into
+        // `diagnostics`. Every file's module in the registry is then its module's index in the program, so diagnostics'
+        // rules about a module go by the program's modules. False when an allocator refuses, or the root can't be read.
+        bool resolve(const resolver_source_t &source, core::string_view_t root, source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, program_t *program);
 
         // ---- the model ----------------------------------------------------------------------------------------------
 
@@ -301,13 +362,17 @@ namespace pyco
             source::range_t feature_range;
         };
 
+        // What the host asks of a compilation. M3's one registration is a required entry point (20 "Entry points", K5):
+        // a function of the root module with this name, no parameters and any results, which the example runner gives
+        // as `main`. A missing one is E2006, and one of another signature E2007. M5 grows this into the host's
+        // registrations.
         struct check_options_t
         {
-            uint32_t _reserved; // 003-04-2 adds the required entry point (K5)
+            core::string_view_t required_entry; // empty: none
         };
 
-        // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. False when
-        // an allocator refuses, with the model incomplete.
+        // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. False
+        // when an allocator refuses, with the model incomplete.
         bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options = {});
         void destroy(model_t *model);
 

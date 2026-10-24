@@ -1,8 +1,8 @@
-// tests/spec/run_tests.cpp - pyco-spec-tests: the specification's own test suite (plans/003 03, V16), and the one reader
-// of docs/language (R6). Every example is compiled as far as the compiler goes and held to its tags: within the reach,
-// exactly; beyond it, pending (R3). The manifest, tests/spec/unsupported.txt, lists the examples the compiler does not
-// support yet. This file holds the table, the cases over the real docs and manifest, and what they share; cases.h
-// declares the rest.
+// tests/spec/run_tests.cpp - pyco-spec-tests: the specification's own test suite (plans/003 03, V16), and the one
+// reader of docs/language (R6). Every example is compiled as far as the compiler goes and held to its tags: within the
+// reach, exactly; beyond it, pending, with every diagnostic still matching a tag (R3, amended on 003-04-2's Q1). The
+// manifest, tests/spec/unsupported.txt, lists the examples the compiler does not support yet. This file holds the
+// table, the cases over the real docs and manifest, and what they share; cases.h declares the rest.
 
 #include "cases.h"
 
@@ -60,20 +60,48 @@ static void docs_read_without_problems(test::context_t *context)
     PYCO_REQUIRE(context, read_docs(context, &specification));
     _fail_problems(context, {.data = specification.problems.data, .count = specification.problems.count});
     PYCO_CHECK(context, specification.problems.count == 0);
-    // The README, chapters 01 to 23, the grammar and the catalogue; and the examples, so a reader that found none fails.
+    // The README, chapters 01 to 23, the grammar and the catalogue; and the examples, so a reader that found none
+    // fails.
     PYCO_CHECK(context, specification.documents.count >= 26 && specification.examples.count > 400);
     spec::destroy(&specification);
 }
 
-// `path line:column-line:column` for a range of an example's file, as the compiler counts positions.
-static bool _append_range(core::string_builder_t *out, const spec::specification_t *specification, const spec::compiled_t *compiled, uint32_t file, uint32_t start, uint32_t end)
+// A byte offset of an example's file as the compiler counts positions: the line from 1, after a line feed, and the
+// column from 1, in code points, an invalid byte counting one. From the file's own text, since a file the resolver
+// never read has no place in the registry.
+static void _position_in(core::string_view_t text, uint32_t offset, uint32_t *line, uint32_t *column)
+{
+    *line = 1;
+    uint32_t line_start = 0;
+    for (uint32_t at = 0; at < offset && at < text.length; at++)
+    {
+        if (text.data[at] == '\n')
+        {
+            (*line)++;
+            line_start = at + 1;
+        }
+    }
+    *column = 1;
+    for (uint32_t at = line_start; at < offset && at < text.length; (*column)++)
+    {
+        uint32_t code_point = 0;
+        uint32_t size = core::decode_utf8(text.data + at, text.length - at, &code_point);
+        at += size == 0 ? 1 : size;
+    }
+}
+
+// `path line:column-line:column` for a range of an example's file.
+static bool _append_range(core::string_builder_t *out, const spec::specification_t *specification, uint32_t file, uint32_t start, uint32_t end)
 {
     const spec::example_file_t &shown = specification->files.data[file];
-    uint32_t registered = file - specification->examples.data[shown.example].first_file;
-    source::position_t from = source::position(&compiled->registry, source::location(&compiled->registry, registered, start));
-    source::position_t to = source::position(&compiled->registry, source::location(&compiled->registry, registered, end));
-    return core::append(out, shown.path) && core::append_byte(out, ' ') && core::append_unsigned(out, from.line) && core::append_byte(out, ':') && core::append_unsigned(out, from.column) &&
-           core::append_byte(out, '-') && core::append_unsigned(out, to.line) && core::append_byte(out, ':') && core::append_unsigned(out, to.column) && core::append(out, core::text(": "));
+    uint32_t from_line = 0;
+    uint32_t from_column = 0;
+    uint32_t to_line = 0;
+    uint32_t to_column = 0;
+    _position_in(shown.text, start, &from_line, &from_column);
+    _position_in(shown.text, end, &to_line, &to_column);
+    return core::append(out, shown.path) && core::append_byte(out, ' ') && core::append_unsigned(out, from_line) && core::append_byte(out, ':') && core::append_unsigned(out, from_column) &&
+           core::append_byte(out, '-') && core::append_unsigned(out, to_line) && core::append_byte(out, ':') && core::append_unsigned(out, to_column) && core::append(out, core::text(": "));
 }
 
 static core::string_view_t _severity(diagnostics::severity_t severity)
@@ -93,7 +121,7 @@ static void _fail_mismatch(test::context_t *context, const spec::specification_t
     {
         const spec::tag_t &tag = specification->tags.data[mismatch.index];
         line = spec::markdown_line(specification, example, specification->files.data[tag.file].offset + tag.at);
-        built = _append_range(&message, specification, compiled, tag.file, tag.start, tag.end) && core::append(&message, core::text("tagged ")) &&
+        built = _append_range(&message, specification, tag.file, tag.start, tag.end) && core::append(&message, core::text("tagged ")) &&
                 core::append(&message, core::text(tag.kind == spec::tag_kind_t::error ? "error " : "warning ")) && core::append(&message, diagnostics::code_text(tag.code)) &&
                 core::append(&message, core::text(", which is not reported"));
     }
@@ -101,9 +129,9 @@ static void _fail_mismatch(test::context_t *context, const spec::specification_t
     {
         const spec::reported_t &reported = compiled->reported.data[mismatch.index];
         line = spec::markdown_line(specification, example, specification->files.data[reported.file].offset + reported.start);
-        built = _append_range(&message, specification, compiled, reported.file, reported.start, reported.end) && core::append(&message, core::text("reported ")) &&
+        built = _append_range(&message, specification, reported.file, reported.start, reported.end) && core::append(&message, core::text("reported ")) &&
                 core::append(&message, _severity(reported.severity)) && core::append(&message, diagnostics::code_text(reported.code)) &&
-                core::append(&message, core::text(mismatch.kind == spec::mismatch_kind_t::untagged ? ", which no tag expects" : ", a code no built phase reports (plans/003 03 R3)"));
+                core::append(&message, core::text(mismatch.kind == spec::mismatch_kind_t::untagged ? ", which no tag expects" : ", beyond the reach, which no tag expects exactly (plans/003 04, on 003-04-2's Q1)"));
     }
     fail_at(context, path, line, built ? core::view(&message) : core::text("a mismatch whose text could not be built"));
     core::destroy(&message);
@@ -225,7 +253,7 @@ static const test::case_t CASES[] = {
     {"reader_decodes_pyco_bytes", reader_decodes_pyco_bytes},
     {"reader_reports_what_it_cannot_read", reader_reports_what_it_cannot_read},
     {"reach_tables_are_disjoint", reach_tables_are_disjoint},
-    {"examples_compile_file_by_file", examples_compile_file_by_file},
+    {"examples_are_resolved_from_main", examples_are_resolved_from_main},
     {"comparison_is_exact_within_the_reach", comparison_is_exact_within_the_reach},
     {"verdicts_follow_v16", verdicts_follow_v16},
     {"examples_are_judged_whole", examples_are_judged_whole},
@@ -233,7 +261,6 @@ static const test::case_t CASES[] = {
     {"manifest_lines_are_read_against_the_specification", manifest_lines_are_read_against_the_specification},
     {"fences_have_known_info_strings", fences_have_known_info_strings},
     {"outcome_tags_stand_where_they_must", outcome_tags_stand_where_they_must},
-    {"every_example_has_main", every_example_has_main},
     {"catalogue_and_tags_agree", catalogue_and_tags_agree},
     {"traps_are_tagged_and_known", traps_are_tagged_and_known},
     {"grammar_agrees_with_its_chapters", grammar_agrees_with_its_chapters},
@@ -245,6 +272,7 @@ static const test::case_t CASES[] = {
     {"codes_match_the_catalogue", codes_match_the_catalogue},
     {"json_is_the_readmes_example", json_is_the_readmes_example},
     {"parser_survives_mutated_examples", parser_survives_mutated_examples},
+    {"checker_survives_mutated_examples", checker_survives_mutated_examples},
 };
 
 int main(int argument_count, char **arguments)

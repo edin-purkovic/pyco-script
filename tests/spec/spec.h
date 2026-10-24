@@ -6,7 +6,7 @@
 
 #include "test/test.h"
 
-#include <pyco/src/syntax/syntax.h>
+#include <pyco/src/semantic/semantic.h>
 
 namespace pyco
 {
@@ -155,7 +155,8 @@ namespace pyco
         void destroy(specification_t *specification);
         // The line of the Markdown file that byte `offset` of an example's text came from.
         uint32_t markdown_line(const specification_t *specification, uint32_t example, uint32_t offset);
-        // The `ordinal`-th example (from 0) under the heading `anchor` of the file `document`; false when there is none.
+        // The `ordinal`-th example (from 0) under the heading `anchor` of the file `document`; false when there is
+        // none.
         bool find_example(const specification_t *specification, core::string_view_t document, core::string_view_t anchor, uint32_t ordinal, uint32_t *example);
 
         // ---- comparing an example with its tags (expectations.cpp) --------------------------------------------------
@@ -166,14 +167,17 @@ namespace pyco
             none = 0,
             lexer,
             parser,
-            checker, // every code no built phase's table holds, until stage 04 adds its table
+            checker, // its table, stage 04's, and every code no table holds yet, which stage 05's will
             run,     // the outcome, trap, emitted and log tags (stage 09)
         };
 
-        // Whether `phase`'s table holds `code`. The tables are the reach: each stage that adds a phase adds its table.
+        // Whether `phase`'s table holds `code`. The tables are the reach: each stage that adds a phase adds its table,
+        // and a code joins it only once every place it can arise is checked (plans/003 04 K1).
         bool reports(phase_t phase, diagnostics::code_t code);
         phase_t phase_of(diagnostics::code_t code);
-        bool built(phase_t phase); // the lexer and the parser, in this stage
+        bool built(phase_t phase); // the lexer, the parser and the checker, from stage 04
+        // Whether a built phase's table holds `code`: within the reach, it is compared exactly.
+        bool reached(diagnostics::code_t code);
 
         // A diagnostic as the comparison sees it.
         struct reported_t
@@ -185,16 +189,21 @@ namespace pyco
             diagnostics::severity_t severity;
         };
 
-        // An example compiled as far as the compiler goes: in this stage, each of its files lexed and parsed, each as a
-        // module of its own (R8), and the diagnostics finished into the list's order.
+        // An example compiled as far as the compiler goes: its program found by the standard resolver from main.pyco
+        // over the example's files (17, R8), each file it reads lexed and parsed, then checked with `main` the required
+        // entry point (plans/003 04 K5), and the diagnostics finished into the list's order. A file nothing imports is
+        // never read.
         struct compiled_t
         {
             const allocator_t *allocator; // 0 = the heap
-            source::registry_t registry;  // the example's files, in its order
+            source::registry_t registry;  // the files the resolver read, in its order
             core::interner_t interner;
             diagnostics::list_t diagnostics;
+            semantic::program_t program;
+            semantic::model_t model;
+            core::array_t<uint32_t> example_files; // each registry file's, in the specification's `files`
             core::array_t<reported_t> reported;
-            core::string_view_t unsupported; // the feature, when the compilation ended `unsupported` (R1); none can yet
+            core::string_view_t unsupported; // the feature, when the compilation ended `unsupported` (02 R1)
         };
 
         // False when an allocator refused.
@@ -205,8 +214,8 @@ namespace pyco
         {
             none = 0,
             unreported, // a tag within the reach that no diagnostic matches
-            untagged,   // a diagnostic of a built phase that no tag matches
-            unreached,  // a diagnostic of a code no built phase reports
+            untagged,   // a diagnostic within the reach that no tag matches
+            unreached,  // a diagnostic beyond the reach that no tag matches exactly (plans/003 04, on 003-04-2's Q1)
         };
 
         struct mismatch_t
@@ -221,10 +230,13 @@ namespace pyco
             phase_t waits_for; // the first phase not built that one of its expectations belongs to; none = nothing pending
         };
 
-        // Within the reach, exactly: each tag of a built phase's code matches one diagnostic of the same code,
-        // severity, file and whole range, and each diagnostic one tag (R7). Beyond the reach, pending. False when an
-        // allocator refused.
-        bool compare(const specification_t *specification, uint32_t example, core::view_t<const reported_t> reported, comparison_t *comparison);
+        // Within the reach, exactly: each tag of a reached code matches one diagnostic of the same code, severity, file
+        // and whole range, and each diagnostic one tag (R7). Beyond the reach, a diagnostic must still match a tag
+        // exactly, so nothing the compiler says is false, and a tag may go unmet: both are pending (plans/003 04, on
+        // 003-04-2's Q1). In a compilation that ended `unsupported`, a tag of the checker's table may go unmet too,
+        // since it may stand in what was not checked (04 R5); the syntax phases always finish, so theirs stay exact.
+        // False when an allocator refused.
+        bool compare(const specification_t *specification, uint32_t example, core::view_t<const reported_t> reported, bool unsupported, comparison_t *comparison);
         void destroy(comparison_t *comparison);
 
         // ---- the manifest (manifest.cpp) ----------------------------------------------------------------------------
@@ -248,7 +260,7 @@ namespace pyco
             const allocator_t *allocator; // 0 = the heap
             core::array_t<manifest_entry_t> entries;
             core::array_t<problem_t> problems; // at the manifest's lines
-            core::arena_t _text;
+            core::arena_t _text;               // the entries' and the problems' text, so the manifest's own may go
         };
 
         // Reads the manifest `text`, found at `path`, against the specification: each line well formed and naming an
@@ -279,9 +291,6 @@ namespace pyco
         // that traps; an example with error tags has no outcome, emitted, log or warning tag, and any other has one
         // outcome; and no example has two emitted tags.
         bool check_outcomes(const specification_t *specification, findings_t *findings);
-        // Each example's main.pyco defines the function `main`, read on its parsed tree (an error item that begins
-        // `main :: function` counts), except E2006's example.
-        bool check_main(const specification_t *specification, findings_t *findings);
         // Every catalogue code is tagged by an example, except a retired code and one the library's tests show, which
         // none tags; every tagged code, and every code the docs mention, is in the catalogue.
         bool check_codes(const specification_t *specification, findings_t *findings);

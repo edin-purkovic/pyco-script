@@ -102,6 +102,8 @@ namespace pyco
                 return core::text("parameter");
             case symbol_kind_t::module_declaration:
                 return core::text("module_declaration");
+            case symbol_kind_t::unreadable_definition:
+                return core::text("unreadable_definition");
             case symbol_kind_t::unsupported_definition:
                 return core::text("unsupported_definition");
             case symbol_kind_t::built_in_type:
@@ -110,6 +112,10 @@ namespace pyco
                 return core::text("built_in_function");
             case symbol_kind_t::unsupported_built_in:
                 return core::text("unsupported_built_in");
+            case symbol_kind_t::module_name:
+                return core::text("module_name");
+            case symbol_kind_t::imported_name:
+                return core::text("imported_name");
             }
             return {};
         }
@@ -128,6 +134,8 @@ namespace pyco
                 return core::text("type_argument");
             case resolution_t::limit:
                 return core::text("limit");
+            case resolution_t::export_name:
+                return core::text("export_name");
             }
             return {};
         }
@@ -176,6 +184,15 @@ namespace pyco
                 written = core::append(out, core::text("  #")) && core::append_unsigned(out, index) && core::append_byte(out, ' ') && core::append(out, _kind_name(row.kind)) && core::append_byte(out, ' ') &&
                           core::append(out, core::text_of(interner, row.name)) && core::append_byte(out, ' ') && core::append(out, source::file(registry, tree->file).path) && core::append_byte(out, ' ') &&
                           _position(out, registry, syntax::range(tree, row.name_node));
+                // What an import's name reaches: a module, or a definition of one.
+                if (written && row.kind == symbol_kind_t::module_name && !(row.flags & SYMBOL_ERRONEOUS))
+                {
+                    written = core::append(out, core::text(" -> module ")) && core::append(out, core::at(&program->modules, row.target_module).path);
+                }
+                if (written && row.kind == symbol_kind_t::imported_name && row.target._value != 0)
+                {
+                    written = core::append(out, core::text(" -> #")) && core::append_unsigned(out, row.target._value);
+                }
                 if (written && row.type._value != 0)
                 {
                     written = core::append(out, core::text(" : ")) && append_type_name(out, &model->types, row.type);

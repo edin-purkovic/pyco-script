@@ -131,37 +131,6 @@ void outcome_tags_stand_where_they_must(test::context_t *context)
     }
 }
 
-void every_example_has_main(test::context_t *context)
-{
-    // On main.pyco's tree: a function definition named `main`, after any annotations, async or generic, or an error
-    // item the parser made of one it could not read, which begins `main :: function`; `main :: 1 +`, an error item
-    // too, is no function (AH2). Only E2006's example may lack it.
-    static const _expected_t LACKS[] = {{FIXTURE, 3, "an example whose main.pyco defines no function `main`, which only E2006's example may lack"}};
-    struct row_t
-    {
-        const char *body;
-        bool lacks;
-    };
-    static const row_t ROWS[] = {
-        {"x :: 1\n# expect: 1\n", true},
-        {"main :: 1\n# expect: 1\n", true},
-        {"helper :: function() int {\n    return 1\n}\n# expect: 1\n", true},
-        {"import shapes\n# expect: 1\n# file: shapes.pyco\nmain :: function() int {\n    return 1\n}\n", true},
-        {"main :: function() int {\n    return 1\n}\n# expect: 1\n", false},
-        {"@test_entry\nmain :: async function() {\n}\n# expect: 1\n", false},
-        {"main :: function[T]() int {\n    return 1\n}\n# expect: 1\n", false},
-        {"x := 1   # expect error E2006 at \"x\"\n", false},
-        {"main :: function() int {\n    return 1\n# expect error E0121 at end\n", false},
-        {"main :: async function() {\n# expect error E0121 at end\n", false},
-        {"x :: function() int {\n    return 1\n# expect error E0121 at end\n", true},
-        {"main :: 1 +\n# expect error E0121 at end\n", true},
-    };
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
-    {
-        PYCO_CHECK(context, _example_finds(context, ROWS[row].body, spec::check_main, LACKS, ROWS[row].lacks ? 1 : 0));
-    }
-}
-
 void catalogue_and_tags_agree(test::context_t *context)
 {
     // Every catalogue code tagged, a retired one or one the library's tests show by none, every tagged code in the

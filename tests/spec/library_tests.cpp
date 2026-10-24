@@ -1,6 +1,7 @@
 // tests/spec/library_tests.cpp - the library held to the specification's own text, listed in run_tests.cpp's table
 // (plans/003 03 R6): the code table against the catalogue, the JSON renderer against the README's example, and the
-// parser over the examples, mutated. They read docs/language through the reader, as every case of the suite does.
+// parser and the checker over the examples, mutated (03, 04 K7). They read docs/language through the reader, as every
+// case of the suite does.
 
 #include "cases.h"
 
@@ -176,13 +177,60 @@ static bool _sound(test::context_t *context, const _parsed_t *parsed)
     return sound;
 }
 
+// `original` mutated as a parser's interesting input is, nearly valid (plans/003 02 K7): a byte flipped to one the
+// grammar turns on, a token deleted or doubled, or the text cut short. False when `mutated` can't grow.
+static bool _mutate(const allocator_t *allocator, test::random_t *random, core::string_view_t original, core::array_t<char> *mutated)
+{
+    static const char FLIPS[] = {'{', '}', '(', ')', '[', ']', '\n', ':', '=', ' ', '.', ',', ';', '@', '-', '+', '!', '"', '\'', '#', 'x', '1'};
+    _parsed_t parsed = {};
+    _parse(allocator, original, &parsed);
+    uint32_t tokens = parsed.parsed ? parsed.tree.tokens.tokens.count - 1 : 0; // without the end
+    uint32_t base = source::file(&parsed.registry, parsed.file).base;
+    uint32_t from = 0;
+    uint32_t to = 0;
+    if (tokens)
+    {
+        const syntax::token_t &token = parsed.tree.tokens.tokens.data[test::below(random, tokens)];
+        from = token.start._value - base;
+        to = from + token.length;
+    }
+    _destroy(&parsed);
+    core::clear(mutated);
+    bool built = true;
+    uint32_t mutation = test::below(random, 4);
+    uint32_t at = original.length ? test::below(random, original.length) : 0;
+    for (uint32_t index = 0; index < original.length && built; index++)
+    {
+        char byte = original.data[index];
+        if (mutation == 0 && index == at)
+        {
+            byte = FLIPS[test::below(random, PYCO_COUNT_OF(FLIPS))];
+        }
+        if (mutation == 1 && index >= from && index < to)
+        {
+            continue;
+        }
+        if (mutation == 3 && index == at)
+        {
+            break;
+        }
+        built = core::push(mutated, byte);
+        if (mutation == 2 && index + 1 == to)
+        {
+            for (uint32_t copy = from; copy < to && built; copy++)
+            {
+                built = core::push(mutated, original.data[copy]);
+            }
+        }
+    }
+    return built;
+}
+
 void parser_survives_mutated_examples(test::context_t *context)
 {
-    // The files of the examples of docs/language, mutated as a parser's interesting input is, nearly valid (plans/003
-    // 02 K7): a byte flipped to one the grammar turns on, a token deleted or doubled, or the file cut short. Every one
-    // must end in a tree that keeps its invariants and dumps, with no crash, no hang and no assert, the progress asserts
-    // that each item takes a token among them.
-    static const char FLIPS[] = {'{', '}', '(', ')', '[', ']', '\n', ':', '=', ' ', '.', ',', ';', '@', '-', '+', '!', '"', '\'', '#', 'x', '1'};
+    // The files of the examples of docs/language, mutated (_mutate). Every one must end in a tree that keeps its
+    // invariants and dumps, with no crash, no hang and no assert, the progress asserts that each item takes a token
+    // among them.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.files.count > 400);
     test::random_t random = {.state = test::seed(context)};
@@ -192,47 +240,8 @@ void parser_survives_mutated_examples(test::context_t *context)
     for (uint32_t step = 0; step < count && sound; step++)
     {
         core::string_view_t original = specification.files.data[test::below(&random, specification.files.count)].text;
+        bool built = _mutate(context->allocator, &random, original, &mutated);
         _parsed_t parsed = {};
-        _parse(context->allocator, original, &parsed);
-        uint32_t tokens = parsed.parsed ? parsed.tree.tokens.tokens.count - 1 : 0; // without the end
-        uint32_t base = source::file(&parsed.registry, parsed.file).base;
-        uint32_t from = 0;
-        uint32_t to = 0;
-        if (tokens)
-        {
-            const syntax::token_t &token = parsed.tree.tokens.tokens.data[test::below(&random, tokens)];
-            from = token.start._value - base;
-            to = from + token.length;
-        }
-        _destroy(&parsed);
-        core::clear(&mutated);
-        bool built = true;
-        uint32_t mutation = test::below(&random, 4);
-        uint32_t at = original.length ? test::below(&random, original.length) : 0;
-        for (uint32_t index = 0; index < original.length && built; index++)
-        {
-            char byte = original.data[index];
-            if (mutation == 0 && index == at)
-            {
-                byte = FLIPS[test::below(&random, PYCO_COUNT_OF(FLIPS))];
-            }
-            if (mutation == 1 && index >= from && index < to)
-            {
-                continue;
-            }
-            if (mutation == 3 && index == at)
-            {
-                break;
-            }
-            built = core::push(&mutated, byte);
-            if (mutation == 2 && index + 1 == to)
-            {
-                for (uint32_t copy = from; copy < to && built; copy++)
-                {
-                    built = core::push(&mutated, original.data[copy]);
-                }
-            }
-        }
         _parse(context->allocator, {.data = mutated.data, .length = mutated.count}, &parsed);
         sound = built && _sound(context, &parsed);
         if (!sound)
@@ -240,6 +249,102 @@ void parser_survives_mutated_examples(test::context_t *context)
             printf("the parser failed on:\n%.*s\n", static_cast<int>(mutated.count), mutated.data);
         }
         _destroy(&parsed);
+    }
+    PYCO_CHECK(context, sound);
+    core::destroy(&mutated);
+    spec::destroy(&specification);
+}
+
+// ---- the checker over mutated examples (plans/003 04 K7) ------------------------------------------------------------
+
+// An example's files, one of them mutated, as the resolver's source.
+struct _mutated_example_t
+{
+    const spec::specification_t *specification;
+    const spec::example_t *example;
+    uint32_t mutated_file; // in the specification's files
+    core::string_view_t mutated_text;
+};
+
+static bool _example_list(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths)
+{
+    const _mutated_example_t *source = static_cast<const _mutated_example_t *>(user_data);
+    for (uint32_t index = 0; index < source->example->file_count; index++)
+    {
+        core::string_view_t path = source->specification->files.data[source->example->first_file + index].path;
+        uint32_t start = directory.length > 0 ? directory.length + 1 : 0;
+        bool inside = directory.length == 0 || (path.length > start && core::starts_with(path, directory) && path.data[directory.length] == '/');
+        uint32_t slash = 0;
+        if (inside && !core::find(core::slice(path, start, path.length), core::text("/"), &slash) && core::ends_with(path, core::text(".pyco")) && !core::push(paths, path))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool _example_read(void *user_data, core::string_view_t path, core::string_view_t *text)
+{
+    const _mutated_example_t *source = static_cast<const _mutated_example_t *>(user_data);
+    for (uint32_t index = 0; index < source->example->file_count; index++)
+    {
+        uint32_t file = source->example->first_file + index;
+        if (core::equal(source->specification->files.data[file].path, path))
+        {
+            *text = file == source->mutated_file ? source->mutated_text : source->specification->files.data[file].text;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool _example_host(void *user_data, core::string_view_t path)
+{
+    PYCO_UNUSED(user_data);
+    return core::equal(path, core::text("test"));
+}
+
+void checker_survives_mutated_examples(test::context_t *context)
+{
+    // K7: an example of docs/language with one of its files mutated (_mutate), resolved and checked whole, `main`
+    // required, as the suite compiles every example. Each must end in a model that dumps, with no crash, no hang and
+    // no assert. Its long run goes on `sanitize`.
+    spec::specification_t specification = {};
+    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t count = test::iterations(context, 2000);
+    core::array_t<char> mutated = {.allocator = context->allocator};
+    bool sound = true;
+    for (uint32_t step = 0; step < count && sound; step++)
+    {
+        const spec::example_t &example = specification.examples.data[test::below(&random, specification.examples.count)];
+        if (example.file_count == 0)
+        {
+            continue;
+        }
+        uint32_t file = example.first_file + test::below(&random, example.file_count);
+        bool built = _mutate(context->allocator, &random, specification.files.data[file].text, &mutated);
+        _mutated_example_t files = {.specification = &specification, .example = &example, .mutated_file = file, .mutated_text = {.data = mutated.data, .length = mutated.count}};
+        semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
+        source::registry_t registry = {.allocator = context->allocator};
+        core::interner_t interner = {.allocator = context->allocator};
+        diagnostics::list_t list = {.allocator = context->allocator};
+        semantic::program_t program = {.allocator = context->allocator};
+        semantic::model_t model = {.allocator = context->allocator};
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
+                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")}) && diagnostics::finish(&list, &registry) &&
+                semantic::dump(&model, &program, &registry, &interner, &out);
+        if (!sound)
+        {
+            printf("the checker failed on %.*s, mutated to:\n%.*s\n", static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
+        }
+        core::destroy(&out);
+        semantic::destroy(&model);
+        semantic::destroy(&program);
+        diagnostics::destroy(&list);
+        core::destroy(&interner);
+        source::destroy(&registry);
     }
     PYCO_CHECK(context, sound);
     core::destroy(&mutated);

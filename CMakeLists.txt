@@ -79,6 +79,7 @@ pyco_add_module(syntax
 pyco_add_module(semantic
     pyco/src/semantic/types.cpp
     pyco/src/semantic/program.cpp
+    pyco/src/semantic/resolver.cpp
     pyco/src/semantic/universe.cpp
     pyco/src/semantic/declarations.cpp
     pyco/src/semantic/constants.cpp

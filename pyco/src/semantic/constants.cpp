@@ -22,18 +22,29 @@ namespace pyco
             return syntax::child(context.tree, definition, syntax::child_count(context.tree, definition) - 1);
         }
 
-        // The module-level constants `node`'s subtree names, appended to the checker's dependencies. The subtree is an
-        // expression, which the parser bounds at NESTING_MAXIMUM_DEPTH levels, so this recursion is bounded too.
+        static void _depend(_checker_t *checker, symbol_t symbol)
+        {
+            if (symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::constant && !core::push(&checker->dependencies, symbol))
+            {
+                _refused(checker);
+            }
+        }
+
+        // The module-level constants `node`'s subtree names, appended to the checker's dependencies: by name, through
+        // the file's imports, and by a qualified name into another module (17). The subtree is an expression, which the
+        // parser bounds at NESTING_MAXIMUM_DEPTH levels, so this recursion is bounded too.
         static void _gather(_checker_t *checker, const _context_t &context, uint32_t node)
         {
-            if (_kind(context, node) == syntax::node_kind_t::name)
+            syntax::node_kind_t kind = _kind(context, node);
+            if (kind == syntax::node_kind_t::name)
             {
-                symbol_t symbol = _lookup(checker, context.module, _name(context, node));
-                if (symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::constant && !core::push(&checker->dependencies, symbol))
-                {
-                    _refused(checker);
-                }
+                _depend(checker, _meaning(checker, _lookup(checker, context, _name(context, node))));
                 return;
+            }
+            symbol_t module = {0};
+            if (kind == syntax::node_kind_t::postfix && _is_qualified(checker, context, node, &module))
+            {
+                _depend(checker, _export(checker, context, node, module, false));
             }
             uint32_t count = syntax::child_count(context.tree, node);
             for (uint32_t index = 0; index < count; index++)

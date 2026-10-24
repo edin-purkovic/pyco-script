@@ -16,6 +16,17 @@ namespace pyco
     {
         using code_t = diagnostics::code_t;
 
+        // E1705's and E1713's note, for a name the module has but keeps private (17).
+        static void _not_exported(_checker_t *checker, core::string_view_t written)
+        {
+            core::string_builder_t *note = _scratch(checker);
+            if (!core::append(note, core::text("`")) || !core::append(note, written) || !core::append(note, core::text("` exists but is not exported")))
+            {
+                _refused(checker);
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+        }
+
         // ---- the seams (checker.h) ----------------------------------------------------------------------------------
 
         _context_t _context(_checker_t *checker, uint32_t file)
@@ -59,15 +70,90 @@ namespace pyco
             return syntax::kind(_node(context, node));
         }
 
-        symbol_t _lookup(_checker_t *checker, uint32_t module, core::name_t name)
+        symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name)
         {
-            const symbol_t *found = core::find(&core::at(&checker->scopes, module).names, name);
+            const symbol_t *found = core::find(&core::at(&checker->file_scopes, context.file).names, name);
+            if (found)
+            {
+                return *found;
+            }
+            found = core::find(&core::at(&checker->scopes, context.module).names, name);
             if (found)
             {
                 return *found;
             }
             found = core::find(&checker->universe, name);
             return found ? *found : symbol_t{0};
+        }
+
+        symbol_t _meaning(const _checker_t *checker, symbol_t symbol)
+        {
+            if (symbol._value == 0)
+            {
+                return symbol;
+            }
+            const symbol_row_t &row = core::at(&checker->model->symbols, symbol._value);
+            return row.kind == symbol_kind_t::imported_name && row.target._value != 0 ? row.target : symbol;
+        }
+
+        bool _is_qualified(_checker_t *checker, const _context_t &context, uint32_t postfix, symbol_t *module)
+        {
+            *module = {0};
+            uint32_t operand = syntax::child(context.tree, postfix, 0);
+            if (_kind(context, operand) != syntax::node_kind_t::name || syntax::child_count(context.tree, postfix) < 2)
+            {
+                return false;
+            }
+            uint32_t selector = syntax::child(context.tree, postfix, 1);
+            symbol_t symbol = _lookup(checker, context, _name(context, operand));
+            if (symbol._value == 0 || _row(checker, symbol).kind != symbol_kind_t::module_name || _kind(context, selector) != syntax::node_kind_t::selector)
+            {
+                return false;
+            }
+            *module = symbol;
+            return syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, selector).first_token)) == syntax::token_kind_t::dot;
+        }
+
+        symbol_t _export(_checker_t *checker, const _context_t &context, uint32_t postfix, symbol_t module, bool report)
+        {
+            const symbol_row_t reached = _row(checker, module);
+            if (reached.flags & SYMBOL_ERRONEOUS)
+            {
+                return {0}; // its import was reported, or ended the compilation `unsupported`
+            }
+            uint32_t selector = syntax::child(context.tree, postfix, 1);
+            uint32_t member = _node(context, selector).last_token;
+            core::name_t name = {core::at(&context.tree->tokens.tokens, member).payload};
+            const symbol_t *found = core::find(&core::at(&checker->scopes, reached.target_module).names, name);
+            if (found && (_row(checker, *found).flags & SYMBOL_EXPORTED))
+            {
+                return *found;
+            }
+            if (report)
+            {
+                // At the whole name, `shapes.scale`, which is what has no meaning (17).
+                source::range_t range = _span(_range(context, syntax::child(context.tree, postfix, 0)), _range(context, selector));
+                core::string_view_t written = _text(checker, _token_range(context, member));
+                diagnostics::report(checker->diagnostics, code_t::e1713, range, written);
+                if (found)
+                {
+                    _not_exported(checker, written);
+                }
+            }
+            return {0};
+        }
+
+        void _module_used(_checker_t *checker, const _context_t &context, uint32_t name_node)
+        {
+            source::range_t range = _range(context, name_node);
+            core::string_view_t written = _text(checker, range);
+            diagnostics::report(checker->diagnostics, code_t::e1715, range, written);
+            core::string_builder_t *note = _scratch(checker);
+            if (!core::append(note, core::text("a module is reached through its exports, as `")) || !core::append(note, written) || !core::append(note, core::text(".name`")))
+            {
+                _refused(checker);
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
         }
 
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row)
@@ -360,6 +446,34 @@ namespace pyco
             }
         }
 
+        // A module-level item the parser could not read, which a syntax error reported, still declares the name it
+        // begins with, `NAME ::` or `export NAME ::`, in error, so its uses are quiet (V3, K4): a `main` whose body is
+        // unclosed is still the entry point, and `Y :: X` beside an unreadable `X :: 1 +` is no E0202.
+        static void _collect_unreadable(_checker_t *checker, const _context_t &context, uint32_t item)
+        {
+            const core::array_t<syntax::token_t> &tokens = context.tree->tokens.tokens;
+            const syntax::node_t &node = _node(context, item);
+            uint32_t first = node.first_token;
+            if (first < node.last_token && syntax::kind(core::at(&tokens, first)) == syntax::token_kind_t::keyword_export)
+            {
+                first++;
+            }
+            if (first + 1 > node.last_token || syntax::kind(core::at(&tokens, first)) != syntax::token_kind_t::identifier || syntax::kind(core::at(&tokens, first + 1)) != syntax::token_kind_t::colon_colon)
+            {
+                return;
+            }
+            core::name_t name = {core::at(&tokens, first).payload};
+            if (core::find(&core::at(&checker->scopes, context.module).names, name))
+            {
+                return; // a second one, which the shadowing ban would report if it could be read
+            }
+            symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::unreadable_definition, .name = name, .module = context.module, .file = context.file, .node = item, .name_node = item, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
+            if (symbol._value != 0)
+            {
+                _bind(checker, context, symbol);
+            }
+        }
+
         static bool _is_statement(syntax::node_kind_t kind)
         {
             switch (kind)
@@ -386,6 +500,49 @@ namespace pyco
             }
         }
 
+        // The feature of a module M3 does not have, which an import names: a host's, `math` or `strings`.
+        static feature_t _import_feature(import_kind_t kind)
+        {
+            switch (kind)
+            {
+            case import_kind_t::host:
+                return feature_t::host_modules;
+            case import_kind_t::math:
+                return feature_t::math_module;
+            case import_kind_t::strings:
+                return feature_t::strings_module;
+            case import_kind_t::none:
+            case import_kind_t::module:
+                return feature_t::none;
+            }
+            return feature_t::none;
+        }
+
+        // The program's imports are in file and source order, as collection meets them, so one cursor finds each.
+        static void _unsupported_import(_checker_t *checker, const _context_t &context, uint32_t item)
+        {
+            const program_t *program = checker->program;
+            while (checker->next_import < program->imports.count && core::at(&program->imports, checker->next_import).file < context.file)
+            {
+                checker->next_import++;
+            }
+            if (checker->next_import >= program->imports.count)
+            {
+                return; // a program built by hand, whose imports nothing resolved
+            }
+            const import_t &import = core::at(&program->imports, checker->next_import);
+            if (import.file != context.file || import.node != item)
+            {
+                return;
+            }
+            checker->next_import++;
+            feature_t feature = _import_feature(import.kind);
+            if (feature != feature_t::none)
+            {
+                _unsupported(checker, feature, context.file, _range(context, syntax::child(context.tree, item, 0)));
+            }
+        }
+
         static void _collect(_checker_t *checker, const _context_t &context)
         {
             uint32_t count = syntax::child_count(context.tree, 0);
@@ -409,7 +566,12 @@ namespace pyco
                     _unsupported(checker, feature_t::methods, context.file, _range(context, item));
                     break;
                 case syntax::node_kind_t::import:
-                    // 003-04-2's: the resolver, the file scope and the import graph.
+                    // Its names are bound once every module's scope is complete, by _collect_imports; a module beyond
+                    // M3 ends the compilation here, in source order.
+                    _unsupported_import(checker, context, item);
+                    break;
+                case syntax::node_kind_t::error:
+                    _collect_unreadable(checker, context, item);
                     break;
                 default:
                     if (_is_statement(kind))
@@ -421,10 +583,449 @@ namespace pyco
             }
         }
 
+        // ---- imports ------------------------------------------------------------------------------------------------
+
+        // Whether `first` was declared before `second`, in path and source order: the program's file order, then the
+        // place in the file.
+        static bool _declared_before(_checker_t *checker, const symbol_row_t &first, const symbol_row_t &second)
+        {
+            if (first.file != second.file)
+            {
+                return first.file < second.file;
+            }
+            source::range_t one = _range(_context(checker, first.file), first.name_node);
+            source::range_t other = _range(_context(checker, second.file), second.name_node);
+            return one.start._value < other.start._value;
+        }
+
+        // The shadowing ban (D12) at a name an import binds (17 "Imports"): against another import's in the file, any
+        // module-level definition of the module, and the universe. E0201 stands at the later of two, labelled at the
+        // other. True when the import's name is the one that binds.
+        static bool _free_in_file(_checker_t *checker, const _context_t &context, symbol_t symbol)
+        {
+            const symbol_row_t row = _row(checker, symbol);
+            source::range_t range = _range(context, row.name_node);
+            const symbol_t *earlier = core::find(&core::at(&checker->file_scopes, context.file).names, row.name);
+            if (earlier)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+                diagnostics::label(checker->diagnostics, _range(context, _row(checker, *earlier).name_node), core::text("declared here first"));
+                return false;
+            }
+            const symbol_t *defined = core::find(&core::at(&checker->scopes, context.module).names, row.name);
+            if (defined)
+            {
+                const symbol_row_t other = _row(checker, *defined);
+                _context_t other_context = _context(checker, other.file);
+                if (_declared_before(checker, other, row))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+                    diagnostics::label(checker->diagnostics, _range(other_context, other.name_node), core::text("declared here first"));
+                    return false;
+                }
+                source::range_t later = _range(other_context, other.name_node);
+                diagnostics::report(checker->diagnostics, code_t::e0201, later, _text(checker, later));
+                diagnostics::label(checker->diagnostics, range, core::text("declared here first"));
+                return true;
+            }
+            if (core::find(&checker->universe, row.name))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+                diagnostics::note(checker->diagnostics, core::text("it is a built-in name of the universe scope, which no declaration may reuse"));
+            }
+            return true;
+        }
+
+        static void _bind_import(_checker_t *checker, const _context_t &context, const symbol_row_t &row)
+        {
+            symbol_t symbol = _add_symbol(checker, row);
+            if (symbol._value == 0)
+            {
+                return;
+            }
+            _record_symbol(context, row.name_node, symbol);
+            if (_free_in_file(checker, context, symbol) && !core::insert(&core::at(&checker->file_scopes, context.file).names, row.name, symbol))
+            {
+                _refused(checker);
+            }
+        }
+
+        // Whether two imports of a file name one module: their paths, name for name.
+        static bool _same_path(const _context_t &context, uint32_t first, uint32_t second)
+        {
+            uint32_t one = syntax::child(context.tree, first, 0);
+            uint32_t other = syntax::child(context.tree, second, 0);
+            uint32_t count = syntax::child_count(context.tree, one);
+            if (count != syntax::child_count(context.tree, other))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                if (!core::equal(_name(context, syntax::child(context.tree, one, index)), _name(context, syntax::child(context.tree, other, index))))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The selective names' forms and the qualified form an import has: an alias or no list is qualified, a list is
+        // selective, and E1714's both are both.
+        static void _import_forms(const _context_t &context, uint32_t import, uint32_t *alias, uint32_t *names)
+        {
+            *alias = 0;
+            *names = 0;
+            uint32_t count = syntax::child_count(context.tree, import);
+            for (uint32_t index = 1; index < count; index++)
+            {
+                uint32_t part = syntax::child(context.tree, import, index);
+                if (_kind(context, part) == syntax::node_kind_t::name)
+                {
+                    *alias = part;
+                }
+                else if (_kind(context, part) == syntax::node_kind_t::import_names)
+                {
+                    *names = part;
+                }
+            }
+        }
+
+        // The name a qualified import binds: its `as` name, or its path's last.
+        static uint32_t _bound_name(const _context_t &context, uint32_t import, uint32_t alias)
+        {
+            uint32_t path = syntax::child(context.tree, import, 0);
+            return alias != 0 ? alias : syntax::child(context.tree, path, syntax::child_count(context.tree, path) - 1);
+        }
+
+        // The name node of an earlier import of the file that names the same module and binds `name` in the same form,
+        // or 0. A name two imports bind is bound once, by the earlier: the later import's mistake is the repetition
+        // (E1706, or E1714's), so nothing more is reported at its name.
+        static uint32_t _bound_before(const _checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index, bool selective, core::name_t name)
+        {
+            const program_t *program = checker->program;
+            uint32_t node = core::at(&program->imports, index).node;
+            for (uint32_t earlier = first_import; earlier < index; earlier++)
+            {
+                uint32_t other = core::at(&program->imports, earlier).node;
+                if (!_same_path(context, other, node))
+                {
+                    continue;
+                }
+                uint32_t alias = 0;
+                uint32_t names = 0;
+                _import_forms(context, other, &alias, &names);
+                if (!selective && (alias != 0 || names == 0) && core::equal(_name(context, _bound_name(context, other, alias)), name))
+                {
+                    return _bound_name(context, other, alias);
+                }
+                uint32_t count = selective && names != 0 ? syntax::child_count(context.tree, names) : 0;
+                for (uint32_t listed = 0; listed < count; listed++)
+                {
+                    uint32_t name_node = syntax::child(context.tree, names, listed);
+                    if (_kind(context, name_node) == syntax::node_kind_t::name && core::equal(_name(context, name_node), name))
+                    {
+                        return name_node;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        // Whether an earlier import binds the name at `name_node` already (_bound_before), which then means what the
+        // earlier's does.
+        static bool _bound_once(_checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index, bool selective, uint32_t name_node)
+        {
+            uint32_t earlier = _bound_before(checker, context, first_import, index, selective, _name(context, name_node));
+            if (earlier != 0)
+            {
+                _record_symbol(context, name_node, core::at(&context.side->symbols, earlier));
+            }
+            return earlier != 0;
+        }
+
+        // What removing an import takes: its lines, line endings and trailing comments included, when it stands on
+        // lines of its own, as E1701's move does; its text alone when it shares a line.
+        static source::range_t _removal(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            source::range_t written = _range(context, node);
+            const core::array_t<syntax::token_t> &tokens = context.tree->tokens.tokens;
+            uint32_t first = _node(context, node).first_token;
+            uint32_t after = _node(context, node).last_token + 1;
+            bool starts_line = first == 0 || (core::at(&tokens, first).flags & syntax::TOKEN_LINE_BREAK_BEFORE);
+            bool ends_line = after >= tokens.count || syntax::kind(core::at(&tokens, after)) == syntax::token_kind_t::end || (core::at(&tokens, after).flags & syntax::TOKEN_LINE_BREAK_BEFORE);
+            if (!starts_line || !ends_line)
+            {
+                return written;
+            }
+            uint32_t file = context.tree->file;
+            core::view_t<const uint32_t> starts = source::line_starts(checker->registry, file);
+            source::position_t start = source::position(checker->registry, written.start);
+            source::position_t end = source::position(checker->registry, written.end);
+            uint32_t next = end.line < starts.count ? starts.data[end.line] : source::file(checker->registry, file).text.length;
+            return {.start = source::location(checker->registry, file, starts.data[start.line - 1]), .end = source::location(checker->registry, file, next)};
+        }
+
+        // E1706's fix for a second qualified import (17 "Imports"). One that binds the module's name as an earlier one
+        // does binds nothing new, and removing it is a machine fix. One under a name of its own is removed by writing
+        // the first's name at each use of its own, which the shadowing ban keeps correct, but that needs every use, and
+        // bodies hold them (05): until then the fix is manual.
+        static void _repeated_qualified(_checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index, uint32_t first, uint32_t alias)
+        {
+            uint32_t node = core::at(&checker->program->imports, index).node;
+            uint32_t bound = _bound_name(context, node, alias);
+            if (_bound_before(checker, context, first_import, index, false, _name(context, bound)) != 0)
+            {
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove it"));
+                diagnostics::edit(checker->diagnostics, _removal(checker, context, node), {});
+                return;
+            }
+            uint32_t first_alias = 0;
+            uint32_t first_names = 0;
+            _import_forms(context, first, &first_alias, &first_names);
+            core::string_builder_t *message = _scratch(checker);
+            if (!core::append(message, core::text("remove it, and write `")) || !core::append(message, _text(checker, _range(context, _bound_name(context, first, first_alias)))) ||
+                !core::append(message, core::text("` for `")) || !core::append(message, _text(checker, _range(context, bound))) || !core::append(message, core::text("` at each use")))
+            {
+                _refused(checker);
+            }
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::view(message));
+            diagnostics::edit(checker->diagnostics, _removal(checker, context, node), {});
+        }
+
+        // E1706's fix for a second selective import: the names no earlier list has, if any, go into the first's list,
+        // and the import is removed, a machine fix either way.
+        static void _repeated_selective(_checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index, uint32_t first, uint32_t names)
+        {
+            uint32_t node = core::at(&checker->program->imports, index).node;
+            core::string_builder_t *added = _scratch(checker);
+            uint32_t count = syntax::child_count(context.tree, names);
+            for (uint32_t listed = 0; listed < count; listed++)
+            {
+                uint32_t name_node = syntax::child(context.tree, names, listed);
+                if (_kind(context, name_node) != syntax::node_kind_t::name || _bound_before(checker, context, first_import, index, true, _name(context, name_node)) != 0)
+                {
+                    continue;
+                }
+                bool again = false;
+                for (uint32_t earlier = 0; earlier < listed && !again; earlier++)
+                {
+                    uint32_t other = syntax::child(context.tree, names, earlier);
+                    again = _kind(context, other) == syntax::node_kind_t::name && core::equal(_name(context, other), _name(context, name_node));
+                }
+                if (!again && (!core::append(added, core::text(", ")) || !core::append(added, _text(checker, _range(context, name_node)))))
+                {
+                    _refused(checker);
+                }
+            }
+            if (added->bytes.count == 0)
+            {
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove it"));
+                diagnostics::edit(checker->diagnostics, _removal(checker, context, node), {});
+                return;
+            }
+            // After the first list's last name, a trailing comma staying after the names added.
+            uint32_t first_alias = 0;
+            uint32_t first_names = 0;
+            _import_forms(context, first, &first_alias, &first_names);
+            uint32_t first_count = syntax::child_count(context.tree, first_names);
+            PYCO_ASSERT(first_count > 0, "a list holds a name at least, or the parser reported E0121 and dropped it");
+            source::location_t after = _range(context, syntax::child(context.tree, first_names, first_count - 1)).end;
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("list its names in the first import"));
+            diagnostics::edit(checker->diagnostics, {.start = after, .end = after}, core::view(added));
+            diagnostics::edit(checker->diagnostics, _removal(checker, context, node), {});
+        }
+
+        // E1706 at a second import of one module in one form in a file. An import with both `as` and a list (E1714)
+        // takes part in no comparison, earlier or later, since its form is what fixing E1714 decides.
+        static void _repeated(_checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index)
+        {
+            const program_t *program = checker->program;
+            uint32_t node = core::at(&program->imports, index).node;
+            uint32_t alias = 0;
+            uint32_t names = 0;
+            _import_forms(context, node, &alias, &names);
+            if (alias != 0 && names != 0)
+            {
+                return;
+            }
+            for (uint32_t earlier = first_import; earlier < index; earlier++)
+            {
+                uint32_t first = core::at(&program->imports, earlier).node;
+                uint32_t first_alias = 0;
+                uint32_t first_names = 0;
+                _import_forms(context, first, &first_alias, &first_names);
+                if ((first_alias != 0 && first_names != 0) || (first_names != 0) != (names != 0) || !_same_path(context, first, node))
+                {
+                    continue;
+                }
+                diagnostics::report(checker->diagnostics, code_t::e1706, _range(context, node));
+                if (names == 0)
+                {
+                    _repeated_qualified(checker, context, first_import, index, first, alias);
+                }
+                else
+                {
+                    _repeated_selective(checker, context, first_import, index, first, names);
+                }
+                return;
+            }
+        }
+
+        // The names a file's imports bind, in its file scope (17 "Imports"): a qualified import binds its module's
+        // name, the path's last name or its `as` name, and a selective one each name it lists, which must be an export
+        // of the module (E1705). A repeated import (E1706) binds its names as well, so their uses are quiet, and a name
+        // an earlier import binds is bound once. An import the resolver could not use binds its names in error, so
+        // their uses are quiet, as does one of a module beyond M3, which collection ended `unsupported`.
+        static void _collect_imports(_checker_t *checker)
+        {
+            const program_t *program = checker->program;
+            uint32_t first_of_file = 0;
+            for (uint32_t index = 0; index < program->imports.count; index++)
+            {
+                const import_t import = core::at(&program->imports, index);
+                if (index == 0 || core::at(&program->imports, index - 1).file != import.file)
+                {
+                    first_of_file = index;
+                }
+                _context_t context = _context(checker, import.file);
+                uint32_t path = syntax::child(context.tree, import.node, 0);
+                uint32_t path_count = syntax::child_count(context.tree, path);
+                for (uint32_t name = 0; name < path_count; name++)
+                {
+                    _check_name(checker, context, syntax::child(context.tree, path, name), false); // E0207's module paths
+                }
+                _repeated(checker, context, first_of_file, index);
+                feature_t feature = _import_feature(import.kind);
+                uint32_t flags = import.kind == import_kind_t::module ? 0 : SYMBOL_ERRONEOUS;
+                uint32_t alias = 0;
+                uint32_t names = 0;
+                _import_forms(context, import.node, &alias, &names);
+                if (alias != 0 || names == 0)
+                {
+                    uint32_t name_node = _bound_name(context, import.node, alias);
+                    if (alias != 0)
+                    {
+                        _check_name(checker, context, alias, false);
+                    }
+                    if (!_bound_once(checker, context, first_of_file, index, false, name_node))
+                    {
+                        _bind_import(checker, context, {.kind = symbol_kind_t::module_name, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = flags, .target_module = import.module});
+                    }
+                }
+                uint32_t count = names != 0 ? syntax::child_count(context.tree, names) : 0;
+                for (uint32_t listed = 0; listed < count; listed++)
+                {
+                    uint32_t name_node = syntax::child(context.tree, names, listed);
+                    if (_kind(context, name_node) != syntax::node_kind_t::name || _bound_once(checker, context, first_of_file, index, true, name_node))
+                    {
+                        continue;
+                    }
+                    core::name_t name = _name(context, name_node);
+                    symbol_t target = {0};
+                    if (import.kind == import_kind_t::module)
+                    {
+                        const symbol_t *found = core::find(&core::at(&checker->scopes, import.module).names, name);
+                        if (found && ((_row(checker, *found).flags & SYMBOL_EXPORTED) || (_row(checker, *found).flags & SYMBOL_ERRONEOUS)))
+                        {
+                            target = *found;
+                        }
+                        else
+                        {
+                            source::range_t range = _range(context, name_node);
+                            diagnostics::report(checker->diagnostics, code_t::e1705, range, _text(checker, range));
+                            if (found)
+                            {
+                                _not_exported(checker, _text(checker, range));
+                            }
+                        }
+                    }
+                    uint32_t listed_flags = target._value != 0 ? 0 : SYMBOL_ERRONEOUS;
+                    _bind_import(checker, context, {.kind = symbol_kind_t::imported_name, .name = name, .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = listed_flags, .target = target});
+                }
+            }
+        }
+
+        // ---- the entry point (20 "Entry points", K5) ----------------------------------------------------------------
+
+        // The required entry point: a function of the root module with no parameters and any results, async or not.
+        // A missing one is E2006 at the end of the root module's last file; anything else of its name is E2007, whose
+        // note shows the registration. A generic function is never one, since it has no instance to call.
+        static void _check_entry(_checker_t *checker)
+        {
+            core::string_view_t required = checker->options->required_entry;
+            if (required.length == 0 || checker->program->modules.count == 0)
+            {
+                return;
+            }
+            core::name_t name = {};
+            if (!core::intern(checker->interner, required, &name))
+            {
+                _refused(checker);
+                return;
+            }
+            const symbol_t *found = core::find(&core::at(&checker->scopes, 0).names, name);
+            if (!found)
+            {
+                const module_t &root = core::at(&checker->program->modules, 0);
+                const syntax::tree_t *last = core::at(&checker->program->files, root.first_file + root.file_count - 1);
+                source::location_t end = source::end_of(checker->registry, last->file);
+                diagnostics::report(checker->diagnostics, code_t::e2006, {.start = end, .end = end}, required);
+                return;
+            }
+            const symbol_row_t &row = _row(checker, *found);
+            if (row.flags & SYMBOL_ERRONEOUS)
+            {
+                return;
+            }
+            _context_t context = _context(checker, row.file);
+            bool entry = row.kind == symbol_kind_t::function;
+            if (entry)
+            {
+                uint32_t part = syntax::child(context.tree, row.node, _past_annotations(checker, context, row.node) + 1);
+                bool generic = _kind(context, part) == syntax::node_kind_t::type_parameters;
+                // An async function's signature waits for M7 (`coroutines`), its type the error type, and the
+                // registration takes either kind.
+                entry = !generic && (same(row.type, TYPE_ERROR) || parameter_count(&checker->model->types, row.type) == 0);
+            }
+            if (entry)
+            {
+                return;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e2007, _range(context, row.name_node));
+            core::string_builder_t *note = _scratch(checker);
+            if (!core::append(note, core::text("the host registered `")) || !core::append(note, required) || !core::append(note, core::text(" :: function()`, with any results, async or not")))
+            {
+                _refused(checker);
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+        }
+
         // ---- classification -----------------------------------------------------------------------------------------
 
-        // Whether `right` denotes a type, which makes `name :: right` an alias (02 R8): a type's form, or a name of one,
-        // or a generic type's instance. A name of another `NAME :: right` is followed, as `next`.
+        // What a definition whose right side is `symbol` alone is: an alias of a type, or a constant, or, for another
+        // `NAME :: right`, what that one is, followed as `next`.
+        static _definition_class_t _class_of_symbol(_checker_t *checker, symbol_t symbol, symbol_t *next)
+        {
+            if (symbol._value == 0)
+            {
+                return _definition_class_t::constant;
+            }
+            const symbol_row_t &row = _row(checker, symbol);
+            if (row.flags & SYMBOL_TYPE)
+            {
+                return _definition_class_t::alias;
+            }
+            if (row.kind == symbol_kind_t::constant && _kind(_context(checker, row.file), row.node) == syntax::node_kind_t::definition)
+            {
+                *next = symbol;
+                return _definition_class_t::unknown;
+            }
+            return _definition_class_t::constant;
+        }
+
+        // Whether `right` denotes a type, which makes `name :: right` an alias (02 R8): a type's form, or a name of
+        // one, or a generic type's instance. A name of another `NAME :: right` is followed, as `next`.
         static _definition_class_t _class_of_right(_checker_t *checker, const _context_t &context, uint32_t right, symbol_t *next)
         {
             *next = {0};
@@ -438,33 +1039,22 @@ namespace pyco
             case syntax::node_kind_t::task_type:
                 return _definition_class_t::alias;
             case syntax::node_kind_t::name:
-            {
-                symbol_t symbol = _lookup(checker, context.module, _name(context, right));
-                if (symbol._value == 0)
-                {
-                    return _definition_class_t::constant;
-                }
-                const symbol_row_t &row = _row(checker, symbol);
-                if (row.flags & SYMBOL_TYPE)
-                {
-                    return _definition_class_t::alias;
-                }
-                if (row.kind == symbol_kind_t::constant && _kind(_context(checker, row.file), row.node) == syntax::node_kind_t::definition)
-                {
-                    *next = symbol;
-                    return _definition_class_t::unknown;
-                }
-                return _definition_class_t::constant;
-            }
+                return _class_of_symbol(checker, _meaning(checker, _lookup(checker, context, _name(context, right))), next);
             case syntax::node_kind_t::postfix:
             {
+                // A qualified name means the export it reaches, `shapes.circle`; after it, or after a name, a bracket
+                // makes a generic type's instance of a type.
+                symbol_t module = {0};
+                bool qualified = _is_qualified(checker, context, right, &module);
+                uint32_t after = qualified ? 2 : 1;
+                uint32_t count = syntax::child_count(context.tree, right);
                 uint32_t operand = syntax::child(context.tree, right, 0);
-                if (_kind(context, operand) != syntax::node_kind_t::name || syntax::child_count(context.tree, right) < 2)
+                symbol_t symbol = qualified ? _export(checker, context, right, module, false) : (_kind(context, operand) == syntax::node_kind_t::name ? _meaning(checker, _lookup(checker, context, _name(context, operand))) : symbol_t{0});
+                if (qualified && count == 2)
                 {
-                    return _definition_class_t::constant;
+                    return _class_of_symbol(checker, symbol, next);
                 }
-                symbol_t symbol = _lookup(checker, context.module, _name(context, operand));
-                bool bracket = _kind(context, syntax::child(context.tree, right, 1)) == syntax::node_kind_t::bracket;
+                bool bracket = after < count && _kind(context, syntax::child(context.tree, right, after)) == syntax::node_kind_t::bracket;
                 return symbol._value != 0 && (_row(checker, symbol).flags & SYMBOL_TYPE) && bracket ? _definition_class_t::alias : _definition_class_t::constant;
             }
             default:
@@ -543,8 +1133,8 @@ namespace pyco
 
         // ---- signatures ---------------------------------------------------------------------------------------------
 
-        // A parameter's name against what is visible where it is declared: the module, the universe and the function's
-        // earlier parameters (05: "a parameter and a module-level definition never share a name").
+        // A parameter's name against what is visible where it is declared: the file's imports, the module, the universe
+        // and the function's earlier parameters (05: "a parameter and a module-level definition never share a name").
         static void _check_parameter_name(_checker_t *checker, const _context_t &context, uint32_t name_node, core::view_t<const symbol_t> earlier)
         {
             core::name_t name = _name(context, name_node);
@@ -560,7 +1150,7 @@ namespace pyco
                     return;
                 }
             }
-            symbol_t visible = _lookup(checker, context.module, name);
+            symbol_t visible = _lookup(checker, context, name);
             if (visible._value == 0)
             {
                 return;
@@ -719,7 +1309,7 @@ namespace pyco
             model->files.allocator = model->allocator;
             if (!add_built_in_types(&model->types) || !core::push(&model->symbols, {}) || !core::push(&checker->declared, {}) || !core::push(&model->constants, {}) ||
                 !core::push(&checker->floats, {}) || !core::resize(&model->files, program->files.count) || !core::resize(&checker->file_modules, program->files.count) ||
-                !core::resize(&checker->scopes, program->modules.count))
+                !core::resize(&checker->scopes, program->modules.count) || !core::resize(&checker->file_scopes, program->files.count))
             {
                 return false;
             }
@@ -739,6 +1329,7 @@ namespace pyco
                 for (uint32_t file = described.first_file; file < described.first_file + described.file_count; file++)
                 {
                     core::at(&checker->file_modules, file) = module;
+                    core::at(&checker->file_scopes, file).names.allocator = checker->allocator;
                 }
                 _module_scope_t &scope = core::at(&checker->scopes, module);
                 scope.names.allocator = checker->allocator;
@@ -760,6 +1351,11 @@ namespace pyco
                 core::destroy(&core::at(&checker->scopes, module).undefined);
             }
             core::destroy(&checker->scopes);
+            for (uint32_t file = 0; file < checker->file_scopes.count; file++)
+            {
+                core::destroy(&core::at(&checker->file_scopes, file).names);
+            }
+            core::destroy(&checker->file_scopes);
             core::destroy(&checker->universe);
             core::destroy(&checker->file_modules);
             core::destroy(&checker->declared);
@@ -773,7 +1369,6 @@ namespace pyco
 
         bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options)
         {
-            PYCO_UNUSED(options); // 003-04-2 gives it the required entry point
             const allocator_t *allocator = model->allocator;
             _checker_t checker = {
                 .program = program,
@@ -781,9 +1376,11 @@ namespace pyco
                 .interner = interner,
                 .diagnostics = diagnostics,
                 .model = model,
+                .options = &options,
                 .allocator = allocator,
                 .universe = {.allocator = allocator},
                 .scopes = {.allocator = allocator},
+                .file_scopes = {.allocator = allocator},
                 .file_modules = {.allocator = allocator},
                 .declared = {.allocator = allocator},
                 .dependencies = {.allocator = allocator},
@@ -798,11 +1395,13 @@ namespace pyco
                 _finish(&checker);
                 return false;
             }
-            // Collection: every module's definitions, in path and source order, before anything resolves.
+            // Collection: every module's definitions, in path and source order, before anything resolves; then each
+            // file's imports, which reach the modules' scopes.
             for (uint32_t file = 0; file < program->files.count; file++)
             {
                 _collect(&checker, _context(&checker, file));
             }
+            _collect_imports(&checker);
             core::array_t<symbol_t> symbols = {.allocator = allocator};
             core::array_t<type_t> types = {.allocator = allocator};
             core::array_t<parameter_mode_t> modes = {.allocator = allocator};
@@ -824,6 +1423,7 @@ namespace pyco
                     _signature(&checker, {index}, &symbols, &types, &modes);
                 }
             }
+            _check_entry(&checker);
             for (uint32_t index = model->first_declared; index < collected; index++)
             {
                 if (core::at(&model->symbols, index).kind == symbol_kind_t::constant)
@@ -846,7 +1446,8 @@ namespace pyco
             }
             // An unused untyped float's default type stands in for a use only once every use is known: when no body is
             // left unchecked, which stage 05's walk of bodies makes always so, and when nothing was skipped as
-            // `unsupported`. Until then a diagnostic missed is allowed, as a tag left unmet is (R5); a false one is not.
+            // `unsupported`. Until then a diagnostic missed is allowed, as a tag left unmet is (R5); a false one is
+            // not.
             bool bodies_checked = true;
             for (uint32_t index = model->first_declared; index < collected && bodies_checked; index++)
             {

@@ -25,7 +25,7 @@ void reader_reports_what_it_cannot_read(pyco::test::context_t *context);
 
 // accounting_tests.cpp: the reach, compiling, the comparison, V16's verdicts, judging an example, and the manifest.
 void reach_tables_are_disjoint(pyco::test::context_t *context);
-void examples_compile_file_by_file(pyco::test::context_t *context);
+void examples_are_resolved_from_main(pyco::test::context_t *context);
 void comparison_is_exact_within_the_reach(pyco::test::context_t *context);
 void verdicts_follow_v16(pyco::test::context_t *context);
 void examples_are_judged_whole(pyco::test::context_t *context);
@@ -35,7 +35,6 @@ void manifest_lines_are_read_against_the_specification(pyco::test::context_t *co
 // structure_tests.cpp: the structural checks (R5), each on a fixture that breaks it, and the counts they print.
 void fences_have_known_info_strings(pyco::test::context_t *context);
 void outcome_tags_stand_where_they_must(pyco::test::context_t *context);
-void every_example_has_main(pyco::test::context_t *context);
 void catalogue_and_tags_agree(pyco::test::context_t *context);
 void traps_are_tagged_and_known(pyco::test::context_t *context);
 void grammar_agrees_with_its_chapters(pyco::test::context_t *context);
@@ -49,3 +48,4 @@ void structure_counts_count_each_kind(pyco::test::context_t *context);
 void codes_match_the_catalogue(pyco::test::context_t *context);
 void json_is_the_readmes_example(pyco::test::context_t *context);
 void parser_survives_mutated_examples(pyco::test::context_t *context);
+void checker_survives_mutated_examples(pyco::test::context_t *context);

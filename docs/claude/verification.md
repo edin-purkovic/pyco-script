@@ -61,6 +61,10 @@ plans/003 02 K7) mutates the files of the examples of `docs/language/` as a pars
 valid: a byte flipped to one the grammar turns on, a token deleted or doubled, or the file cut short, 3000 by default,
 each held to the same. Its long run goes on `sanitize`, where asserts and the address sanitizer are both on
 (`build/sanitize/bin/pyco-spec-tests --iterations=500000 parser_survives_mutated_examples`).
+`checker_survives_mutated_examples` (the spec suite, plans/003 04 K7) compiles whole examples, one file mutated the
+same way, through the resolver and the checker with `main` required, 2000 by default, each ending in a model that
+dumps. Its long run goes on `sanitize` too, after any change to the checker or the resolver
+(`build/sanitize/bin/pyco-spec-tests --iterations=500000 checker_survives_mutated_examples`).
 
 **The specification's own suite**, `pyco-spec-tests` (plans/003 03, V16), is how every example of `docs/language/` is
 run, and the only suite that reads `docs/language/` (R6). It reads the files when it runs, so a docs edit needs no
@@ -71,12 +75,17 @@ build/debug/bin/pyco-spec-tests                                     # every exam
 build/debug/bin/pyco-spec-tests every_example_agrees_with_its_tags  # the examples alone
 ```
 
-- **Every example is compiled as far as the compiler goes,** and its tags are compared with what it reports, exactly
-  within the reach: the codes the built phases report, today the lexer's and the parser's. A tag matches one diagnostic
-  of its code and severity whose range is the whole range the tag names. What lies beyond the reach (the checker's
-  codes, and the outcome, trap, emitted and log tags a run checks) is pending (R3).
-- **The count line** says where the examples stand. At 003-03-1 it is
-  `437 examples: 61 passed, 376 pending (206 for the checker, 170 for a run), 0 failed, 0 listed`.
+- **Every example is compiled as far as the compiler goes:** its program is what the standard resolver finds from
+  main.pyco over the example's files, checked with `main` the required entry point (plans/003 04 K5). Its tags are
+  compared with what it reports, exactly within the reach: the codes the built phases' tables hold, today the lexer's,
+  the parser's and the checker's (04 K1: E0210, E0213, E1702-E1706, E1711, E1712, E2006 and E2007). A tag matches one
+  diagnostic of its code and severity whose range is the whole range the tag names.
+- **Beyond the reach,** a diagnostic must still match a tag exactly, so nothing the compiler says is false, and every
+  tag is pending, met or not, as are the outcome, trap, emitted and log tags a run checks (03 R3, amended on 003-04-2's
+  Q1). In a compilation that ended `unsupported`, a tag of the checker's table may go unmet, since it may stand in what
+  was not checked; the syntax phases always finish, so their tags stay exact (04 R5).
+- **The count line** says where the examples stand. At 003-04-2b it is
+  `446 examples: 60 passed, 167 pending (96 for the checker, 71 for a run), 0 failed, 219 listed`.
 - **A failure names its Markdown line,** in the place the runner prints a check's file and line, so an editor opens it:
   `FAIL every_example_agrees_with_its_tags docs/language/04-statements.md:212: main.pyco 3:5-3:9: tagged error E0411,
   which is not reported`.
@@ -87,13 +96,13 @@ build/debug/bin/pyco-spec-tests every_example_agrees_with_its_tags  # the exampl
   - fences have known info strings;
   - tags stand where the README says, each example has one outcome and one emitted tag at most, and an example with
     an error tags no warning;
-  - every example's main.pyco defines `main`;
   - the catalogue's codes and traps are each tagged, as the README says;
   - grammar.md agrees with every chapter's `grammar` blocks;
   - links and anchors resolve, and no file repeats an anchor;
   - prose stays within 120 columns;
   - files end their lines with a line feed alone.
 
+  That every example has `main` is the compiler's own E2006 since 003-04-2, so the check of it retired (03 R5, 04 K5).
   The case prints the counts check_spec.py printed before the checks replaced it: at 003-03-2, 431 `pyco`, 6
   `pyco-bytes`, 55 `grammar` and 2 other blocks; 118 productions in grammar.md and 92 in the other files; 227 codes and
   17 traps, all tagged but the 3 no example can show.
@@ -104,6 +113,12 @@ thread of its own whose stack is painted first, and prints the most stack any of
 recurses more per level shows, and that bound is the stack a host gives a compilation's parse (M5's embedding
 documentation states it). The measured figure is information, the number plans/003 02 R4 records: at 003-02-2b,
 301,952 bytes on `debug`, 137,344 on `dev`, 145,536 on `release` and 264,384 on `sanitize`.
+
+`checker_stack_at_the_nesting_limit` (the semantic suite, plans/003 04 K3) does the same for a whole compilation, its
+parse included: the deepest constants at the nesting limit and past it, every form whose checking recurses, under the
+same 512 KiB. Each frame the checker keeps live across a recursion holds little, and what follows the recursion is a
+function of its own, so at every optimization level the checker needs about what the parser does. At 003-04-2b,
+274,400 bytes on `debug`, 138,560 on `dev`, 146,928 on `release` and 267,232 on `sanitize`.
 
 `float32_round_trips` takes `--iterations=` as the number of patterns it strides through, 2^18 by default; at
 `--iterations=4294967295` it reads back every one of the 2^32 float32 bit patterns, a run of minutes on `release`
@@ -149,11 +164,11 @@ perl -e 'alarm 60; exec @ARGV' lldb --batch -o run -k "bt 8" -k quit -- build/de
 |---|---|---|
 | `pyco-runner-tests` | The test runner: reports, a failure at the place and with the text a case gives (`test::fail_at`), filters, exit codes, bad tables, memory and leak reports, `--break-at=`, `--seed=` and `--iterations=` | all |
 | `pyco-core-tests` | `PYCO_COUNT_OF`, `PYCO_UNUSED`, the assert setting against the build type, a disabled assert never evaluating its condition, float arithmetic not fused; allocation: the wrappers, the heap at every alignment, the heap's direct path (`HEAP_MALLOC_ALIGNMENT`), arenas (alignment, growth that never moves a block, rewind, in-place reallocation and where it stops, a parent's failure) and the tracking allocator (leaks, misuse, guards, `fail_at`, churn); the containers: arrays and views, the hash map and the pool against reference models, which hash map changes count as moving entries, the hash map's sizing edges and its growth at the load limit, every refusal under a `fail_at` sweep, and allocator views; text: string views, every UTF-8 sequence of up to three bytes against a reference decoder and every scalar value encoded, the builder and the interner (dense names, refusals that change nothing), the byte hash's avalanche and collisions; numbers: float parsing (hard cases with their expected bits, long digit strings, random decimals) and shortest digits (random bits) checked exactly against the test's big integers with `strtod` and `strtof` as a second opinion, round trips, 03's text forms and 10's specifiers, fixed precision against the exact expansion, precisions of any size in both forms, integer parsing at every width's limits, the literal scanners' errors, integer formatting, the float tables recomputed, and the 128-bit product native against portable; 03's scalar operations (`core/scalars.h`): every pair of 8-bit operands through each operator, wrapping, saturating, shift and rotation against wide arithmetic, random 16- to 64-bit operands against exact integers, division's edges, the float remainder against libm's `fmod` bit for bit, IEEE 754-2019 `minimum` and `maximum`, float to integer exactly at the range's edges against `trunc`, and 03's conversions and deliberate conversions; the exact integers: the 2^128 bound, fitting a type, rounding to both float types, decimals truncated, and random values against the compiler's 128-bit type | all |
-| `pyco-source-tests` | The source registry: the zero value, line tables over every line ending, the empty file, columns in code points (a tab and each invalid byte one), one location space across files, refusals under a `fail_at` sweep, and E9904's limit at exactly 2^31 - 1 and 2^31 bytes, with real bytes (one MiB registered again and again) | all |
+| `pyco-source-tests` | The source registry: the zero value, line tables over every line ending, the empty file, columns in code points (a tab and each invalid byte one), one location space across files, a file's module given and changed, refusals under a `fail_at` sweep, and E9904's limit at exactly 2^31 - 1 and 2^31 bytes, with real bytes (one MiB registered again and again) | all |
 | `pyco-diagnostics-tests` | Codes' text, severity and patterns; messages from patterns; labels, notes, fixes and edits; the final order (path, start, emission); warnings dropped beside an error, and kept as errors when asked; E9905 at the 10,001st report; refusals; the JSON's escapes and empty arrays; the text layout | all |
 | `pyco-syntax-tests` | The lexer: kinds, text and line breaks; the longest match; keywords and reserved words; integer and float literals and every error of theirs, with their fixes; strings, escapes and interpolations as head, middle and tail tokens, nesting to 16 and E9906; character literals; documentation runs; `//` and `/*`; the source-text errors, each once; E9905 from a generated source; refusals; and random input. The parser: each construct's tree as its golden dump, and the invariants a tree keeps; each of its diagnostics at its place with its fix applied; each idiom read as what it meant; recovery, one error per statement; the nesting bound and flat code of any length; the stack at the limit; refusals; and random expressions | all |
-| `pyco-semantic-tests` | The checker's module level (plans/003 04): the type table's fixed handles and interning, the feature list against the roadmap's milestones; constants folded to 03's values; each module-level diagnostic at its place, one mistake once, and each fix applied; E0210 one report per strongly connected component, labelled in source order; untyped floats in each type a use gives them (04 C4); `unsupported` naming the first feature met, with what it still checks; one module scope over several files; signatures with their modes; the dump as golden text; chains of 10,000 constants and a cycle through them on the resolution's own stack; determinism; and refusals under a `fail_at` sweep | all |
-| `pyco-spec-tests` | The specification's own suite, and the one reader of `docs/language/`: every example compiled as far as the compiler goes, its tags compared exactly within the reach (code, severity and whole range, no diagnostic untagged), what lies beyond pending, and the manifest `tests/spec/unsupported.txt` kept exact; the README's chapter table against the directory; the structural checks (fences, tags and outcomes, `main`, the catalogue's codes and traps, the grammar's agreement, links, anchors, prose width and line feeds); the reader, the comparison, V16's verdicts and the manifest's lines and hash on fixtures; the code table against the catalogue in both directions; the JSON against the README's example byte for byte; and the parser over mutated examples | all |
+| `pyco-semantic-tests` | The checker's module level (plans/003 04): the type table's fixed handles and interning, the feature list against the roadmap's milestones; constants folded to 03's values; each module-level diagnostic at its place, one mistake once, and each fix applied; E0210 one report per strongly connected component, labelled in source order; untyped floats in each type a use gives them (04 C4); `unsupported` naming the first feature met, with what it still checks; one module scope over several files; signatures with their modes; the dump as golden text; chains of 10,000 constants and a cycle through them on the resolution's own stack; determinism; and refusals under a `fail_at` sweep. Programs of several modules (`module_tests.cpp`), from the standard resolver over a source in memory: 17's rules for paths (E1702-E1704, E1712, a host's `math` or `strings` included), each file's module in the registry the program's, in either read order, import cycles one report per component (E1711), file scopes under the shadowing ban, selective and qualified names (E1705, E1713, E1715), a repeated import (E1706) binding its names once and each of its three fixes, host modules, `math` and `strings` ending `unsupported`, the required entry point (E2006, E2007), the dump, a chain of 3,000 modules, refusals, and a compilation's stack at the nesting limit | all |
+| `pyco-spec-tests` | The specification's own suite, and the one reader of `docs/language/`: every example resolved from its main.pyco and checked with `main` required, its tags compared exactly within the reach (code, severity and whole range, no diagnostic untagged), what lies beyond pending with every diagnostic still matching a tag, and the manifest `tests/spec/unsupported.txt` kept exact; the README's chapter table against the directory; the structural checks (fences, tags and outcomes, the catalogue's codes and traps, the grammar's agreement, links, anchors, prose width and line feeds); the reader, the comparison, V16's verdicts and the manifest's lines and hash on fixtures; the code table against the catalogue in both directions; the JSON against the README's example byte for byte; and the parser and the checker over mutated examples | all |
 | `pyco-runner-reports-a-failure` | A deliberately failing case ends the real process with exit code 1 and names its case, file and line | all |
 | `pyco-assert-reports-and-traps` | A failing `PYCO_ASSERT`, run under lldb: one line with file, line, condition and message, then a trap | asserts on, on macOS |
 | `pyco-fix-edits-never-overlap` | The diagnostics builder's assert that one fix's edits never overlap, run under lldb as the containers' asserts are | asserts on, on macOS |

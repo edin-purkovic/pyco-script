@@ -1,0 +1,62 @@
+#pragma once
+// tests/semantic/programs.h - programs of files in memory for the semantic suite's cases (programs.cpp): resolved from
+// main.pyco by the standard resolver, checked, and shown as their diagnostics' listing or with a fix applied.
+
+#include "cases.h"
+
+struct program_file_t
+{
+    const char *path;
+    const char *text;
+};
+
+// A source over files in memory, listed in the order given, which need not be path order: the resolver sorts.
+struct memory_source_t
+{
+    const program_file_t *files;
+    uint32_t count;
+    const char *host; // a module the host declares besides `test`, or none
+};
+
+// A program resolved from `main.pyco` and checked, with everything it needs.
+struct compiled_program_t
+{
+    memory_source_t memory;
+    pyco::source::registry_t registry;
+    pyco::core::interner_t interner;
+    pyco::diagnostics::list_t diagnostics;
+    pyco::semantic::program_t program;
+    pyco::semantic::model_t model;
+    bool resolved;
+    bool checked;
+};
+
+// A row of a case's table: a program, and what it reports.
+struct program_case_t
+{
+    const char *name;
+    program_file_t files[5];
+    uint32_t count;
+    const char *listing;
+};
+
+void compile_hosted(const pyco::allocator_t *allocator, const pyco::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled);
+// As compile_hosted, with the runner's test host alone.
+void compile_program(const pyco::allocator_t *allocator, const pyco::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled);
+void destroy_program(compiled_program_t *compiled);
+bool same_text(pyco::core::string_view_t text, const char *expected);
+// Each diagnostic as `E1711 first.pyco:1 \`second\``, in the final order, with its labels and notes below it.
+bool program_listing(const compiled_program_t *compiled, pyco::core::string_builder_t *out);
+// Whether the listing is `expected`, printed when it is not.
+bool lists_as(pyco::test::context_t *context, const compiled_program_t *compiled, const char *expected, const char *name);
+// The program's modules as `main: main.pyco | gfx: gfx/mesh.pyco gfx/scale.pyco`.
+bool modules_are(pyco::test::context_t *context, const compiled_program_t *compiled, const char *expected);
+// Whether every file's module in the registry is its module's index in the program (semantic.h).
+bool registry_agrees(const compiled_program_t *compiled);
+// The value of the first module-level constant declared as `name`, as the dump writes it.
+bool value_is(pyco::test::context_t *context, const compiled_program_t *compiled, const char *name, const char *expected);
+// Each program of a table compiled with `entry` required, its listing held to the row's, a failure named at `file`
+// and `line`.
+void run_programs(pyco::test::context_t *context, const program_case_t *programs, uint32_t count, const char *entry, const char *file, int32_t line);
+// Diagnostic `index`'s fixes, each as its kind and message, then its file's text with the fix's edits applied.
+bool fixed_text(const compiled_program_t *compiled, uint32_t index, pyco::core::string_builder_t *out);

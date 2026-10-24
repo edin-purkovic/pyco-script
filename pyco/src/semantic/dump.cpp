@@ -116,6 +116,14 @@ namespace pyco
                 return core::text("module_name");
             case symbol_kind_t::imported_name:
                 return core::text("imported_name");
+            case symbol_kind_t::local:
+                return core::text("local");
+            case symbol_kind_t::local_constant:
+                return core::text("local_constant");
+            case symbol_kind_t::loop_variable:
+                return core::text("loop_variable");
+            case symbol_kind_t::label:
+                return core::text("label");
             }
             return {};
         }
@@ -136,6 +144,8 @@ namespace pyco
                 return core::text("limit");
             case resolution_t::export_name:
                 return core::text("export_name");
+            case resolution_t::call:
+                return core::text("call");
             }
             return {};
         }
@@ -196,6 +206,10 @@ namespace pyco
                 if (written && row.type._value != 0)
                 {
                     written = core::append(out, core::text(" : ")) && append_type_name(out, &model->types, row.type);
+                }
+                if (written && row.kind == symbol_kind_t::parameter && row.mode != parameter_mode_t::value)
+                {
+                    written = core::append(out, row.mode == parameter_mode_t::reference ? core::text(" by &") : core::text(" by &mutable"));
                 }
                 if (written && row.value._value != 0)
                 {

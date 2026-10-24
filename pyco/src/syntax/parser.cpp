@@ -4741,7 +4741,6 @@ namespace pyco
             *tree = {
                 .allocator = tree->allocator,
                 .file = file,
-                .module = source::file(registry, file).module,
                 .tokens = {.allocator = tree->allocator},
                 .nodes = {.allocator = tree->allocator},
                 .extra = {.allocator = tree->allocator},

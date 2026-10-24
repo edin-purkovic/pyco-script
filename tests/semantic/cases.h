@@ -42,3 +42,13 @@ void the_dump_shows_imports(pyco::test::context_t *context);
 void long_import_chains_resolve_on_their_own_stack(pyco::test::context_t *context);
 void resolver_refusal_is_reported(pyco::test::context_t *context);
 void checker_stack_at_the_nesting_limit(pyco::test::context_t *context);
+
+// body_tests.cpp: function bodies (plans/003 05): their statements, scopes, calls, fixes and what M3 lacks in them.
+void bodies_report_each_statements_mistakes(pyco::test::context_t *context);
+void bodies_resolve_names_in_their_scopes(pyco::test::context_t *context);
+void calls_follow_their_signatures(pyco::test::context_t *context);
+void body_fixes_say_what_was_meant(pyco::test::context_t *context);
+void bodies_go_on_past_what_m3_lacks(pyco::test::context_t *context);
+void local_constants_fold_and_untyped_floats_wait_for_every_use(pyco::test::context_t *context);
+void long_bodies_cost_no_stack(pyco::test::context_t *context);
+void the_dump_shows_a_body(pyco::test::context_t *context);

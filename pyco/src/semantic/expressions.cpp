@@ -1,6 +1,7 @@
-// semantic/expressions.cpp - the expression checker (checker.h, plans/003 04 R3): every form a constant can hold,
-// typed by 03's operand rules and folded when its operands are constant. The rules never ask whether an operand is
-// constant, so stage 05 walks bodies with the same code.
+// semantic/expressions.cpp - the expression checker (checker.h, plans/003 04 R3): every form a constant or a body can
+// hold, typed by 03's operand rules and folded when its operands are constant. The rules never ask whether an operand
+// is constant, so bodies are checked by the same code (05 R3), their locals and parameters typed values that are not
+// constant.
 //
 // An untyped constant stays untyped while it meets only other untyped constants, exactly (integers, V11) or in both
 // float types at once (floats, 02 and 04 C4), and takes a type where it is used: beside a typed operand, in a
@@ -33,14 +34,6 @@ namespace pyco
             *bits = core::bits_of(core::to_float64(integer, &exact));
             return exact;
         }
-
-        // One side of a binary operator, or a ternary's arm: its operand, its node (0 for a chain's prefix), and its range.
-        struct _side_t
-        {
-            _operand_t operand;
-            uint32_t node;
-            source::range_t range;
-        };
 
         // An operand of an untyped float operation in one float type: its bits, or its error. An operand that does not
         // fit the type (E0304) is an error at the operand, not at the use that gave the type (AI1): `record` is its
@@ -263,9 +256,19 @@ namespace pyco
                     _module_used(checker, context, node);
                 }
                 return ERROR_OPERAND;
+            case symbol_kind_t::local:
+            case symbol_kind_t::loop_variable:
             case symbol_kind_t::parameter:
-                // Stage 05's: the module level has no parameter in scope.
-                return ERROR_OPERAND;
+                if (context.requires_constant)
+                {
+                    // A variable is no constant (02), so a local constant naming one is in error at it.
+                    diagnostics::report(checker->diagnostics, code_t::e0209, range);
+                    return ERROR_OPERAND;
+                }
+                return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = {0}};
+            case symbol_kind_t::local_constant:
+                return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = row.value};
+            case symbol_kind_t::label: // in a namespace of its own, which no name reaches
             case symbol_kind_t::module_declaration:
             case symbol_kind_t::unreadable_definition:
             case symbol_kind_t::unsupported_definition:
@@ -405,6 +408,7 @@ namespace pyco
         PYCO_NOINLINE static _operand_t _unary(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
             syntax::token_kind_t written = syntax::kind(_first_token(context, node));
+            written = written == syntax::token_kind_t::keyword_not ? syntax::token_kind_t::bang : written; // E0313's, read as `!`
             uint32_t inner = syntax::child(context.tree, node, 0);
             _operand_t operand = _expression(checker, context, inner, written == syntax::token_kind_t::bang ? TYPE_NONE : expected);
             if (same(operand.type, TYPE_ERROR))
@@ -416,8 +420,7 @@ namespace pyco
 
         // ---- binary operators ---------------------------------------------------------------------------------------
 
-        // E0301, labelled with each operand's type.
-        static void _different_types(_checker_t *checker, const _side_t &left, const _side_t &right, source::range_t range)
+        void _different_types(_checker_t *checker, const _side_t &left, const _side_t &right, source::range_t range)
         {
             diagnostics::report(checker->diagnostics, code_t::e0301, range);
             const _side_t *sides[2] = {&left, &right};
@@ -673,8 +676,8 @@ namespace pyco
                     }
                     return {.type = TYPE_UNTYPED_INTEGER, .value = _integer_value(checker, result)};
                 }
-                // The type it would take if the shift were its left operand alone (03's fifth rule): only a body's shift
-                // has a count that is not constant, so stage 05 reaches this first.
+                // The type it would take if the shift were its left operand alone (03's fifth rule): only a body's
+                // shift has a count that is not constant.
                 if (_adapt(checker, context, left.node, left.range, &left.operand, is_integer(expected) ? expected : TYPE_INT32) != _adapted_t::adapted)
                 {
                     return ERROR_OPERAND;
@@ -702,6 +705,15 @@ namespace pyco
             uint64_t bits = 0;
             PYCO_UNUSED(_fold_shift(type, operation, _constant(checker, left.operand.value).bits, TYPE_INT64, by.magnitude.low, &bits)); // the count is in range
             return {.type = type, .value = _typed_value(checker, type, bits)};
+        }
+
+        _operand_t _binary(_checker_t *checker, const _context_t &context, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range)
+        {
+            if (operation == _operator_t::shift_left || operation == _operator_t::shift_right)
+            {
+                return _shift_step(checker, context, operation, left, right, range, TYPE_NONE);
+            }
+            return _arithmetic(checker, context, operation, left, right, range);
         }
 
         // A shift's count `index` applied to what came before it (_chain_step's rule).
@@ -836,8 +848,7 @@ namespace pyco
 
         // `if c then a else if d then b else e` (04 "The ternary"): each condition a `bool` (E0401), the arms of one
         // type (E0418), untyped arms adapting as beside an operator. Constant when its conditions and arms are.
-        // E0401 at a condition that is not a `bool`, with the fix that compares an integer with zero.
-        PYCO_NOINLINE static void _not_a_condition(_checker_t *checker, const _context_t &context, uint32_t part, _operand_t operand)
+        PYCO_NOINLINE void _not_a_condition(_checker_t *checker, const _context_t &context, uint32_t part, _operand_t operand)
         {
             source::range_t written = _range(context, part);
             diagnostics::report(checker->diagnostics, code_t::e0401, written);
@@ -854,10 +865,15 @@ namespace pyco
         }
 
         // What a ternary's checked parts make: the arms take the first typed arm's type, and with none they stay an
-        // untyped constant; a constant ternary is its chosen arm.
-        PYCO_NOINLINE static _operand_t _ternary_value(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *parts, type_t type, bool any_float, bool constant, bool failed)
+        // untyped constant when the ternary is constant; a constant ternary is its chosen arm. Untyped arms of a
+        // ternary that is not constant take the type its place gives, or their default (03).
+        PYCO_NOINLINE static _operand_t _ternary_value(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *parts, type_t type, bool any_float, bool constant, bool failed, type_t expected)
         {
             uint32_t count = parts->count;
+            if (same(type, TYPE_NONE) && !constant && !failed)
+            {
+                type = is_numeric(expected) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
+            }
             for (uint32_t index = 1; index < count && !same(type, TYPE_NONE); index += (index + 2 < count ? 2 : 1))
             {
                 uint32_t part = syntax::child(context.tree, node, index);
@@ -900,6 +916,20 @@ namespace pyco
             return result;
         }
 
+        // A ternary's arm, which is a value: a call that returns nothing is E0419 (04), and one of several results
+        // E0514.
+        PYCO_NOINLINE static _operand_t _arm(_checker_t *checker, const _context_t &context, uint32_t part, type_t expected)
+        {
+            _operand_t operand = _results_or_value(checker, context, part, expected);
+            if (!_is_results(checker, operand.type))
+            {
+                return operand;
+            }
+            bool none = result_count(&checker->model->types, operand.type) == 0;
+            diagnostics::report(checker->diagnostics, none ? code_t::e0419 : code_t::e0514, _range(context, part));
+            return ERROR_OPERAND;
+        }
+
         PYCO_NOINLINE static _operand_t _ternary(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -917,7 +947,7 @@ namespace pyco
             {
                 uint32_t part = syntax::child(context.tree, node, index);
                 bool condition = index % 2 == 0 && index + 1 < count;
-                _operand_t operand = _expression(checker, context, part, condition ? TYPE_NONE : expected);
+                _operand_t operand = condition ? _expression(checker, context, part, TYPE_NONE) : _arm(checker, context, part, expected);
                 core::at(&parts, index) = operand;
                 if (same(operand.type, TYPE_ERROR))
                 {
@@ -939,7 +969,7 @@ namespace pyco
                     type = operand.type;
                 }
             }
-            _operand_t result = _ternary_value(checker, context, node, &parts, type, any_float, constant, failed);
+            _operand_t result = _ternary_value(checker, context, node, &parts, type, any_float, constant, failed, expected);
             core::destroy(&parts);
             return result;
         }
@@ -1139,8 +1169,49 @@ namespace pyco
 
         // ---- the dispatch -------------------------------------------------------------------------------------------
 
+        // The parts of a construct beyond the subset that are expressions in their own right (05 R9): checked with no
+        // expected type, so their names resolve and their own errors are found, while an untyped constant among them
+        // takes no type that the construct might have given it.
+        PYCO_NOINLINE static void _unsupported_parts(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            syntax::node_kind_t kind = _kind(context, node);
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t first = kind == syntax::node_kind_t::struct_literal ? 1 : 0; // after its type
+            if (kind == syntax::node_kind_t::inline_function)
+            {
+                return; // its block sees its own parameters
+            }
+            if (kind == syntax::node_kind_t::match)
+            {
+                count = count > 0 ? 1 : 0; // its subject alone: an arm's names are its pattern's
+            }
+            for (uint32_t index = first; index < count; index++)
+            {
+                uint32_t part = syntax::child(context.tree, node, index);
+                switch (_kind(context, part))
+                {
+                case syntax::node_kind_t::string_part:
+                    break;
+                case syntax::node_kind_t::map_entry:
+                    _expression(checker, context, syntax::child(context.tree, part, 0), TYPE_NONE);
+                    _expression(checker, context, syntax::child(context.tree, part, 1), TYPE_NONE);
+                    break;
+                case syntax::node_kind_t::field_value:
+                case syntax::node_kind_t::undotted_field_value:
+                case syntax::node_kind_t::unnamed_field_value:
+                case syntax::node_kind_t::interpolation:
+                    _expression(checker, context, syntax::child(context.tree, part, 0), TYPE_NONE);
+                    break;
+                default:
+                    // What `await`, `async` or `emit` starts is a call, whose results are what the construct takes.
+                    _results_or_value(checker, context, part, TYPE_NONE);
+                    break;
+                }
+            }
+        }
+
         // Every form that does not recurse: the leaves, `_`, and the constructs beyond M3's subset, each ended
-        // `unsupported` with its feature (R5).
+        // `unsupported` with its feature (R5) and its parts checked.
         PYCO_NOINLINE static _operand_t _other_expression(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             source::range_t range = _range(context, node);
@@ -1171,8 +1242,15 @@ namespace pyco
                 _unsupported(checker, feature_t::maps, context.file, range);
                 break;
             case syntax::node_kind_t::struct_literal:
-                _unsupported(checker, feature_t::structs, context.file, range);
+            {
+                // `T { ... }` goes by its type (06): an array's, a map's or an optional's is theirs, anything else a
+                // struct's.
+                syntax::node_kind_t type = _kind(context, syntax::child(context.tree, node, 0));
+                bool array = type == syntax::node_kind_t::array_type || type == syntax::node_kind_t::fixed_array_type;
+                feature_t feature = array ? feature_t::arrays : (type == syntax::node_kind_t::map_type ? feature_t::maps : (type == syntax::node_kind_t::optional_type ? feature_t::optionals : feature_t::structs));
+                _unsupported(checker, feature, context.file, range);
                 break;
+            }
             case syntax::node_kind_t::inline_function:
                 _unsupported(checker, feature_t::function_values, context.file, range);
                 break;
@@ -1192,12 +1270,50 @@ namespace pyco
             case syntax::node_kind_t::emit:
                 _unsupported(checker, feature_t::events, context.file, range);
                 break;
+            case syntax::node_kind_t::array_type:
+            case syntax::node_kind_t::fixed_array_type:
+            case syntax::node_kind_t::map_type:
+            case syntax::node_kind_t::optional_type:
+            case syntax::node_kind_t::function_type:
+            case syntax::node_kind_t::task_type:
+                // A type's form where a value goes, `items := []int`, is 06's E0607, M4's: unsupported by its form's
+                // feature, as where a type goes, so `[]int` is arrays' and `?int` optionals'.
+                _resolve_type(checker, context, node);
+                return ERROR_OPERAND;
             default:
                 // An error node, quiet (K4); nothing else stands where a value goes, since the parser builds statements
-                // and types only in their places.
-                break;
+                // only in their places.
+                return ERROR_OPERAND;
             }
+            _unsupported_parts(checker, context, node);
             return ERROR_OPERAND;
+        }
+
+        // A call's several results or none where one value goes (E0514).
+        PYCO_NOINLINE static _operand_t _one_value(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand)
+        {
+            if (!_is_results(checker, operand.type))
+            {
+                return operand;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0514, _range(context, node));
+            return ERROR_OPERAND;
+        }
+
+        bool _is_results(const _checker_t *checker, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(&checker->model->types, type) == type_kind_t::results;
+        }
+
+        _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            if (_kind(context, node) != syntax::node_kind_t::postfix)
+            {
+                return _expression(checker, context, node, expected);
+            }
+            _operand_t result = _postfix(checker, context, node, expected);
+            _record(context, node, result.type, result.value);
+            return result;
         }
 
         // The dispatch, which every level of an expression passes through, so it holds the forms that recurse alone and
@@ -1232,7 +1348,7 @@ namespace pyco
                 result = _ternary(checker, context, node, expected);
                 break;
             case syntax::node_kind_t::postfix:
-                result = _postfix(checker, context, node, expected);
+                result = _one_value(checker, context, node, _postfix(checker, context, node, expected));
                 break;
             default:
                 result = _other_expression(checker, context, node);

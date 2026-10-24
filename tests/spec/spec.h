@@ -210,6 +210,13 @@ namespace pyco
         bool compile(const specification_t *specification, uint32_t example, compiled_t *compiled);
         void destroy(compiled_t *compiled);
 
+        // Whether what a model holds in error is accounted for (V3; 05, on 003-05-1's AK2): a compilation that ended
+        // `compiled`, so with no error reported, holds the error type nowhere, as no node's type, no declared symbol's
+        // and no part of a type its table interned, and has no erroneous symbol. Any other compilation is accounted
+        // for, by its errors or by what `unsupported` left unchecked. A model the checker could not finish is not
+        // judged.
+        bool errors_accounted_for(const semantic::model_t *model);
+
         enum class mismatch_kind_t : uint32_t
         {
             none = 0,
@@ -344,11 +351,13 @@ namespace pyco
             unlisted,         // ended `unsupported` and is not in the manifest: its line is to be added
             listed_supported, // in the manifest, and did not end `unsupported`: its line is to be removed
             other_feature,    // ended `unsupported` naming another feature than its line's: the line is to be corrected
+            unaccounted,      // ended `compiled` with no error reported, and its model holds one (errors_accounted_for)
         };
 
-        // V16's verdict for an example, from what the reader made of it, its comparison, the feature its compilation
-        // ended `unsupported` with (empty when it did not), and its manifest entry (0 when unlisted).
-        verdict_t verdict(bool read, const comparison_t *comparison, core::string_view_t unsupported, const manifest_entry_t *entry);
+        // V16's verdict for an example, from what the reader made of it, whether its model's errors are accounted for
+        // (errors_accounted_for), its comparison, the feature its compilation ended `unsupported` with (empty when it
+        // did not), and its manifest entry (0 when unlisted).
+        verdict_t verdict(bool read, bool accounted, const comparison_t *comparison, core::string_view_t unsupported, const manifest_entry_t *entry);
         // Whether a verdict fails the suite.
         bool fails(verdict_t verdict);
 

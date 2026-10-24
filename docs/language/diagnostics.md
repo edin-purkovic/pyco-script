@@ -79,7 +79,7 @@ what the fix does, and which kind it is.
 | E0209 | A constant whose expression is not a constant expression | | [Constants](02-declarations-and-scopes.md#constants) |
 | E0210 | A constant that depends on itself, labels on every definition in the cycle | | [Constants](02-declarations-and-scopes.md#constants) |
 | E0211 | A typed constant written `NAME :: T = value` | as E0205's: machine `NAME :: T(value)` or `NAME :: value`, manual otherwise | [Constants](02-declarations-and-scopes.md#constants) |
-| E0212 | A function defined inside a function body | | [Constants](02-declarations-and-scopes.md#constants) |
+| E0212 | A function or a type defined inside a function body | | [Constants](02-declarations-and-scopes.md#constants) |
 | E0213 | A `:=` declaration or a statement at the module level | manual: a constant, for a declaration whose value is constant | [The module level](02-declarations-and-scopes.md#the-module-level) |
 | W0201 | A local that is never read and never assigned | | [Unused declarations](02-declarations-and-scopes.md#unused-declarations) |
 | W0202 | A local that is assigned but never read | | [Unused declarations](02-declarations-and-scopes.md#unused-declarations) |

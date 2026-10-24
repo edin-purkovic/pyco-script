@@ -1,7 +1,8 @@
 // tests/spec/accounting_tests.cpp - the accounting on fixtures, listed in run_tests.cpp's table: the reach's tables
 // (plans/003 03 R3, 04 K1), an example compiled from its main.pyco by the standard resolver (03 R8, 04), the comparison
 // within the reach and what lies beyond it (R3, R7, and 04 on 003-04-2's Q1), V16's verdicts and an example judged
-// whole, and the manifest: its hash and its lines read against the specification (R2).
+// whole, what a model holds in error accounted for (V3), and the manifest: its hash and its lines read against the
+// specification (R2).
 
 #include "cases.h"
 
@@ -18,8 +19,9 @@ static bool _is(core::string_view_t text, const char *expected)
 
 void reach_tables_are_disjoint(test::context_t *context)
 {
-    // No code is in two phases' tables, so each expectation belongs to one phase. The checker's is stage 04's (K1): a
-    // code it reports only beyond that table, as E0201, is still the checker's, and not yet within the reach.
+    // No code is in two phases' tables, so each expectation belongs to one phase. The checker's grows with its stages
+    // (K1): a code it reports beyond that table, as E0501 until 003-05-2, is still the checker's, and not yet within
+    // the reach.
     uint32_t lexer = 0;
     uint32_t parser = 0;
     uint32_t checker = 0;
@@ -38,10 +40,11 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_CHECK(context, disjoint);
     PYCO_CHECK_EQUAL(context, lexer, 20u);
     PYCO_CHECK_EQUAL(context, parser, 34u);
-    PYCO_CHECK_EQUAL(context, checker, 11u);
+    PYCO_CHECK_EQUAL(context, checker, 68u);
     PYCO_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
-    PYCO_CHECK(context, spec::phase_of(code_t::e0201) == spec::phase_t::checker && !spec::reached(code_t::e0201) && !spec::reached(code_t::e1713) && !spec::reached(code_t::w0201));
+    PYCO_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
+    PYCO_CHECK(context, spec::phase_of(code_t::e0501) == spec::phase_t::checker && !spec::reached(code_t::e0501) && !spec::reached(code_t::w0201) && !spec::reached(code_t::w1702));
     PYCO_CHECK(context, spec::built(spec::phase_t::lexer) && spec::built(spec::phase_t::parser) && spec::built(spec::phase_t::checker) && !spec::built(spec::phase_t::run));
 }
 
@@ -97,7 +100,7 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
     // phase it waits for, met or not (R3).
     static const char CHAPTER[] = "```pyco\n"
                                   "X :: 1 +   # expect error E0122 at \"+\"\n"
-                                  "Y :: 2   # expect error E0201 at \"Y\"\n"
+                                  "Y :: 2   # expect error E0501 at \"Y\"\n"
                                   "# expect: 1\n"
                                   "```\n"
                                   "\n"
@@ -138,7 +141,7 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
     other_code.code = code_t::e0121;
     spec::reported_t other_file = matching;
     other_file.file = plus.file + 1;
-    spec::reported_t semantic = {.file = name.file, .start = name.start, .end = name.end, .code = code_t::e0201, .severity = severity_t::error};
+    spec::reported_t semantic = {.file = name.file, .start = name.start, .end = name.end, .code = code_t::e0501, .severity = severity_t::error};
     spec::reported_t semantic_elsewhere = semantic;
     semantic_elsewhere.start = plus.start;
     semantic_elsewhere.end = plus.end;
@@ -168,7 +171,7 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
             printf("row %u: %u mismatches\n", row, comparison.mismatches.count);
         }
         PYCO_CHECK(context, same);
-        // E0201 and the value wait whatever else happened; the checker comes first.
+        // E0501 and the value wait whatever else happened; the checker comes first.
         PYCO_CHECK(context, comparison.waits_for == spec::phase_t::checker);
         spec::destroy(&comparison);
     }
@@ -203,7 +206,8 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
 void verdicts_follow_v16(test::context_t *context)
 {
     // A failure fails, listed or not; `unsupported` is listed only with its line's feature; a listed example that does
-    // not end `unsupported` fails, pending or not; and pending is never a pass of what failed (V16, R3).
+    // not end `unsupported` fails, pending or not; pending is never a pass of what failed (V16, R3); and an error left
+    // unreported is named whatever the comparison found, unless the reader could not read the example.
     spec::manifest_entry_t generics = {.line = 1, .file = core::text("fixture.md"), .anchor = {}, .hash = 0, .feature = core::text("generics"), .example = 1};
     spec::manifest_entry_t interfaces = generics;
     interfaces.feature = core::text("interfaces");
@@ -211,6 +215,7 @@ void verdicts_follow_v16(test::context_t *context)
     struct row_t
     {
         bool read;
+        bool accounted;
         bool mismatched;
         spec::phase_t waits_for;
         const char *unsupported;
@@ -220,25 +225,29 @@ void verdicts_follow_v16(test::context_t *context)
     using verdict_t = spec::verdict_t;
     using phase_t = spec::phase_t;
     const row_t ROWS[] = {
-        {true, false, phase_t::none, "", nullptr, verdict_t::passed},
-        {true, false, phase_t::checker, "", nullptr, verdict_t::pending},
-        {true, false, phase_t::run, "", nullptr, verdict_t::pending},
-        {true, true, phase_t::checker, "", nullptr, verdict_t::failed},
-        {true, true, phase_t::none, "", nullptr, verdict_t::failed},
-        {false, false, phase_t::none, "", nullptr, verdict_t::failed},
-        {true, false, phase_t::none, "generics", nullptr, verdict_t::unlisted},
-        {true, false, phase_t::checker, "generics", &generics, verdict_t::listed},
-        {true, false, phase_t::none, "generics", &interfaces, verdict_t::other_feature},
-        {true, false, phase_t::none, "", &generics, verdict_t::listed_supported},
-        {true, false, phase_t::checker, "", &generics, verdict_t::listed_supported},
-        {true, true, phase_t::none, "generics", &generics, verdict_t::failed},
-        {false, false, phase_t::none, "generics", &generics, verdict_t::failed},
+        {true, true, false, phase_t::none, "", nullptr, verdict_t::passed},
+        {true, true, false, phase_t::checker, "", nullptr, verdict_t::pending},
+        {true, true, false, phase_t::run, "", nullptr, verdict_t::pending},
+        {true, true, true, phase_t::checker, "", nullptr, verdict_t::failed},
+        {true, true, true, phase_t::none, "", nullptr, verdict_t::failed},
+        {false, true, false, phase_t::none, "", nullptr, verdict_t::failed},
+        {true, true, false, phase_t::none, "generics", nullptr, verdict_t::unlisted},
+        {true, true, false, phase_t::checker, "generics", &generics, verdict_t::listed},
+        {true, true, false, phase_t::none, "generics", &interfaces, verdict_t::other_feature},
+        {true, true, false, phase_t::none, "", &generics, verdict_t::listed_supported},
+        {true, true, false, phase_t::checker, "", &generics, verdict_t::listed_supported},
+        {true, true, true, phase_t::none, "generics", &generics, verdict_t::failed},
+        {false, true, false, phase_t::none, "generics", &generics, verdict_t::failed},
+        {true, false, false, phase_t::none, "", nullptr, verdict_t::unaccounted},
+        {true, false, true, phase_t::none, "", nullptr, verdict_t::unaccounted},
+        {true, false, false, phase_t::checker, "", &generics, verdict_t::unaccounted},
+        {false, false, false, phase_t::none, "", nullptr, verdict_t::failed},
     };
     for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
     {
         spec::comparison_t comparison = {.mismatches = {.allocator = context->allocator}, .waits_for = ROWS[row].waits_for};
         PYCO_REQUIRE(context, !ROWS[row].mismatched || core::push(&comparison.mismatches, mismatch));
-        verdict_t verdict = spec::verdict(ROWS[row].read, &comparison, core::text(ROWS[row].unsupported), ROWS[row].entry);
+        verdict_t verdict = spec::verdict(ROWS[row].read, ROWS[row].accounted, &comparison, core::text(ROWS[row].unsupported), ROWS[row].entry);
         if (verdict != ROWS[row].verdict)
         {
             printf("row %u: verdict %u\n", row, static_cast<uint32_t>(verdict));
@@ -248,6 +257,7 @@ void verdicts_follow_v16(test::context_t *context)
     }
     PYCO_CHECK(context, !spec::fails(verdict_t::passed) && !spec::fails(verdict_t::pending) && !spec::fails(verdict_t::listed));
     PYCO_CHECK(context, spec::fails(verdict_t::failed) && spec::fails(verdict_t::unlisted) && spec::fails(verdict_t::listed_supported) && spec::fails(verdict_t::other_feature) && spec::fails(verdict_t::none));
+    PYCO_CHECK(context, spec::fails(verdict_t::unaccounted));
 }
 
 void examples_are_judged_whole(test::context_t *context)
@@ -259,7 +269,7 @@ void examples_are_judged_whole(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return 1\n}\n# expect: 1\n```\n"
                                   "\n"
-                                  "```pyco\nmain :: function() int {\n    count := 1   # expect error E0201 at \"count\"\n    return 1\n}\n```\n"
+                                  "```pyco\nmain :: function() int {\n    count := 1   # expect error E0501 at \"count\"\n    return 1\n}\n```\n"
                                   "\n"
                                   "```pyco\nX :: (1\n```\n"
                                   "\n"
@@ -290,6 +300,92 @@ void examples_are_judged_whole(test::context_t *context)
     }
     spec::destroy(&manifest);
     core::destroy(&text);
+    spec::destroy(&specification);
+}
+
+// Whether a file's side arrays hold the error type as some node's type.
+static bool _types_hold_error(const semantic::model_t *model)
+{
+    bool held = false;
+    for (uint32_t file = 0; file < model->files.count; file++)
+    {
+        const core::array_t<semantic::type_t> &types = model->files.data[file].types;
+        for (uint32_t node = 0; node < types.count; node++)
+        {
+            held = held || semantic::same(types.data[node], semantic::TYPE_ERROR);
+        }
+    }
+    return held;
+}
+
+void errors_are_accounted_for(test::context_t *context)
+{
+    // A compilation that ends `compiled`, so with no error reported, holds the error type nowhere and no erroneous
+    // symbol (V3; 05, on 003-05-1's AK2), as every example and every mutated one is held to. Each place an error could
+    // hide is found in a model made wrong by hand; one that failed with an error, or ended `unsupported`, is accounted
+    // for whatever it holds.
+    static const char CHAPTER[] = "```pyco\nmain :: function() int {\n    count := 2\n    return count\n}\n```\n"
+                                  "\n"
+                                  "```pyco\nmain :: function() int {\n    return missing   # expect error E0202 at \"missing\"\n}\n```\n"
+                                  "\n"
+                                  "```pyco\nmain :: function() int {\n    items := []int\n    return 0\n}\n```\n";
+    spec::specification_t specification = {};
+    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
+    spec::compiled_t compiled = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    semantic::model_t *model = &compiled.model;
+    PYCO_REQUIRE(context, model->status == semantic::status_t::compiled && compiled.reported.count == 0);
+    PYCO_CHECK(context, spec::errors_accounted_for(model));
+    // A node's type.
+    core::array_t<semantic::type_t> *types = &model->files.data[0].types;
+    uint32_t typed = 0;
+    for (uint32_t node = 1; node < types->count && typed == 0; node++)
+    {
+        typed = types->data[node]._value != 0 ? node : 0;
+    }
+    PYCO_REQUIRE(context, typed != 0);
+    semantic::type_t kept = types->data[typed];
+    types->data[typed] = semantic::TYPE_ERROR;
+    PYCO_CHECK(context, !spec::errors_accounted_for(model));
+    types->data[typed] = kept;
+    // A declared symbol's type, and its flag.
+    semantic::symbol_row_t *row = &model->symbols.data[model->first_declared];
+    kept = row->type;
+    row->type = semantic::TYPE_ERROR;
+    PYCO_CHECK(context, !spec::errors_accounted_for(model));
+    row->type = kept;
+    row->flags |= semantic::SYMBOL_ERRONEOUS;
+    PYCO_CHECK(context, !spec::errors_accounted_for(model));
+    row->flags &= ~semantic::SYMBOL_ERRONEOUS;
+    PYCO_CHECK(context, spec::errors_accounted_for(model));
+    // A part of a type the table interned: a parameter's type, a result, and a `results` type's type.
+    const semantic::type_t parts[] = {semantic::TYPE_INT32, semantic::TYPE_ERROR};
+    const semantic::parameter_mode_t modes[] = {semantic::parameter_mode_t::value, semantic::parameter_mode_t::value};
+    semantic::type_t made = {0};
+    PYCO_REQUIRE(context, semantic::intern_signature(&model->types, {.data = parts, .count = 2}, {.data = modes, .count = 2}, semantic::TYPE_INT32, &made));
+    PYCO_CHECK(context, !spec::errors_accounted_for(model));
+    spec::destroy(&compiled);
+    compiled = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    PYCO_REQUIRE(context, semantic::intern_signature(&compiled.model.types, {.data = parts, .count = 1}, {.data = modes, .count = 1}, semantic::TYPE_ERROR, &made));
+    PYCO_CHECK(context, !spec::errors_accounted_for(&compiled.model));
+    spec::destroy(&compiled);
+    compiled = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    PYCO_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
+    PYCO_CHECK(context, !spec::errors_accounted_for(&compiled.model));
+    spec::destroy(&compiled);
+    // An error reported, and `unsupported` (06's E0607, M4's), each with the error type in the model.
+    for (uint32_t example = 1; example < 3; example++)
+    {
+        compiled = {.allocator = context->allocator};
+        PYCO_REQUIRE(context, spec::compile(&specification, example, &compiled));
+        semantic::status_t status = example == 1 ? semantic::status_t::failed : semantic::status_t::unsupported;
+        PYCO_CHECK(context, compiled.model.status == status && _types_hold_error(&compiled.model));
+        PYCO_CHECK(context, spec::errors_accounted_for(&compiled.model));
+        spec::destroy(&compiled);
+    }
     spec::destroy(&specification);
 }
 

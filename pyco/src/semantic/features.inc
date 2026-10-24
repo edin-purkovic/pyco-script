@@ -16,6 +16,7 @@ PYCO_FEATURE(match, 7, 4)              // `match` and its patterns
 PYCO_FEATURE(optionals, 8, 4)          // `?T`, `none`, `??`, `?.`, and the functions that give one: `checked_*`
 PYCO_FEATURE(arrays, 9, 4)             // array types and literals, indexing and slices
 PYCO_FEATURE(maps, 9, 4)               // map types and literals
+PYCO_FEATURE(range_steps, 9, 4)        // a range's `by` step, of another size or descending
 PYCO_FEATURE(strings, 10, 4)           // `string`, string literals and interpolation
 PYCO_FEATURE(spans, 11, 4)             // `span`
 PYCO_FEATURE(function_values, 12, 4)   // function types, inline functions, a function used as a value

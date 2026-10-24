@@ -1,7 +1,7 @@
 // semantic/folding.cpp - constant values, and 03's operations on them (checker.h). **Every typed operation is core's**
 // (core/scalars.h, plans/003 04 K2): a value here is a type's bits, read as the C type the VM computes in, given to the
-// same function the VM's handler calls, and written back, so a folded constant is what the operation gives when it runs.
-// The checker decides what an operation means and which diagnostic its trap is; this file only computes.
+// same function the VM's handler calls, and written back, so a folded constant is what the operation gives when it
+// runs. The checker decides what an operation means and which diagnostic its trap is; this file only computes.
 
 #include "checker.h"
 
@@ -117,8 +117,10 @@ namespace pyco
             case syntax::token_kind_t::shift_right:
                 return _operator_t::shift_right;
             case syntax::token_kind_t::and_and:
+            case syntax::token_kind_t::keyword_and: // E0313's, which the parser reads as `&&`
                 return _operator_t::logic_and;
             case syntax::token_kind_t::bar_bar:
+            case syntax::token_kind_t::keyword_or:
                 return _operator_t::logic_or;
             case syntax::token_kind_t::equal_equal:
                 return _operator_t::equal;

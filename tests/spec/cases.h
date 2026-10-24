@@ -23,12 +23,14 @@ void reader_reads_every_kind_of_tag(pyco::test::context_t *context);
 void reader_decodes_pyco_bytes(pyco::test::context_t *context);
 void reader_reports_what_it_cannot_read(pyco::test::context_t *context);
 
-// accounting_tests.cpp: the reach, compiling, the comparison, V16's verdicts, judging an example, and the manifest.
+// accounting_tests.cpp: the reach, compiling, the comparison, V16's verdicts, judging an example, accounting for errors,
+// and the manifest.
 void reach_tables_are_disjoint(pyco::test::context_t *context);
 void examples_are_resolved_from_main(pyco::test::context_t *context);
 void comparison_is_exact_within_the_reach(pyco::test::context_t *context);
 void verdicts_follow_v16(pyco::test::context_t *context);
 void examples_are_judged_whole(pyco::test::context_t *context);
+void errors_are_accounted_for(pyco::test::context_t *context);
 void manifest_hash_is_fnv1a_of_the_block_as_written(pyco::test::context_t *context);
 void manifest_lines_are_read_against_the_specification(pyco::test::context_t *context);
 

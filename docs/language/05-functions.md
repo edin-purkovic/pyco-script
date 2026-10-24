@@ -433,8 +433,8 @@ bounds :: function() (int, int) {
 }
 
 main :: function() int {
-    span := bounds()   # expect error E0514 at "bounds()"
-    return span
+    pair := bounds()   # expect error E0514 at "bounds()"
+    return pair
 }
 ```
 

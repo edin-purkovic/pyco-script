@@ -308,14 +308,15 @@ void checker_survives_mutated_examples(test::context_t *context)
 {
     // K7: an example of docs/language with one of its files mutated (_mutate), resolved and checked whole, `main`
     // required, as the suite compiles every example. Each must end in a model that dumps, with no crash, no hang and
-    // no assert. Its long run goes on `sanitize`.
+    // no assert, and whose errors are accounted for (spec::errors_accounted_for). Its long run goes on `sanitize`.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     test::random_t random = {.state = test::seed(context)};
     uint32_t count = test::iterations(context, 2000);
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
-    for (uint32_t step = 0; step < count && sound; step++)
+    bool accounted = true;
+    for (uint32_t step = 0; step < count && sound && accounted; step++)
     {
         const spec::example_t &example = specification.examples.data[test::below(&random, specification.examples.count)];
         if (example.file_count == 0)
@@ -335,9 +336,11 @@ void checker_survives_mutated_examples(test::context_t *context)
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
                 semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")}) && diagnostics::finish(&list, &registry) &&
                 semantic::dump(&model, &program, &registry, &interner, &out);
-        if (!sound)
+        accounted = !sound || spec::errors_accounted_for(&model);
+        if (!sound || !accounted)
         {
-            printf("the checker failed on %.*s, mutated to:\n%.*s\n", static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
+            const char *what = !sound ? "failed" : "left an error unreported";
+            printf("the checker %s on %.*s, mutated to:\n%.*s\n", what, static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
         }
         core::destroy(&out);
         semantic::destroy(&model);
@@ -346,7 +349,7 @@ void checker_survives_mutated_examples(test::context_t *context)
         core::destroy(&interner);
         source::destroy(&registry);
     }
-    PYCO_CHECK(context, sound);
+    PYCO_CHECK(context, sound && accounted);
     core::destroy(&mutated);
     spec::destroy(&specification);
 }

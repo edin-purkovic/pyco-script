@@ -66,23 +66,37 @@ namespace pyco
             }
         }
 
-        // The codes the checker reports where stage 04 checks every place they arise: the module level, its imports and
-        // the required entry point (plans/003 04 K1, and E1713 at 05 by the ruling on 003-04-2's Q2).
+        static bool _within(code_t code, code_t first, code_t last)
+        {
+            uint32_t value = static_cast<uint32_t>(code);
+            return value >= static_cast<uint32_t>(first) && value <= static_cast<uint32_t>(last);
+        }
+
+        // The codes the checker reports where every place they arise is checked (plans/003 04 K1): with bodies walked
+        // (05 R12), every error of chapters 02-05 and 17 that M3 reports, 20's two and E9902, but E0501, whose flow
+        // analysis is 003-05-2's, as the warnings are.
         static bool _checker_reports(code_t code)
         {
+            if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
+                _within(code, code_t::e0502, code_t::e0512) || _within(code, code_t::e1702, code_t::e1706) || _within(code, code_t::e1711, code_t::e1713))
+            {
+                return true;
+            }
             switch (code)
             {
-            case code_t::e0210:
-            case code_t::e0213:
-            case code_t::e1702:
-            case code_t::e1703:
-            case code_t::e1704:
-            case code_t::e1705:
-            case code_t::e1706:
-            case code_t::e1711:
-            case code_t::e1712:
+            case code_t::e0413:
+            case code_t::e0416:
+            case code_t::e0418:
+            case code_t::e0419:
+            case code_t::e0420:
+            case code_t::e0514:
+            case code_t::e0515:
+            case code_t::e0521:
+            case code_t::e0522:
+            case code_t::e1715:
             case code_t::e2006:
             case code_t::e2007:
+            case code_t::e9902:
                 return true;
             default:
                 return false;
@@ -227,6 +241,52 @@ namespace pyco
             return kept;
         }
 
+        bool errors_accounted_for(const semantic::model_t *model)
+        {
+            if (model->status != semantic::status_t::compiled)
+            {
+                return true;
+            }
+            bool clean = true;
+            for (uint32_t file = 0; file < model->files.count && clean; file++)
+            {
+                const core::array_t<semantic::type_t> &types = model->files.data[file].types;
+                for (uint32_t node = 0; node < types.count && clean; node++)
+                {
+                    clean = !semantic::same(types.data[node], semantic::TYPE_ERROR);
+                }
+            }
+            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && clean; symbol++)
+            {
+                const semantic::symbol_row_t &row = model->symbols.data[symbol];
+                clean = !(row.flags & semantic::SYMBOL_ERRONEOUS) && !semantic::same(row.type, semantic::TYPE_ERROR);
+            }
+            // A signature's parameters and result, and a `results` type's types, are each a part; a part that is a
+            // `results` type is a row of its own, so one pass over the rows reaches every part.
+            const semantic::type_table_t *table = &model->types;
+            for (uint32_t row = semantic::BUILT_IN_TYPE_COUNT; row < table->rows.count && clean; row++)
+            {
+                semantic::type_t type = {row};
+                semantic::type_kind_t kind = semantic::kind_of(table, type);
+                if (kind == semantic::type_kind_t::signature)
+                {
+                    clean = !semantic::same(semantic::result_type(table, type), semantic::TYPE_ERROR);
+                    for (uint32_t index = 0; index < semantic::parameter_count(table, type) && clean; index++)
+                    {
+                        clean = !semantic::same(semantic::parameter_type(table, type, index), semantic::TYPE_ERROR);
+                    }
+                }
+                else if (kind == semantic::type_kind_t::results)
+                {
+                    for (uint32_t index = 0; index < semantic::result_count(table, type) && clean; index++)
+                    {
+                        clean = !semantic::same(semantic::result_at(table, type, index), semantic::TYPE_ERROR);
+                    }
+                }
+            }
+            return clean;
+        }
+
         void destroy(compiled_t *compiled)
         {
             core::destroy(&compiled->reported);
@@ -312,11 +372,19 @@ namespace pyco
 
         // ---- the verdict --------------------------------------------------------------------------------------------
 
-        verdict_t verdict(bool read, const comparison_t *comparison, core::string_view_t unsupported, const manifest_entry_t *entry)
+        verdict_t verdict(bool read, bool accounted, const comparison_t *comparison, core::string_view_t unsupported, const manifest_entry_t *entry)
         {
             // A failure is a failure whether or not the example is listed, so the manifest hides nothing; and nothing
-            // pending turns one into a pass (R3).
-            if (!read || comparison->mismatches.count)
+            // pending turns one into a pass (R3). An error left unreported is named whatever the comparison found.
+            if (!read)
+            {
+                return verdict_t::failed;
+            }
+            if (!accounted)
+            {
+                return verdict_t::unaccounted;
+            }
+            if (comparison->mismatches.count)
             {
                 return verdict_t::failed;
             }
@@ -344,7 +412,8 @@ namespace pyco
             const reported_t *reported = judgement->compiled.reported.data;
             bool compared = compare(specification, example, {.data = reported, .count = judgement->compiled.reported.count}, judgement->compiled.unsupported.length != 0, &judgement->comparison);
             judgement->entry = entry_for(manifest, example);
-            judgement->verdict = verdict(judgement->read && compiled, &judgement->comparison, judgement->compiled.unsupported, judgement->entry);
+            bool accounted = !compiled || errors_accounted_for(&judgement->compiled.model);
+            judgement->verdict = verdict(judgement->read && compiled, accounted, &judgement->comparison, judgement->compiled.unsupported, judgement->entry);
             return compared;
         }
 
@@ -367,6 +436,7 @@ namespace pyco
             case verdict_t::unlisted:
             case verdict_t::listed_supported:
             case verdict_t::other_feature:
+            case verdict_t::unaccounted:
                 return true;
             }
             return true;

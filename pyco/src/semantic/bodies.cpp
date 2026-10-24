@@ -1,0 +1,1304 @@
+// semantic/bodies.cpp - function bodies (plans/003 05 R1, R2): each walked once, in program order, its blocks scopes
+// of their own and its statements checked by 02's, 04's and 05's rules, every expression in them by the expression
+// checker (expressions.cpp, calls.cpp). A body's scope is one map from name to symbol, since the shadowing ban lets at
+// most one symbol of a name be visible (D12), with the names each open block declared, which its end removes.
+//
+// Statements recurse with the blocks they hold, within the parser's nesting bound, so each handler keeps little in its
+// frame across the recursion and what follows it is a function of its own (K3).
+
+#include "checker.h"
+
+namespace pyco
+{
+    namespace semantic
+    {
+        using code_t = diagnostics::code_t;
+
+        // ---- scopes -------------------------------------------------------------------------------------------------
+
+        static void _open_block(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            _body_t *body = context.body;
+            if (!core::push(&body->blocks, {.node = node, .first_name = body->declared.count, .statement = 0}))
+            {
+                _refused(checker);
+            }
+        }
+
+        static void _close_block(_checker_t *checker, const _context_t &context)
+        {
+            _body_t *body = context.body;
+            if (body->blocks.count == 0)
+            {
+                return; // its opening was refused
+            }
+            uint32_t first = core::at(&body->blocks, body->blocks.count - 1).first_name;
+            for (uint32_t index = first; index < body->declared.count; index++)
+            {
+                core::remove(&body->names, _row(checker, core::at(&body->declared, index)).name);
+            }
+            body->declared.count = first;
+            body->blocks.count--;
+        }
+
+        // The statement of the innermost open block being checked, for E0203's search.
+        static void _at_statement(const _context_t &context, uint32_t index)
+        {
+            core::at(&context.body->blocks, context.body->blocks.count - 1).statement = index;
+        }
+
+        // The shadowing ban (D12, 02) at a body's declaration: E0201 against anything visible where it stands, a local
+        // of an enclosing block, a parameter, an import, a module-level definition or a universe name, labelled at it.
+        // For a local, `define` (a `:=`, or 0) gets the manual fix that assigns it instead. True when the name is free.
+        static bool _free_in_body(_checker_t *checker, const _context_t &context, uint32_t name_node, uint32_t define)
+        {
+            symbol_t visible = _lookup(checker, context, _name(context, name_node));
+            if (visible._value == 0)
+            {
+                return true;
+            }
+            source::range_t range = _range(context, name_node);
+            diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+            if (visible._value < checker->model->first_declared)
+            {
+                diagnostics::note(checker->diagnostics, core::text("it is a built-in name of the universe scope, which no declaration may reuse"));
+                return false;
+            }
+            const symbol_row_t &other = _row(checker, visible);
+            diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("declared here first"));
+            if (define != 0 && other.kind == symbol_kind_t::local)
+            {
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("assign the local instead"));
+                diagnostics::edit(checker->diagnostics, _token_range(context, define), core::text("="));
+            }
+            return false;
+        }
+
+        // A name declared in a body: its case (E0206 for a constant, E0207 otherwise, E0208) and the ban, then bound in
+        // the innermost open block. A name the ban refuses still declares, unbound, so its uses keep what was visible.
+        static symbol_t _declare(_checker_t *checker, const _context_t &context, uint32_t name_node, const symbol_row_t &row, uint32_t define)
+        {
+            _check_name(checker, context, name_node, row.kind == symbol_kind_t::local_constant && !(row.flags & SYMBOL_TYPE));
+            symbol_t symbol = _add_symbol(checker, row);
+            if (symbol._value == 0)
+            {
+                return symbol;
+            }
+            _record_symbol(context, name_node, symbol);
+            // Refused against a name outside the body, the local still takes the name in it, so its uses read the
+            // local; against an enclosing local or a parameter, that one keeps the name (V3).
+            bool free = _free_in_body(checker, context, name_node, define);
+            if ((free || !core::find(&context.body->names, row.name)) && (!core::insert(&context.body->names, row.name, symbol) || !core::push(&context.body->declared, symbol)))
+            {
+                _refused(checker);
+            }
+            return symbol;
+        }
+
+        static symbol_row_t _local_row(const _context_t &context, symbol_kind_t kind, uint32_t node, uint32_t name_node, _operand_t operand)
+        {
+            return {.kind = kind, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = node, .name_node = name_node, .type = operand.type, .value = operand.value, .flags = same(operand.type, TYPE_ERROR) ? SYMBOL_ERRONEOUS : 0u};
+        }
+
+        // The name node with which `statement` declares `name` directly in its block, or 0.
+        static uint32_t _declares(const _context_t &context, uint32_t statement, core::name_t name)
+        {
+            switch (_kind(context, statement))
+            {
+            case syntax::node_kind_t::declaration:
+            {
+                uint32_t bindings = syntax::child(context.tree, statement, 0);
+                for (uint32_t index = 0; index < syntax::child_count(context.tree, bindings); index++)
+                {
+                    uint32_t binding = syntax::child(context.tree, bindings, index);
+                    if (_kind(context, binding) == syntax::node_kind_t::name && core::equal(_name(context, binding), name))
+                    {
+                        return binding;
+                    }
+                }
+                return 0;
+            }
+            case syntax::node_kind_t::typed_declaration:
+            case syntax::node_kind_t::definition:
+            case syntax::node_kind_t::typed_definition:
+            {
+                uint32_t name_node = syntax::child(context.tree, statement, 0);
+                return _kind(context, name_node) == syntax::node_kind_t::name && core::equal(_name(context, name_node), name) ? name_node : 0;
+            }
+            default:
+                return 0;
+            }
+        }
+
+        // E0203's search (05 R1): a declaration of `name` directly in an open block, from the statement being checked
+        // on, that one included for its own initializer, the innermost block first; 0 when there is none.
+        static uint32_t _declared_further_down(const _context_t &context, core::name_t name)
+        {
+            const _body_t *body = context.body;
+            for (uint32_t open = body->blocks.count; open > 0; open--)
+            {
+                const _block_t &block = core::at(&body->blocks, open - 1);
+                uint32_t count = syntax::child_count(context.tree, block.node);
+                for (uint32_t index = block.statement; index < count; index++)
+                {
+                    uint32_t found = _declares(context, syntax::child(context.tree, block.node, index), name);
+                    if (found != 0)
+                    {
+                        return found;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        void _body_undefined(_checker_t *checker, const _context_t &context, uint32_t name_node, uint32_t assignment)
+        {
+            core::name_t name = _name(context, name_node);
+            _body_t *body = context.body;
+            if (core::find(&body->undefined, name))
+            {
+                return;
+            }
+            if (!core::insert(&body->undefined, name, true))
+            {
+                _refused(checker);
+            }
+            source::range_t range = _range(context, name_node);
+            uint32_t later = _declared_further_down(context, name);
+            if (later != 0)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0203, range, _text(checker, range));
+                diagnostics::label(checker->diagnostics, _range(context, later), core::text("declared here"));
+                return;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0202, range, _text(checker, range));
+            if (assignment != 0)
+            {
+                // `=` where `:=` was meant (02, D12).
+                diagnostics::note(checker->diagnostics, core::text("`:=` declares a new local"));
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("declare it"));
+                diagnostics::edit(checker->diagnostics, _token_range(context, assignment), core::text(":="));
+            }
+        }
+
+        // ---- values -------------------------------------------------------------------------------------------------
+
+        // An untyped constant where nothing gives it a type takes its default, `int` or `float` (03).
+        static _operand_t _defaulted(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand)
+        {
+            if (!is_untyped(operand.type))
+            {
+                return operand;
+            }
+            type_t type = same(operand.type, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : TYPE_INT32;
+            return _adapt(checker, context, node, _range(context, node), &operand, type) == _adapted_t::adapted ? operand : ERROR_OPERAND;
+        }
+
+        // A value given to something of `type`, an assigned or returned one: an untyped constant takes the type (03),
+        // and anything else of another type is E0316.
+        static void _given(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand, type_t type)
+        {
+            if (same(operand.type, TYPE_ERROR) || same(type, TYPE_ERROR) || same(type, TYPE_NONE))
+            {
+                return;
+            }
+            _adapted_t adapted = _adapt(checker, context, node, _range(context, node), &operand, type);
+            if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, type)))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, node));
+            }
+        }
+
+        // One value for several names or targets (02, 05 "Multiple results"): a call of as many results gives each its
+        // type in `types`; one of another count is E0515 at `names`, none E0514, and any other value E0420.
+        static void _destructure(_checker_t *checker, const _context_t &context, uint32_t names, uint32_t value, core::array_t<type_t> *types)
+        {
+            _operand_t operand = _results_or_value(checker, context, value, TYPE_NONE);
+            if (same(operand.type, TYPE_ERROR))
+            {
+                return;
+            }
+            if (!_is_results(checker, operand.type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0420, _range(context, value));
+                return;
+            }
+            uint32_t count = result_count(&checker->model->types, operand.type);
+            if (count == 0)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0514, _range(context, value));
+                return;
+            }
+            if (count != types->count)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0515, _range(context, names));
+                return;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                core::at(types, index) = result_at(&checker->model->types, operand.type, index);
+            }
+        }
+
+        // ---- declarations -------------------------------------------------------------------------------------------
+
+        // `a, b := x, y` (02 "Local declarations"): every value first, left to right, an untyped one at its default
+        // type, then each name a local of its value's type. `_` drops its value, and a declaration of `_` alone is
+        // E0404.
+        PYCO_NOINLINE static void _declaration(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t bindings = syntax::child(context.tree, node, 0);
+            uint32_t values = syntax::child(context.tree, node, 1);
+            uint32_t names = syntax::child_count(context.tree, bindings);
+            uint32_t count = syntax::child_count(context.tree, values);
+            uint32_t define = _node(context, bindings).last_token + 1;
+            core::array_t<type_t> types = {.allocator = checker->allocator};
+            if (!core::resize(&types, names))
+            {
+                _refused(checker);
+                return;
+            }
+            for (uint32_t index = 0; index < names; index++)
+            {
+                core::at(&types, index) = TYPE_ERROR;
+            }
+            if (count == 1 && names > 1)
+            {
+                _destructure(checker, context, bindings, syntax::child(context.tree, values, 0), &types);
+            }
+            else
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    uint32_t value = syntax::child(context.tree, values, index);
+                    _operand_t operand = _expression(checker, context, value, TYPE_NONE);
+                    operand = _defaulted(checker, context, value, operand);
+                    if (index < names && count == names)
+                    {
+                        core::at(&types, index) = operand.type;
+                    }
+                }
+                if (count != names)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0420, _range(context, values));
+                }
+            }
+            bool blanks = names > 0;
+            for (uint32_t index = 0; index < names; index++)
+            {
+                blanks = blanks && _kind(context, syntax::child(context.tree, bindings, index)) == syntax::node_kind_t::blank;
+            }
+            if (blanks)
+            {
+                // `_` is never declared (04): `_ = value` drops a value.
+                diagnostics::report(checker->diagnostics, code_t::e0404, _range(context, syntax::child(context.tree, bindings, 0)));
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("drop the value"));
+                diagnostics::edit(checker->diagnostics, _token_range(context, define), core::text("="));
+            }
+            for (uint32_t index = 0; index < names; index++)
+            {
+                uint32_t binding = syntax::child(context.tree, bindings, index);
+                if (_kind(context, binding) == syntax::node_kind_t::name)
+                {
+                    _declare(checker, context, binding, _local_row(context, symbol_kind_t::local, node, binding, {.type = core::at(&types, index), .value = {0}}), names == 1 ? define : 0);
+                }
+            }
+            core::destroy(&types);
+        }
+
+        // E0205's fix (02): `x := T{}` for `x: T`; for `x: T = value`, `x := T(value)` when `T` is scalar and the value
+        // an untyped constant, `x := value` when it already is a `T`, both machine, and `x := T(value)` by hand
+        // otherwise.
+        static void _typed_declaration_fix(_checker_t *checker, const _context_t &context, uint32_t node, type_t type, _operand_t value, bool untyped)
+        {
+            uint32_t name_node = syntax::child(context.tree, node, 0);
+            uint32_t type_node = syntax::child(context.tree, node, 1);
+            bool valued = syntax::child_count(context.tree, node) > 2;
+            core::string_view_t written_name = _text(checker, _range(context, name_node));
+            core::string_view_t written_type = _text(checker, _range(context, type_node));
+            core::string_view_t written_value = valued ? _text(checker, _range(context, syntax::child(context.tree, node, 2))) : core::string_view_t{};
+            bool already = valued && !untyped && same(value.type, type) && !same(type, TYPE_ERROR);
+            bool certain = !valued || already || (is_scalar(type) && untyped);
+            core::string_builder_t *replacement = _scratch(checker);
+            bool built = core::append(replacement, written_name) && core::append(replacement, core::text(" := "));
+            if (!valued)
+            {
+                built = built && core::append(replacement, written_type) && core::append(replacement, core::text("{}"));
+            }
+            else if (already)
+            {
+                built = built && core::append(replacement, written_value);
+            }
+            else
+            {
+                built = built && core::append(replacement, written_type) && core::append(replacement, core::text("(")) && core::append(replacement, written_value) && core::append(replacement, core::text(")"));
+            }
+            if (!built)
+            {
+                _refused(checker);
+            }
+            diagnostics::fix(checker->diagnostics, certain ? diagnostics::applicability_t::machine : diagnostics::applicability_t::manual, !valued ? core::text("the type's default value") : core::text("let the value give the type"));
+            diagnostics::edit(checker->diagnostics, _range(context, node), core::view(replacement));
+        }
+
+        // `x: T = value` or `x: T` (E0205), read as its fix reads it: a local of type `T`, an untyped value converted
+        // to it, and a typed value of another type not reported again, since the manual fix converts it (V3).
+        PYCO_NOINLINE static void _typed_declaration(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t name_node = syntax::child(context.tree, node, 0);
+            uint32_t type_node = syntax::child(context.tree, node, 1);
+            type_t type = _resolve_type(checker, context, type_node);
+            _operand_t value = {.type = type, .value = {0}};
+            bool untyped = false;
+            if (syntax::child_count(context.tree, node) > 2)
+            {
+                uint32_t value_node = syntax::child(context.tree, node, 2);
+                value = _expression(checker, context, value_node, type);
+                untyped = is_untyped(value.type);
+                if (untyped && is_scalar(type))
+                {
+                    _operand_t converted = _convert(checker, type, value, _range(context, value_node), _range(context, value_node));
+                    if (!same(converted.type, TYPE_ERROR))
+                    {
+                        _record(context, value_node, converted.type, converted.value);
+                    }
+                }
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0205, _span(_range(context, name_node), _range(context, type_node)));
+            _typed_declaration_fix(checker, context, node, type, value, untyped);
+            _declare(checker, context, name_node, _local_row(context, symbol_kind_t::local, node, name_node, {.type = type, .value = {0}}), 0);
+        }
+
+        // A definition in a body (02, 05 R1): a constant, checked at its statement through 04's checker and visible
+        // from there on; or, as a function or a type, E0212 at its name, which declares in error so its uses are quiet.
+        // A misplaced function's body is checked in a scope of its own, as the fix that moves it would have it, and a
+        // misplaced type ends the compilation `unsupported`, since its parts are M4's.
+        PYCO_NOINLINE static void _misplaced(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t name_node = syntax::child(context.tree, node, _past_annotations(checker, context, node));
+            source::range_t range = _range(context, name_node);
+            diagnostics::report(checker->diagnostics, code_t::e0212, range);
+            feature_t feature = feature_t::none;
+            switch (_kind(context, node))
+            {
+            case syntax::node_kind_t::function_definition:
+            {
+                symbol_row_t row = _local_row(context, symbol_kind_t::function, node, name_node, ERROR_OPERAND);
+                symbol_t function = _declare(checker, context, name_node, row, 0);
+                if (function._value == 0)
+                {
+                    return;
+                }
+                core::array_t<symbol_t> parameters = {.allocator = checker->allocator};
+                core::array_t<type_t> types = {.allocator = checker->allocator};
+                core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+                _signature(checker, function, &parameters, &types, &modes);
+                core::destroy(&parameters);
+                core::destroy(&types);
+                core::destroy(&modes);
+                if (!core::push(&checker->misplaced, function))
+                {
+                    _refused(checker);
+                }
+                return;
+            }
+            case syntax::node_kind_t::method_definition:
+                _unsupported(checker, feature_t::methods, context.file, _range(context, node));
+                return;
+            case syntax::node_kind_t::struct_definition:
+                feature = feature_t::structs;
+                break;
+            case syntax::node_kind_t::enum_definition:
+                feature = feature_t::enums;
+                break;
+            case syntax::node_kind_t::interface_definition:
+                feature = feature_t::interfaces;
+                break;
+            default:
+                feature = feature_t::type_definitions; // an alias, or a distinct type
+                break;
+            }
+            _unsupported(checker, feature, context.file, _range(context, node));
+            symbol_row_t row = _local_row(context, symbol_kind_t::local_constant, node, name_node, ERROR_OPERAND);
+            row.flags |= SYMBOL_TYPE; // named as a type is
+            _declare(checker, context, name_node, row, 0);
+        }
+
+        PYCO_NOINLINE static void _local_constant(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t name_node = syntax::child(context.tree, node, 0);
+            uint32_t right = syntax::child(context.tree, node, syntax::child_count(context.tree, node) - 1);
+            if (_kind(context, node) == syntax::node_kind_t::definition && _denotes_type(checker, context, right))
+            {
+                _misplaced(checker, context, node);
+                return;
+            }
+            _context_t constant = context;
+            constant.requires_constant = true;
+            _operand_t value = _constant_value(checker, constant, node);
+            _declare(checker, context, name_node, _local_row(context, symbol_kind_t::local_constant, node, name_node, value), 0);
+        }
+
+        // ---- assignment ---------------------------------------------------------------------------------------------
+
+        // E0507's and E0512's manual fix: make the parameter `&mutable`, in its function's signature.
+        static void _make_mutable(_checker_t *checker, const symbol_row_t &parameter)
+        {
+            _context_t defined = _context(checker, parameter.file);
+            uint32_t first = _node(defined, parameter.name_node).first_token;
+            if (parameter.mode == parameter_mode_t::reference)
+            {
+                // `&name type`: `mutable` after the `&` before the name.
+                source::location_t after = _token_range(defined, first - 1).end;
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("make it `&mutable`"));
+                diagnostics::edit(checker->diagnostics, {.start = after, .end = after}, core::text("mutable "));
+                return;
+            }
+            source::location_t start = _range(defined, parameter.name_node).start;
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("make it `&mutable`"));
+            diagnostics::edit(checker->diagnostics, {.start = start, .end = start}, core::text("&mutable "));
+        }
+
+        // What an assignment's target names and whether it can be written (04 "Assignment"): its type, or the error
+        // type when it can't, reported; TYPE_NONE for `_`, which drops its value. `assignment` is the `=` of a lone
+        // target, for E0202's fix, or 0.
+        PYCO_NOINLINE static type_t _named_target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment)
+        {
+            symbol_t found = _lookup(checker, context, _name(context, target));
+            if (found._value == 0)
+            {
+                _body_undefined(checker, context, target, assignment);
+                return TYPE_ERROR;
+            }
+            symbol_t symbol = _meaning(checker, found);
+            if (symbol._value != found._value)
+            {
+                _row(checker, found).uses++; // the import's own use
+            }
+            _record_symbol(context, target, symbol);
+            const symbol_row_t &row = _row(checker, symbol);
+            if (row.flags & SYMBOL_ERRONEOUS)
+            {
+                return TYPE_ERROR;
+            }
+            source::range_t range = _range(context, target);
+            switch (row.kind)
+            {
+            case symbol_kind_t::local:
+                _record(context, target, row.type, {0});
+                return row.type;
+            case symbol_kind_t::parameter:
+                if (row.mode == parameter_mode_t::mutable_reference)
+                {
+                    _record(context, target, row.type, {0});
+                    return row.type;
+                }
+                diagnostics::report(checker->diagnostics, row.mode == parameter_mode_t::reference ? code_t::e0512 : code_t::e0507, range);
+                if (row.mode == parameter_mode_t::value)
+                {
+                    diagnostics::note(checker->diagnostics, core::text("a by-value parameter is the caller's value, copied: make it `&mutable` for the caller's variable to change, or copy it into a local"));
+                }
+                else
+                {
+                    diagnostics::note(checker->diagnostics, core::text("a `&` parameter only reads the caller's value: make it `&mutable` for the caller's variable to change"));
+                }
+                _make_mutable(checker, row);
+                return TYPE_ERROR;
+            case symbol_kind_t::loop_variable:
+                diagnostics::report(checker->diagnostics, code_t::e0408, range);
+                return TYPE_ERROR;
+            case symbol_kind_t::constant:
+            case symbol_kind_t::local_constant:
+                diagnostics::report(checker->diagnostics, code_t::e0204, range, _text(checker, range));
+                return TYPE_ERROR;
+            default:
+                diagnostics::report(checker->diagnostics, code_t::e0413, range);
+                return TYPE_ERROR;
+            }
+        }
+
+        PYCO_NOINLINE static type_t _target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment)
+        {
+            switch (_kind(context, target))
+            {
+            case syntax::node_kind_t::blank:
+                return TYPE_NONE;
+            case syntax::node_kind_t::error:
+                return TYPE_ERROR;
+            case syntax::node_kind_t::name:
+                return _named_target(checker, context, target, assignment);
+            default:
+                break;
+            }
+            symbol_t module = {0};
+            if (_kind(context, target) == syntax::node_kind_t::postfix && syntax::child_count(context.tree, target) == 2 && _is_qualified(checker, context, target, &module))
+            {
+                // `shapes.LIMIT = 1`: an export, which no assignment reaches.
+                _row(checker, module).uses++;
+                _record_symbol(context, syntax::child(context.tree, target, 0), module);
+                symbol_t reached = _export(checker, context, target, module, true);
+                if (reached._value == 0)
+                {
+                    return TYPE_ERROR;
+                }
+                const symbol_row_t &row = _row(checker, reached);
+                source::range_t range = _range(context, target);
+                if (row.kind == symbol_kind_t::constant)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0204, range, _text(checker, range));
+                }
+                else if (!(row.flags & SYMBOL_ERRONEOUS))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0413, range);
+                }
+                return TYPE_ERROR;
+            }
+            // A call, a parenthesized expression, a field or an element (M4's), anything else: checked as an
+            // expression, then not a variable.
+            _operand_t operand = _results_or_value(checker, context, target, TYPE_NONE);
+            if (!same(operand.type, TYPE_ERROR))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0413, _range(context, target));
+            }
+            return TYPE_ERROR;
+        }
+
+        // `t1, t2 = v1, v2` (04 "Assignment"): the targets, then each value with its target's type, an untyped one
+        // taking it (03). `_ = value` drops any value but a call's none (E0514).
+        PYCO_NOINLINE static void _assignment(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t targets = syntax::child(context.tree, node, 0);
+            uint32_t values = syntax::child(context.tree, node, 1);
+            uint32_t target_count = syntax::child_count(context.tree, targets);
+            uint32_t count = syntax::child_count(context.tree, values);
+            uint32_t assignment = target_count == 1 ? _node(context, targets).last_token + 1 : 0;
+            core::array_t<type_t> types = {.allocator = checker->allocator};
+            if (!core::resize(&types, target_count))
+            {
+                _refused(checker);
+                return;
+            }
+            for (uint32_t index = 0; index < target_count; index++)
+            {
+                core::at(&types, index) = _target(checker, context, syntax::child(context.tree, targets, index), assignment);
+            }
+            if (count == 1 && target_count == 1 && same(core::at(&types, 0), TYPE_NONE))
+            {
+                // A discard (04 "Discarding a result").
+                uint32_t value = syntax::child(context.tree, values, 0);
+                _operand_t operand = _results_or_value(checker, context, value, TYPE_NONE);
+                if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0514, _range(context, value));
+                }
+            }
+            else if (count == 1 && target_count > 1)
+            {
+                core::array_t<type_t> results = {.allocator = checker->allocator};
+                bool kept = core::resize(&results, target_count);
+                for (uint32_t index = 0; index < target_count && kept; index++)
+                {
+                    core::at(&results, index) = TYPE_ERROR;
+                }
+                uint32_t value = syntax::child(context.tree, values, 0);
+                if (kept)
+                {
+                    _destructure(checker, context, targets, value, &results);
+                }
+                for (uint32_t index = 0; index < target_count && kept; index++)
+                {
+                    type_t given = core::at(&results, index);
+                    type_t wanted = core::at(&types, index);
+                    if (!same(given, TYPE_ERROR) && !same(wanted, TYPE_ERROR) && !same(wanted, TYPE_NONE) && !same(given, wanted))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, value));
+                        break;
+                    }
+                }
+                if (!kept)
+                {
+                    _refused(checker);
+                }
+                core::destroy(&results);
+            }
+            else
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    uint32_t value = syntax::child(context.tree, values, index);
+                    type_t wanted = index < target_count && count == target_count ? core::at(&types, index) : TYPE_NONE;
+                    _operand_t operand = _expression(checker, context, value, same(wanted, TYPE_ERROR) ? TYPE_NONE : wanted);
+                    _given(checker, context, value, operand, wanted);
+                }
+                if (count != target_count)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0420, _range(context, values));
+                }
+            }
+            core::destroy(&types);
+        }
+
+        static _operator_t _compound_operator(syntax::token_kind_t kind)
+        {
+            switch (kind)
+            {
+            case syntax::token_kind_t::plus_equal:
+                return _operator_t::add;
+            case syntax::token_kind_t::minus_equal:
+                return _operator_t::subtract;
+            case syntax::token_kind_t::star_equal:
+                return _operator_t::multiply;
+            case syntax::token_kind_t::slash_equal:
+                return _operator_t::divide;
+            case syntax::token_kind_t::percent_equal:
+                return _operator_t::remainder;
+            case syntax::token_kind_t::ampersand_equal:
+                return _operator_t::bit_and;
+            case syntax::token_kind_t::bar_equal:
+                return _operator_t::bit_or;
+            case syntax::token_kind_t::caret_equal:
+                return _operator_t::bit_xor;
+            case syntax::token_kind_t::shift_left_equal:
+                return _operator_t::shift_left;
+            case syntax::token_kind_t::shift_right_equal:
+                return _operator_t::shift_right;
+            default:
+                return _operator_t::none;
+            }
+        }
+
+        // `target op= value` (04): `target = target op value` with the target read once, by the operator's rules, so
+        // its traps are the operator's. A shift's count keeps a type of its own.
+        PYCO_NOINLINE static void _compound_assignment(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t target = syntax::child(context.tree, node, 0);
+            uint32_t value = syntax::child(context.tree, node, 1);
+            if (_kind(context, target) == syntax::node_kind_t::blank)
+            {
+                // `_` read, though it holds nothing.
+                diagnostics::report(checker->diagnostics, code_t::e0404, _range(context, target));
+                _expression(checker, context, value, TYPE_NONE);
+                return;
+            }
+            type_t type = _target(checker, context, target, 0);
+            _operator_t operation = _compound_operator(syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, target).last_token + 1)));
+            bool shift = operation == _operator_t::shift_left || operation == _operator_t::shift_right;
+            _operand_t operand = _expression(checker, context, value, shift || same(type, TYPE_ERROR) ? TYPE_NONE : type);
+            if (same(type, TYPE_ERROR) || same(operand.type, TYPE_ERROR) || operation == _operator_t::none)
+            {
+                return;
+            }
+            _side_t left = {.operand = {.type = type, .value = {0}}, .node = 0, .range = _range(context, target)};
+            _side_t right = {.operand = operand, .node = value, .range = _range(context, value)};
+            _operand_t result = _binary(checker, context, operation, left, right, _range(context, node));
+            _record(context, node, same(result.type, TYPE_ERROR) ? TYPE_ERROR : type, {0});
+        }
+
+        // `count++` and `count--` (04): `+= 1` and `-= 1`, on a variable of a numeric type.
+        PYCO_NOINLINE static void _increment(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t target = syntax::child(context.tree, node, 0);
+            if (_kind(context, target) == syntax::node_kind_t::blank)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0404, _range(context, target));
+                return;
+            }
+            type_t type = _target(checker, context, target, 0);
+            if (same(type, TYPE_ERROR))
+            {
+                return;
+            }
+            if (!is_numeric(type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, _range(context, node));
+                return;
+            }
+            _record(context, node, type, {0});
+        }
+
+        // ---- expression statements ----------------------------------------------------------------------------------
+
+        // Only an expression that does something stands alone (04): a call. A call that drops a value is E0403, whose
+        // fix discards it, and a conversion is no call (03), so it is E0402 with any other expression.
+        PYCO_NOINLINE static void _expression_statement(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t expression = syntax::child(context.tree, node, 0);
+            _operand_t operand = _results_or_value(checker, context, expression, TYPE_NONE);
+            if (same(operand.type, TYPE_ERROR))
+            {
+                return;
+            }
+            source::range_t range = _range(context, expression);
+            if (_kind(context, expression) == syntax::node_kind_t::postfix)
+            {
+                uint32_t last = syntax::child(context.tree, expression, syntax::child_count(context.tree, expression) - 1);
+                resolution_t resolution = core::at(&context.side->resolutions, last);
+                if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::built_in_call))
+                {
+                    if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)
+                    {
+                        return;
+                    }
+                    diagnostics::report(checker->diagnostics, code_t::e0403, range);
+                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("drop it on purpose"));
+                    diagnostics::edit(checker->diagnostics, {.start = range.start, .end = range.start}, core::text("_ = "));
+                    return;
+                }
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0402, range);
+            if (_kind(context, expression) == syntax::node_kind_t::comparison)
+            {
+                uint32_t written = _node(context, syntax::child(context.tree, expression, 0)).last_token + 1;
+                if (syntax::kind(core::at(&context.tree->tokens.tokens, written)) == syntax::token_kind_t::equal_equal)
+                {
+                    diagnostics::note(checker->diagnostics, core::text("`==` compares, and `=` assigns"));
+                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("assign"));
+                    diagnostics::edit(checker->diagnostics, _token_range(context, written), core::text("="));
+                }
+            }
+        }
+
+        // ---- control ------------------------------------------------------------------------------------------------
+
+        static void _statement(_checker_t *checker, const _context_t &context, uint32_t node);
+
+        // The statements of the innermost open block, each the one being checked in turn, for E0203's search.
+        static void _statements(_checker_t *checker, const _context_t &context, uint32_t block)
+        {
+            uint32_t count = syntax::child_count(context.tree, block);
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                _at_statement(context, index);
+                _statement(checker, context, syntax::child(context.tree, block, index));
+            }
+        }
+
+        static void _block(_checker_t *checker, const _context_t &context, uint32_t block)
+        {
+            _open_block(checker, context, block);
+            if (!checker->refused)
+            {
+                _statements(checker, context, block);
+            }
+            _close_block(checker, context);
+        }
+
+        // A condition (04): a `bool`, E0401 otherwise.
+        static void _condition(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            _operand_t operand = _expression(checker, context, node, TYPE_NONE);
+            if (!same(operand.type, TYPE_ERROR) && !same(operand.type, TYPE_BOOL))
+            {
+                _not_a_condition(checker, context, node, operand);
+            }
+        }
+
+        // `if name := value { }` (08), which binds an optional's value in its block: M4's. The name is declared in
+        // error, so its uses are quiet, and the value is checked.
+        PYCO_NOINLINE static void _binding_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
+        {
+            _unsupported(checker, feature_t::optionals, context.file, _range(context, condition));
+            _expression(checker, context, syntax::child(context.tree, condition, 0), TYPE_NONE);
+            _open_block(checker, context, block);
+            if (checker->refused)
+            {
+                return;
+            }
+            uint32_t token = _node(context, condition).first_token;
+            core::name_t name = {core::at(&context.tree->tokens.tokens, token).payload};
+            symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::local, .name = name, .module = context.module, .file = context.file, .node = condition, .name_node = condition, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
+            if (symbol._value != 0 && !core::find(&context.body->names, name) && (!core::insert(&context.body->names, name, symbol) || !core::push(&context.body->declared, symbol)))
+            {
+                _refused(checker);
+            }
+            _statements(checker, context, block);
+            _close_block(checker, context);
+        }
+
+        // `if`, its `else if`s and its `else` (04): a condition and its block, in turn, then the last block alone.
+        PYCO_NOINLINE static void _if(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            for (uint32_t index = 0; index < count;)
+            {
+                uint32_t part = syntax::child(context.tree, node, index);
+                if (_kind(context, part) == syntax::node_kind_t::block)
+                {
+                    _block(checker, context, part);
+                    index++;
+                    continue;
+                }
+                if (index + 1 < count && _kind(context, part) == syntax::node_kind_t::binding_condition)
+                {
+                    _binding_block(checker, context, part, syntax::child(context.tree, node, index + 1));
+                }
+                else
+                {
+                    _condition(checker, context, part);
+                    if (index + 1 < count)
+                    {
+                        _block(checker, context, syntax::child(context.tree, node, index + 1));
+                    }
+                }
+                index += 2;
+            }
+        }
+
+        // A loop's label (04 "Labels"): snake_case, in a namespace of its own, never one an enclosing loop has (E0407).
+        static symbol_t _label(_checker_t *checker, const _context_t &context, uint32_t loop, uint32_t label)
+        {
+            uint32_t token = _node(context, label).first_token;
+            source::range_t range = _token_range(context, token);
+            _check_spelling(checker, range, false);
+            core::name_t name = {core::at(&context.tree->tokens.tokens, token).payload};
+            const _body_t *body = context.body;
+            for (uint32_t index = body->loops.count; index > 0; index--)
+            {
+                symbol_t other = core::at(&body->loops, index - 1).label;
+                if (other._value != 0 && core::equal(_row(checker, other).name, name))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0407, range, _text(checker, range));
+                    break;
+                }
+            }
+            symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::label, .name = name, .module = context.module, .file = context.file, .node = loop, .name_node = label});
+            if (symbol._value != 0)
+            {
+                _record_symbol(context, label, symbol);
+            }
+            return symbol;
+        }
+
+        static void _push_loop(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t label)
+        {
+            if (!core::push(&context.body->loops, {.node = node, .label = label, .defers = context.body->defers}))
+            {
+                _refused(checker);
+            }
+        }
+
+        static void _pop_loop(const _context_t &context)
+        {
+            if (context.body->loops.count > 0)
+            {
+                context.body->loops.count--;
+            }
+        }
+
+        // `[label:] while [condition] { }` (04).
+        PYCO_NOINLINE static void _while(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t index = 0;
+            symbol_t label = {0};
+            if (_kind(context, syntax::child(context.tree, node, 0)) == syntax::node_kind_t::label)
+            {
+                label = _label(checker, context, node, syntax::child(context.tree, node, 0));
+                index = 1;
+            }
+            if (index + 1 < count)
+            {
+                _condition(checker, context, syntax::child(context.tree, node, index));
+            }
+            _push_loop(checker, context, node, label);
+            _block(checker, context, syntax::child(context.tree, node, count - 1));
+            _pop_loop(context);
+        }
+
+        // A `for` range's bounds (04 "for"): one integer type, untyped bounds adapting and two untyped ones `int`;
+        // E0301 for two types, E0409 for anything that is not an integer. A `by` step is 09's (05 R9).
+        PYCO_NOINLINE static type_t _range_type(_checker_t *checker, const _context_t &context, uint32_t range)
+        {
+            if (syntax::child_count(context.tree, range) > 2)
+            {
+                uint32_t step = syntax::child(context.tree, range, 2);
+                _unsupported(checker, feature_t::range_steps, context.file, _range(context, step));
+                _expression(checker, context, step, TYPE_NONE);
+            }
+            uint32_t first = syntax::child(context.tree, range, 0);
+            uint32_t last = syntax::child(context.tree, range, 1);
+            _side_t left = {.operand = _expression(checker, context, first, TYPE_NONE), .node = first, .range = _range(context, first)};
+            _side_t right = {.operand = _expression(checker, context, last, TYPE_NONE), .node = last, .range = _range(context, last)};
+            if (same(left.operand.type, TYPE_ERROR) || same(right.operand.type, TYPE_ERROR))
+            {
+                return TYPE_ERROR;
+            }
+            bool integers = (is_integer(left.operand.type) || same(left.operand.type, TYPE_UNTYPED_INTEGER)) && (is_integer(right.operand.type) || same(right.operand.type, TYPE_UNTYPED_INTEGER));
+            if (!integers)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0409, _range(context, range));
+                return TYPE_ERROR;
+            }
+            bool left_untyped = is_untyped(left.operand.type);
+            bool right_untyped = is_untyped(right.operand.type);
+            if (!left_untyped && !right_untyped && !same(left.operand.type, right.operand.type))
+            {
+                _different_types(checker, left, right, _range(context, range));
+                return TYPE_ERROR;
+            }
+            type_t type = left_untyped ? (right_untyped ? TYPE_INT32 : right.operand.type) : left.operand.type;
+            if (_adapt(checker, context, first, left.range, &left.operand, type) != _adapted_t::adapted || _adapt(checker, context, last, right.range, &right.operand, type) != _adapted_t::adapted)
+            {
+                return TYPE_ERROR;
+            }
+            _record(context, range, type, {0});
+            return type;
+        }
+
+        // What a `for` walks: a range, or a collection, 09's.
+        static type_t _iterable(_checker_t *checker, const _context_t &context, uint32_t iterable)
+        {
+            switch (_kind(context, iterable))
+            {
+            case syntax::node_kind_t::error:
+                return TYPE_ERROR; // reported by the parser, such as E0410's `..`
+            case syntax::node_kind_t::range:
+                return _range_type(checker, context, iterable);
+            default:
+            {
+                _operand_t operand = _results_or_value(checker, context, iterable, TYPE_NONE);
+                if (!same(operand.type, TYPE_ERROR))
+                {
+                    _unsupported(checker, feature_t::arrays, context.file, _range(context, iterable));
+                }
+                return TYPE_ERROR;
+            }
+            }
+        }
+
+        // `[label:] for name in first ..< last { }` (04): its variable a read-only local of the bounds' type, new for
+        // each iteration and visible in the body only. `&item` and two names are 09's.
+        PYCO_NOINLINE static void _for(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t index = 0;
+            symbol_t label = {0};
+            if (_kind(context, syntax::child(context.tree, node, 0)) == syntax::node_kind_t::label)
+            {
+                label = _label(checker, context, node, syntax::child(context.tree, node, 0));
+                index = 1;
+            }
+            uint32_t bindings = syntax::child(context.tree, node, index);
+            uint32_t block = syntax::child(context.tree, node, count - 1);
+            uint32_t names = syntax::child_count(context.tree, bindings);
+            if ((_node(context, node).flags & syntax::NODE_REFERENCE) || names > 1)
+            {
+                _unsupported(checker, feature_t::arrays, context.file, _range(context, bindings));
+            }
+            type_t type = _iterable(checker, context, syntax::child(context.tree, node, index + 1));
+            _push_loop(checker, context, node, label);
+            _open_block(checker, context, block);
+            if (!checker->refused)
+            {
+                for (uint32_t binding = 0; binding < names; binding++)
+                {
+                    uint32_t name_node = syntax::child(context.tree, bindings, binding);
+                    if (_kind(context, name_node) == syntax::node_kind_t::name)
+                    {
+                        _declare(checker, context, name_node, _local_row(context, symbol_kind_t::loop_variable, node, name_node, {.type = names == 1 ? type : TYPE_ERROR, .value = {0}}), 0);
+                    }
+                }
+                _statements(checker, context, block);
+            }
+            _close_block(checker, context);
+            _pop_loop(context);
+        }
+
+        // E0411's loop, read as the parser keeps it: its init declared in a scope around a `while condition` whose body
+        // ends with its step (04).
+        PYCO_NOINLINE static void _c_style_for(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t index = 0;
+            symbol_t label = {0};
+            if (_kind(context, syntax::child(context.tree, node, 0)) == syntax::node_kind_t::label)
+            {
+                label = _label(checker, context, node, syntax::child(context.tree, node, 0));
+                index = 1;
+            }
+            if (count < index + 4)
+            {
+                return; // the parser kept less than a loop: init, condition, step and block
+            }
+            _open_block(checker, context, node);
+            if (checker->refused)
+            {
+                return;
+            }
+            _at_statement(context, index);
+            _statement(checker, context, syntax::child(context.tree, node, index));
+            _at_statement(context, index + 1);
+            _condition(checker, context, syntax::child(context.tree, node, index + 1));
+            _push_loop(checker, context, node, label);
+            _block(checker, context, syntax::child(context.tree, node, count - 1));
+            _pop_loop(context);
+            _at_statement(context, index + 2);
+            _statement(checker, context, syntax::child(context.tree, node, index + 2));
+            _close_block(checker, context);
+        }
+
+        // `break` and `continue` (04): the innermost loop, or the one their label names (E0406), from no further than
+        // the deferred block around them (E0416); outside every loop, E0405.
+        PYCO_NOINLINE static void _jump(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            const _body_t *body = context.body;
+            source::range_t keyword = _token_range(context, _node(context, node).first_token);
+            const _loop_t *target = nullptr;
+            if (syntax::child_count(context.tree, node) > 0)
+            {
+                uint32_t label = syntax::child(context.tree, node, 0);
+                core::name_t name = _name(context, label);
+                for (uint32_t index = body->loops.count; index > 0 && !target; index--)
+                {
+                    const _loop_t &loop = core::at(&body->loops, index - 1);
+                    target = loop.label._value != 0 && core::equal(_row(checker, loop.label).name, name) ? &loop : nullptr;
+                }
+                if (!target)
+                {
+                    source::range_t range = _range(context, label);
+                    diagnostics::report(checker->diagnostics, code_t::e0406, range, _text(checker, range));
+                    return;
+                }
+                _record_symbol(context, label, target->label);
+                _row(checker, target->label).uses++;
+            }
+            else if (body->loops.count > 0)
+            {
+                target = &core::at(&body->loops, body->loops.count - 1);
+            }
+            if (!target)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0405, keyword, _text(checker, keyword));
+                return;
+            }
+            if (body->defers > target->defers)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0416, keyword, _text(checker, keyword));
+            }
+        }
+
+        // Each value of a `return` that can't be one, checked for its own errors.
+        static void _unwanted(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            for (uint32_t index = 0; index < syntax::child_count(context.tree, node); index++)
+            {
+                _results_or_value(checker, context, syntax::child(context.tree, node, index), TYPE_NONE);
+            }
+        }
+
+        // `return` (05 "Returns"): a value for each result (E0502, E0503, E0504), each of its type (E0316), an untyped
+        // one taking it; or one call whose result list is the function's, forwarded. It never leaves a deferred block
+        // (E0416), and one that would is held to nothing more: removing it, E0416's one remedy, takes its count and
+        // its types with it, so only its values' own errors stand.
+        PYCO_NOINLINE static void _return(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            const type_table_t *types = &checker->model->types;
+            source::range_t keyword = _token_range(context, _node(context, node).first_token);
+            if (context.body->defers > 0)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0416, keyword, _text(checker, keyword));
+                _unwanted(checker, context, node);
+                return;
+            }
+            type_t signature = _row(checker, context.body->function).type;
+            uint32_t count = syntax::child_count(context.tree, node);
+            if (same(signature, TYPE_ERROR))
+            {
+                _unwanted(checker, context, node);
+                return;
+            }
+            type_t result = result_type(types, signature);
+            bool several = _is_results(checker, result);
+            uint32_t wanted = several ? result_count(types, result) : 1;
+            if (count == 0)
+            {
+                if (wanted > 0)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0502, keyword);
+                }
+                return;
+            }
+            if (wanted == 0)
+            {
+                _unwanted(checker, context, node);
+                diagnostics::report(checker->diagnostics, code_t::e0503, _span(_range(context, syntax::child(context.tree, node, 0)), _range(context, syntax::child(context.tree, node, count - 1))));
+                return;
+            }
+            if (count == 1 && wanted > 1)
+            {
+                uint32_t value = syntax::child(context.tree, node, 0);
+                _operand_t operand = _results_or_value(checker, context, value, TYPE_NONE);
+                if (same(operand.type, TYPE_ERROR) || same(operand.type, result))
+                {
+                    return; // in error, or forwarded
+                }
+                if (!_is_results(checker, operand.type) || result_count(types, operand.type) != wanted)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0504, _range(context, node));
+                    return;
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, value));
+                return;
+            }
+            if (count != wanted)
+            {
+                _unwanted(checker, context, node);
+                diagnostics::report(checker->diagnostics, code_t::e0504, _range(context, node));
+                return;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t value = syntax::child(context.tree, node, index);
+                type_t type = several ? result_at(types, result, index) : result;
+                _given(checker, context, value, _expression(checker, context, value, type), type);
+            }
+        }
+
+        // `defer { }` (04): its block a scope of its own, which a jump may not leave (E0416).
+        PYCO_NOINLINE static void _defer(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            context.body->defers++;
+            _block(checker, context, syntax::child(context.tree, node, 0));
+            context.body->defers--;
+        }
+
+        static void _statement(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            switch (_kind(context, node))
+            {
+            case syntax::node_kind_t::declaration:
+                _declaration(checker, context, node);
+                break;
+            case syntax::node_kind_t::typed_declaration:
+                _typed_declaration(checker, context, node);
+                break;
+            case syntax::node_kind_t::definition:
+            case syntax::node_kind_t::typed_definition:
+                _local_constant(checker, context, node);
+                break;
+            case syntax::node_kind_t::function_definition:
+            case syntax::node_kind_t::method_definition:
+            case syntax::node_kind_t::struct_definition:
+            case syntax::node_kind_t::enum_definition:
+            case syntax::node_kind_t::interface_definition:
+            case syntax::node_kind_t::distinct_definition:
+                _misplaced(checker, context, node);
+                break;
+            case syntax::node_kind_t::assignment:
+                _assignment(checker, context, node);
+                break;
+            case syntax::node_kind_t::compound_assignment:
+                _compound_assignment(checker, context, node);
+                break;
+            case syntax::node_kind_t::increment:
+                _increment(checker, context, node);
+                break;
+            case syntax::node_kind_t::expression_statement:
+                _expression_statement(checker, context, node);
+                break;
+            case syntax::node_kind_t::if_statement:
+                _if(checker, context, node);
+                break;
+            case syntax::node_kind_t::while_statement:
+                _while(checker, context, node);
+                break;
+            case syntax::node_kind_t::for_statement:
+                _for(checker, context, node);
+                break;
+            case syntax::node_kind_t::c_style_for:
+                _c_style_for(checker, context, node);
+                break;
+            case syntax::node_kind_t::break_statement:
+            case syntax::node_kind_t::continue_statement:
+                _jump(checker, context, node);
+                break;
+            case syntax::node_kind_t::return_statement:
+                _return(checker, context, node);
+                break;
+            case syntax::node_kind_t::defer_statement:
+                _defer(checker, context, node);
+                break;
+            case syntax::node_kind_t::block:
+                _block(checker, context, node);
+                break;
+            case syntax::node_kind_t::emit:
+                _unsupported(checker, feature_t::events, context.file, _range(context, node));
+                break;
+            default:
+                break; // an error node, which the parser reported (K4)
+            }
+        }
+
+        // ---- bodies -------------------------------------------------------------------------------------------------
+
+        // A function's body: its parameters in its own scope, visible everywhere in it (02), then its block.
+        static void _check_body(_checker_t *checker, symbol_t function)
+        {
+            const symbol_row_t row = _row(checker, function);
+            _body_t *body = &checker->body;
+            core::clear(&body->names);
+            core::clear(&body->declared);
+            core::clear(&body->blocks);
+            core::clear(&body->loops);
+            core::clear(&body->undefined);
+            body->defers = 0;
+            body->function = function;
+            _context_t context = _context(checker, row.file);
+            context.body = body;
+            uint32_t count = syntax::child_count(context.tree, row.node);
+            uint32_t block = syntax::child(context.tree, row.node, count - 1);
+            uint32_t parameters = syntax::child(context.tree, row.node, _past_annotations(checker, context, row.node) + 1);
+            if (_kind(context, block) != syntax::node_kind_t::block || _kind(context, parameters) != syntax::node_kind_t::parameters)
+            {
+                return;
+            }
+            for (uint32_t index = 0; index < syntax::child_count(context.tree, parameters); index++)
+            {
+                symbol_t parameter = core::at(&context.side->symbols, syntax::child(context.tree, parameters, index));
+                if (parameter._value != 0 && !core::find(&body->names, _row(checker, parameter).name) && !core::insert(&body->names, _row(checker, parameter).name, parameter))
+                {
+                    _refused(checker);
+                }
+            }
+            _block(checker, context, block);
+        }
+
+        static bool _has_body(_checker_t *checker, symbol_t function)
+        {
+            const symbol_row_t &row = _row(checker, function);
+            return row.kind == symbol_kind_t::function && !same(row.type, TYPE_ERROR) && kind_of(&checker->model->types, row.type) == type_kind_t::signature;
+        }
+
+        void _check_bodies(_checker_t *checker)
+        {
+            const program_t *program = checker->program;
+            for (uint32_t file = 0; file < program->files.count && !checker->refused; file++)
+            {
+                _context_t context = _context(checker, file);
+                uint32_t count = syntax::child_count(context.tree, 0);
+                for (uint32_t index = 0; index < count && !checker->refused; index++)
+                {
+                    uint32_t item = syntax::child(context.tree, 0, index);
+                    if (_kind(context, item) != syntax::node_kind_t::function_definition)
+                    {
+                        continue;
+                    }
+                    symbol_t function = core::at(&context.side->symbols, syntax::child(context.tree, item, _past_annotations(checker, context, item)));
+                    if (function._value != 0 && _has_body(checker, function))
+                    {
+                        _check_body(checker, function);
+                    }
+                }
+            }
+            // The misplaced ones queue as they are met, and may queue more.
+            for (uint32_t index = 0; index < checker->misplaced.count && !checker->refused; index++)
+            {
+                symbol_t function = core::at(&checker->misplaced, index);
+                if (_has_body(checker, function))
+                {
+                    _check_body(checker, function);
+                }
+            }
+        }
+    } // namespace semantic
+} // namespace pyco

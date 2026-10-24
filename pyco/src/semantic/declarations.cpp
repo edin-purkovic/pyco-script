@@ -1,12 +1,12 @@
 // semantic/declarations.cpp - check() and the module level's pass (semantic.h, plans/003 04 R2): every definition of
 // every file of every module collected into its module's scope before anything resolves, so a use is one lookup and
 // the module level is order-independent (02). Then each `NAME :: right` is classified as a constant or an alias,
-// functions' signatures are resolved, constants are resolved in dependency order (constants.cpp), and the statements
-// that stand at the module level are refused (E0213).
+// functions' signatures are resolved, constants are resolved in dependency order (constants.cpp), the statements that
+// stand at the module level are refused (E0213), and every function body is checked (bodies.cpp).
 //
 // Names are checked where they are declared: their case (E0206, E0207) and `__` (E0208), and the shadowing ban (D12,
 // E0201) against everything visible there. A name that breaks a rule still declares, so its uses are quiet (V3). The
-// rename fixes need every use in the module, bodies' included, so they land with stage 05 (04 C, 2026-10-24).
+// rename fixes need every use, other modules' included, so they come once every body is checked (05 R11).
 
 #include "checker.h"
 
@@ -72,7 +72,12 @@ namespace pyco
 
         symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name)
         {
-            const symbol_t *found = core::find(&core::at(&checker->file_scopes, context.file).names, name);
+            const symbol_t *found = context.body ? core::find(&context.body->names, name) : nullptr;
+            if (found)
+            {
+                return *found;
+            }
+            found = core::find(&core::at(&checker->file_scopes, context.file).names, name);
             if (found)
             {
                 return *found;
@@ -191,10 +196,13 @@ namespace pyco
             core::at(&context.side->resolutions, node) = resolution;
         }
 
+        // The status names the earliest construct beyond the subset in program order, whichever pass meets it (05 R9):
+        // the program's files are in its order, and a file's constructs by their place.
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range)
         {
             model_t *model = checker->model;
-            if (model->feature == feature_t::none)
+            bool earlier = model->feature == feature_t::none || file < model->feature_file || (file == model->feature_file && range.start._value < model->feature_range.start._value);
+            if (earlier)
             {
                 model->feature = feature;
                 model->feature_file = file;
@@ -204,6 +212,11 @@ namespace pyco
 
         void _undefined(_checker_t *checker, const _context_t &context, uint32_t name_node)
         {
+            if (context.body)
+            {
+                _body_undefined(checker, context, name_node, false);
+                return;
+            }
             core::name_t name = _name(context, name_node);
             _module_scope_t &scope = core::at(&checker->scopes, context.module);
             if (core::find(&scope.undefined, name))
@@ -283,10 +296,21 @@ namespace pyco
         }
 
         // A name's case and `__`, one diagnostic a name: E0208 first, since renaming fixes the case as well.
-        static void _check_name(_checker_t *checker, const _context_t &context, uint32_t name_node, bool constant)
+        void _check_name(_checker_t *checker, const _context_t &context, uint32_t name_node, bool constant)
         {
-            source::range_t range = _range(context, name_node);
+            _check_spelling(checker, _range(context, name_node), constant);
+        }
+
+        void _check_spelling(_checker_t *checker, source::range_t range, bool constant)
+        {
             core::string_view_t name = _text(checker, range);
+            for (uint32_t at = 0; at < name.length; at++)
+            {
+                if (static_cast<unsigned char>(name.data[at]) >= 0x80)
+                {
+                    return; // the lexer's E0104 stands at the character: one mistake once
+                }
+            }
             uint32_t doubled = 0;
             if (core::find(name, core::text("__"), &doubled))
             {
@@ -335,8 +359,7 @@ namespace pyco
 
         // ---- collection ---------------------------------------------------------------------------------------------
 
-        // The first child of a definition that is not an annotation: its name.
-        static uint32_t _past_annotations(_checker_t *checker, const _context_t &context, uint32_t node)
+        uint32_t _past_annotations(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t index = 0;
             uint32_t count = syntax::child_count(context.tree, node);
@@ -626,6 +649,10 @@ namespace pyco
                 source::range_t later = _range(other_context, other.name_node);
                 diagnostics::report(checker->diagnostics, code_t::e0201, later, _text(checker, later));
                 diagnostics::label(checker->diagnostics, range, core::text("declared here first"));
+                // The file's name is the import's, but which of the two a use meant is not known: its uses are quiet.
+                symbol_row_t &bound = _row(checker, symbol);
+                bound.flags |= SYMBOL_ERRONEOUS;
+                bound.target = {0};
                 return true;
             }
             if (core::find(&checker->universe, row.name))
@@ -1062,6 +1089,27 @@ namespace pyco
             }
         }
 
+        bool _denotes_type(_checker_t *checker, const _context_t &context, uint32_t right)
+        {
+            symbol_t next = {0};
+            _definition_class_t found = _class_of_right(checker, context, right, &next);
+            if (found == _definition_class_t::unknown)
+            {
+                found = core::at(&checker->declared, next._value).definition_class; // classified at the module level
+            }
+            return found == _definition_class_t::alias;
+        }
+
+        type_t _no_results(_checker_t *checker)
+        {
+            if (checker->no_results._value == 0 && !intern_results(&checker->model->types, {.data = nullptr, .count = 0}, &checker->no_results))
+            {
+                _refused(checker);
+                return TYPE_ERROR;
+            }
+            return checker->no_results;
+        }
+
         static uint32_t _right_of(_checker_t *checker, const symbol_row_t &row)
         {
             _context_t context = _context(checker, row.file);
@@ -1167,7 +1215,7 @@ namespace pyco
             }
         }
 
-        static void _signature(_checker_t *checker, symbol_t function, core::array_t<symbol_t> *parameters, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes)
+        void _signature(_checker_t *checker, symbol_t function, core::array_t<symbol_t> *parameters, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes)
         {
             symbol_row_t &row = _row(checker, function);
             _context_t context = _context(checker, row.file);
@@ -1202,7 +1250,7 @@ namespace pyco
                 uint8_t flags = _node(context, parameter).flags;
                 parameter_mode_t mode = (flags & syntax::NODE_MUTABLE) ? parameter_mode_t::mutable_reference : ((flags & syntax::NODE_REFERENCE) ? parameter_mode_t::reference : parameter_mode_t::value);
                 _check_parameter_name(checker, context, name_node, {.data = parameters->data, .count = parameters->count});
-                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = parameter, .name_node = name_node, .type = type});
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = parameter, .name_node = name_node, .type = type, .mode = mode});
                 if (symbol._value == 0 || !core::push(parameters, symbol) || !core::push(types, type) || !core::push(modes, mode))
                 {
                     _refused(checker);
@@ -1365,6 +1413,13 @@ namespace pyco
             core::destroy(&checker->floats);
             core::destroy(&checker->computations);
             core::destroy(&checker->text);
+            core::destroy(&checker->body.names);
+            core::destroy(&checker->body.declared);
+            core::destroy(&checker->body.blocks);
+            core::destroy(&checker->body.loops);
+            core::destroy(&checker->body.undefined);
+            core::destroy(&checker->misplaced);
+            core::destroy(&checker->references);
         }
 
         bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options)
@@ -1389,6 +1444,10 @@ namespace pyco
                 .floats = {.allocator = allocator},
                 .computations = {.allocator = allocator},
                 .text = {.bytes = {.allocator = allocator}},
+                .body = {.function = {0}, .names = {.allocator = allocator}, .declared = {.allocator = allocator}, .blocks = {.allocator = allocator}, .loops = {.allocator = allocator}, .defers = 0, .undefined = {.allocator = allocator}},
+                .misplaced = {.allocator = allocator},
+                .references = {.allocator = allocator},
+                .no_results = {0},
             };
             if (!_start(&checker))
             {
@@ -1444,16 +1503,11 @@ namespace pyco
                     }
                 }
             }
-            // An unused untyped float's default type stands in for a use only once every use is known: when no body is
-            // left unchecked, which stage 05's walk of bodies makes always so, and when nothing was skipped as
-            // `unsupported`. Until then a diagnostic missed is allowed, as a tag left unmet is (R5); a false one is
-            // not.
-            bool bodies_checked = true;
-            for (uint32_t index = model->first_declared; index < collected && bodies_checked; index++)
-            {
-                bodies_checked = core::at(&model->symbols, index).kind != symbol_kind_t::function;
-            }
-            if (bodies_checked && model->feature == feature_t::none)
+            _check_bodies(&checker);
+            // An unused untyped float's default type stands in for a use only once every use is known: with every body
+            // checked, when nothing was skipped as `unsupported` (05 R6). A missed diagnostic is allowed there, as a
+            // tag left unmet is (R5); a false one is not.
+            if (model->feature == feature_t::none)
             {
                 _finish_untyped_floats(&checker);
             }

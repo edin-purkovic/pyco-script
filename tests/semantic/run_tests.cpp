@@ -166,6 +166,14 @@ static const test::case_t CASES[] = {
     {"long_import_chains_resolve_on_their_own_stack", long_import_chains_resolve_on_their_own_stack},
     {"resolver_refusal_is_reported", resolver_refusal_is_reported},
     {"checker_stack_at_the_nesting_limit", checker_stack_at_the_nesting_limit},
+    {"bodies_report_each_statements_mistakes", bodies_report_each_statements_mistakes},
+    {"bodies_resolve_names_in_their_scopes", bodies_resolve_names_in_their_scopes},
+    {"calls_follow_their_signatures", calls_follow_their_signatures},
+    {"body_fixes_say_what_was_meant", body_fixes_say_what_was_meant},
+    {"bodies_go_on_past_what_m3_lacks", bodies_go_on_past_what_m3_lacks},
+    {"local_constants_fold_and_untyped_floats_wait_for_every_use", local_constants_fold_and_untyped_floats_wait_for_every_use},
+    {"long_bodies_cost_no_stack", long_bodies_cost_no_stack},
+    {"the_dump_shows_a_body", the_dump_shows_a_body},
 };
 
 int main(int argument_count, char **arguments)

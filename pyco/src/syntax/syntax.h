@@ -151,7 +151,6 @@ namespace pyco
         {
             const allocator_t *allocator; // 0 = the heap
             uint32_t file;
-            uint32_t module; // the file's module (source::file_t)
             tokens_t tokens;
             core::array_t<node_t> nodes;
             core::array_t<uint32_t> extra;

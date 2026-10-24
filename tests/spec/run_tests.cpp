@@ -137,7 +137,8 @@ static void _fail_mismatch(test::context_t *context, const spec::specification_t
     core::destroy(&message);
 }
 
-// A failing verdict that is about the manifest: the line to add, remove or correct.
+// A failing verdict that is about the manifest, the line to add, remove or correct; or about the model, which holds an
+// error nothing reported.
 static void _fail_listing(test::context_t *context, const spec::specification_t *specification, uint32_t example, spec::verdict_t verdict, core::string_view_t unsupported, const spec::manifest_entry_t *entry)
 {
     const spec::fence_t &fence = specification->fences.data[specification->examples.data[example].fence];
@@ -156,6 +157,9 @@ static void _fail_listing(test::context_t *context, const spec::specification_t 
     case spec::verdict_t::other_feature:
         built = core::append(&message, core::text("the compilation ends `unsupported` (")) && core::append(&message, unsupported) && core::append(&message, core::text("), not as listed (")) &&
                 core::append(&message, entry->feature) && core::append(&message, core::text("); correct the line to: ")) && spec::append_manifest_line(&message, specification, example, unsupported);
+        break;
+    case spec::verdict_t::unaccounted:
+        built = core::append(&message, core::text("the compilation ends `compiled` with no error reported, and its model holds the error type or an erroneous symbol: an error went unreported (V3)"));
         break;
     case spec::verdict_t::none:
     case spec::verdict_t::passed:
@@ -195,7 +199,7 @@ static void every_example_agrees_with_its_tags(test::context_t *context)
         {
             _fail_mismatch(context, &specification, example, &judgement.compiled, judgement.comparison.mismatches.data[index]);
         }
-        if (spec::fails(verdict) && judgement.comparison.mismatches.count == 0)
+        if (spec::fails(verdict) && (judgement.comparison.mismatches.count == 0 || verdict == spec::verdict_t::unaccounted))
         {
             _fail_listing(context, &specification, example, verdict, judgement.compiled.unsupported, judgement.entry);
         }
@@ -257,6 +261,7 @@ static const test::case_t CASES[] = {
     {"comparison_is_exact_within_the_reach", comparison_is_exact_within_the_reach},
     {"verdicts_follow_v16", verdicts_follow_v16},
     {"examples_are_judged_whole", examples_are_judged_whole},
+    {"errors_are_accounted_for", errors_are_accounted_for},
     {"manifest_hash_is_fnv1a_of_the_block_as_written", manifest_hash_is_fnv1a_of_the_block_as_written},
     {"manifest_lines_are_read_against_the_specification", manifest_lines_are_read_against_the_specification},
     {"fences_have_known_info_strings", fences_have_known_info_strings},

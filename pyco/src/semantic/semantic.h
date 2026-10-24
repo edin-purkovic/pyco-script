@@ -7,7 +7,8 @@
 // reports into a diagnostics list. What it learns is the model_t: the type table, the symbols, the folded constants,
 // and side arrays per file indexed by node (02 R2), since the tree itself is finished and flat. Stage 04 checks the
 // module level of each module: its imports, its definitions and their names, the shadowing ban, functions'
-// signatures, every constant, folded, and the required entry point. Stage 05 adds bodies.
+// signatures, every constant, folded, and the required entry point. Stage 05 walks every function body (bodies.cpp):
+// its blocks and locals, its statements and its calls, each typed by the same expression checker.
 //
 // A construct beyond M3's subset (001/01) ends the compilation `unsupported`, naming the first such feature met
 // (features.inc), and checking goes on past it with the construct in error, so every other diagnostic is still found
@@ -170,6 +171,10 @@ namespace pyco
             unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported
             module_name,            // a qualified import's name in its file (17): `target_module` is what it reaches
             imported_name,          // a selectively imported name in its file: `target` is what it names
+            local,                  // a `:=` local of a function body (02)
+            local_constant,         // a constant defined in a function body, visible from its definition on
+            loop_variable,          // a `for` loop's variable, read-only (04)
+            label,                  // a loop's label (04), in a namespace of its own: `node` is its loop
         };
 
         // The universe's functions (02 "The universe scope"), those M3 supports.
@@ -219,6 +224,7 @@ namespace pyco
             built_in_t built_in;    // a built-in function's
             feature_t feature;      // what an unsupported symbol is, or the module an unsupported import names
             uint32_t flags;         // SYMBOL_*
+            parameter_mode_t mode;  // a parameter's, as its function's signature has it
             uint32_t uses;          // how many names resolve to it, so far
             symbol_t target;        // an imported name's: the definition it names; 0 when its import is in error
             uint32_t target_module; // a module name's: the program's module it reaches
@@ -248,6 +254,7 @@ namespace pyco
             type_argument, // the bracket of a deliberate conversion, `saturating_convert[uint8]`
             limit,         // the selector of `T.MAXIMUM` and the other limits
             export_name,   // the selector of `shapes.area`, a module's export reached through its name (17)
+            call,          // the arguments of a call of a script function, whose symbol its callee's name records (05)
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.

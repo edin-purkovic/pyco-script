@@ -565,9 +565,10 @@ void untyped_floats_are_computed_in_each_type(test::context_t *context)
         // A constant used by another is not unused: its default type stands in only where nothing uses it.
         {"LARGE :: 1e300\nTWICE :: LARGE * 2.0\nX :: float64(TWICE)", "", ""},
         {"LARGE :: 1e300\nTWICE :: LARGE * 2.0", "E0304 2 `LARGE`\n", ""},
-        // Every use must be known first: a body may hold one until stage 05 checks bodies, and an unsupported
+        // Every use must be known first: every body is checked, so a body's use counts (05 R6), and an unsupported
         // construct may hold one it skipped.
-        {"UNUSED :: 1e40\nmain :: function() {\n}", "", ""},
+        {"UNUSED :: 1e40\nmain :: function() {\n}", "E0304 1 `1e40`\n", ""},
+        {"USED :: 1e40\nmain :: function() float64 {\n    return USED\n}", "", ""},
         {"UNUSED :: 1e40\nTEXT :: \"a\"", "", ""},
     };
     uint32_t rows = 0;
@@ -661,7 +662,7 @@ void unsupported_names_the_first_feature_met(test::context_t *context)
 void unsupported_compilations_report_what_they_check(test::context_t *context)
 {
     // Checking goes on past an unsupported construct, which takes the error type quietly: every other diagnostic is
-    // still found, and the first feature met is the one the status names (R5).
+    // still found (R5), and the status names the earliest construct in program order, whichever pass meets it (05 R9).
     struct order_t
     {
         const char *source;
@@ -669,8 +670,8 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets definitions before any constant's expression is checked.
-        {"X :: \"a\"\npoint :: struct { x int }", "structs", ""},
+        // Collection meets the struct before any constant's expression is checked, but the string stands first.
+        {"X :: \"a\"\npoint :: struct { x int }", "strings", ""},
         {"point :: struct { x int }\nmax_health :: 100", "structs", "E0206 2 `max_health`\n"},
         {"X :: \"a\"\nY :: X + 1\nZ :: int8(100) * int8(2)", "strings", "E0308 3 `int8(100) * int8(2)`\n"},
         // A use of an unsupported definition is quiet.

@@ -5,10 +5,12 @@
 //   declarations.cpp  check(): the module-level pass, its collection of definitions and of each file's imports, names,
 //                     the shadowing ban, qualified names, module-level statements (E0213), signatures and the entry
 //                     point (E2006, E2007)
+//   bodies.cpp        function bodies: their scopes and blocks, locals and local constants, and every statement
 //   constants.cpp     constants resolved in dependency order on the resolution's own stack, E0210's cycles, typed
 //                     definitions (E0211), and untyped float constants nothing uses
-//   expressions.cpp   the expression checker: every form a constant can hold, typed by 03's rules and folded
-//   calls.cpp         the postfix forms: conversions, limits, built-in functions and deliberate conversions
+//   expressions.cpp   the expression checker: every form a constant or a body holds, typed by 03's rules and folded
+//   calls.cpp         the postfix forms: calls of script functions, conversions, limits, built-in functions and
+//                     deliberate conversions
 //   folding.cpp       values: making them, and 03's operations on them through core/scalars.h
 //   universe.cpp      the universe scope
 //   types.cpp         the type table
@@ -98,6 +100,47 @@ namespace pyco
             uint32_t next;
         };
 
+        // An open block of a body: where its names start on the body's stack, and the statement being checked, from
+        // which E0203's search looks further down (05 R1).
+        struct _block_t
+        {
+            uint32_t node;
+            uint32_t first_name; // in the body's `declared`
+            uint32_t statement;  // the index of the child being checked
+        };
+
+        // A loop a `break` or `continue` may act on: its statement, its label's symbol, and the deferred blocks around
+        // it, so a jump out of a deferred block is seen (E0416).
+        struct _loop_t
+        {
+            uint32_t node;
+            symbol_t label; // 0 for a loop without one
+            uint32_t defers;
+        };
+
+        // A function body's scope (05 R1): one map from name to symbol, since the shadowing ban lets at most one
+        // symbol of a name be visible, with the names each open block declared, which its end removes. Labels have a
+        // namespace of their own, the loops' (04).
+        struct _body_t
+        {
+            symbol_t function;
+            core::hash_map_t<core::name_t, symbol_t> names;
+            core::array_t<symbol_t> declared;
+            core::array_t<_block_t> blocks;
+            core::array_t<_loop_t> loops;
+            uint32_t defers;                                // the deferred blocks around the statement being checked
+            core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
+        };
+
+        // A variable a call passes by reference, for E0511: two `&mutable` arguments, or one and a `&` parameter, may
+        // not name the same variable.
+        struct _reference_t
+        {
+            symbol_t variable;
+            bool mutable_reference;
+            uint32_t node;
+        };
+
         struct _checker_t
         {
             const program_t *program;
@@ -120,11 +163,15 @@ namespace pyco
             uint32_t visits;
             core::array_t<_float_detail_t> floats; // per value
             core::array_t<_computation_t> computations;
-            core::string_builder_t text; // scratch for diagnostics' arguments, notes and fixes
+            core::string_builder_t text;            // scratch for diagnostics' arguments, notes and fixes
+            _body_t body;                           // the body being checked, reused for each
+            core::array_t<symbol_t> misplaced;      // functions defined in a body (E0212), whose bodies wait their turn
+            core::array_t<_reference_t> references; // the calls being checked, each from its own base
+            type_t no_results;                      // a call that returns nothing, interned once it is needed
         };
 
-        // Where an expression is checked: its file, with its tree and side arrays, and whether a constant expression
-        // is required there (18's five places; at the module level, every expression).
+        // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
+        // required there (18's five places; at the module level, every expression), and the body it stands in, if any.
         struct _context_t
         {
             uint32_t file;
@@ -132,6 +179,7 @@ namespace pyco
             const syntax::tree_t *tree;
             file_model_t *side;
             bool requires_constant;
+            _body_t *body;
         };
 
         // What checking an expression gives: its type where it stands, and its value when it is constant.
@@ -143,6 +191,38 @@ namespace pyco
 
         constexpr _operand_t ERROR_OPERAND = {.type = TYPE_ERROR, .value = {0}};
 
+        // One side of a binary operator, or a ternary's arm: its operand, its node (0 for a chain's prefix), and its
+        // range.
+        struct _side_t
+        {
+            _operand_t operand;
+            uint32_t node;
+            source::range_t range;
+        };
+
+        enum class _operator_t : uint32_t
+        {
+            none = 0,
+            add,
+            subtract,
+            multiply,
+            divide,
+            remainder,
+            bit_and,
+            bit_or,
+            bit_xor,
+            shift_left,
+            shift_right,
+            logic_and,
+            logic_or,
+            equal,
+            not_equal,
+            less,
+            less_equal,
+            greater,
+            greater_equal,
+        };
+
         // ---- declarations.cpp ---------------------------------------------------------------------------------------
 
         _context_t _context(_checker_t *checker, uint32_t file);
@@ -153,8 +233,8 @@ namespace pyco
         core::name_t _name(const _context_t &context, uint32_t name_node);
         const syntax::node_t &_node(const _context_t &context, uint32_t node);
         syntax::node_kind_t _kind(const _context_t &context, uint32_t node);
-        // The symbol a scope holds for a name where the module level of `context`'s file sees it: the file's imports,
-        // the module's scope, then the universe.
+        // The symbol a scope holds for a name where `context` sees it: its body's names, the file's imports, the
+        // module's scope, then the universe.
         symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name);
         // What a symbol a scope holds means: an imported name the definition it names; anything else, an imported name
         // in error among them, itself.
@@ -174,11 +254,33 @@ namespace pyco
         void _record_resolution(const _context_t &context, uint32_t node, resolution_t resolution);
         // The first construct beyond M3's subset decides the status; checking goes on past every one (R5).
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
-        // E0202 at a name nothing declares, once per name at the module level (V3).
+        // E0202 at a name nothing declares, once per name at the module level and once per name of a body (V3); in a
+        // body, E0203 when the name is declared further down (bodies.cpp).
         void _undefined(_checker_t *checker, const _context_t &context, uint32_t name_node);
         void _refused(_checker_t *checker);
         // The scratch text, cleared, for building one argument.
         core::string_builder_t *_scratch(_checker_t *checker);
+        // A declared name's case and `__` (E0206, E0207, E0208), at its node or at a range of its own.
+        void _check_name(_checker_t *checker, const _context_t &context, uint32_t name_node, bool constant);
+        void _check_spelling(_checker_t *checker, source::range_t range, bool constant);
+        // The first child of a definition that is not an annotation: its name.
+        uint32_t _past_annotations(_checker_t *checker, const _context_t &context, uint32_t node);
+        // A function's signature, its parameters' symbols recorded at their nodes; `parameters`, `types` and `modes`
+        // are scratch.
+        void _signature(_checker_t *checker, symbol_t function, core::array_t<symbol_t> *parameters, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes);
+        // Whether `name :: right` names a type, which makes it an alias (02 R8), every module-level one classified.
+        bool _denotes_type(_checker_t *checker, const _context_t &context, uint32_t right);
+        // The type of a call that returns nothing: no results.
+        type_t _no_results(_checker_t *checker);
+
+        // ---- bodies.cpp ---------------------------------------------------------------------------------------------
+
+        // Every function body of the program, in program order, then those defined where they may not be (E0212).
+        void _check_bodies(_checker_t *checker);
+        // A body's name nothing visible declares: E0203 when an open block declares it further down, labelled there,
+        // else E0202, with `:=`'s note and fix for a lone target of the assignment whose `=` is `assignment` (0 for
+        // any other); once per name of the body.
+        void _body_undefined(_checker_t *checker, const _context_t &context, uint32_t name_node, uint32_t assignment);
 
         // ---- universe.cpp -------------------------------------------------------------------------------------------
 
@@ -188,14 +290,30 @@ namespace pyco
 
         // Resolves a constant and, first, every constant it depends on, as one walk on the resolution's own stack (K3).
         void _resolve_constant(_checker_t *checker, symbol_t constant);
+        // A constant definition's type and value, `NAME :: value` or E0211's `NAME :: T = value`, at the module level
+        // or in a body; the error type when its expression is in error or not constant (E0209).
+        _operand_t _constant_value(_checker_t *checker, const _context_t &context, uint32_t definition);
         // Gives every untyped float constant that nothing uses its default type, which stands in for a use (C4).
         void _finish_untyped_floats(_checker_t *checker);
 
         // ---- expressions.cpp ----------------------------------------------------------------------------------------
 
         // Checks an expression and folds it when its operands are constant. `expected` is the type its context gives
-        // an untyped constant (03's five rules), or TYPE_NONE; the caller adapts the result.
+        // an untyped constant (03's five rules), or TYPE_NONE; the caller adapts the result. A call that gives several
+        // results or none is no value (E0514).
         _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        // An expression where a call's several results or none are allowed: a call statement, a discard, a
+        // destructuring, a forwarding `return` and a ternary's arm, each of which says what it does with them.
+        _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        // Whether a type is a call's several results or none, which is no value.
+        bool _is_results(const _checker_t *checker, type_t type);
+        // 03's binary operators on two checked sides: arithmetic, bitwise and shifts, as a compound assignment applies
+        // them (bodies.cpp).
+        _operand_t _binary(_checker_t *checker, const _context_t &context, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range);
+        // E0301, labelled with each side's type.
+        void _different_types(_checker_t *checker, const _side_t &left, const _side_t &right, source::range_t range);
+        // E0401 at a condition that is not a `bool`, with the fix that compares an integer with zero.
+        void _not_a_condition(_checker_t *checker, const _context_t &context, uint32_t part, _operand_t operand);
         // What a use of `symbol` at `node` gives as a value, `symbol` being what the name or qualified name means: a
         // constant's value, resolved first if it is not yet, or the error type, reported where the symbol is no value.
         _operand_t _symbol_operand(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol);
@@ -222,29 +340,6 @@ namespace pyco
         _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call);
 
         // ---- folding.cpp --------------------------------------------------------------------------------------------
-
-        enum class _operator_t : uint32_t
-        {
-            none = 0,
-            add,
-            subtract,
-            multiply,
-            divide,
-            remainder,
-            bit_and,
-            bit_or,
-            bit_xor,
-            shift_left,
-            shift_right,
-            logic_and,
-            logic_or,
-            equal,
-            not_equal,
-            less,
-            less_equal,
-            greater,
-            greater_equal,
-        };
 
         _operator_t _operator_of(syntax::token_kind_t kind);
 

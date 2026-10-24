@@ -1,7 +1,8 @@
-// semantic/constants.cpp - module-level constants, resolved lazily in dependency order (V15, plans/003 04 R4). A
-// constant is checked only once every constant it names is: its dependencies are found first, by a walk over its
-// expression that looks names up as the checker will, and are resolved before it. The walk is Tarjan's, on the
-// resolution's own stack rather than the compiler's (K3), so a chain of ten thousand constants costs no native stack.
+// semantic/constants.cpp - module-level constants, resolved lazily in dependency order (V15, plans/003 04 R4), and the
+// check every constant's expression takes, a body's local constants' included (05 R1). A constant is checked only
+// once every constant it names is: its dependencies are found first, by a walk over its expression that looks names
+// up as the checker will, and are resolved before it. The walk is Tarjan's, on the resolution's own stack rather than
+// the compiler's (K3), so a chain of ten thousand constants costs no native stack.
 //
 // **E0210 is one report per strongly connected component** that holds a cycle (04 C, 2026-10-24): at its first member
 // in path and source order, which is its lowest symbol id, with a label on each other member. A constant that names
@@ -96,20 +97,14 @@ namespace pyco
             diagnostics::edit(checker->diagnostics, range, core::view(converted));
         }
 
-        // Checks one constant's expression, every constant it names already resolved or erroneous.
-        static void _check_constant(_checker_t *checker, symbol_t constant)
+        _operand_t _constant_value(_checker_t *checker, const _context_t &context, uint32_t definition)
         {
-            const symbol_row_t row = _row(checker, constant);
-            _context_t context = _context(checker, row.file);
-            context.requires_constant = true;
-            type_t type = TYPE_ERROR;
-            value_t value = {0};
-            if (_kind(context, row.node) == syntax::node_kind_t::typed_definition)
+            if (_kind(context, definition) == syntax::node_kind_t::typed_definition)
             {
                 // `NAME :: T = value` is E0211, read as its fix reads it: `NAME :: T(value)` (04 R8).
-                uint32_t count = syntax::child_count(context.tree, row.node);
-                uint32_t type_node = syntax::child(context.tree, row.node, count - 2);
-                uint32_t value_node = syntax::child(context.tree, row.node, count - 1);
+                uint32_t count = syntax::child_count(context.tree, definition);
+                uint32_t type_node = syntax::child(context.tree, definition, count - 2);
+                uint32_t value_node = syntax::child(context.tree, definition, count - 1);
                 type_t written = _resolve_type(checker, context, type_node);
                 _operand_t operand = _expression(checker, context, value_node, written);
                 source::range_t range = _span(_range(context, type_node), _range(context, value_node));
@@ -119,34 +114,33 @@ namespace pyco
                 {
                     operand = _convert(checker, written, operand, _range(context, value_node), _range(context, value_node));
                 }
-                if (same(operand.type, written) && operand.value._value != 0)
-                {
-                    type = written;
-                    value = operand.value;
-                }
+                return same(operand.type, written) && operand.value._value != 0 ? operand : ERROR_OPERAND;
             }
-            else
+            uint32_t right = _value_node(context, definition);
+            _operand_t operand = _expression(checker, context, right, TYPE_NONE);
+            if (!same(operand.type, TYPE_ERROR) && operand.value._value == 0)
             {
-                uint32_t right = _value_node(context, row.node);
-                _operand_t operand = _expression(checker, context, right, TYPE_NONE);
-                if (!same(operand.type, TYPE_ERROR) && operand.value._value == 0)
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));
-                }
-                else if (!same(operand.type, TYPE_ERROR))
-                {
-                    type = operand.type;
-                    value = operand.value;
-                }
+                diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));
+                return ERROR_OPERAND;
             }
+            return operand;
+        }
+
+        // Checks one constant's expression, every constant it names already resolved or erroneous.
+        static void _check_constant(_checker_t *checker, symbol_t constant)
+        {
+            const symbol_row_t row = _row(checker, constant);
+            _context_t context = _context(checker, row.file);
+            context.requires_constant = true;
+            _operand_t operand = _constant_value(checker, context, row.node);
             symbol_row_t &resolved = _row(checker, constant);
             if (resolved.flags & SYMBOL_ERRONEOUS)
             {
                 return; // in a cycle: its type stays the error type
             }
-            resolved.type = type;
-            resolved.value = value;
-            if (same(type, TYPE_ERROR))
+            resolved.type = operand.type;
+            resolved.value = operand.value;
+            if (same(operand.type, TYPE_ERROR))
             {
                 resolved.flags |= SYMBOL_ERRONEOUS;
             }
@@ -259,7 +253,8 @@ namespace pyco
             for (uint32_t index = model->first_declared; index < model->symbols.count; index++)
             {
                 const symbol_row_t row = core::at(&model->symbols, index);
-                if (row.kind != symbol_kind_t::constant || (row.flags & SYMBOL_ERRONEOUS) || !same(row.type, TYPE_UNTYPED_FLOAT) || row.uses != 0)
+                bool constant = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::local_constant;
+                if (!constant || (row.flags & SYMBOL_ERRONEOUS) || !same(row.type, TYPE_UNTYPED_FLOAT) || row.uses != 0)
                 {
                     continue;
                 }

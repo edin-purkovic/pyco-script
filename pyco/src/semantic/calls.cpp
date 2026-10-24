@@ -1,8 +1,9 @@
-// semantic/calls.cpp - the postfix forms a constant can hold (checker.h, plans/003 04 R3): conversions `T(x)`, limits
-// `T.MAXIMUM`, the universe's scalar functions and its deliberate conversions `saturating_convert[T](x)`. A suffix goes
-// by what it resolves to (Q5), and its resolution is recorded at its node for the IR builder (V2). A call of a script
-// function in a constant expression is V15's compile-time call, which M3's evaluator does not run: it ends
-// `unsupported`. Fields, indexing, methods and type arguments of generics are M4's.
+// semantic/calls.cpp - the postfix forms (checker.h, plans/003 04 R3, 05 R3): calls of script functions with D15's
+// checks, conversions `T(x)`, limits `T.MAXIMUM`, the universe's scalar functions, `assert`, and its deliberate
+// conversions `saturating_convert[T](x)`. A suffix goes by what it resolves to (Q5), and its resolution is recorded at
+// its node for the IR builder (V2). A call of a script function in a constant expression is V15's compile-time call,
+// which M3's evaluator does not run: it ends `unsupported`. Fields, indexing, methods and type arguments of generics
+// are M4's.
 
 #include "checker.h"
 
@@ -555,6 +556,242 @@ namespace pyco
             return {.type = target, .value = _typed_value(checker, target, _fold_saturating_convert(target, constant.type, constant.bits))};
         }
 
+        // ---- calls of script functions (05 "Calls", D15)
+        // -------------------------------------------------------------
+
+        // E0506 at an argument, labelled at its parameter with the type it takes.
+        static void _wrong_argument(_checker_t *checker, symbol_t function, uint32_t index, type_t type, source::range_t argument)
+        {
+            diagnostics::report(checker->diagnostics, code_t::e0506, argument);
+            const symbol_row_t &row = _row(checker, function);
+            _context_t defined = _context(checker, row.file);
+            uint32_t parameters = syntax::child(defined.tree, row.node, _past_annotations(checker, defined, row.node) + 1);
+            uint32_t parameter = syntax::child(defined.tree, parameters, index);
+            core::string_builder_t *label = _scratch(checker);
+            if (!core::append(label, core::text("this parameter takes `")) || !append_type_name(label, &checker->model->types, type) || !core::append(label, core::text("`")))
+            {
+                _refused(checker);
+            }
+            diagnostics::label(checker->diagnostics, _range(defined, syntax::child(defined.tree, parameter, _past_annotations(checker, defined, parameter))), core::view(label));
+        }
+
+        // A by-value or `&` argument: any expression of the parameter's type, an untyped constant taking it (03), and
+        // no marker (E0509 and E0522, each removed by its fix).
+        PYCO_NOINLINE static bool _value_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument)
+        {
+            syntax::node_kind_t kind = _kind(context, argument);
+            uint32_t inner = argument;
+            if (kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument)
+            {
+                inner = syntax::child(context.tree, argument, 0);
+                _marked_argument(checker, context, argument, kind, inner);
+            }
+            _operand_t operand = _expression(checker, context, inner, type);
+            if (same(operand.type, TYPE_ERROR) || same(type, TYPE_ERROR))
+            {
+                return false;
+            }
+            _adapted_t adapted = _adapt(checker, context, inner, _range(context, inner), &operand, type);
+            if (adapted == _adapted_t::failed)
+            {
+                return false;
+            }
+            if (adapted == _adapted_t::mismatch || !same(operand.type, type))
+            {
+                _wrong_argument(checker, function, index, type, _range(context, inner));
+                return false;
+            }
+            return true;
+        }
+
+        // The variable an argument names, when it can be written: a local, or a `&mutable` parameter of the caller.
+        static symbol_t _writable(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            if (_kind(context, node) != syntax::node_kind_t::name)
+            {
+                return {0};
+            }
+            symbol_t symbol = _lookup(checker, context, _name(context, node));
+            if (symbol._value == 0)
+            {
+                return {0};
+            }
+            const symbol_row_t &row = _row(checker, symbol);
+            bool writable = row.kind == symbol_kind_t::local || (row.kind == symbol_kind_t::parameter && row.mode == parameter_mode_t::mutable_reference);
+            return writable ? symbol : symbol_t{0};
+        }
+
+        // E0511: a variable passed as `&mutable` and, in the same call, as another `&mutable` argument or to a `&`
+        // parameter, at the later of the two, labelled at the other. Passing it by value as well is allowed.
+        static bool _exclusive(_checker_t *checker, const _context_t &context, uint32_t base, symbol_t variable, bool mutable_reference, uint32_t node)
+        {
+            for (uint32_t index = base; index < checker->references.count; index++)
+            {
+                const _reference_t &other = core::at(&checker->references, index);
+                if (other.variable._value == variable._value && (mutable_reference || other.mutable_reference))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0511, _range(context, node));
+                    diagnostics::label(checker->diagnostics, _range(context, other.node), core::text("passed here too"));
+                    return false;
+                }
+            }
+            if (!core::push(&checker->references, {.variable = variable, .mutable_reference = mutable_reference, .node = node}))
+            {
+                _refused(checker);
+            }
+            return true;
+        }
+
+        // A `&mutable` argument: `&mutable variable` (E0508 without the marker, E0522 for a bare `&`), the variable a
+        // local or a `&mutable` parameter of the caller (E0510 for anything else), of the parameter's type exactly.
+        PYCO_NOINLINE static bool _mutable_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument, uint32_t base)
+        {
+            syntax::node_kind_t kind = _kind(context, argument);
+            uint32_t inner = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
+            if (_kind(context, inner) == syntax::node_kind_t::name && _lookup(checker, context, _name(context, inner))._value == 0)
+            {
+                _undefined(checker, context, inner);
+                return false;
+            }
+            symbol_t variable = _writable(checker, context, inner);
+            if (variable._value == 0)
+            {
+                _operand_t operand = _expression(checker, context, inner, TYPE_NONE);
+                if (!same(operand.type, TYPE_ERROR))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0510, _range(context, inner));
+                }
+                return false;
+            }
+            if (kind == syntax::node_kind_t::reference_argument)
+            {
+                source::range_t marker = _token_range(context, _node(context, argument).first_token);
+                diagnostics::report(checker->diagnostics, code_t::e0522, marker);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("the parameter is `&mutable`"));
+                diagnostics::edit(checker->diagnostics, {.start = marker.end, .end = marker.end}, core::text("mutable "));
+            }
+            else if (kind != syntax::node_kind_t::mutable_argument)
+            {
+                source::range_t written = _range(context, argument);
+                diagnostics::report(checker->diagnostics, code_t::e0508, written);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("mark it"));
+                diagnostics::edit(checker->diagnostics, {.start = written.start, .end = written.start}, core::text("&mutable "));
+            }
+            _symbol_operand(checker, context, inner, variable);
+            const symbol_row_t &row = _row(checker, variable);
+            if (same(row.type, TYPE_ERROR) || same(type, TYPE_ERROR))
+            {
+                return false;
+            }
+            if (!same(row.type, type))
+            {
+                _wrong_argument(checker, function, index, type, _range(context, inner));
+                return false;
+            }
+            _record(context, inner, row.type, {0});
+            return _exclusive(checker, context, base, variable, true, inner);
+        }
+
+        // A call of a script function (05 "Calls", D15): its arguments' count (E0505, labelled at the definition), each
+        // one's type (E0506, labelled at the parameter) and mode, and its result: one type, or a `results` type for
+        // none or several, which only a statement, a discard, a destructuring or a forwarding `return` takes (E0514).
+        PYCO_NOINLINE static _operand_t _script_call(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t arguments, source::range_t call)
+        {
+            _record_resolution(context, arguments, resolution_t::call);
+            const symbol_row_t row = _row(checker, function);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            const type_table_t *types = &checker->model->types;
+            bool known = !same(row.type, TYPE_ERROR) && !(row.flags & SYMBOL_ERRONEOUS);
+            if (!known || count != parameter_count(types, row.type))
+            {
+                // Each argument checked as a value, its marker whatever its parameter would have wanted.
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    uint32_t argument = syntax::child(context.tree, arguments, index);
+                    syntax::node_kind_t kind = _kind(context, argument);
+                    bool marked = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument;
+                    if (kind != syntax::node_kind_t::named_argument)
+                    {
+                        _expression(checker, context, marked ? syntax::child(context.tree, argument, 0) : argument, TYPE_NONE);
+                    }
+                }
+                if (known)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, row.file), row.name_node), core::text("defined here"));
+                }
+                return ERROR_OPERAND;
+            }
+            uint32_t base = checker->references.count;
+            bool failed = false;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                type_t type = parameter_type(types, row.type, index);
+                parameter_mode_t mode = parameter_mode(types, row.type, index);
+                if (_kind(context, argument) == syntax::node_kind_t::named_argument)
+                {
+                    failed = true; // E0517, the parser's
+                    continue;
+                }
+                bool passed = mode == parameter_mode_t::mutable_reference ? _mutable_argument(checker, context, function, index, type, argument, base) : _value_argument(checker, context, function, index, type, argument);
+                symbol_t variable = mode == parameter_mode_t::reference && passed ? _writable(checker, context, argument) : symbol_t{0};
+                if (variable._value == 0 && mode == parameter_mode_t::reference && passed && _kind(context, argument) == syntax::node_kind_t::name)
+                {
+                    // A by-value or `&` parameter of the caller, or a loop variable: read-only, but still one variable.
+                    symbol_t named = _lookup(checker, context, _name(context, argument));
+                    symbol_kind_t named_kind = named._value != 0 ? _row(checker, named).kind : symbol_kind_t::none;
+                    variable = named_kind == symbol_kind_t::parameter || named_kind == symbol_kind_t::loop_variable ? named : symbol_t{0};
+                }
+                if (variable._value != 0)
+                {
+                    passed = _exclusive(checker, context, base, variable, false, argument);
+                }
+                failed = failed || !passed;
+            }
+            checker->references.count = base;
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            return {.type = result_type(types, row.type), .value = {0}};
+        }
+
+        // `assert(condition)` and `assert(condition, message)` (04): the condition a `bool` (E0401, with its fix, 05
+        // R2), the message a `string`, M4's, and no value.
+        PYCO_NOINLINE static _operand_t _assertion(_checker_t *checker, const _context_t &context, uint32_t arguments, source::range_t call)
+        {
+            _record_resolution(context, arguments, resolution_t::built_in_call);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            if (count < 1 || count > 2)
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, index), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            uint32_t condition = syntax::child(context.tree, arguments, 0);
+            _operand_t operand = _argument(checker, context, condition, TYPE_NONE);
+            uint32_t written = _kind(context, condition) == syntax::node_kind_t::mutable_argument || _kind(context, condition) == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, condition, 0) : condition;
+            if (!same(operand.type, TYPE_ERROR) && !same(operand.type, TYPE_BOOL))
+            {
+                _not_a_condition(checker, context, written, operand);
+            }
+            if (count == 2)
+            {
+                // A string, which no scalar is: a string literal ends the compilation `unsupported` in its own check.
+                uint32_t message = syntax::child(context.tree, arguments, 1);
+                _operand_t text = _argument(checker, context, message, TYPE_NONE);
+                if (!same(text.type, TYPE_ERROR))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, message));
+                }
+            }
+            return {.type = _no_results(checker), .value = {0}};
+        }
+
         // ---- postfix chains -----------------------------------------------------------------------------------------
 
         static source::range_t _through(const _context_t &context, uint32_t node, uint32_t suffix)
@@ -582,17 +819,24 @@ namespace pyco
             return ERROR_OPERAND;
         }
 
-        // A postfix whose callee is a function, of the script or built in (`built_in`, none for the script's): a call
-        // of a built-in, a deliberate conversion with its type argument, or what M3 does not have of the rest.
-        PYCO_NOINLINE static _operand_t _function_postfix(_checker_t *checker, const _context_t &context, uint32_t node, symbol_kind_t kind, built_in_t built_in, uint32_t callee, uint32_t callee_node, uint32_t *next)
+        // A postfix whose callee is `function`, of the script or built in (`built_in`, none for the script's): a call,
+        // a deliberate conversion with its type argument, or what M3 does not have of the rest.
+        PYCO_NOINLINE static _operand_t _function_postfix(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t function, built_in_t built_in, uint32_t callee, uint32_t callee_node, uint32_t *next)
         {
             uint32_t count = syntax::child_count(context.tree, node);
             uint32_t first_suffix = syntax::child(context.tree, node, callee);
             syntax::node_kind_t suffix_kind = _kind(context, first_suffix);
-            if (kind == symbol_kind_t::function)
+            if (_row(checker, function).kind == symbol_kind_t::function)
             {
-                // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none.
-                _unsupported(checker, suffix_kind == syntax::node_kind_t::arguments && context.requires_constant ? feature_t::compile_time_calls : feature_t::function_values, context.file, _through(context, node, callee));
+                if (suffix_kind == syntax::node_kind_t::arguments && !context.requires_constant)
+                {
+                    *next = callee + 1;
+                    return _script_call(checker, context, function, first_suffix, _through(context, node, callee));
+                }
+                // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none. A bracket
+                // is a generic function's type arguments (14), and anything else uses the function as a value (12).
+                feature_t feature = suffix_kind == syntax::node_kind_t::arguments ? feature_t::compile_time_calls : (suffix_kind == syntax::node_kind_t::bracket ? feature_t::generics : feature_t::function_values);
+                _unsupported(checker, feature, context.file, _through(context, node, callee));
                 return ERROR_OPERAND;
             }
             if (built_in == built_in_t::saturating_convert || built_in == built_in_t::wrapping_convert || built_in == built_in_t::bit_cast)
@@ -617,11 +861,36 @@ namespace pyco
                 if (context.requires_constant)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0209, _through(context, node, callee));
+                    return ERROR_OPERAND;
                 }
-                return ERROR_OPERAND;
+                *next = callee + 1;
+                return _assertion(checker, context, first_suffix, _through(context, node, callee));
             }
             *next = callee + 1;
             return _built_in_call(checker, context, built_in, first_suffix, _through(context, node, callee));
+        }
+
+        // The arguments and indices of the suffixes from `first` on, after one beyond the subset: each an expression in
+        // its own right, checked with no expected type (05 R9).
+        PYCO_NOINLINE static void _suffix_parts(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t first)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            for (uint32_t index = first; index < count; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                syntax::node_kind_t kind = _kind(context, suffix);
+                uint32_t parts = kind == syntax::node_kind_t::arguments || kind == syntax::node_kind_t::bracket ? syntax::child_count(context.tree, suffix) : 0;
+                for (uint32_t part = 0; part < parts; part++)
+                {
+                    uint32_t argument = syntax::child(context.tree, suffix, part);
+                    syntax::node_kind_t argument_kind = _kind(context, argument);
+                    bool marked = argument_kind == syntax::node_kind_t::mutable_argument || argument_kind == syntax::node_kind_t::reference_argument;
+                    if (argument_kind != syntax::node_kind_t::named_argument)
+                    {
+                        _results_or_value(checker, context, marked ? syntax::child(context.tree, argument, 0) : argument, TYPE_NONE);
+                    }
+                }
+            }
         }
 
         // What follows a value, from suffix `next` on: a scalar has no fields, methods or elements, and is not a
@@ -639,12 +908,16 @@ namespace pyco
                     return ERROR_OPERAND;
                 case syntax::node_kind_t::selector:
                 {
+                    // A field, or a method when it is called (06), on a value only M4 has.
                     bool optional = syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::question_dot;
-                    _unsupported(checker, optional ? feature_t::optionals : feature_t::structs, context.file, _range(context, suffix));
+                    bool called = index + 1 < count && _kind(context, syntax::child(context.tree, node, index + 1)) == syntax::node_kind_t::arguments;
+                    _unsupported(checker, optional ? feature_t::optionals : (called ? feature_t::methods : feature_t::structs), context.file, _range(context, suffix));
+                    _suffix_parts(checker, context, node, index + 1);
                     return ERROR_OPERAND;
                 }
                 case syntax::node_kind_t::bracket:
                     _unsupported(checker, feature_t::arrays, context.file, _range(context, suffix));
+                    _suffix_parts(checker, context, node, index);
                     return ERROR_OPERAND;
                 default:
                     return ERROR_OPERAND;
@@ -716,7 +989,7 @@ namespace pyco
                 _row(checker, symbol).uses++;
                 _record_symbol(context, callee_node, symbol);
                 value = kind == symbol_kind_t::built_in_type ? _type_postfix(checker, context, node, _row(checker, symbol).type, callee, callee_node, &next)
-                                                             : _function_postfix(checker, context, node, kind, _row(checker, symbol).built_in, callee, callee_node, &next);
+                                                             : _function_postfix(checker, context, node, symbol, _row(checker, symbol).built_in, callee, callee_node, &next);
             }
             else if (callee == 2)
             {

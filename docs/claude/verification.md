@@ -41,14 +41,31 @@ Exit codes: 0 when every selected case passed, 1 when one failed, 2 for a usage 
 table, a name or prefix that matches no case, `--break-at=` or `--iterations=` without a number of 1 or more, or
 `--seed=` without a number).
 
-**Randomized cases** (the hash map's and the pool's against their reference models) run on fixed seeds plus the run's
-own: `--seed=N`, or a fresh one from the clock. A failing case that used the seed is followed by
+**Randomized cases** (the hash map's and the pool's against their reference models, the byte hash's avalanche, and the
+float cases against the test's own big-integer reference) run on fixed seeds plus the run's own: `--seed=N`, or a fresh
+one from the clock. A failing case that used the seed is followed by
 `<program>: case <name> used seed N; --seed=N repeats it`. `--iterations=N` sets how long each runs; the default is
 short enough for every preset, and long runs go on `release`:
 
 ```sh
 build/release/bin/pyco-core-tests --iterations=1000000 hash_map_matches_a_model pool_matches_a_model
 ```
+
+`float32_round_trips` takes `--iterations=` as the number of patterns it strides through, 2^18 by default; at
+`--iterations=4294967295` it reads back every one of the 2^32 float32 bit patterns, a run of minutes on `release`
+([by hand](#by-hand)).
+
+## Generated files
+
+`pyco/src/core/float_tables.inc` is printed by `tools/float_tables.cpp`, which every preset builds as
+`pyco-float-tables`. To change the tables, change the generator, then run it and review the difference:
+
+```sh
+build/debug/bin/pyco-float-tables > pyco/src/core/float_tables.inc
+```
+
+The ctest entry `pyco-float-tables-match` fails while the file is not what the generator prints, and the core case
+`float_tables_are_what_they_say` recomputes every entry from its stated definition with the test's own big integers.
 
 ## Memory in the suites
 
@@ -77,12 +94,13 @@ perl -e 'alarm 60; exec @ARGV' lldb --batch -o run -k "bt 8" -k quit -- build/de
 | Entry | What it checks | Presets |
 |---|---|---|
 | `pyco-runner-tests` | The test runner: reports, filters, exit codes, bad tables, memory and leak reports, `--break-at=`, `--seed=` and `--iterations=` | all |
-| `pyco-core-tests` | `PYCO_COUNT_OF`, `PYCO_UNUSED`, the assert setting against the build type, a disabled assert never evaluating its condition, float arithmetic not fused; allocation: the wrappers, the heap at every alignment, the heap's direct path (`HEAP_MALLOC_ALIGNMENT`), arenas (alignment, growth that never moves a block, rewind, in-place reallocation and where it stops, a parent's failure) and the tracking allocator (leaks, misuse, guards, `fail_at`, churn); the containers: arrays and views, the hash map and the pool against reference models, which hash map changes count as moving entries, the hash map's sizing edges and its growth at the load limit, every refusal under a `fail_at` sweep, and allocator views | all |
+| `pyco-core-tests` | `PYCO_COUNT_OF`, `PYCO_UNUSED`, the assert setting against the build type, a disabled assert never evaluating its condition, float arithmetic not fused; allocation: the wrappers, the heap at every alignment, the heap's direct path (`HEAP_MALLOC_ALIGNMENT`), arenas (alignment, growth that never moves a block, rewind, in-place reallocation and where it stops, a parent's failure) and the tracking allocator (leaks, misuse, guards, `fail_at`, churn); the containers: arrays and views, the hash map and the pool against reference models, which hash map changes count as moving entries, the hash map's sizing edges and its growth at the load limit, every refusal under a `fail_at` sweep, and allocator views; text: string views, every UTF-8 sequence of up to three bytes against a reference decoder and every scalar value encoded, the builder and the interner (dense names, refusals that change nothing), the byte hash's avalanche and collisions; numbers: float parsing (hard cases with their expected bits, long digit strings, random decimals) and shortest digits (random bits) checked exactly against the test's big integers with `strtod` and `strtof` as a second opinion, round trips, 03's text forms and 10's specifiers, fixed precision against the exact expansion, precisions of any size in both forms, integer parsing at every width's limits, the literal scanners' errors, integer formatting, the float tables recomputed, and the 128-bit product native against portable | all |
 | `pyco-runner-reports-a-failure` | A deliberately failing case ends the real process with exit code 1 and names its case, file and line | all |
 | `pyco-assert-reports-and-traps` | A failing `PYCO_ASSERT`, run under lldb: one line with file, line, condition and message, then a trap | asserts on, on macOS |
 | `pyco-at-checks-bounds`, `pyco-iteration-checks-changes` | The containers' asserts, run under lldb: `core::at` past the end, and a hash map changed during its iteration, each reporting its `PYCO_ASSERT failed:` line and trapping with the caller on the stack | asserts on, on macOS |
 | `pyco-break-at-traps` | A tracking allocator's `break_at`, run under lldb: the `break_at 2 reached` line, then a trap in `_deliberate_break_at` (in Release and MinSizeRel, where it is inlined into `main`, any frame #1) | on macOS |
 | `pyco-sanitizer-options-ASAN`, `pyco-sanitizer-options-UBSAN` | Each runtime, asked with `help=1`, prints `abort_on_error` as false: the options in `tests/test/sanitizer_options.cpp` are in effect | `sanitize` |
+| `pyco-float-tables-match` | `pyco/src/core/float_tables.inc` is byte for byte what `pyco-float-tables` prints | all |
 | `pyco-config-override-check` | The configuration override is found through the include path (the check is that it builds) | all |
 
 Also part of every build, not of ctest: the **dependency check**, which fails the build when `libpyco.a` needs a symbol
@@ -124,6 +142,11 @@ Rows no suite can check on this machine:
   needed. A library member holding a weak reference to a symbol outside the allowlist must fail the check.
 - **`HEAP_MALLOC_ALIGNMENT` on other targets**: an asserts-on run of the core suite there checks every block malloc
   returns against it. The default assumes malloc gives what the compiler declares for operator new.
+- **The exhaustive float32 round trip**, on `release` after any change to float parsing or formatting:
+  `build/release/bin/pyco-core-tests --iterations=4294967295 float32_round_trips`.
+- **The 128-bit product's other branches.** This machine builds the native `__int128` branch only. The portable
+  fallback is checked against it by `multiply_128_is_the_same_everywhere`, and the core suite passes with it forced
+  (002/04's reversion row 27), but no target here selects it. MSVC's `_umul128` branch has never been built.
 - **The failing-assert, container-assert and break_at rows off macOS**, where their ctest entries are not registered:
   run `--deliberate-assert`, `--deliberate-out-of-bounds`, `--deliberate-change-during-iteration` and
   `--deliberate-break-at` under the platform's debugger and look for the `PYCO_ASSERT failed:` or `break_at 2 reached`

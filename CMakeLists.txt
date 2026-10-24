@@ -40,6 +40,8 @@ add_library(pyco STATIC
     pyco/src/core/arena.cpp
     pyco/src/core/assert.cpp
     pyco/src/core/heap_allocator.cpp
+    pyco/src/core/numbers.cpp
+    pyco/src/core/text.cpp
     pyco/src/core/tracking_allocator.cpp)
 # The repository root, so hosts write <pyco/pyco.h>; and the configuration directory, so <pyco_config.h> is the host's
 # copy when PYCO_CONFIG_DIRECTORY points at one. Both are PUBLIC: a host must see the configuration the library was

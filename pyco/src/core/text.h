@@ -1,0 +1,117 @@
+#pragma once
+// core/text.h - text as Pyco's own code handles it: string views, a builder, an interner for names, UTF-8, and the
+// byte hash. Text is bytes throughout; only the UTF-8 functions understand code points. internal.h includes this file
+// after the containers; include internal.h, not this.
+
+namespace pyco
+{
+    namespace core
+    {
+        // ---- the byte hash ------------------------------------------------------------------------------------------
+
+        // A 64-bit hash of `length` bytes, after rapidhash's construction: words read little-endian, mixed by a 128-bit
+        // multiply and a fold. No hash is observable (maps in the language keep insertion order, and no compiler output
+        // depends on a map's order), so the function may change in any version.
+        uint64_t hash_bytes(const void *bytes, size_t length, uint64_t seed);
+
+        // ---- string views -------------------------------------------------------------------------------------------
+
+        // Bytes someone else owns, never assumed to end in a NUL. A distinct type from view_t<const char>, so text has
+        // its own hash and comparison.
+        struct string_view_t
+        {
+            const char *data;
+            uint32_t length;
+        };
+
+        // A view of a NUL-terminated string, such as a literal.
+        constexpr string_view_t text(const char *c_string)
+        {
+            uint32_t length = 0;
+            while (c_string[length])
+            {
+                length++;
+            }
+            return {.data = c_string, .length = length};
+        }
+
+        bool equal(const string_view_t &first, const string_view_t &second);
+        // Negative, zero or positive, by bytes in order, which for UTF-8 is the order of the code points.
+        int32_t compare(string_view_t first, string_view_t second);
+        bool starts_with(string_view_t text, string_view_t prefix);
+        bool ends_with(string_view_t text, string_view_t suffix);
+        // The offset of the first occurrence of `needle`, or false when there is none; an empty needle is at 0.
+        bool find(string_view_t text, string_view_t needle, uint32_t *offset);
+        // Bytes `start` up to `end`, both within the view.
+        string_view_t slice(string_view_t text, uint32_t start, uint32_t end);
+        uint64_t hash(const string_view_t &text, uint64_t seed);
+
+        // ---- UTF-8 --------------------------------------------------------------------------------------------------
+
+        // The offset of the first byte that is not part of valid UTF-8, or `length` when all are. Valid means each code
+        // point in its shortest form, no surrogates (U+D800 to U+DFFF), nothing above U+10FFFF, and no sequence cut
+        // short or stray continuation byte. The lexer's E0101 and `strings.from_bytes` both use it.
+        uint32_t valid_utf8_length(const char *bytes, uint32_t length);
+        // The code point at the start of `bytes`, and how many bytes it takes; 0 when they don't start valid UTF-8.
+        uint32_t decode_utf8(const char *bytes, uint32_t length, uint32_t *code_point);
+        // The UTF-8 bytes of a Unicode scalar value, and how many; 0 for a surrogate or anything above U+10FFFF.
+        uint32_t encode_utf8(uint32_t code_point, char bytes[4]);
+        // The code points of valid UTF-8, as 22's padding counts them.
+        uint32_t count_code_points(string_view_t valid_utf8);
+
+        // ---- the builder --------------------------------------------------------------------------------------------
+
+        // Text built piece by piece. Each append returns false when its allocator refuses, with the text as it was.
+        struct string_builder_t
+        {
+            array_t<char> bytes; // set `bytes.allocator` to choose where the text lives (0 = the heap)
+        };
+
+        bool append(string_builder_t *builder, string_view_t text);
+        bool append_byte(string_builder_t *builder, char byte);
+        bool append_repeated(string_builder_t *builder, char byte, uint32_t count); // `count` copies of `byte`
+        bool append_code_point(string_builder_t *builder, uint32_t code_point);     // a scalar value, else false
+        string_view_t view(const string_builder_t *builder);
+        // The text with a NUL after it, not counted, for C functions such as fprintf; 0 when the allocator refuses.
+        const char *c_string(string_builder_t *builder);
+        void clear(string_builder_t *builder);
+        void destroy(string_builder_t *builder);
+
+        // ---- the interner -------------------------------------------------------------------------------------------
+
+        // A name: the same text always has the same id within one interner. Ids are dense, counting from 1 in the order
+        // names were first interned, so a table keyed by name is an array indexed by `_value`; 0 is the empty name.
+        struct name_t
+        {
+            uint32_t _value;
+        };
+
+        inline bool equal(const name_t &first, const name_t &second)
+        {
+            return first._value == second._value;
+        }
+
+        inline uint64_t hash(const name_t &name, uint64_t seed)
+        {
+            return mix64(name._value ^ seed);
+        }
+
+        // Interned bytes live in an arena, each followed by a NUL that is not counted, so a view of a name stays valid
+        // for the interner's life. One interner belongs to one context: two interners' names don't mix.
+        struct interner_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            arena_t _bytes;
+            hash_map_t<string_view_t, name_t> _ids;
+            array_t<string_view_t> _texts; // [id - 1]
+        };
+
+        // The name of `text`, interning it if it is new. False when the allocator refuses, with nothing changed. The
+        // empty text is name 0, and interning it allocates nothing.
+        bool intern(interner_t *interner, string_view_t text, name_t *name);
+        // The text of a name this interner gave.
+        string_view_t text_of(const interner_t *interner, name_t name);
+        uint32_t name_count(const interner_t *interner); // not counting the empty name
+        void destroy(interner_t *interner);
+    } // namespace core
+} // namespace pyco

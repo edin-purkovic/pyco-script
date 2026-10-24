@@ -51,3 +51,36 @@ void pool_slots_never_move(pyco::test::context_t *context);
 void pool_matches_a_model(pyco::test::context_t *context);
 void pool_refusal_changes_nothing(pyco::test::context_t *context);
 void allocator_of_gives_each_allocator_its_own_view(pyco::test::context_t *context);
+
+// core/text_tests.cpp: string views, UTF-8, the builder, the interner and the byte hash.
+void string_views_compare_and_search(pyco::test::context_t *context);
+void utf8_matches_the_reference_for_every_short_sequence(pyco::test::context_t *context);
+void utf8_encodes_every_scalar_value(pyco::test::context_t *context);
+void utf8_validation_names_the_first_bad_byte(pyco::test::context_t *context);
+void builder_appends_and_ends_with_a_nul(pyco::test::context_t *context);
+void builder_refusal_changes_nothing(pyco::test::context_t *context);
+void interner_gives_dense_stable_names(pyco::test::context_t *context);
+void interner_refusal_changes_nothing(pyco::test::context_t *context);
+void byte_hash_avalanches(pyco::test::context_t *context);
+void byte_hash_has_no_collisions_on_dense_keys(pyco::test::context_t *context);
+void string_views_key_a_hash_map(pyco::test::context_t *context);
+
+// core/number_tests.cpp: parsing and formatting numbers, the float tables and the 128-bit product.
+void float_parse_hard_cases_are_exact(pyco::test::context_t *context);
+void float_parse_long_digit_strings_are_exact(pyco::test::context_t *context);
+void float_parse_matches_the_reference_at_random(pyco::test::context_t *context);
+void float_parse_refuses_what_is_not_a_number(pyco::test::context_t *context);
+void float64_shortest_is_exact_at_random(pyco::test::context_t *context);
+void float32_shortest_is_exact_at_random(pyco::test::context_t *context);
+void float32_round_trips(pyco::test::context_t *context);
+void float64_round_trips_at_random(pyco::test::context_t *context);
+void float_text_forms_are_03s(pyco::test::context_t *context);
+void float_specifiers_are_10s(pyco::test::context_t *context);
+void float_fixed_precision_is_exact_at_random(pyco::test::context_t *context);
+void float_precision_has_no_bound(pyco::test::context_t *context);
+void integer_parse_holds_every_width(pyco::test::context_t *context);
+void integer_literals_scan_as_01_writes_them(pyco::test::context_t *context);
+void float_literals_scan_as_01_writes_them(pyco::test::context_t *context);
+void integers_format_in_every_base(pyco::test::context_t *context);
+void float_tables_are_what_they_say(pyco::test::context_t *context);
+void multiply_128_is_the_same_everywhere(pyco::test::context_t *context);

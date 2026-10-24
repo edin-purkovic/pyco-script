@@ -25,7 +25,7 @@ function(pyco_add_suite suite)
 endfunction()
 
 pyco_add_suite(runner)
-pyco_add_suite(core allocation_tests.cpp container_tests.cpp)
+pyco_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp)
 
 # The assert setting a build type implies, worked out here independently of the PYCO_ASSERTS option, so the core suite
 # can tell when a preset sets that option wrongly.
@@ -127,6 +127,16 @@ if(PYCO_SANITIZE AND NOT MSVC)
                 -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
     endforeach()
 endif()
+
+# The float tables' generator (tools/float_tables.cpp), built so it keeps compiling, and run to check that the committed
+# pyco/src/core/float_tables.inc is exactly what it prints. The core suite recomputes every entry independently too.
+add_executable(pyco-float-tables "${PROJECT_SOURCE_DIR}/tools/float_tables.cpp")
+pyco_configure_target(pyco-float-tables)
+add_test(NAME pyco-float-tables-match
+    COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:pyco-float-tables>"
+        "-DEXPECTED=${PROJECT_SOURCE_DIR}/pyco/src/core/float_tables.inc"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_compare_output.cmake")
 
 # The configuration override: this builds only if <pyco/pyco.h> found config/override/pyco_config.h through the include
 # path. It does not link pyco, so the library's own configuration directory is not on its path.

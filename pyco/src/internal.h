@@ -186,5 +186,64 @@ namespace pyco
 // Marks a value as deliberately unused, with the reason written beside it.
 #define PYCO_UNUSED(value) static_cast<void>(value)
 
-// The containers use the allocation functions and PYCO_ASSERT above, so they come last.
+// ---- the 128-bit product ---------------------------------------------------------------------------------------------
+// The hash and the float conversions need the full product of two 64-bit integers. A compiler's 128-bit type is used
+// only where the target multiplies 64 by 64 bits in hardware; elsewhere (32-bit x86 and ARM, wasm32) the type would be a
+// call into a compiler helper such as __multi3, which the dependency check refuses, so the product is built from four
+// 32-bit ones there.
+#if defined(__SIZEOF_INT128__) && UINTPTR_MAX == UINT64_MAX
+#define PYCO_NATIVE_MULTIPLY_128 1
+#elif defined(_MSC_VER) && defined(_M_X64)
+#define PYCO_NATIVE_MULTIPLY_128 2
+#include <intrin.h>
+#else
+#define PYCO_NATIVE_MULTIPLY_128 0
+#endif
+
+namespace pyco
+{
+    namespace core
+    {
+        struct uint128_t
+        {
+            uint64_t low;
+            uint64_t high;
+        };
+
+        // The same bits as the native product on every target; the suite compares the two where both exist.
+        constexpr uint128_t multiply_128_portable(uint64_t first, uint64_t second)
+        {
+            uint64_t first_low = first & 0xFFFFFFFFu;
+            uint64_t first_high = first >> 32;
+            uint64_t second_low = second & 0xFFFFFFFFu;
+            uint64_t second_high = second >> 32;
+            uint64_t low_low = first_low * second_low;
+            uint64_t low_high = first_low * second_high;
+            uint64_t high_low = first_high * second_low;
+            uint64_t high_high = first_high * second_high;
+            uint64_t middle = (low_low >> 32) + (low_high & 0xFFFFFFFFu) + (high_low & 0xFFFFFFFFu);
+            return {.low = (middle << 32) | (low_low & 0xFFFFFFFFu), .high = high_high + (low_high >> 32) + (high_low >> 32) + (middle >> 32)};
+        }
+
+        inline uint128_t multiply_128(uint64_t first, uint64_t second)
+        {
+#if PYCO_NATIVE_MULTIPLY_128 == 1
+            __extension__ typedef unsigned __int128 native_t;
+            native_t product = static_cast<native_t>(first) * second;
+            return {.low = static_cast<uint64_t>(product), .high = static_cast<uint64_t>(product >> 64)};
+#elif PYCO_NATIVE_MULTIPLY_128 == 2
+            uint64_t high = 0;
+            uint64_t low = _umul128(first, second, &high);
+            return {.low = low, .high = high};
+#else
+            return multiply_128_portable(first, second);
+#endif
+        }
+    } // namespace core
+} // namespace pyco
+
+// The containers use the allocation functions and PYCO_ASSERT above, so they come next; text uses the containers, and
+// numbers use text.
 #include "core/containers.h"
+#include "core/text.h"
+#include "core/numbers.h"

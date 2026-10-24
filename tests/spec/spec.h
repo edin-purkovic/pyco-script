@@ -99,8 +99,16 @@ namespace pyco
         struct catalogue_row_t
         {
             uint32_t line;
-            core::string_view_t code; // its text, "E0201"
-            bool retired;             // its meaning begins "Retired"
+            core::string_view_t code;    // its text, "E0201"
+            bool retired;                // its meaning begins "Retired"
+            bool shown_by_library_tests; // its meaning ends "Shown by the library's tests, not by an example"
+        };
+
+        // A row of diagnostics.md's trap table, `| `name` | meaning | ... |`, under its `## Traps` heading.
+        struct catalogue_trap_t
+        {
+            uint32_t line;
+            core::string_view_t name;
         };
 
         // What could not be read, at its file and line. `example` is the example's index + 1, or 0.
@@ -133,6 +141,7 @@ namespace pyco
             core::array_t<uint32_t> line_starts;
             core::array_t<heading_t> headings;
             core::array_t<catalogue_row_t> catalogue;
+            core::array_t<catalogue_trap_t> traps;
             core::array_t<problem_t> problems;
             core::arena_t _text;
         };
@@ -251,6 +260,68 @@ namespace pyco
         const manifest_entry_t *entry_for(const manifest_t *manifest, uint32_t example);
         // The line that lists `example` with `feature`.
         bool append_manifest_line(core::string_builder_t *out, const specification_t *specification, uint32_t example, core::string_view_t feature);
+
+        // ---- the structural checks (structure.cpp) ------------------------------------------------------------------
+
+        // What the structural checks find (plans/003 03 R5), each a problem at its file and line. They read only the
+        // model, so a case gives each a fixture. `findings_t findings = {.allocator = a}` is ready to use.
+        struct findings_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            core::array_t<problem_t> problems;
+            core::arena_t _text;
+            bool _ready;
+        };
+
+        // Every fence has an info string, and a known one: pyco, pyco-bytes, grammar, json or notation.
+        bool check_fences(const specification_t *specification, findings_t *findings);
+        // Each example has a tag; a value, emitted or log tag stands on a line of its own, and a trap tag on the line
+        // that traps; an example with error tags has no outcome, emitted, log or warning tag, and any other has one
+        // outcome; and no example has two emitted tags.
+        bool check_outcomes(const specification_t *specification, findings_t *findings);
+        // Each example's main.pyco defines the function `main`, read on its parsed tree (an error item that begins
+        // `main :: function` counts), except E2006's example.
+        bool check_main(const specification_t *specification, findings_t *findings);
+        // Every catalogue code is tagged by an example, except a retired code and one the library's tests show, which
+        // none tags; every tagged code, and every code the docs mention, is in the catalogue.
+        bool check_codes(const specification_t *specification, findings_t *findings);
+        // Every catalogue trap is tagged and every tagged trap is in the catalogue; a host trap is one the README's
+        // test host defines.
+        bool check_traps(const specification_t *specification, findings_t *findings);
+        // grammar.md holds the whole grammar (001/05): each production defined once, every name it uses defined, each
+        // reached from `module`, each named by one bullet linking a chapter that writes it; every other file's grammar
+        // blocks show its productions, token for token.
+        bool check_grammar(const specification_t *specification, findings_t *findings);
+        // Each link to a file of docs/language, and to an anchor in one, resolves.
+        bool check_links(const specification_t *specification, findings_t *findings);
+        // No two headings of a file make the same anchor, since a link could not tell them apart (K5).
+        bool check_anchors(const specification_t *specification, findings_t *findings);
+        // Prose stays within 120 columns, counted in code points: every line outside fences and table rows.
+        bool check_prose(const specification_t *specification, findings_t *findings);
+        // Every check above, in that order.
+        bool check_structure(const specification_t *specification, findings_t *findings);
+        void destroy(findings_t *findings);
+
+        // What check_spec.py printed (R5's agreement row), which the structural checks' case prints.
+        struct structure_counts_t
+        {
+            uint32_t pyco_blocks;
+            uint32_t bytes_blocks;
+            uint32_t grammar_blocks;
+            uint32_t other_blocks;
+            uint32_t example_files;
+            uint32_t file_markers;
+            uint32_t grammar_productions; // grammar.md's
+            uint32_t other_productions;   // every other file's
+            uint32_t codes;               // the catalogue's
+            uint32_t retired_codes;
+            uint32_t library_codes; // shown by the library's tests
+            uint32_t traps;
+            uint32_t tagged_codes; // distinct
+            uint32_t tagged_traps; // distinct, the host's not counted
+        };
+
+        bool count_structure(const specification_t *specification, structure_counts_t *counts);
 
         // ---- the verdict (expectations.cpp) -------------------------------------------------------------------------
 

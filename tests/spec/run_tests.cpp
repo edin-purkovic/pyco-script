@@ -181,6 +181,26 @@ static void every_example_agrees_with_its_tags(test::context_t *context)
     spec::destroy(&specification);
 }
 
+static void the_specification_is_well_formed(test::context_t *context)
+{
+    // The structural checks (R5), each problem at its line, and the counts check_spec.py printed (R5's agreement row).
+    spec::specification_t specification = {};
+    PYCO_REQUIRE(context, read_docs(context, &specification));
+    spec::findings_t findings = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, spec::check_structure(&specification, &findings));
+    _fail_problems(context, {.data = findings.problems.data, .count = findings.problems.count});
+    PYCO_CHECK(context, findings.problems.count == 0);
+    spec::structure_counts_t counts = {};
+    PYCO_REQUIRE(context, spec::count_structure(&specification, &counts));
+    printf("pyco-spec-tests: blocks: %u pyco, %u pyco-bytes, %u grammar, %u other; %u example files, %u file markers\n", counts.pyco_blocks, counts.bytes_blocks, counts.grammar_blocks,
+           counts.other_blocks, counts.example_files, counts.file_markers);
+    printf("pyco-spec-tests: grammar: %u productions in grammar.md, %u in the other files\n", counts.grammar_productions, counts.other_productions);
+    printf("pyco-spec-tests: catalogue: %u codes (%u retired, %u shown by the library's tests), %u traps; tagged: %u codes, %u traps\n", counts.codes, counts.retired_codes, counts.library_codes,
+           counts.traps, counts.tagged_codes, counts.tagged_traps);
+    spec::destroy(&findings);
+    spec::destroy(&specification);
+}
+
 static void the_manifest_is_exact(test::context_t *context)
 {
     // Each line well formed and naming an example of its file and section, in the specification's order, none twice
@@ -198,6 +218,7 @@ static const test::case_t CASES[] = {
     {"docs_read_without_problems", docs_read_without_problems},
     {"every_example_agrees_with_its_tags", every_example_agrees_with_its_tags},
     {"the_manifest_is_exact", the_manifest_is_exact},
+    {"the_specification_is_well_formed", the_specification_is_well_formed},
     {"reader_orders_files_by_the_chapter_table", reader_orders_files_by_the_chapter_table},
     {"reader_splits_examples_into_files", reader_splits_examples_into_files},
     {"reader_reads_every_kind_of_tag", reader_reads_every_kind_of_tag},
@@ -210,6 +231,17 @@ static const test::case_t CASES[] = {
     {"examples_are_judged_whole", examples_are_judged_whole},
     {"manifest_hash_is_fnv1a_of_the_block_as_written", manifest_hash_is_fnv1a_of_the_block_as_written},
     {"manifest_lines_are_read_against_the_specification", manifest_lines_are_read_against_the_specification},
+    {"fences_have_known_info_strings", fences_have_known_info_strings},
+    {"outcome_tags_stand_where_they_must", outcome_tags_stand_where_they_must},
+    {"every_example_has_main", every_example_has_main},
+    {"catalogue_and_tags_agree", catalogue_and_tags_agree},
+    {"traps_are_tagged_and_known", traps_are_tagged_and_known},
+    {"grammar_agrees_with_its_chapters", grammar_agrees_with_its_chapters},
+    {"links_and_anchors_resolve", links_and_anchors_resolve},
+    {"anchors_are_unique_in_a_file", anchors_are_unique_in_a_file},
+    {"prose_fits_120_columns", prose_fits_120_columns},
+    {"files_end_lines_with_line_feeds", files_end_lines_with_line_feeds},
+    {"structure_counts_count_each_kind", structure_counts_count_each_kind},
     {"codes_match_the_catalogue", codes_match_the_catalogue},
     {"json_is_the_readmes_example", json_is_the_readmes_example},
     {"parser_survives_mutated_examples", parser_survives_mutated_examples},

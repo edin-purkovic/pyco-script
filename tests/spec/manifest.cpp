@@ -78,6 +78,17 @@ namespace pyco
             manifest->problems = {.allocator = manifest->allocator};
             manifest->_text = {.parent = manifest->allocator};
             bool kept = true;
+            // Lines end with a line feed alone, as docs/language's do (AG4): one problem, at the first carriage return.
+            uint32_t carriage_line = 1;
+            for (uint32_t at = 0; at < text.length && kept; at++)
+            {
+                if (text.data[at] == '\r')
+                {
+                    kept = _problem(manifest, path, carriage_line, core::text("a carriage return: the manifest ends its lines with a line feed alone"));
+                    break;
+                }
+                carriage_line += text.data[at] == '\n';
+            }
             uint32_t line_number = 1;
             for (uint32_t start = 0; start < text.length && kept; line_number++)
             {

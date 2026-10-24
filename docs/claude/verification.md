@@ -82,6 +82,21 @@ build/debug/bin/pyco-spec-tests every_example_agrees_with_its_tags  # the exampl
   which is not reported`.
 - **`tests/spec/unsupported.txt` is the manifest** of the examples the compiler does not support yet (V16), and its
   header defines its lines. A failure about it prints the line to add, remove or correct; the runner keeps it exact.
+- **The structural checks** (`the_specification_is_well_formed`, R5) hold the docs to the rules the examples and the
+  catalogue rest on:
+  - fences have known info strings;
+  - tags stand where the README says, each example has one outcome and one emitted tag at most, and an example with
+    an error tags no warning;
+  - every example's main.pyco defines `main`;
+  - the catalogue's codes and traps are each tagged, as the README says;
+  - grammar.md agrees with every chapter's `grammar` blocks;
+  - links and anchors resolve, and no file repeats an anchor;
+  - prose stays within 120 columns;
+  - files end their lines with a line feed alone.
+
+  The case prints the counts check_spec.py printed before the checks replaced it: at 003-03-2, 431 `pyco`, 6
+  `pyco-bytes`, 55 `grammar` and 2 other blocks; 118 productions in grammar.md and 92 in the other files; 227 codes and
+  17 traps, all tagged but the 3 no example can show.
 
 `parser_stack_at_the_nesting_limit` parses the deepest inputs at the nesting limit, statements among them, each on a
 thread of its own whose stack is painted first, and prints the most stack any of them used. **A parse needs at most
@@ -137,7 +152,7 @@ perl -e 'alarm 60; exec @ARGV' lldb --batch -o run -k "bt 8" -k quit -- build/de
 | `pyco-source-tests` | The source registry: the zero value, line tables over every line ending, the empty file, columns in code points (a tab and each invalid byte one), one location space across files, refusals under a `fail_at` sweep, and E9904's limit at exactly 2^31 - 1 and 2^31 bytes, with real bytes (one MiB registered again and again) | all |
 | `pyco-diagnostics-tests` | Codes' text, severity and patterns; messages from patterns; labels, notes, fixes and edits; the final order (path, start, emission); warnings dropped beside an error, and kept as errors when asked; E9905 at the 10,001st report; refusals; the JSON's escapes and empty arrays; the text layout | all |
 | `pyco-syntax-tests` | The lexer: kinds, text and line breaks; the longest match; keywords and reserved words; integer and float literals and every error of theirs, with their fixes; strings, escapes and interpolations as head, middle and tail tokens, nesting to 16 and E9906; character literals; documentation runs; `//` and `/*`; the source-text errors, each once; E9905 from a generated source; refusals; and random input. The parser: each construct's tree as its golden dump, and the invariants a tree keeps; each of its diagnostics at its place with its fix applied; each idiom read as what it meant; recovery, one error per statement; the nesting bound and flat code of any length; the stack at the limit; refusals; and random expressions | all |
-| `pyco-spec-tests` | The specification's own suite, and the one reader of `docs/language/`: every example compiled as far as the compiler goes, its tags compared exactly within the reach (code, severity and whole range, no diagnostic untagged), what lies beyond pending, and the manifest `tests/spec/unsupported.txt` kept exact; the README's chapter table against the directory; the reader, the comparison, V16's verdicts and the manifest's lines and hash on fixtures; the code table against the catalogue in both directions; the JSON against the README's example byte for byte; and the parser over mutated examples | all |
+| `pyco-spec-tests` | The specification's own suite, and the one reader of `docs/language/`: every example compiled as far as the compiler goes, its tags compared exactly within the reach (code, severity and whole range, no diagnostic untagged), what lies beyond pending, and the manifest `tests/spec/unsupported.txt` kept exact; the README's chapter table against the directory; the structural checks (fences, tags and outcomes, `main`, the catalogue's codes and traps, the grammar's agreement, links, anchors, prose width and line feeds); the reader, the comparison, V16's verdicts and the manifest's lines and hash on fixtures; the code table against the catalogue in both directions; the JSON against the README's example byte for byte; and the parser over mutated examples | all |
 | `pyco-runner-reports-a-failure` | A deliberately failing case ends the real process with exit code 1 and names its case, file and line | all |
 | `pyco-assert-reports-and-traps` | A failing `PYCO_ASSERT`, run under lldb: one line with file, line, condition and message, then a trap | asserts on, on macOS |
 | `pyco-fix-edits-never-overlap` | The diagnostics builder's assert that one fix's edits never overlap, run under lldb as the containers' asserts are | asserts on, on macOS |

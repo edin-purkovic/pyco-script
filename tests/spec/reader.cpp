@@ -601,6 +601,42 @@ namespace pyco
             return row;
         }
 
+        // A catalogue code's row whose meaning ends in the words that say no example can show it (E9904, E9905).
+        static bool _shown_by_library_tests(core::string_view_t line)
+        {
+            uint32_t end = 0;
+            core::string_view_t rest = core::slice(line, 10, line.length);
+            return line.length > 10 && core::find(rest, core::text(" |"), &end) && core::ends_with(core::slice(rest, 0, end), core::text("Shown by the library's tests, not by an example"));
+        }
+
+        // A trap's row: `| `name` |` at the start of a line, the name in snake_case.
+        static bool _catalogue_trap(core::string_view_t line, core::string_view_t *name)
+        {
+            uint32_t end = 3;
+            while (end < line.length && ((line.data[end] >= 'a' && line.data[end] <= 'z') || line.data[end] == '_'))
+            {
+                end++;
+            }
+            *name = core::slice(line, 3 < line.length ? 3 : line.length, end < line.length ? end : line.length);
+            return core::starts_with(line, core::text("| `")) && end > 3 && core::starts_with(core::slice(line, end, line.length), core::text("` |"));
+        }
+
+        // The files of docs/language end their lines with a line feed alone (AG4): a carriage return in one makes every
+        // tag on its line malformed and changes every hash, so it is one problem, at its file's first, that says why.
+        static bool _line_feeds_alone(specification_t *specification, const document_t &document)
+        {
+            uint32_t line = 1;
+            for (uint32_t at = 0; at < document.text.length; at++)
+            {
+                if (document.text.data[at] == '\r')
+                {
+                    return _problem(specification, document.path, line, 0, core::text("a carriage return: the files of docs/language end their lines with a line feed alone, and a `pyco-bytes` block writes the byte as `\\x0D`"));
+                }
+                line += document.text.data[at] == '\n';
+            }
+            return true;
+        }
+
         // One document, line by line: its fences, its headings and, in diagnostics.md, the catalogue's rows. A line
         // starting with three backquotes opens a fence, whose info string is the rest of the line, and a line of just
         // three backquotes closes it.
@@ -608,12 +644,14 @@ namespace pyco
         {
             const document_t shown = specification->documents.data[document];
             bool catalogue = _is(shown.name, "diagnostics.md");
+            core::string_view_t trap = {};
+            bool in_traps = false; // under the catalogue's `## Traps` heading, until the next heading (AH3)
             bool in_fence = false;
             uint32_t fence_line = 0;
             uint32_t body_start = 0;
             core::string_view_t info = {};
             core::string_view_t anchor = {};
-            bool kept = true;
+            bool kept = _line_feeds_alone(specification, shown);
             uint32_t line_number = 1;
             for (uint32_t start = 0; start < shown.text.length && kept; line_number++)
             {
@@ -638,6 +676,7 @@ namespace pyco
                 }
                 else if (!in_fence && core::starts_with(line, core::text("#")))
                 {
+                    in_traps = catalogue && _is(_trimmed(line), "## Traps");
                     core::string_builder_t built = {.bytes = {.allocator = specification->allocator}};
                     kept = _append_anchor(&built, line) && keep(&specification->_text, core::view(&built), &anchor) &&
                            core::push(&specification->headings, heading_t{.document = document, .line = line_number, .anchor = anchor});
@@ -645,8 +684,17 @@ namespace pyco
                 }
                 else if (!in_fence && catalogue && _catalogue_code(line))
                 {
-                    catalogue_row_t row = {.line = line_number, .code = core::slice(line, 2, 7), .retired = core::starts_with(core::slice(line, 8, line.length), core::text("| Retired"))};
+                    catalogue_row_t row = {
+                        .line = line_number,
+                        .code = core::slice(line, 2, 7),
+                        .retired = core::starts_with(core::slice(line, 8, line.length), core::text("| Retired")),
+                        .shown_by_library_tests = _shown_by_library_tests(line),
+                    };
                     kept = core::push(&specification->catalogue, row);
+                }
+                else if (!in_fence && in_traps && _catalogue_trap(line, &trap))
+                {
+                    kept = core::push(&specification->traps, catalogue_trap_t{.line = line_number, .name = trap});
                 }
                 start = next;
             }
@@ -668,6 +716,7 @@ namespace pyco
             specification->line_starts = {.allocator = allocator};
             specification->headings = {.allocator = allocator};
             specification->catalogue = {.allocator = allocator};
+            specification->traps = {.allocator = allocator};
             specification->problems = {.allocator = allocator};
             specification->_text = {.parent = allocator};
         }
@@ -815,6 +864,7 @@ namespace pyco
             core::destroy(&specification->line_starts);
             core::destroy(&specification->headings);
             core::destroy(&specification->catalogue);
+            core::destroy(&specification->traps);
             core::destroy(&specification->problems);
             core::destroy(&specification->_text);
         }

@@ -27,6 +27,29 @@ bool read_fixture(test::context_t *context, const char *chapter, spec::specifica
     return spec::read(specification, {.data = sources, .count = PYCO_COUNT_OF(sources)});
 }
 
+bool read_documents(test::context_t *context, const spec::document_source_t *chapters, uint32_t count, const char *readme_extra, spec::specification_t *specification)
+{
+    // The README's chapter table lists every chapter, in the order given; `readme_extra` follows the table.
+    core::string_builder_t readme = {.bytes = {.allocator = context->allocator}};
+    core::array_t<spec::document_source_t> sources = {.allocator = context->allocator};
+    bool built = core::append(&readme, core::text("# Fixture\n\n## Chapters\n\n| # | Chapter |\n|---|---|\n"));
+    for (uint32_t index = 0; index < count && built; index++)
+    {
+        built = core::append(&readme, core::text("| | [A chapter](")) && core::append(&readme, chapters[index].name) && core::append(&readme, core::text(") |\n"));
+    }
+    built = built && core::append(&readme, core::text("\n")) && core::append(&readme, core::text(readme_extra)) &&
+            core::push(&sources, spec::document_source_t{.name = core::text("README.md"), .text = core::view(&readme)});
+    for (uint32_t index = 0; index < count && built; index++)
+    {
+        built = core::push(&sources, chapters[index]);
+    }
+    *specification = {.allocator = context->allocator};
+    bool read = built && spec::read(specification, {.data = sources.data, .count = sources.count});
+    core::destroy(&sources);
+    core::destroy(&readme);
+    return read;
+}
+
 static bool _is(core::string_view_t text, const char *expected)
 {
     return core::equal(text, core::text(expected));

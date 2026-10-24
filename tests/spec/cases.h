@@ -14,6 +14,9 @@ void fail_at(pyco::test::context_t *context, pyco::core::string_view_t path, uin
 // reader_tests.cpp: a specification of one chapter, fixture.md with the text `chapter`, and a README whose chapter
 // table lists it.
 bool read_fixture(pyco::test::context_t *context, const char *chapter, pyco::spec::specification_t *specification);
+// A specification of `chapters`, given without a README: the README made for them lists each in its chapter table, in
+// the order given, with `readme_extra` after the table.
+bool read_documents(pyco::test::context_t *context, const pyco::spec::document_source_t *chapters, uint32_t count, const char *readme_extra, pyco::spec::specification_t *specification);
 void reader_orders_files_by_the_chapter_table(pyco::test::context_t *context);
 void reader_splits_examples_into_files(pyco::test::context_t *context);
 void reader_reads_every_kind_of_tag(pyco::test::context_t *context);
@@ -28,6 +31,19 @@ void verdicts_follow_v16(pyco::test::context_t *context);
 void examples_are_judged_whole(pyco::test::context_t *context);
 void manifest_hash_is_fnv1a_of_the_block_as_written(pyco::test::context_t *context);
 void manifest_lines_are_read_against_the_specification(pyco::test::context_t *context);
+
+// structure_tests.cpp: the structural checks (R5), each on a fixture that breaks it, and the counts they print.
+void fences_have_known_info_strings(pyco::test::context_t *context);
+void outcome_tags_stand_where_they_must(pyco::test::context_t *context);
+void every_example_has_main(pyco::test::context_t *context);
+void catalogue_and_tags_agree(pyco::test::context_t *context);
+void traps_are_tagged_and_known(pyco::test::context_t *context);
+void grammar_agrees_with_its_chapters(pyco::test::context_t *context);
+void links_and_anchors_resolve(pyco::test::context_t *context);
+void anchors_are_unique_in_a_file(pyco::test::context_t *context);
+void prose_fits_120_columns(pyco::test::context_t *context);
+void files_end_lines_with_line_feeds(pyco::test::context_t *context);
+void structure_counts_count_each_kind(pyco::test::context_t *context);
 
 // library_tests.cpp: the library held to the specification's own text (R6).
 void codes_match_the_catalogue(pyco::test::context_t *context);

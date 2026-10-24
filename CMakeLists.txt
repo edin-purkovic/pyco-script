@@ -35,7 +35,26 @@ if(PYCO_MAIN_PROJECT)
 endif()
 
 # ---- pyco: the library ----------------------------------------------------------------------------------------------
-add_library(pyco STATIC
+# Each module is an object library of its own, so the layering check below can read every module's objects, and the
+# library is all of them. PYCO_MODULES lists the modules bottom up: a module builds only on those before it
+# (plans/003 V1).
+set(PYCO_MODULES core source diagnostics syntax)
+
+# pyco_add_module(<module> <sources>): pyco/src/<module>/'s object library, built as the library is.
+function(pyco_add_module module)
+    add_library(pyco-${module} OBJECT ${ARGN})
+    # The repository root, so the library's own headers are <pyco/...>; and the configuration directory, so
+    # <pyco_config.h> is the host's copy when PYCO_CONFIG_DIRECTORY points at one.
+    target_include_directories(pyco-${module} PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${PYCO_CONFIG_DIRECTORY}")
+    set_target_properties(pyco-${module} PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    pyco_configure_target(pyco-${module})
+endfunction()
+
+pyco_add_module(core
     pyco/src/core/allocator.cpp
     pyco/src/core/arena.cpp
     pyco/src/core/assert.cpp
@@ -43,21 +62,36 @@ add_library(pyco STATIC
     pyco/src/core/numbers.cpp
     pyco/src/core/text.cpp
     pyco/src/core/tracking_allocator.cpp)
-# The repository root, so hosts write <pyco/pyco.h>; and the configuration directory, so <pyco_config.h> is the host's
-# copy when PYCO_CONFIG_DIRECTORY points at one. Both are PUBLIC: a host must see the configuration the library was
-# built with.
+pyco_add_module(source
+    pyco/src/source/source.cpp)
+pyco_add_module(diagnostics
+    pyco/src/diagnostics/codes.cpp
+    pyco/src/diagnostics/list.cpp
+    pyco/src/diagnostics/render_json.cpp
+    pyco/src/diagnostics/render_text.cpp)
+pyco_add_module(syntax
+    pyco/src/syntax/lexer.cpp)
+
+set(PYCO_MODULE_OBJECTS)
+foreach(module IN LISTS PYCO_MODULES)
+    list(APPEND PYCO_MODULE_OBJECTS "$<TARGET_OBJECTS:pyco-${module}>")
+endforeach()
+add_library(pyco STATIC ${PYCO_MODULE_OBJECTS})
+# Both directories are PUBLIC: a host must see the configuration the library was built with.
 target_include_directories(pyco PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PYCO_CONFIG_DIRECTORY}")
-set_target_properties(pyco PROPERTIES
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON)
+set_target_properties(pyco PROPERTIES LINKER_LANGUAGE CXX)
 pyco_configure_target(pyco)
 
 # ---- the dependency check -------------------------------------------------------------------------------------------
 # Every symbol libpyco.a needs and does not define itself must be on the allowlist in
-# cmake/pyco_dependency_check.cmake (roadmap D8: no dependencies, no C++ standard library). It runs whenever the archive changes and leaves a stamp only when it passes,
-# so a failing check fails every build until it is fixed, and the test suites are built only after it has passed.
+# cmake/pyco_dependency_check.cmake (roadmap D8: no dependencies, no C++ standard library). It runs whenever the
+# archive changes and leaves a stamp only when it passes, so a failing check fails every build until it is fixed, and
+# the test suites are built only after it has passed.
+#
+# The layering check runs beside it: each module's objects may reference only their own namespace and those of the
+# modules below them (cmake/pyco_layering_check.cmake, plans/003 01 R9).
 if(CMAKE_NM)
     set(PYCO_DEPENDENCY_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_dependency_check.stamp")
     add_custom_command(
@@ -72,7 +106,27 @@ if(CMAKE_NM)
         DEPENDS pyco "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_dependency_check.cmake"
         COMMENT "Checking the symbols libpyco.a needs from outside itself against the dependency allowlist"
         VERBATIM)
-    add_custom_target(pyco-dependency-check ALL DEPENDS "${PYCO_DEPENDENCY_STAMP}")
+    set(PYCO_LAYERING_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_layering_check.stamp")
+    set(PYCO_LAYERING_ARGUMENTS)
+    set(PYCO_LAYERING_DEPENDS)
+    # The check depends on the object files themselves: a dependency on an object library's target orders the build
+    # but does not rerun the check when an object changes.
+    foreach(module IN LISTS PYCO_MODULES)
+        list(APPEND PYCO_LAYERING_ARGUMENTS "-DOBJECTS_${module}=$<TARGET_OBJECTS:pyco-${module}>")
+        list(APPEND PYCO_LAYERING_DEPENDS pyco-${module} "$<TARGET_OBJECTS:pyco-${module}>")
+    endforeach()
+    add_custom_command(
+        OUTPUT "${PYCO_LAYERING_STAMP}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DNM=${CMAKE_NM}"
+            "-DMODULES=${PYCO_MODULES}"
+            ${PYCO_LAYERING_ARGUMENTS}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_layering_check.cmake"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${PYCO_LAYERING_STAMP}"
+        DEPENDS ${PYCO_LAYERING_DEPENDS} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_layering_check.cmake"
+        COMMENT "Checking that each module of libpyco.a uses only the modules below it"
+        VERBATIM)
+    add_custom_target(pyco-dependency-check ALL DEPENDS "${PYCO_DEPENDENCY_STAMP}" "${PYCO_LAYERING_STAMP}")
 else()
     # MSVC has no nm; the check is done by hand there with dumpbin (docs/claude/verification.md).
     message(STATUS "pyco: no nm, so the dependency check is not built; run it by hand")

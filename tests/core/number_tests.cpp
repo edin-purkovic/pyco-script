@@ -984,8 +984,10 @@ void float_literals_scan_as_01_writes_them(test::context_t *context)
     PYCO_CHECK(context, core::scan_float_literal(core::text("1e+"), &number, &offset) == core::number_error_t::malformed);
     PYCO_CHECK(context, core::scan_float_literal(core::text("0x1.8p1"), &number, &offset) == core::number_error_t::malformed);
     PYCO_CHECK(context, core::scan_float_literal(core::text("1.5E3"), &number, &offset) == core::number_error_t::upper_case);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1._5"), &number, &offset) == core::number_error_t::misplaced_separator);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1.5_e3"), &number, &offset) == core::number_error_t::misplaced_separator);
+    PYCO_CHECK(context, core::scan_float_literal(core::text("1._5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 2);
+    PYCO_CHECK(context, core::scan_float_literal(core::text("1.5_e3"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 3);
+    PYCO_CHECK(context, core::scan_float_literal(core::text("1e_5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 2);
+    PYCO_CHECK(context, core::scan_float_literal(core::text("1e+_5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 3);
     PYCO_CHECK(context, core::scan_float_literal(core::text("1.5f"), &number, &offset) == core::number_error_t::bad_digit && offset == 3);
 }
 

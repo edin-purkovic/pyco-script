@@ -366,12 +366,19 @@ what the fix does, and which kind it is.
 | E9901 | An integer literal of `2^128` or more | [Integer literals](01-lexical.md#integer-literals) |
 | E9902 | An integer constant expression with an intermediate magnitude of `2^128` or more | [Constants](02-declarations-and-scopes.md#constants) |
 | E9903 | A constant whose computation goes past compile-time evaluation's recursion, step or memory limit; the message names the limit | [Traps and limits](18-compile-time-evaluation.md#traps-and-limits) |
+| E9904 | A compilation whose sources reach 2^31 bytes, each file counting one byte more for its end; reported at the start of the file that reaches it, which is kept with no text. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9905 | More than 10,000 diagnostics in one compilation: the next is reported as E9905, at its own position, and the rest are dropped. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9906 | Interpolations nested more than 16 deep, reported at the 17th `{` | [Interpolation](01-lexical.md#interpolation) |
+
+E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
+2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source
+or 10,001 diagnostics, so the library's tests show these two, and their rows say so.
 
 A compiler has other limits, each of which will be an `E99xx` error rather than a crash, whatever the input: how
 deeply expressions, blocks and type arguments nest, the parameters and results of one function, the locals of one
 function, the fields of a struct, the cases of an enum, the type parameters of a generic, the length of a fixed array
-and of a string literal, and the size of a source file. Milestone M3 sets their numbers and gives them codes and
-examples; until then they have no codes.
+and of a string literal. Milestone M3 sets their numbers and gives them codes and examples; until then they have no
+codes.
 
 ## Traps
 

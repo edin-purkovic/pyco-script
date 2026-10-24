@@ -34,6 +34,8 @@ void array_push_of_its_own_element(pyco::test::context_t *context);
 void view_reads_and_writes_an_array(pyco::test::context_t *context);
 void array_in_an_arena_grows_in_place(pyco::test::context_t *context);
 void array_refusal_changes_nothing(pyco::test::context_t *context);
+void stable_sort_keeps_equal_elements_in_order(pyco::test::context_t *context);
+void stable_sort_refusal_changes_nothing(pyco::test::context_t *context);
 void hash_map_zero_value_is_empty(pyco::test::context_t *context);
 void hash_map_inserts_finds_and_removes(pyco::test::context_t *context);
 void hash_map_matches_a_model(pyco::test::context_t *context);

@@ -24,10 +24,11 @@ if(NOT result EQUAL 0)
 endif()
 
 # Undefined symbols the library may use, after the one leading underscore Mach-O adds is removed. memcpy and its kin
-# are what the compiler emits for copies; fprintf and the stderr stream report a failed PYCO_ASSERT; malloc, realloc
-# and free back the heap allocator (002/02); the rest are the compiler's own stack and string helpers on Darwin.
+# are what the compiler emits for copies, and memchr is how the source registry finds line endings (003/01): all of
+# <string.h>, which every libc has; fprintf and the stderr stream report a failed PYCO_ASSERT; malloc, realloc and free
+# back the heap allocator (002/02); the rest are the compiler's own stack and string helpers on Darwin.
 set(allowed
-    memcpy memmove memset memcmp bzero __bzero memset_pattern16
+    memcpy memmove memset memcmp memchr bzero __bzero memset_pattern16
     fprintf stderr __stderrp
     malloc realloc free
     __chkstk_darwin __stack_chk_fail __stack_chk_guard)

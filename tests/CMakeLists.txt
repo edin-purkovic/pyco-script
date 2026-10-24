@@ -26,6 +26,14 @@ endfunction()
 
 pyco_add_suite(runner)
 pyco_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp)
+pyco_add_suite(source)
+pyco_add_suite(diagnostics)
+pyco_add_suite(syntax)
+# The diagnostics suite reads the catalogue and the README's JSON example from the specification itself, so the
+# library's code table and JSON are checked against the normative text, not a copy of it; the syntax suite lexes every
+# example of it.
+target_compile_definitions(pyco-diagnostics-tests PRIVATE "PYCO_DOCS_DIRECTORY=\"${PROJECT_SOURCE_DIR}/docs/language\"")
+target_compile_definitions(pyco-syntax-tests PRIVATE "PYCO_DOCS_DIRECTORY=\"${PROJECT_SOURCE_DIR}/docs/language\"")
 
 # The assert setting a build type implies, worked out here independently of the PYCO_ASSERTS option, so the core suite
 # can tell when a preset sets that option wrongly.
@@ -80,6 +88,18 @@ function(pyco_add_container_assert_row name what report caller)
     set_tests_properties(${name} PROPERTIES TIMEOUT 120)
 endfunction()
 if(PYCO_ASSERTS AND PYCO_LLDB)
+    # The diagnostics builder's assert that one fix's edits never overlap (plans/003 01 R2), the same way.
+    add_test(NAME pyco-fix-edits-never-overlap
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-diagnostics-tests>"
+            -DARGUMENT=--deliberate-overlapping-edits
+            "-DDEBUGGER=${PYCO_LLDB}"
+            "-DEXPECTED_OUTPUT_1=PYCO_ASSERT failed: [^:]*list.cpp:[0-9]+: .*: the edits of one fix never overlap"
+            "-DEXPECTED_OUTPUT_2=stop reason = "
+            "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*_deliberate_overlapping_edits"
+            "-DFORBIDDEN_OUTPUT=exited with status"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+    set_tests_properties(pyco-fix-edits-never-overlap PROPERTIES TIMEOUT 120)
     pyco_add_container_assert_row(pyco-at-checks-bounds out-of-bounds
         "PYCO_ASSERT failed: [^:]*containers.h:[0-9]+: index < array->count: an index inside the array" _deliberate_out_of_bounds)
     pyco_add_container_assert_row(pyco-iteration-checks-changes change-during-iteration

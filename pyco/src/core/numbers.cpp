@@ -406,8 +406,10 @@ namespace pyco
                 {
                     if (at + 1 == text.length || !_is_digit(text.data[at + 1]))
                     {
-                        *offset = at;
-                        return at + 1 < text.length && text.data[at + 1] == '_' ? number_error_t::misplaced_separator : number_error_t::malformed; // `5.`
+                        // `1._5` is the `_`'s error, at the `_`; `5.` is the point's.
+                        bool separator = at + 1 < text.length && text.data[at + 1] == '_';
+                        *offset = separator ? at + 1 : at;
+                        return separator ? number_error_t::misplaced_separator : number_error_t::malformed;
                     }
                     seen_point = true;
                     previous_was_digit = false;
@@ -438,8 +440,10 @@ namespace pyco
                 }
                 if (exponent_at == text.length || !_is_digit(text.data[exponent_at]))
                 {
-                    *offset = at;
-                    return exponent_at < text.length && text.data[exponent_at] == '_' ? number_error_t::misplaced_separator : number_error_t::malformed;
+                    // `1e_5` is the `_`'s error, at the `_`; `1e` and `1e+` are the exponent's, at its `e`.
+                    bool separator = exponent_at < text.length && text.data[exponent_at] == '_';
+                    *offset = separator ? exponent_at : at;
+                    return separator ? number_error_t::misplaced_separator : number_error_t::malformed;
                 }
                 int64_t exponent = 0;
                 previous_was_digit = false;

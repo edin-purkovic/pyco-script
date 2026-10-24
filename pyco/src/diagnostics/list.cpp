@@ -1,0 +1,424 @@
+// diagnostics/list.cpp - reporting into a list of diagnostics, and finishing it into its final order (diagnostics.h).
+
+#include "diagnostics.h"
+
+#include <string.h>
+
+namespace pyco
+{
+    namespace diagnostics
+    {
+        // The parts allocate from the list's allocator, whatever it was when they began.
+        static void _prepare(list_t *list)
+        {
+            list->_text.parent = list->_text.parent ? list->_text.parent : list->allocator;
+            list->_entries.allocator = list->allocator;
+            list->_labels.allocator = list->allocator;
+            list->_notes.allocator = list->allocator;
+            list->_fixes.allocator = list->allocator;
+            list->_edits.allocator = list->allocator;
+        }
+
+        // A copy of `text` in the list's arena; false when the arena refuses.
+        static bool _copy(list_t *list, core::string_view_t text, core::string_view_t *copy)
+        {
+            if (text.length == 0)
+            {
+                *copy = {.data = "", .length = 0};
+                return true;
+            }
+            char *bytes = static_cast<char *>(core::allocate(&list->_text, text.length, 1));
+            if (!bytes)
+            {
+                return false;
+            }
+            memcpy(bytes, text.data, text.length);
+            *copy = {.data = bytes, .length = text.length};
+            return true;
+        }
+
+        // `pattern` with each `{n}` replaced by arguments[n] and `{{` and `}}` by one brace, in the list's arena: the
+        // length first, then the bytes, so the message takes exactly its size.
+        static bool _format(list_t *list, core::string_view_t pattern, core::view_t<const core::string_view_t> arguments, core::string_view_t *message)
+        {
+            uint64_t length = 0;
+            for (uint32_t pass = 0; pass < 2; pass++)
+            {
+                char *out = nullptr;
+                if (pass == 1)
+                {
+                    if (length > UINT32_MAX)
+                    {
+                        return false;
+                    }
+                    out = static_cast<char *>(core::allocate(&list->_text, length ? length : 1, 1));
+                    if (!out)
+                    {
+                        return false;
+                    }
+                }
+                uint64_t written = 0;
+                for (uint32_t at = 0; at < pattern.length; at++)
+                {
+                    char character = pattern.data[at];
+                    if ((character == '{' || character == '}') && at + 1 < pattern.length && pattern.data[at + 1] == character)
+                    {
+                        if (out)
+                        {
+                            out[written] = character;
+                        }
+                        written++;
+                        at++;
+                        continue;
+                    }
+                    if (character == '{')
+                    {
+                        core::string_view_t argument = core::at(arguments, static_cast<uint32_t>(pattern.data[at + 1] - '0'));
+                        if (out)
+                        {
+                            memcpy(out + written, argument.data, argument.length);
+                        }
+                        written += argument.length;
+                        at += 2;
+                        continue;
+                    }
+                    if (out)
+                    {
+                        out[written] = character;
+                    }
+                    written++;
+                }
+                length = written;
+                if (out)
+                {
+                    *message = {.data = out, .length = static_cast<uint32_t>(length)};
+                }
+            }
+            return true;
+        }
+
+        static _entry_t *_open_entry(list_t *list)
+        {
+            return list->_open ? &list->_entries.data[list->_entries.count - 1] : nullptr;
+        }
+
+        bool report(list_t *list, code_t code, source::range_t range, core::view_t<const core::string_view_t> arguments)
+        {
+            PYCO_ASSERT(!list->_finished, "a list that is not finished");
+            PYCO_ASSERT(code != code_t::none && arguments.count == code_argument_count(code), "as many arguments as the code's pattern has placeholders");
+            _prepare(list);
+            list->_open = false;
+            list->_fix_open = false;
+            bool limit_reached = false;
+            if (list->_reported >= DIAGNOSTIC_MAXIMUM_COUNT)
+            {
+                // The first report past the limit becomes E9905, at its own range, and takes none of the labels, notes
+                // and fixes the caller goes on to add for what it reported; every later report is dropped.
+                bool first_past = list->_reported == DIAGNOSTIC_MAXIMUM_COUNT;
+                list->_reported = DIAGNOSTIC_MAXIMUM_COUNT + 1;
+                if (!first_past)
+                {
+                    return true;
+                }
+                code = code_t::e9905;
+                arguments = {};
+                limit_reached = true;
+            }
+            else
+            {
+                list->_reported++;
+            }
+            core::arena_marker_t before = core::mark(&list->_text);
+            core::string_view_t message = {};
+            _entry_t entry = {
+                .code = code,
+                .severity = code_severity(code),
+                .range = range,
+                .message = {},
+                .sequence = list->_entries.count,
+                .first_label = list->_labels.count,
+                .label_count = 0,
+                .first_note = list->_notes.count,
+                .note_count = 0,
+                .first_fix = list->_fixes.count,
+                .fix_count = 0,
+            };
+            bool kept = _format(list, code_pattern(code), arguments, &message);
+            entry.message = message;
+            kept = kept && core::push(&list->_entries, entry);
+            if (!kept)
+            {
+                core::rewind(&list->_text, before);
+                list->_out_of_memory = true;
+                return false;
+            }
+            list->_open = !limit_reached;
+            return true;
+        }
+
+        bool report(list_t *list, code_t code, source::range_t range)
+        {
+            return report(list, code, range, core::view_t<const core::string_view_t>{});
+        }
+
+        bool report(list_t *list, code_t code, source::range_t range, core::string_view_t first)
+        {
+            const core::string_view_t arguments[] = {first};
+            return report(list, code, range, core::view_t<const core::string_view_t>{.data = arguments, .count = 1});
+        }
+
+        bool report(list_t *list, code_t code, source::range_t range, core::string_view_t first, core::string_view_t second)
+        {
+            const core::string_view_t arguments[] = {first, second};
+            return report(list, code, range, core::view_t<const core::string_view_t>{.data = arguments, .count = 2});
+        }
+
+        bool label(list_t *list, source::range_t range, core::string_view_t message)
+        {
+            _entry_t *entry = _open_entry(list);
+            if (!entry)
+            {
+                return false;
+            }
+            core::arena_marker_t before = core::mark(&list->_text);
+            label_t added = {.range = range, .message = {}};
+            if (!_copy(list, message, &added.message) || !core::push(&list->_labels, added))
+            {
+                core::rewind(&list->_text, before);
+                list->_out_of_memory = true;
+                return false;
+            }
+            entry->label_count++;
+            return true;
+        }
+
+        bool note(list_t *list, core::string_view_t text)
+        {
+            _entry_t *entry = _open_entry(list);
+            if (!entry)
+            {
+                return false;
+            }
+            core::arena_marker_t before = core::mark(&list->_text);
+            core::string_view_t copy = {};
+            if (!_copy(list, text, &copy) || !core::push(&list->_notes, copy))
+            {
+                core::rewind(&list->_text, before);
+                list->_out_of_memory = true;
+                return false;
+            }
+            entry->note_count++;
+            return true;
+        }
+
+        bool fix(list_t *list, applicability_t applicability, core::string_view_t message)
+        {
+            _entry_t *entry = _open_entry(list);
+            list->_fix_open = false;
+            if (!entry)
+            {
+                return false;
+            }
+            core::arena_marker_t before = core::mark(&list->_text);
+            fix_t added = {.message = {}, .applicability = applicability, .edits = {}};
+            if (!_copy(list, message, &added.message) || !core::push(&list->_fixes, added))
+            {
+                core::rewind(&list->_text, before);
+                list->_out_of_memory = true;
+                return false;
+            }
+            entry->fix_count++;
+            list->_fix_open = true;
+            return true;
+        }
+
+        // Whether two ranges share a byte. Empty ranges share none, unless one is inside the other: two insertions at
+        // one place would apply in no defined order, so they overlap too. Only edit's assert reads it, which builds
+        // without asserts compile out.
+        [[maybe_unused]] static bool _overlap(source::range_t first, source::range_t second)
+        {
+            if (first.start._value == second.start._value)
+            {
+                return true;
+            }
+            return first.start._value < second.end._value && second.start._value < first.end._value;
+        }
+
+        bool edit(list_t *list, source::range_t range, core::string_view_t replacement)
+        {
+            if (!list->_fix_open)
+            {
+                return false;
+            }
+            fix_t *last = &list->_fixes.data[list->_fixes.count - 1];
+            // A fix's edits never overlap (plans/003 01 R2), so applying them, last to first, is well defined.
+            for (uint32_t index = list->_edits.count - last->edits.count; index < list->_edits.count; index++)
+            {
+                PYCO_ASSERT(!_overlap(list->_edits.data[index].range, range), "the edits of one fix never overlap");
+            }
+            core::arena_marker_t before = core::mark(&list->_text);
+            edit_t added = {.range = range, .replacement = {}};
+            if (!_copy(list, replacement, &added.replacement) || !core::push(&list->_edits, added))
+            {
+                core::rewind(&list->_text, before);
+                list->_out_of_memory = true;
+                return false;
+            }
+            last->edits.count++;
+            return true;
+        }
+
+        // ---- finishing ----------------------------------------------------------------------------------------------
+
+        struct _order_t
+        {
+            const source::registry_t *registry;
+            const uint32_t *ranks; // each file's place in path order
+        };
+
+        static bool _path_before(const uint32_t &first, const uint32_t &second, void *user_data)
+        {
+            const _order_t *order = static_cast<const _order_t *>(user_data);
+            return core::compare(source::file(order->registry, first).path, source::file(order->registry, second).path) < 0;
+        }
+
+        // The primary range's file in path order (no location first), then its start, then emission order.
+        static bool _entry_before(const _entry_t &first, const _entry_t &second, void *user_data)
+        {
+            const _order_t *order = static_cast<const _order_t *>(user_data);
+            uint32_t first_file = 0;
+            uint32_t second_file = 0;
+            uint64_t first_rank = source::file_of(order->registry, first.range.start, &first_file) ? order->ranks[first_file] + 1 : 0;
+            uint64_t second_rank = source::file_of(order->registry, second.range.start, &second_file) ? order->ranks[second_file] + 1 : 0;
+            if (first_rank != second_rank)
+            {
+                return first_rank < second_rank;
+            }
+            if (first.range.start._value != second.range.start._value)
+            {
+                return first.range.start._value < second.range.start._value;
+            }
+            return first.sequence < second.sequence;
+        }
+
+        bool finish(list_t *list, const source::registry_t *registry, const finish_options_t &options)
+        {
+            PYCO_ASSERT(!list->_finished, "a list finished once");
+            _prepare(list);
+            list->_finished = true;
+            list->_open = false;
+            list->_fix_open = false;
+            // Each fix's edits follow the previous fix's, so a running count finds where they start.
+            uint32_t first_edit = 0;
+            for (uint32_t index = 0; index < list->_fixes.count; index++)
+            {
+                list->_fixes.data[index].edits.data = list->_edits.data + first_edit;
+                first_edit += list->_fixes.data[index].edits.count;
+            }
+            // "A module that has an error reports no warnings": the modules with an error, by the module each file
+            // belongs to. A diagnostic with no location is in no module, so it neither drops warnings nor is dropped.
+            core::hash_map_t<uint32_t, uint32_t> erroneous = {.allocator = list->allocator};
+            bool mapped = true;
+            for (uint32_t index = 0; index < list->_entries.count; index++)
+            {
+                _entry_t &entry = list->_entries.data[index];
+                if (options.warnings_as_errors)
+                {
+                    entry.severity = severity_t::error;
+                }
+                uint32_t file_index = 0;
+                if (entry.severity == severity_t::error && source::file_of(registry, entry.range.start, &file_index))
+                {
+                    mapped = mapped && core::insert(&erroneous, source::file(registry, file_index).module, 1u);
+                }
+            }
+            if (mapped && erroneous.count)
+            {
+                uint32_t kept = 0;
+                for (uint32_t index = 0; index < list->_entries.count; index++)
+                {
+                    const _entry_t &entry = list->_entries.data[index];
+                    uint32_t file_index = 0;
+                    bool dropped = entry.severity == severity_t::warning && source::file_of(registry, entry.range.start, &file_index) && core::find(&erroneous, source::file(registry, file_index).module);
+                    if (!dropped)
+                    {
+                        list->_entries.data[kept++] = entry;
+                    }
+                }
+                list->_entries.count = kept;
+            }
+            core::destroy(&erroneous);
+            // Each file's rank in path order, then the entries by it.
+            uint32_t file_count = source::file_count(registry);
+            core::array_t<uint32_t> by_path = {.allocator = list->allocator};
+            core::array_t<uint32_t> ranks = {.allocator = list->allocator};
+            bool sorted = core::resize(&by_path, file_count) && core::resize(&ranks, file_count);
+            for (uint32_t index = 0; sorted && index < file_count; index++)
+            {
+                by_path.data[index] = index;
+            }
+            _order_t order = {.registry = registry, .ranks = ranks.data};
+            sorted = sorted && core::stable_sort(core::view(&by_path), _path_before, &order, list->allocator);
+            for (uint32_t index = 0; sorted && index < file_count; index++)
+            {
+                ranks.data[by_path.data[index]] = index;
+            }
+            sorted = sorted && core::stable_sort(core::view(&list->_entries), _entry_before, &order, list->allocator);
+            core::destroy(&by_path);
+            core::destroy(&ranks);
+            if (!sorted || !mapped)
+            {
+                list->_out_of_memory = true;
+            }
+            return sorted && mapped;
+        }
+
+        uint32_t count(const list_t *list)
+        {
+            return list->_entries.count;
+        }
+
+        diagnostic_t diagnostic(const list_t *list, uint32_t index)
+        {
+            PYCO_ASSERT(list->_finished, "a finished list");
+            const _entry_t &entry = core::at(&list->_entries, index);
+            return {
+                .code = entry.code,
+                .severity = entry.severity,
+                .range = entry.range,
+                .message = entry.message,
+                .labels = {.data = list->_labels.data + entry.first_label, .count = entry.label_count},
+                .notes = {.data = list->_notes.data + entry.first_note, .count = entry.note_count},
+                .fixes = {.data = list->_fixes.data + entry.first_fix, .count = entry.fix_count},
+            };
+        }
+
+        bool has_errors(const list_t *list)
+        {
+            for (uint32_t index = 0; index < list->_entries.count; index++)
+            {
+                if (list->_entries.data[index].severity == severity_t::error)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool out_of_memory(const list_t *list)
+        {
+            return list->_out_of_memory;
+        }
+
+        void destroy(list_t *list)
+        {
+            core::destroy(&list->_entries);
+            core::destroy(&list->_labels);
+            core::destroy(&list->_notes);
+            core::destroy(&list->_fixes);
+            core::destroy(&list->_edits);
+            core::destroy(&list->_text);
+            *list = {.allocator = list->allocator};
+        }
+    } // namespace diagnostics
+} // namespace pyco

@@ -205,6 +205,72 @@ void array_refusal_changes_nothing(test::context_t *context)
     PYCO_CHECK(context, fail_at > 3 && fail_at < 100); // every allocation of the script was refused once
 }
 
+// ---- sorting --------------------------------------------------------------------------------------------------------
+
+struct _sort_item_t
+{
+    uint32_t key;
+    uint32_t sequence;
+};
+
+static bool _key_before(const _sort_item_t &first, const _sort_item_t &second, void *user_data)
+{
+    PYCO_UNUSED(user_data); // the comparison needs nothing more
+    return first.key < second.key;
+}
+
+void stable_sort_keeps_equal_elements_in_order(test::context_t *context)
+{
+    // Random arrays of every small size and some large ones, with few distinct keys so equal keys are common, against
+    // an insertion sort, which is stable by construction.
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t count = test::iterations(context, 300);
+    core::array_t<_sort_item_t> sorted = {.allocator = context->allocator};
+    core::array_t<_sort_item_t> model = {.allocator = context->allocator};
+    bool same = true;
+    for (uint32_t step = 0; step < count && same; step++)
+    {
+        uint32_t length = step < 70 ? step : test::below(&random, 2000);
+        PYCO_REQUIRE(context, core::resize(&sorted, length) && core::resize(&model, length));
+        uint32_t keys = 1 + test::below(&random, 8);
+        for (uint32_t index = 0; index < length; index++)
+        {
+            sorted.data[index] = {.key = test::below(&random, keys), .sequence = index};
+            model.data[index] = sorted.data[index];
+        }
+        PYCO_REQUIRE(context, core::stable_sort(core::view(&sorted), _key_before, nullptr, context->allocator));
+        for (uint32_t index = 1; index < length; index++)
+        {
+            _sort_item_t held = model.data[index];
+            uint32_t at = index;
+            for (; at > 0 && model.data[at - 1].key > held.key; at--)
+            {
+                model.data[at] = model.data[at - 1];
+            }
+            model.data[at] = held;
+        }
+        for (uint32_t index = 0; index < length && same; index++)
+        {
+            same = sorted.data[index].key == model.data[index].key && sorted.data[index].sequence == model.data[index].sequence;
+        }
+    }
+    PYCO_CHECK(context, same);
+    core::destroy(&sorted);
+    core::destroy(&model);
+}
+
+void stable_sort_refusal_changes_nothing(test::context_t *context)
+{
+    core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = 1};
+    _sort_item_t items[] = {{3, 0}, {1, 1}, {2, 2}, {1, 3}};
+    PYCO_CHECK(context, !core::stable_sort(core::view_t<_sort_item_t>{.data = items, .count = 4}, _key_before, nullptr, core::allocator_of(&tracking)));
+    PYCO_CHECK(context, items[0].key == 3 && items[1].key == 1 && items[2].key == 2 && items[3].key == 1);
+    // Fewer than two elements need no scratch at all.
+    PYCO_CHECK(context, core::stable_sort(core::view_t<_sort_item_t>{.data = items, .count = 1}, _key_before, nullptr, core::allocator_of(&tracking)));
+    PYCO_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+    core::destroy(&tracking);
+}
+
 // ---- the hash map ---------------------------------------------------------------------------------------------------
 
 // What the map must hold, kept the simplest way: pairs searched one by one.

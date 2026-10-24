@@ -309,7 +309,7 @@ main :: function() string {
 
 ```pyco
 main :: function() string {
-    name := "player    # expect error E0112 at '"'
+    name := "player    # expect error E0112 at column 13
     return name
 }
 ```
@@ -338,6 +338,8 @@ expression ([10](10-strings.md#format-specifiers)). `{{` and `}}` stand for lite
 
 - A `}` that closes nothing is an error (E0115), with a fix to `}}`.
 - An empty `{}`, a `{` whose line ends before its `}`, or a `{` the string ends inside, is an error (E0116).
+- **Interpolations nest at most 16 deep:** a `{` that opens a 17th inside 16 open ones is an error (E9906), so a
+  compiler's work on a string stays bounded whatever its input.
 - **`#` inside the braces starts a comment,** as anywhere in code, and the comment runs to the end of the line. The
   interpolation is then unclosed on its line (E0116), and the diagnostic's note names the `#`, since a `}` may still be
   visible on the line.
@@ -370,6 +372,12 @@ main :: function() string {
 main :: function() string {
     count := 3
     return "count: {count # how many}"   # expect error E0116 at "{"
+}
+```
+
+```pyco
+main :: function() string {
+    return "{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{1}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"   # expect error E9906 at "{" (17)
 }
 ```
 

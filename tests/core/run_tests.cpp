@@ -184,6 +184,8 @@ static const test::case_t CASES[] = {
     {"view_reads_and_writes_an_array", view_reads_and_writes_an_array},
     {"array_in_an_arena_grows_in_place", array_in_an_arena_grows_in_place},
     {"array_refusal_changes_nothing", array_refusal_changes_nothing},
+    {"stable_sort_keeps_equal_elements_in_order", stable_sort_keeps_equal_elements_in_order},
+    {"stable_sort_refusal_changes_nothing", stable_sort_refusal_changes_nothing},
     {"hash_map_zero_value_is_empty", hash_map_zero_value_is_empty},
     {"hash_map_inserts_finds_and_removes", hash_map_inserts_finds_and_removes},
     {"hash_map_matches_a_model", hash_map_matches_a_model},

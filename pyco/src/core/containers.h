@@ -232,6 +232,64 @@ namespace pyco
             *array = {.allocator = array->allocator};
         }
 
+        // ---- sorting ------------------------------------------------------------------------------------------------
+
+        // Whether `first` goes before `second`. A strict order: false for equal elements.
+        template <typename T>
+        using less_function_t = bool (*)(const T &first, const T &second, void *user_data);
+
+        // Sorts `elements` by `less`, stably: equal elements keep their order, so a sort's result never depends on how
+        // equal elements happened to be arranged (plans/003 V13). A bottom-up merge sort, O(n log n), with a scratch
+        // copy of the elements taken from `scratch` (0 = the heap) and given back before it returns. False, with the
+        // elements as they were, when the scratch can't be had.
+        template <typename T>
+        bool stable_sort(view_t<T> elements, less_function_t<T> less, void *user_data, const allocator_t *scratch)
+        {
+            static_assert(__is_trivially_copyable(T), "a sort moves trivially copyable elements");
+            if (elements.count < 2)
+            {
+                return true;
+            }
+            size_t bytes = 0;
+            if (!byte_size(elements.count, sizeof(T), &bytes))
+            {
+                return false;
+            }
+            T *other = static_cast<T *>(allocate(scratch, bytes, alignof(T)));
+            if (!other)
+            {
+                return false;
+            }
+            // Runs of `width` are merged pairwise from `from` into `to`, doubling the width, until one run is left.
+            T *from = elements.data;
+            T *to = other;
+            for (uint64_t width = 1; width < elements.count; width *= 2)
+            {
+                for (uint64_t left = 0; left < elements.count; left += 2 * width)
+                {
+                    uint64_t middle = left + width < elements.count ? left + width : elements.count;
+                    uint64_t right = left + 2 * width < elements.count ? left + 2 * width : elements.count;
+                    uint64_t first = left;
+                    uint64_t second = middle;
+                    for (uint64_t out = left; out < right; out++)
+                    {
+                        // From the second run only when it is strictly less: that is what keeps equal elements in order.
+                        bool take_second = second < right && (first >= middle || less(from[second], from[first], user_data));
+                        to[out] = take_second ? from[second++] : from[first++];
+                    }
+                }
+                T *swap = from;
+                from = to;
+                to = swap;
+            }
+            if (from != elements.data)
+            {
+                memcpy(static_cast<void *>(elements.data), from, bytes);
+            }
+            free(scratch, other, bytes, alignof(T));
+            return true;
+        }
+
         // ---- hashing ------------------------------------------------------------------------------------------------
 
         // MurmurHash3's 64-bit finalizer: every input bit reaches every output bit.

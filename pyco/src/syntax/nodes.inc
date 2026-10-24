@@ -9,12 +9,58 @@
 // stage recurses per element of flat code (R2, 001/05's AD1): the operator before each operand after the first is the
 // token before that operand. An operator adds no nesting level; a bracket, a prefix and a keyword's construct do (R11).
 
-// The file and its definitions.
-PYCO_NODE(module, "module", list)                    // its definitions, in source order
-PYCO_NODE(error, "error", leaf)                      // tokens that fit no rule, already reported; skipped quietly
-PYCO_NODE(definition, "definition", one)             // `name :: right`, a constant or an alias by what `right` denotes (R8)
-PYCO_NODE(distinct_definition, "distinct", one)      // `name :: distinct right`; `right` that is not a type is E1602, the checker's
-PYCO_NODE(typed_definition, "typed_definition", two) // `NAME :: T = value`: the type, the value; E0211 is the checker's (R12)
+// The file: its imports, its definitions and, which E0213 refuses (the checker's, R16), its statements. A definition's
+// children begin with its annotations, in source order, then its name; NODE_EXPORTED says `export` came before it.
+// Its first token is its first annotation's `@`, its `export` or its name, and the documentation run directly above
+// that token is the definition's (R5).
+PYCO_NODE(module, "module", list)                     // its items, in source order
+PYCO_NODE(error, "error", leaf)                       // tokens that fit no rule, already reported; skipped quietly
+PYCO_NODE(import, "import", list)                     // module_path, then `as`'s name, then import_names; both is E1714
+PYCO_NODE(module_path, "module_path", list)           // its names
+PYCO_NODE(import_names, "import_names", list)         // `{ a, b }`: its names
+PYCO_NODE(annotation, "annotation", list)             // its name, then its arguments: expressions, then named_arguments
+PYCO_NODE(named_argument, "named", one)               // `name = value`: the value; the name is its first token
+PYCO_NODE(definition, "definition", list)             // name, right: a constant or an alias by what `right` denotes (R8)
+PYCO_NODE(distinct_definition, "distinct", list)      // name, right; `right` that is not a type is E1602, the checker's
+PYCO_NODE(typed_definition, "typed_definition", list) // `NAME :: T = value`: name, type, value; E0211 is the checker's (R12)
+PYCO_NODE(function_definition, "function", list)      // name, [type_parameters], parameters, [results], block; NODE_ASYNC
+PYCO_NODE(method_definition, "method", list)          // the type's name, [type_parameters], name, parameters, [results], block; NODE_MUTABLE, NODE_ASYNC
+PYCO_NODE(struct_definition, "struct", list)          // name, [type_parameters], its struct_fields
+PYCO_NODE(struct_field, "struct_field", list)         // name, type, [default]
+PYCO_NODE(enum_definition, "enum", list)              // name, [type_parameters], [the underlying type's name], its enum_cases
+PYCO_NODE(enum_case, "case", list)                    // name, its payload_fields, [value]
+PYCO_NODE(payload_field, "payload_field", two)        // name, type
+PYCO_NODE(interface_definition, "interface", list)    // name, its interface_members and interface_fields
+PYCO_NODE(interface_member, "member", list)           // name, parameters, [results]; NODE_MUTABLE; NODE_ASYNC is E2312, the checker's
+PYCO_NODE(interface_field, "interface_field", list)   // name, type: no method, which E1303 refuses (the checker's)
+PYCO_NODE(type_parameters, "type_parameters", list)   // its type_parameters
+PYCO_NODE(type_parameter, "type_parameter", list)     // name, then its constraints: names, or postfixes of a module's name
+PYCO_NODE(parameters, "parameters", list)             // its parameters
+PYCO_NODE(parameter, "parameter", list)               // name, type, or (E0513) name alone; NODE_REFERENCE, NODE_MUTABLE
+
+// Statements. The parts of a statement are one level below it (R11), and its blocks too.
+PYCO_NODE(block, "block", list)                            // its statements
+PYCO_NODE(declaration, "declaration", two)                 // bindings, expressions
+PYCO_NODE(bindings, "bindings", list)                      // names and blanks
+PYCO_NODE(expressions, "expressions", list)                // the values of a declaration or an assignment
+PYCO_NODE(typed_declaration, "typed_declaration", list)    // `name: T = value` or `name: T`: name, type, [value]; E0205 is the checker's (R12)
+PYCO_NODE(assignment, "assignment", two)                   // targets, expressions
+PYCO_NODE(targets, "targets", list)                        // expressions and blanks
+PYCO_NODE(compound_assignment, "compound_assignment", two) // target, value; the operator is the token after the target
+PYCO_NODE(increment, "increment", one)                     // its target; `++` or `--` is its last token
+PYCO_NODE(expression_statement, "expression", one)         // an expression standing alone, E0402 when it does nothing (the checker's)
+PYCO_NODE(if_statement, "if", list)                        // condition, block, each `else if`'s condition and block, then the `else`'s block
+PYCO_NODE(binding_condition, "binding", one)               // `name := value` as a condition (08): the value; the name is its first token
+PYCO_NODE(while_statement, "while", list)                  // [label], [condition], block
+PYCO_NODE(for_statement, "for", list)                      // [label], bindings, iterable, block; NODE_REFERENCE, NODE_MUTABLE for `&item`
+PYCO_NODE(range, "range", list)                            // first, last, [step]; NODE_INCLUSIVE for `..=`
+PYCO_NODE(c_style_for, "c_style_for", list)                // [label], init, condition, step, block: E0411's loop as the checker reads it
+PYCO_NODE(label, "label", leaf)                            // `name:` before a loop; the name is its first token
+PYCO_NODE(break_statement, "break", list)                  // [the label's name]
+PYCO_NODE(continue_statement, "continue", list)            // [the label's name]
+PYCO_NODE(return_statement, "return", list)                // its values
+PYCO_NODE(defer_statement, "defer", one)                   // its block
+PYCO_NODE(emit, "emit", one)                               // its call; where a value is expected, E2005 (the checker's)
 
 // Names and literals. A name's or a literal's token is its first token.
 PYCO_NODE(name, "name", leaf)
@@ -56,6 +102,13 @@ PYCO_NODE(fallback, "fallback", list)    // `??`, which groups to the right
 PYCO_NODE(comparison, "comparison", two) // its operator is the token after the first's last
 PYCO_NODE(shift, "shift", list)          // two operands; more is E0312, and the chain is read left to right as C does
 PYCO_NODE(ternary, "ternary", list)      // condition, arm, then each `else if`'s condition and arm, then the else arm
+
+// Expressions that hold blocks, and `match`'s patterns.
+PYCO_NODE(inline_function, "inline_function", list) // parameters, [results], block
+PYCO_NODE(match, "match", list)                     // its subject, then its match_arms
+PYCO_NODE(match_arm, "arm", two)                    // pattern, then an expression, a statement or a block
+PYCO_NODE(case_pattern, "case_pattern", list)       // `.name(bindings)`: its bindings; the name is its second token
+PYCO_NODE(range_pattern, "range_pattern", two)      // low, high; NODE_INCLUSIVE for `..=`
 
 // A postfix chain: its operand, then its suffixes.
 PYCO_NODE(postfix, "postfix", list)

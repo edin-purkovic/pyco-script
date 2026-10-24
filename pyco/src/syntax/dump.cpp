@@ -49,19 +49,35 @@ namespace pyco
             case node_kind_t::character:
             case node_kind_t::boolean:
             case node_kind_t::unary:
-            case node_kind_t::definition:
-            case node_kind_t::distinct_definition:
-            case node_kind_t::typed_definition:
             case node_kind_t::undotted_field_value:
+            case node_kind_t::named_argument:
+            case node_kind_t::binding_condition:
+            case node_kind_t::label:
                 return _token_text(dump, shown.first_token);
             case node_kind_t::implicit_case:
             case node_kind_t::selector:
                 return source::text(dump->registry, range(dump->tree, node));
+            case node_kind_t::case_pattern:
+            {
+                const source::range_t first = range(core::at(&dump->tree->tokens.tokens, shown.first_token));
+                const source::range_t second = range(core::at(&dump->tree->tokens.tokens, shown.first_token + 1));
+                return source::text(dump->registry, {.start = first.start, .end = second.end});
+            }
             case node_kind_t::field_value:
                 return _token_text(dump, shown.first_token + 1);
             case node_kind_t::comparison:
             case node_kind_t::slice:
+            case node_kind_t::compound_assignment:
+            case node_kind_t::range_pattern:
                 return _token_text(dump, core::at(&dump->tree->nodes, shown.first).last_token + 1);
+            case node_kind_t::range:
+                return _token_text(dump, core::at(&dump->tree->nodes, core::at(&dump->tree->extra, shown.first)).last_token + 1);
+            case node_kind_t::increment:
+            {
+                // `count++`, or E0414's `++count`, which the compiler reads as it
+                uint32_t written = kind(core::at(&dump->tree->tokens.tokens, shown.first_token)) == token_kind_t::plus_plus || kind(core::at(&dump->tree->tokens.tokens, shown.first_token)) == token_kind_t::minus_minus ? shown.first_token : shown.last_token;
+                return _token_text(dump, written);
+            }
             case node_kind_t::interpolation:
                 return shown.flags & NODE_FORMATTED ? _token_text(dump, shown.last_token) : core::string_view_t{};
             case node_kind_t::parameter_type:
@@ -70,6 +86,47 @@ namespace pyco
                 return shown.flags & NODE_ASYNC ? core::text("async") : core::string_view_t{};
             default:
                 return {};
+            }
+        }
+
+        // The words a node's flags stand for, after its text: `export`, `mutable` and `async` before a definition's
+        // name, and a parameter's or a loop item's mode.
+        static void _flag_words(_dump_t *dump, uint32_t node)
+        {
+            const node_t &shown = core::at(&dump->tree->nodes, node);
+            switch (kind(shown))
+            {
+            case node_kind_t::parameter:
+            case node_kind_t::for_statement:
+                if (shown.flags & NODE_REFERENCE)
+                {
+                    _append(dump, shown.flags & NODE_MUTABLE ? core::text(" &mutable") : core::text(" &"));
+                }
+                return;
+            case node_kind_t::definition:
+            case node_kind_t::distinct_definition:
+            case node_kind_t::typed_definition:
+            case node_kind_t::function_definition:
+            case node_kind_t::method_definition:
+            case node_kind_t::struct_definition:
+            case node_kind_t::enum_definition:
+            case node_kind_t::interface_definition:
+            case node_kind_t::interface_member:
+                if (shown.flags & NODE_EXPORTED)
+                {
+                    _append(dump, core::text(" export"));
+                }
+                if (shown.flags & NODE_MUTABLE)
+                {
+                    _append(dump, core::text(" mutable"));
+                }
+                if (shown.flags & NODE_ASYNC)
+                {
+                    _append(dump, core::text(" async"));
+                }
+                return;
+            default:
+                return;
             }
         }
 
@@ -112,6 +169,7 @@ namespace pyco
                 _append(dump, core::text(" "));
                 _append(dump, text);
             }
+            _flag_words(dump, node);
             source::range_t spanned = range(tree, node);
             _append(dump, core::text(" "));
             _position(dump, spanned.start);

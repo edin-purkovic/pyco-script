@@ -123,6 +123,7 @@ namespace pyco
         constexpr uint8_t NODE_REFERENCE = 1u << 2; // a parameter type passed by `&`
         constexpr uint8_t NODE_MUTABLE = 1u << 3;   // a parameter type passed by `&mutable`, with NODE_REFERENCE
         constexpr uint8_t NODE_FORMATTED = 1u << 4; // an interpolation with a format specifier
+        constexpr uint8_t NODE_EXPORTED = 1u << 5;  // a definition written after `export`
 
         // A node: 20 bytes (plans/003 02 R2). Its range runs from its first token's start to its last token's end, so
         // diagnostics and the dump get its exact text from the tokens.
@@ -159,6 +160,9 @@ namespace pyco
         uint32_t child_count(const tree_t *tree, uint32_t node);
         uint32_t child(const tree_t *tree, uint32_t node, uint32_t index);
         source::range_t range(const tree_t *tree, uint32_t node);
+        // A declaration's documentation (01 "Comments", 19): the run directly above its first token, which is its first
+        // annotation's `@` when it has annotations (plans/003 02 R5). False when it has none.
+        bool documentation(const tree_t *tree, uint32_t node, documentation_t *out);
 
         // The parts of a program nest at most this deep (docs/language grammar.md "Nesting"): a part deeper is E9907,
         // and its definition is skipped. The parser recurses once per level, so this bounds its stack too.

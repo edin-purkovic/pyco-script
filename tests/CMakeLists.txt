@@ -28,7 +28,7 @@ pyco_add_suite(runner)
 pyco_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp)
 pyco_add_suite(source)
 pyco_add_suite(diagnostics)
-pyco_add_suite(syntax parser_tests.cpp)
+pyco_add_suite(syntax parser_tests.cpp examples.cpp)
 # The diagnostics suite reads the catalogue and the README's JSON example from the specification itself, so the
 # library's code table and JSON are checked against the normative text, not a copy of it; the syntax suite lexes every
 # example of it.

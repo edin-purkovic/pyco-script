@@ -430,8 +430,10 @@ The line ending is the only thing that ends a statement. There are no semicolons
    `else`, the statement continues on the next line. An annotation never ends a line: the line ending after one is
    whitespace, so the annotation belongs to the declaration that follows ([19](19-annotations.md#where-annotations-go)).
 3. **A line never starts with a binary operator.** A line whose first token is a binary operator (`+ - * / % & | ^ <<
-   >> && || == != < <= > >=`) is an error (E0122), because the previous line has already ended. The diagnostic says to
-   end the previous line with the operator instead.
+   >> && || == != < <= > >= ??`) is an error (E0122), because the previous line has already ended. The diagnostic says
+   to end the previous line with the operator instead, and the compiler then reads the operator as if it stood there,
+   so the expression goes on. A `match` arm whose pattern is a negative constant, `-1 => ...`, begins its line with
+   that pattern's `-`, which is no operator ([07](07-enums-and-match.md#match)).
 4. **A block's `}` ends its last statement**, so a short block fits on one line: `if done { break }`.
 5. **One statement per line.** A token that starts a new statement on a line where one has just ended is an error
    (E0123). The compiler then reads it as if a line ending stood before it.

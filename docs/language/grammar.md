@@ -213,7 +213,7 @@ assignment        = target_list "=" expression_list | target compound_operator e
 target_list       = target { "," target } .
 target            = expression | "_" .
 compound_operator = "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" .
-increment         = expression ( "++" | "--" ) .
+increment         = postfix ( "++" | "--" ) .
 ```
 
 - `assignment`, `target_list`, `target`, `compound_operator`: [04](04-statements.md#assignment). A compound
@@ -422,10 +422,10 @@ The grammar alone reads some text two ways. Each is settled as follows.
 
 ## Nesting
 
-**The parts of a program nest at most 256 levels deep.** A definition's parts (its annotations, parameters, results,
-fields, cases, members and body, and a constant's expression) are at level 1. **An operator adds no level:** what
-nests is what a bracket holds, what a prefix opens and what a keyword begins, each one level below the construct it
-is part of:
+**The parts of a program nest at most 256 levels deep.** A definition's parts are at level 1: its annotations, type
+parameters, signature, fields, cases, members and body, and a constant's or a type definition's right side. **An
+operator adds no level:** what nests is what a bracket holds, what a prefix opens and what a keyword begins, each one
+level below the construct it is part of:
 
 - **what a bracket holds:** the expression in parentheses, a call's arguments, an index or type arguments, a
   literal's elements, entries and field values, an interpolation's expression, and an annotation's arguments;
@@ -434,6 +434,17 @@ is part of:
   an arm's pattern and result, an inline function's parameters, results and block, and a statement's expressions,
   types and blocks;
 - **a type's parts:** its element, key, value, argument, parameter and result types, and a fixed array's length.
+
+**Declarations and signatures.** A declaration's name, mode, type and default value are at the declaration's own
+level: a parameter's, a field's, a payload field's, and a type parameter's with its constraints. Its annotations are
+one level below it, as a definition's are. A signature has its parameters and results one level below it:
+
+- after `::` and in an interface member, the signature is the definition's part at level 1, whether a function or a
+  function type follows ([Ambiguities](#ambiguities) decides which only at the `{`), so its parameters are at level 2
+  either way, and a function's body stays at level 1;
+- elsewhere, in an inline function and in a function type within a type or at an operand, the parameters and results
+  are one level below the construct;
+- a case's payload is what its parentheses hold, one level below the case.
 
 **Everything an operator joins is at the operator's own level:** both operands of a binary operator, every operand of
 a chain (`a + b - c`, `a && b && c`, `a ?? b ?? c`), the operand a member, an index, type arguments or a call follow

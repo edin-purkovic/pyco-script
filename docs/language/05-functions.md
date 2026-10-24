@@ -56,7 +56,7 @@ main :: function() int {
 ```
 
 ```pyco
-half :: function(value: int) int {   # expect error E0519 at ":"
+half :: function(value: int) int {   # expect error E0519 at ":" (3)
     return value / 2
 }
 

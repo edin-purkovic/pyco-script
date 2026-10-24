@@ -140,6 +140,10 @@ main :: function() int {
 
 ## Increment and decrement
 
+```grammar
+increment = postfix ( "++" | "--" ) .
+```
+
 `count++` and `count--` are statements that mean `count += 1` and `count -= 1`, with the same traps. They are postfix
 only, and they are never expressions: `++count` is an error (E0414) with a fix to `count++`, and `next := count++` is an
 error (E0415). Because neither form is an expression, there is no question of which value one gives.
@@ -319,10 +323,16 @@ iterable      = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] 
   any declaration. When the body does not need it, it is written `_`.
 - `..` alone is not a range operator (E0410): other languages give it opposite meanings, so Pyco spells out which end
   is included. The fix offers both forms.
-- C's `for init; condition; step` loop is not in Pyco (E0411). Its fix rewrites the common counting loop to a range.
-  The `;`s inside it are part of that one error and are not reported on their own. The compiler then reads the loop
-  as its `init` declared in a scope around a `while condition` whose body ends with `step`, so the rest of the
-  function is checked as written.
+- C's `for init; condition; step` loop is not in Pyco (E0411). Its fix rewrites a counting loop,
+  `for name := low; name < high; name++`, to the range `for name in low ..< high`, with `..=` for `<=`, and `+= 1`
+  counting as `++` does. The fix is `machine` only when `high` holds no call, `await` or `async`, and the body writes
+  neither `name` nor any name in `high`: no assignment, compound assignment, `++`, `--` or `&mutable` argument names
+  them, and no method is called on them, since a `mutable` method writes the value it is called on and the call does
+  not mark it ([06](06-structs-and-methods.md#methods)). A body that writes its counter would become E0408, and a
+  bound that changes would be read once instead of on every pass, so otherwise the fix is `manual`. The `;`s inside
+  the loop are part of that one error and are not reported on their own. The compiler then reads the loop as its
+  `init` declared in a scope around a `while condition` whose body ends with `step`, so the rest of the function is
+  checked as written.
 - `for { }` without a range is not a loop (E0412), and its fix is `while { }`. The compiler then reads it as
   `while { }`.
 - Old Pyco Script's C-style `for` and its `for { }` are dropped: ranges and `while` say the same things with fewer

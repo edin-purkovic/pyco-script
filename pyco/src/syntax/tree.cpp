@@ -78,6 +78,37 @@ namespace pyco
             return {.start = first.start, .end = {._value = last.start._value + last.length}};
         }
 
+        bool documentation(const tree_t *tree, uint32_t node, documentation_t *out)
+        {
+            uint32_t token = core::at(&tree->nodes, node).first_token;
+            if (!(core::at(&tree->tokens.tokens, token).flags & TOKEN_DOCUMENTED))
+            {
+                return false;
+            }
+            // The runs are in token order: a binary search finds the one above `token`.
+            const core::array_t<documentation_t> *runs = &tree->tokens.documentation;
+            uint32_t low = 0;
+            uint32_t high = runs->count;
+            while (low < high)
+            {
+                uint32_t middle = low + (high - low) / 2;
+                if (runs->data[middle].token < token)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+            if (low == runs->count || runs->data[low].token != token)
+            {
+                return false;
+            }
+            *out = runs->data[low];
+            return true;
+        }
+
         void destroy(tree_t *tree)
         {
             destroy(&tree->tokens);

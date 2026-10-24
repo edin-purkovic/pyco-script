@@ -61,8 +61,8 @@ what the fix does, and which kind it is.
 | E0121 | A syntax error: text that fits no rule of the grammar, naming what was expected and what was found | | [Syntax errors](01-lexical.md#syntax-errors) |
 | E0122 | A line that starts with a binary operator | machine: move the operator to the end of the previous line | [How statements end](01-lexical.md#how-statements-end) |
 | E0123 | A second statement on a line where one has just ended | machine: a line break | [How statements end](01-lexical.md#how-statements-end) |
-| E0124 | A block's `{` not on the line of its header | machine: join the lines | [How statements end](01-lexical.md#how-statements-end) |
-| E0125 | An `else` not on the line of the `}` before it | machine: join the lines | [How statements end](01-lexical.md#how-statements-end) |
+| E0124 | A block's `{` not on the line of its header | machine: join the lines; manual when a comment stands between, which joining would drop | [How statements end](01-lexical.md#how-statements-end) |
+| E0125 | An `else` not on the line of the `}` before it | machine: join the lines; manual when a comment stands between, which joining would drop | [How statements end](01-lexical.md#how-statements-end) |
 
 ## 02 Declarations and scopes
 
@@ -122,7 +122,7 @@ what the fix does, and which kind it is.
 | E0408 | An assignment to a loop variable | | [for](04-statements.md#for) |
 | E0409 | Range bounds that are not integers | | [for](04-statements.md#for) |
 | E0410 | `..`, which is not a range operator | manual: `..<` or `..=` | [for](04-statements.md#for) |
-| E0411 | A C-style `for init; condition; step` loop | machine for a counting loop: a range | [for](04-statements.md#for) |
+| E0411 | A C-style `for init; condition; step` loop | for a counting loop, a range: machine when its bound holds no call, `await` or `async` and the body neither writes the counter or a name in the bound nor calls a method on one, manual otherwise | [for](04-statements.md#for) |
 | E0412 | `for { }` without a range | machine: `while { }` | [for](04-statements.md#for) |
 | E0413 | An assignment to something that is not a variable | | [Assignment](04-statements.md#assignment) |
 | E0414 | A prefix `++` or `--` | machine: postfix | [Increment and decrement](04-statements.md#increment-and-decrement) |

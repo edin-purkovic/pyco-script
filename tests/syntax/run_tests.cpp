@@ -1,6 +1,6 @@
 // tests/syntax/run_tests.cpp - pyco-syntax-tests: the lexer (pyco/src/syntax/syntax.h), rule by rule of
-// docs/language 01, its recovery, and a fuzz smoke. One case lexes every example of docs/language, read from
-// PYCO_DOCS_DIRECTORY, and requires the lexer's diagnostics to be exactly the lexical ones its tags name, line by line.
+// docs/language 01, its recovery, and a fuzz smoke. One case lexes every example of docs/language (examples.cpp), and
+// requires the lexer's diagnostics to be exactly the lexical ones its tags name, at each one's line and column.
 // The parser's cases are in parser_tests.cpp (cases.h), and this table lists them too.
 
 #include "cases.h"
@@ -9,10 +9,6 @@
 #include <string.h>
 
 using namespace pyco;
-
-#if !defined(PYCO_DOCS_DIRECTORY)
-#error "PYCO_DOCS_DIRECTORY must name docs/language (tests/CMakeLists.txt)"
-#endif
 
 // One file lexed, with everything it needs, so a case reads its tokens and diagnostics.
 struct _lexed_t
@@ -881,238 +877,46 @@ static void lexer_survives_random_input(test::context_t *context)
 
 // ---- every example of the specification -----------------------------------------------------------------------------
 
-// The codes the lexer reports; an example's tags of these must be exactly what the lexer reports, line by line.
-static bool _lexical(code_t code)
+// One file of an example: its lexical diagnostics, at each one's line and column, are its tags of the lexer's codes.
+static void _lex_example(test::context_t *context, const example_t *example, void *state)
 {
-    uint32_t value = static_cast<uint32_t>(code);
-    bool first_ones = value >= static_cast<uint32_t>(code_t::e0101) && value <= static_cast<uint32_t>(code_t::e0118) && code != code_t::e0106;
-    return first_ones || code == code_t::e0120 || code == code_t::e9901 || code == code_t::e9906;
-}
-
-static bool _read_file(const char *name, core::array_t<char> *bytes)
-{
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/%s", PYCO_DOCS_DIRECTORY, name);
-    FILE *file = fopen(path, "rb");
-    if (!file)
+    bool *agrees = static_cast<bool *>(state);
+    _lexed_t lexed = {};
+    _lex(context, example->text, &lexed);
+    core::array_t<uint32_t> expected = {.allocator = context->allocator};
+    example_tags(example->text, lexer_reports, &expected);
+    core::array_t<uint32_t> reported = {.allocator = context->allocator};
+    for (uint32_t index = 0; lexed.lexed && index < diagnostics::count(&lexed.diagnostics); index++)
     {
-        return false;
+        diagnostics::diagnostic_t shown = diagnostics::diagnostic(&lexed.diagnostics, index);
+        source::position_t position = source::position(&lexed.registry, shown.range.start);
+        core::push(&reported, position.line);
+        core::push(&reported, position.column);
+        core::push(&reported, static_cast<uint32_t>(shown.code));
     }
-    char chunk[4096];
-    bool read = true;
-    while (read)
+    bool same = lexed.lexed && expected.count == reported.count;
+    for (uint32_t index = 0; same && index < expected.count; index++)
     {
-        size_t got = fread(chunk, 1, sizeof(chunk), file);
-        for (size_t index = 0; index < got && read; index++)
-        {
-            read = core::push(bytes, chunk[index]);
-        }
-        if (got < sizeof(chunk))
-        {
-            break;
-        }
+        same = expected.data[index] == reported.data[index];
     }
-    fclose(file);
-    return read;
-}
-
-// A `pyco-bytes` block's text: `\xNN` is the byte NN and `\\` a backslash (docs/language README).
-static void _decode_bytes(core::string_view_t text, core::array_t<char> *out)
-{
-    for (uint32_t at = 0; at < text.length;)
+    if (!same)
     {
-        if (text.data[at] == '\\' && at + 1 < text.length && text.data[at + 1] == '\\')
-        {
-            core::push(out, '\\');
-            at += 2;
-            continue;
-        }
-        if (text.data[at] == '\\' && at + 3 < text.length && text.data[at + 1] == 'x')
-        {
-            char hex[3] = {text.data[at + 2], text.data[at + 3], 0};
-            uint32_t value = 0;
-            for (uint32_t index = 0; index < 2; index++)
-            {
-                char digit = hex[index];
-                value = value * 16 + static_cast<uint32_t>(digit >= 'A' ? (digit & ~0x20) - 'A' + 10 : digit - '0');
-            }
-            core::push(out, static_cast<char>(value));
-            at += 4;
-            continue;
-        }
-        core::push(out, text.data[at]);
-        at++;
+        char where[160];
+        snprintf(where, sizeof(where), "%s: an example whose lexical diagnostics differ from its tags, at its line %u", example->chapter, expected.count ? expected.data[0] : (reported.count ? reported.data[0] : 0));
+        test::_check(context, false, __FILE__, __LINE__, where);
+        *agrees = false;
     }
-}
-
-// Each line's lexical tags, `# expect error E0101 ...`, as (line, code) in a flat list: line, then code.
-static void _tags(core::string_view_t text, core::array_t<uint32_t> *tags)
-{
-    uint32_t line = 1;
-    for (uint32_t at = 0; at < text.length;)
-    {
-        uint32_t end = at;
-        while (end < text.length && text.data[end] != '\n')
-        {
-            end++;
-        }
-        core::string_view_t rest = core::slice(text, at, end);
-        uint32_t found = 0;
-        while (core::find(rest, core::text("# expect error "), &found))
-        {
-            rest = core::slice(rest, found + 15, rest.length);
-            diagnostics::code_t code = diagnostics::code_t::none;
-            if (rest.length >= 5 && diagnostics::code_from_text(core::slice(rest, 0, 5), &code) && _lexical(code))
-            {
-                core::push(tags, line);
-                core::push(tags, static_cast<uint32_t>(code));
-            }
-        }
-        line++;
-        at = end + 1;
-    }
+    core::destroy(&expected);
+    core::destroy(&reported);
+    _destroy(&lexed);
 }
 
 static void lexer_agrees_with_every_example(test::context_t *context)
 {
-    // The files are the README and every file of docs/language its table links: the chapters, the grammar and the
-    // catalogue.
-    core::array_t<char> readme = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, _read_file("README.md", &readme));
-    core::string_view_t readme_text = {.data = readme.data, .length = readme.count};
-    core::array_t<core::string_view_t> chapters = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, core::push(&chapters, core::text("README.md")));
-    for (uint32_t at = 0; at + 4 < readme_text.length; at++)
-    {
-        if (readme_text.data[at] == ']' && readme_text.data[at + 1] == '(')
-        {
-            uint32_t end = at + 2;
-            while (end < readme_text.length && readme_text.data[end] != ')' && readme_text.data[end] != '#')
-            {
-                end++;
-            }
-            core::string_view_t target = core::slice(readme_text, at + 2, end);
-            bool local = core::ends_with(target, core::text(".md")) && target.length > 3;
-            for (uint32_t index = 0; index < target.length; index++)
-            {
-                local = local && target.data[index] != '/';
-            }
-            bool seen = false;
-            for (uint32_t index = 0; index < chapters.count; index++)
-            {
-                seen = seen || core::equal(chapters.data[index], target);
-            }
-            if (local && !seen)
-            {
-                PYCO_REQUIRE(context, core::push(&chapters, target));
-            }
-        }
-    }
-    PYCO_CHECK(context, chapters.count >= 26); // the README, chapters 01 to 23, the grammar and the catalogue
-    uint32_t examples = 0;
     bool agrees = true;
-    char name[64];
-    for (uint32_t chapter = 0; chapter < chapters.count; chapter++)
-    {
-        snprintf(name, sizeof(name), "%.*s", static_cast<int>(chapters.data[chapter].length), chapters.data[chapter].data);
-        core::array_t<char> markdown = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, _read_file(name, &markdown));
-        core::string_view_t whole = {.data = markdown.data, .length = markdown.count};
-        // Each ```pyco and ```pyco-bytes block, split into files at `# file:` lines.
-        for (uint32_t at = 0; at < whole.length;)
-        {
-            uint32_t found = 0;
-            if (!core::find(core::slice(whole, at, whole.length), core::text("\n```pyco"), &found))
-            {
-                break;
-            }
-            uint32_t info = at + found + 4;
-            uint32_t body = info;
-            while (body < whole.length && whole.data[body] != '\n')
-            {
-                body++;
-            }
-            bool bytes = _is(core::slice(whole, info, body), "pyco-bytes");
-            bool plain = _is(core::slice(whole, info, body), "pyco");
-            body++;
-            uint32_t close = 0;
-            if (!core::find(core::slice(whole, body, whole.length), core::text("\n```"), &close))
-            {
-                break;
-            }
-            core::string_view_t block = core::slice(whole, body, body + close + 1);
-            at = body + close + 4;
-            if (!bytes && !plain)
-            {
-                continue;
-            }
-            examples++;
-            core::array_t<char> decoded = {.allocator = context->allocator};
-            if (bytes)
-            {
-                _decode_bytes(block, &decoded);
-            }
-            else
-            {
-                for (uint32_t index = 0; index < block.length; index++)
-                {
-                    core::push(&decoded, block.data[index]);
-                }
-            }
-            core::string_view_t example = {.data = decoded.data, .length = decoded.count};
-            for (uint32_t part_start = 0; part_start < example.length || part_start == 0;)
-            {
-                uint32_t marker = 0;
-                core::string_view_t rest = core::slice(example, part_start, example.length);
-                uint32_t part_end = core::find(rest, core::text("\n# file: "), &marker) ? part_start + marker + 1 : example.length;
-                core::string_view_t part = core::slice(example, part_start, part_end);
-                // The file's own text starts after its marker line.
-                if (core::starts_with(part, core::text("# file: ")))
-                {
-                    uint32_t newline = 0;
-                    core::find(part, core::text("\n"), &newline);
-                    part = core::slice(part, newline + 1, part.length);
-                }
-                _lexed_t lexed = {};
-                _lex(context, part, &lexed);
-                core::array_t<uint32_t> expected = {.allocator = context->allocator};
-                _tags(part, &expected);
-                core::array_t<uint32_t> reported = {.allocator = context->allocator};
-                for (uint32_t index = 0; lexed.lexed && index < diagnostics::count(&lexed.diagnostics); index++)
-                {
-                    diagnostics::diagnostic_t shown = diagnostics::diagnostic(&lexed.diagnostics, index);
-                    core::push(&reported, source::position(&lexed.registry, shown.range.start).line);
-                    core::push(&reported, static_cast<uint32_t>(shown.code));
-                }
-                bool same = lexed.lexed && expected.count == reported.count;
-                for (uint32_t index = 0; same && index < expected.count; index++)
-                {
-                    same = expected.data[index] == reported.data[index];
-                }
-                if (!same)
-                {
-                    char where[160];
-                    snprintf(where, sizeof(where), "%s: an example whose lexical diagnostics differ from its tags, at its line %u", name, expected.count ? expected.data[0] : (reported.count ? reported.data[0] : 0));
-                    test::_check(context, false, __FILE__, __LINE__, where);
-                    agrees = false;
-                }
-                core::destroy(&expected);
-                core::destroy(&reported);
-                _destroy(&lexed);
-                if (part_end >= example.length)
-                {
-                    break;
-                }
-                part_start = part_end;
-            }
-            core::destroy(&decoded);
-        }
-        core::destroy(&markdown);
-    }
+    uint32_t examples = for_each_example(context, _lex_example, &agrees);
     PYCO_CHECK(context, agrees);
     PYCO_CHECK(context, examples > 400);
-    core::destroy(&chapters);
-    core::destroy(&readme);
 }
 
 static const test::case_t CASES[] = {
@@ -1137,13 +941,17 @@ static const test::case_t CASES[] = {
     {"parser_tree_reads_through_its_layout", parser_tree_reads_through_its_layout},
     {"parser_reads_line_endings_as_01_says", parser_reads_line_endings_as_01_says},
     {"parser_reports_each_of_its_diagnostics", parser_reports_each_of_its_diagnostics},
+    {"parser_reads_idioms_as_they_meant", parser_reads_idioms_as_they_meant},
+    {"parser_attaches_documentation", parser_attaches_documentation},
     {"parser_words_for_operators_fix_together", parser_words_for_operators_fix_together},
     {"parser_mixes_read_as_c_reads_them", parser_mixes_read_as_c_reads_them},
-    {"parser_reports_one_error_per_definition", parser_reports_one_error_per_definition},
+    {"parser_reports_one_error_per_statement", parser_reports_one_error_per_statement},
     {"parser_bounds_nesting_but_not_flat_code", parser_bounds_nesting_but_not_flat_code},
     {"parser_stack_at_the_nesting_limit", parser_stack_at_the_nesting_limit},
     {"parser_refusal_is_reported", parser_refusal_is_reported},
     {"parser_survives_random_expressions", parser_survives_random_expressions},
+    {"parser_survives_mutated_examples", parser_survives_mutated_examples},
+    {"parser_agrees_with_every_example", parser_agrees_with_every_example},
 };
 
 int main(int argument_count, char **arguments)

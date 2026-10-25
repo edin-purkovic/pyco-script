@@ -41,6 +41,7 @@ PYCO_NODE(parameter, "parameter", list)               // name, type, or (E0513) 
 // Statements. The parts of a statement are one level below it (R11), and its blocks too.
 PYCO_NODE(block, "block", list)                            // its statements
 PYCO_NODE(declaration, "declaration", two)                 // bindings, expressions
+PYCO_NODE(guard_declaration, "guard", two)                 // `names := value else { }` (08): its declaration, then its block
 PYCO_NODE(bindings, "bindings", list)                      // names and blanks
 PYCO_NODE(expressions, "expressions", list)                // the values of a declaration or an assignment
 PYCO_NODE(typed_declaration, "typed_declaration", list)    // `name: T = value` or `name: T`: name, type, [value]; E0205 is the checker's (R12)
@@ -50,7 +51,7 @@ PYCO_NODE(compound_assignment, "compound_assignment", two) // target, value; the
 PYCO_NODE(increment, "increment", one)                     // its target; `++` or `--` is its last token
 PYCO_NODE(expression_statement, "expression", one)         // an expression standing alone, E0402 when it does nothing (the checker's)
 PYCO_NODE(if_statement, "if", list)                        // condition, block, each `else if`'s condition and block, then the `else`'s block
-PYCO_NODE(binding_condition, "binding", one)               // `name := value` as a condition (08): the value; the name is its first token
+PYCO_NODE(binding_condition, "binding", two)               // `names := value` as a condition (08): bindings, the value
 PYCO_NODE(while_statement, "while", list)                  // [label], [condition], block
 PYCO_NODE(for_statement, "for", list)                      // [label], bindings, iterable, block; NODE_REFERENCE, NODE_MUTABLE for `&item`
 PYCO_NODE(range, "range", list)                            // first, last, [step]; NODE_INCLUSIVE for `..=`
@@ -59,6 +60,7 @@ PYCO_NODE(label, "label", leaf)                            // `name:` before a l
 PYCO_NODE(break_statement, "break", list)                  // [the label's name]
 PYCO_NODE(continue_statement, "continue", list)            // [the label's name]
 PYCO_NODE(return_statement, "return", list)                // its values
+PYCO_NODE(fail_statement, "fail", one)                     // its error
 PYCO_NODE(defer_statement, "defer", one)                   // its block
 PYCO_NODE(emit, "emit", one)                               // its call; where a value is expected, E2005 (the checker's)
 
@@ -87,12 +89,13 @@ PYCO_NODE(field_value, "field", one)                   // `.name = value`: its v
 PYCO_NODE(undotted_field_value, "undotted_field", one) // `name = value`, its value; E0606 is the checker's (R12)
 PYCO_NODE(unnamed_field_value, "unnamed_field", one)   // a value with no field name; E0606 too
 
-// Operators. A unary operator, `await` and `async` are their node's first token.
+// Operators. A unary operator, `await`, `try` and `async` are their node's first token.
 PYCO_NODE(unary, "unary", one)
 PYCO_NODE(await, "await", one)
-PYCO_NODE(start, "async", one)      // `async` and the call it starts
-PYCO_NODE(sum, "sum", list)         // `+` and `-`
-PYCO_NODE(product, "product", list) // `*`, `/` and `%`
+PYCO_NODE(try_expression, "try", one) // its operand: a result's or an optional's value, or its failure returned (08)
+PYCO_NODE(start, "async", one)        // `async` and the call it starts
+PYCO_NODE(sum, "sum", list)           // `+` and `-`
+PYCO_NODE(product, "product", list)   // `*`, `/` and `%`
 PYCO_NODE(bit_and, "bit_and", list)
 PYCO_NODE(bit_or, "bit_or", list)
 PYCO_NODE(bit_xor, "bit_xor", list)
@@ -100,6 +103,7 @@ PYCO_NODE(logic_and, "and", list)
 PYCO_NODE(logic_or, "or", list)
 PYCO_NODE(fallback, "fallback", list)    // `??`, which groups to the right
 PYCO_NODE(comparison, "comparison", two) // its operator is the token after the first's last
+PYCO_NODE(is_test, "is", two)            // value, pattern (07)
 PYCO_NODE(shift, "shift", list)          // two operands; more is E0312, and the chain is read left to right as C does
 PYCO_NODE(ternary, "ternary", list)      // condition, arm, then each `else if`'s condition and arm, then the else arm
 
@@ -124,6 +128,7 @@ PYCO_NODE(array_type, "array_type", one)             // `[]` and the element typ
 PYCO_NODE(fixed_array_type, "fixed_array_type", two) // length, element type
 PYCO_NODE(map_type, "map_type", two)                 // key type, value type
 PYCO_NODE(optional_type, "optional_type", one)
+PYCO_NODE(result_type, "result_type", two)     // `T or E` (08): success, error; a signature's several results, `(a, b) or e`, are its success as one results node
 PYCO_NODE(function_type, "function_type", list)  // its parameter types, then its results when written; NODE_ASYNC is E2311
 PYCO_NODE(parameter_type, "parameter_type", one) // a parameter type with a mode: NODE_REFERENCE for `&`, and NODE_MUTABLE too for `&mutable`; without one, the type alone
 PYCO_NODE(results, "results", list)              // one result type, or several written in parentheses

@@ -10,10 +10,10 @@ the rule and shows an example that triggers it.
   compiles and runs exactly as it would without it.
 - The first two digits name the chapter that defines the code: `01` lexical structure, `02` declarations and scopes,
   `03` scalars and operators, `04` statements, `05` functions, `06` structs and methods, `07` enums and match, `08`
-  optionals, `09` arrays and maps, `10` strings, `11` values and references, `12` functions as parameters, `13`
-  interfaces, `14` generics, `15` vectors and matrices, `16` type definitions, `17` modules, `18` compile-time
-  evaluation, `19` annotations, `20` the host, `23` coroutines. The `math` and `strings` modules (21 and 22) have no
-  codes of their own. Later chapters continue the series, and `99` is the implementation limits.
+  optionals and results, `09` arrays and maps, `10` strings, `11` values and references, `12` functions as
+  parameters, `13` interfaces, `14` generics, `15` vectors and matrices, `16` type definitions, `17` modules, `18`
+  compile-time evaluation, `19` annotations, `20` the host, `23` coroutines. The `math` and `strings` modules (21 and
+  22) have no codes of their own. Later chapters continue the series, and `99` is the implementation limits.
 - A code is never reused and never renumbered. A code that is retired stays in this file, marked retired, so its
   number is never given to anything else. One code has been retired: E0602.
 
@@ -127,7 +127,7 @@ what the fix does, and which kind it is.
 | E0413 | An assignment to something that is not a variable | | [Assignment](04-statements.md#assignment) |
 | E0414 | A prefix `++` or `--` | machine: postfix | [Increment and decrement](04-statements.md#increment-and-decrement) |
 | E0415 | `++` or `--` used as an expression | | [Increment and decrement](04-statements.md#increment-and-decrement) |
-| E0416 | A `return`, `break` or `continue` that would leave a deferred block | | [defer](04-statements.md#defer) |
+| E0416 | A `return`, `fail`, `try`, `break` or `continue` that would leave a deferred block | | [defer](04-statements.md#defer) |
 | E0417 | A ternary without `else` | | [The ternary](04-statements.md#the-ternary) |
 | E0418 | Ternary arms of different types | | [The ternary](04-statements.md#the-ternary) |
 | E0419 | A ternary arm that is a call returning nothing | | [The ternary](04-statements.md#the-ternary) |
@@ -153,7 +153,7 @@ what the fix does, and which kind it is.
 | E0512 | An assignment to a `&` parameter | manual: make it `&mutable` | [Parameters](05-functions.md#parameters) |
 | E0513 | A parameter without a type | | [Definitions](05-functions.md#definitions) |
 | E0514 | A call returning several values, or none, used as one value; or a call returning none discarded with `_ =` | | [Multiple results](05-functions.md#multiple-results) |
-| E0515 | A destructuring whose number of names differs from the number of results | | [Multiple results](05-functions.md#multiple-results) |
+| E0515 | A destructuring whose number of names differs from the number of results, or an `else` guard or an `if :=` whose names are not one for each value of a result's success, or one for an optional's | | [Multiple results](05-functions.md#multiple-results), [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
 | E0516 | A default parameter value, which this version does not have | | [Definitions](05-functions.md#definitions) |
 | E0517 | A named argument, which this version does not have | | [Calls](05-functions.md#calls) |
 | E0518 | `->` before a result type | machine: remove it | [Definitions](05-functions.md#definitions) |
@@ -197,16 +197,24 @@ what the fix does, and which kind it is.
 | E0708 | An arm of a `match` expression of another type than the others, or with no value | | [match](07-enums-and-match.md#match) |
 | E0709 | A pattern for a case with a payload written without it | machine: `_` for each field | [match](07-enums-and-match.md#match) |
 | E0710 | An underlying type that is not an integer type, or one on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
+| E0711 | A pattern that binds a name in an `is` that is not the whole condition of an `if` or a `while` | machine: `_` for each name | [is](07-enums-and-match.md#is) |
 | W0701 | An arm that can never be reached | | [match](07-enums-and-match.md#match) |
 
-## 08 Optionals
+## 08 Optionals and results
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E0801 | `none` where nothing gives it a type | manual: `?int{}` and kin | [The type](08-optionals.md#the-type) |
-| E0802 | An optional used where its value is needed | manual: `??` or `if value :=` | [The type](08-optionals.md#the-type) |
-| E0803 | `if name := expression` with an expression that is not an optional | | [Getting the value out](08-optionals.md#getting-the-value-out) |
-| E0804 | `?.` or `??` with something other than an optional on its left | | [Getting the value out](08-optionals.md#getting-the-value-out) |
+| E0801 | `none` where nothing gives it a type | manual: `?int{}` and kin | [Optionals](08-optionals-and-results.md#optionals) |
+| E0802 | An optional or a result used where its value is needed | manual: `??` or `if value :=` | [Optionals](08-optionals-and-results.md#optionals) |
+| E0803 | `if name := expression` or an `else` guard with an expression that is not one optional or result | | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
+| E0804 | `?.` on something other than an optional, or `??`, `try` or `must` on something that is neither an optional nor a result | | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
+| E0805 | `.unwrap()`, the spelling of other languages | machine: `must(...)` | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
+| E0806 | A `match` or an `is` on an optional | manual: `if value := maybe` for its value, `maybe == none` for its empty case | [Optionals](08-optionals-and-results.md#optionals) |
+| E0807 | An `else` guard whose block can reach its end | | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
+| E0808 | A `try` whose failure the enclosing function can't return: a result's with another error type, or in a function that returns no result; an optional's in a function that returns no optional | manual: convert the error with a `match` | [Passing a failure up](08-optionals-and-results.md#passing-a-failure-up) |
+| E0809 | `fail` in a function that returns no result | | [Results](08-optionals-and-results.md#results) |
+| E0810 | A second error type, `a or b or c` | manual: one enum with a case for each kind of failure | [Results](08-optionals-and-results.md#results) |
+| E0811 | `??` on a result whose success is several values | manual: the `else` guard | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
 
 ## 09 Arrays and maps
 
@@ -412,7 +420,8 @@ the call stack ([README](README.md#normative-terms)). The position is where the 
 | `conversion_out_of_range` | A conversion whose value the target type can't hold, including a float NaN or infinity converted to an integer, an integer converted to an enum that has no case for it, and a vector component | [Conversions](03-scalars-and-operators.md#conversions), [Enums without payloads](07-enums-and-match.md#enums-without-payloads), [Construction](15-vectors-and-matrices.md#construction) |
 | `index_out_of_bounds` | An index, slice or byte offset outside its array, span or string | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 | `array_empty` | `pop()` on an empty array, and `race()` on an empty array of tasks | [Operations](09-arrays-and-maps.md#operations), [race](23-coroutines.md#race) |
-| `none_unwrapped` | `unwrap()` on an empty optional | [Getting the value out](08-optionals.md#getting-the-value-out) |
+| `none_unwrapped` | `must` on an empty optional | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
+| `failure_unwrapped` | `must` on a failed result | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
 | `string_boundary` | A string slice whose end falls inside a character's bytes | [Strings](10-strings.md#strings) |
 | `invalid_step` | A `for` whose `by` step is zero when the loop starts | [Iteration](09-arrays-and-maps.md#iteration) |
 | `empty_separator` | `split` with an empty separator | [Strings](10-strings.md#strings) |

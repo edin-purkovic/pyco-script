@@ -508,7 +508,7 @@ void optimize_verifies_after_each_pass(test::context_t *context)
     built_program_t built = {};
     build_text(context->allocator, text, &built);
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, built.built && ir::optimize(&built.ir, 0, &message) && message.bytes.count == 0);
+    PYCO_REQUIRE(context, built.built && ir::optimize(&built.ir, 0, &message) == ir::verified_t::held && message.bytes.count == 0);
     destroy(&built);
     build_text(context->allocator, text, &built);
     PYCO_REQUIRE(context, built.built);
@@ -521,7 +521,7 @@ void optimize_verifies_after_each_pass(test::context_t *context)
     PYCO_REQUIRE(context, add < twice->instructions.count);
     twice->values.data[twice->instructions.data[add].first_result].type = ir::TYPE_BOOL;
     uint32_t at = 0;
-    bool named = !ir::optimize(&built.ir, 0, &message) && core::starts_with(core::view(&message), core::text("after the constants pass: ")) &&
+    bool named = ir::optimize(&built.ir, 0, &message) == ir::verified_t::violated && core::starts_with(core::view(&message), core::text("after the constants pass: ")) &&
                  core::find(core::view(&message), core::text("its operands and its result are not of one type its operation takes"), &at);
     if (!named)
     {
@@ -567,7 +567,7 @@ void a_refused_pass_leaves_the_function_as_it_was(test::context_t *context)
                 tracking.fail_at = refused == 0 ? 0 : core::allocation_count(&tracking) + refused;
                 bool passed = clean && ir::run_pass(&built.ir, function, static_cast<ir::pass_t>(pass));
                 tracking.fail_at = 0;
-                clean = clean && ir::verify(&built.ir, function, &message) && ir::dump_function(&built.ir, &built.model, &built.interner, &built.registry, function, &now);
+                clean = clean && ir::verify(&built.ir, function, &message) == ir::verified_t::held && ir::dump_function(&built.ir, &built.model, &built.interner, &built.registry, function, &now);
                 if (refused == 0)
                 {
                     clean = clean && passed && core::append(&expected, core::view(&now));

@@ -16,8 +16,9 @@ void the_interpreter_runs_what_the_builder_makes(pyco::test::context_t *context)
 void the_limits_count_as_the_source_writes(pyco::test::context_t *context);
 void two_runs_are_alike_only_whole(pyco::test::context_t *context);
 
-// ir/verifier_tests.cpp: the verifier's rules, each broken alone.
+// ir/verifier_tests.cpp: the verifier's rules, each broken alone, and a refusal told from a violation.
 void the_verifier_finds_each_violation(pyco::test::context_t *context);
+void a_refusal_is_no_violation(pyco::test::context_t *context);
 void the_verifier_judges_dominance_on_random_graphs(pyco::test::context_t *context);
 
 // ir/pass_tests.cpp: each pass's goldens, and runs that end alike at O0 and optimized.
@@ -41,6 +42,9 @@ void the_table_traps_as_the_evaluator_does(pyco::test::context_t *context);
 void capabilities_are_read_from_the_ir(pyco::test::context_t *context);
 void every_trap_kind_needs_its_capability(pyco::test::context_t *context);
 void a_target_lacking_a_capability_is_told_where(pyco::test::context_t *context);
+
+// ir/refusal_tests.cpp: a refusal at every allocation of the IR's pipeline.
+void a_refusal_anywhere_in_the_ir_ends_clean(pyco::test::context_t *context);
 
 // ir/scale_tests.cpp: the verifier's and each pass's time on long inputs.
 void verifying_an_else_if_chain_scales_linearly(pyco::test::context_t *context);

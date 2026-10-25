@@ -217,19 +217,21 @@ main :: function() bool {
 Pyco's precedence is a partial order rather than one table. The familiar levels are kept, and the combinations whose
 meaning C-family languages disagree on, or that C gets wrong, need parentheses:
 
-1. **Unary** `-` `!` `~` bind tightest, and so does `await` ([23](23-coroutines.md#awaiting-in-place)). `-x * y` is
-   `(-x) * y`.
+1. **Unary** `-` `!` `~` bind tightest, and so do `await` ([23](23-coroutines.md#awaiting-in-place)) and `try`
+   ([08](08-optionals-and-results.md#passing-a-failure-up)). `-x * y` is `(-x) * y`, and `try f(x) + 1` is
+   `(try f(x)) + 1`.
 2. **Multiplication** `*` `/` `%`, left to right.
 3. **Addition** `+` `-`, left to right.
 4. **Bitwise** `&`, `|`, `^`, and **shifts** `<<`, `>>`. Each of `&`, `|` and `^` chains with itself, left to right
    (`a | b | c`). Their operands are unary expressions: mixing two different operators of this group, chaining shifts
    (`a << b << c`), or mixing any of them with arithmetic (`a + b << 2`, `x << n + 1`, `mask & a * b`) needs
    parentheses.
-5. **Fallback** `??` ([08](08-optionals.md)), chaining with itself to the right (`a ?? b ?? c` is `a ?? (b ?? c)`). It
-   binds below everything above it and above the comparisons, so `lookup(key) ?? 0 > limit` is
-   `(lookup(key) ?? 0) > limit`, and `count ?? 0 + 1` is `count ?? (0 + 1)`.
-6. **Comparison** `==` `!=` `<` `<=` `>` `>=`, one level, non-associative. Bitwise expressions bind above it, so
-   `flags & MASK == 0` means `(flags & MASK) == 0` (in C it means `flags & (MASK == 0)`).
+5. **Fallback** `??` ([08](08-optionals-and-results.md#getting-the-value-out)), chaining with itself to the right
+   (`a ?? b ?? c` is `a ?? (b ?? c)`). It binds below everything above it and above the comparisons, so
+   `lookup(key) ?? 0 > limit` is `(lookup(key) ?? 0) > limit`, and `count ?? 0 + 1` is `count ?? (0 + 1)`.
+6. **Comparison** `==` `!=` `<` `<=` `>` `>=`, and `is` with a pattern ([07](07-enums-and-match.md#is)), one level,
+   non-associative. Bitwise expressions bind above it, so `flags & MASK == 0` means `(flags & MASK) == 0` (in C it
+   means `flags & (MASK == 0)`).
 7. **Logic** `&&` and `||`. Each chains with itself; mixing them needs parentheses.
 8. **The ternary** `if c then a else b` binds loosest ([04](04-statements.md#the-ternary)). Its arms extend as far right
    as they can, and a ternary used as an operand is written in parentheses.
@@ -237,14 +239,14 @@ meaning C-family languages disagree on, or that C gets wrong, need parentheses:
 ```grammar
 expression    = ternary | logic .
 logic         = comparison { "&&" comparison } | comparison { "||" comparison } .
-comparison    = fallback [ comparison_operator fallback ] .
+comparison    = fallback [ comparison_operator fallback | "is" pattern ] .
 fallback      = operand [ "??" fallback ] .
 operand       = arithmetic | bitwise | shift .
 arithmetic    = term { ( "+" | "-" ) term } .
 term          = unary { ( "*" | "/" | "%" ) unary } .
 bitwise       = unary { "&" unary } | unary { "|" unary } | unary { "^" unary } .
 shift         = unary ( "<<" | ">>" ) unary .
-unary         = ( "-" | "!" | "~" ) unary | await_expression | postfix .
+unary         = ( "-" | "!" | "~" ) unary | await_expression | try_expression | postfix .
 postfix       = primary { selector | index | type_arguments | arguments } .
 primary       = literal | name | "this" | "(" expression ")" | struct_literal | array_literal | map_literal
                 | inline_function | match | start_expression .
@@ -515,7 +517,8 @@ not decide the result. `!` negates a `bool`. Nothing else is a truth value: an i
 `and`, `or` and `not` are reserved words, and using one as an operator is an error (E0313) with a `machine` fix to
 `&&`, `||` or `!`. The fix keeps what the words mean in the languages that have them, writing the parentheses Pyco's
 order then needs: `not` applies to everything up to the next `and` or `or`, so `not count == 0` becomes
-`!(count == 0)`, and `and` binds above `or`, so `a or b and c` becomes `a || (b && c)`.
+`!(count == 0)`, and `and` binds above `or`, so `a or b and c` becomes `a || (b && c)`. In a type, `or` is no
+operator but joins a result type, `level or load_error` ([08](08-optionals-and-results.md#results)).
 
 ```pyco
 main :: function() (bool, bool) {

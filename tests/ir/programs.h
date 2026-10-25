@@ -28,7 +28,13 @@ struct built_program_t
     pyco::core::string_builder_t violation; // the verifier's first, when one failed
 };
 
-// Compiles and builds `files`, `main` the required entry when `entry`. Each step runs only if the one before it held.
+// Resolves and checks `files` from `allocator`, `main` the required entry when `entry`: `compiled` says whether it
+// compiled with no error. Its IR, not yet built, allocates from `ir_allocator`, so a refusal there is the IR's alone.
+void compile_program(const pyco::allocator_t *allocator, const pyco::allocator_t *ir_allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built);
+// Builds a compiled program's IR, then finishes its diagnostics, E9908's included. False when an allocator refused.
+bool build_ir(built_program_t *built);
+// Compiles and builds `files`, `main` the required entry when `entry`, every function verified. Each step runs only if
+// the one before it held.
 void build_program(const pyco::allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built);
 // One file, main.pyco, with `main` required.
 void build_text(const pyco::allocator_t *allocator, const char *text, built_program_t *built);

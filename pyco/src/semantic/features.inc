@@ -13,7 +13,8 @@ PYCO_FEATURE(structs, 6, 4)            // struct definitions and literals, field
 PYCO_FEATURE(methods, 6, 4)            // method definitions and calls, `this`
 PYCO_FEATURE(enums, 7, 4)              // enum definitions and cases
 PYCO_FEATURE(match, 7, 4)              // `match` and its patterns
-PYCO_FEATURE(optionals, 8, 4)          // `?T`, `none`, `??`, `?.`, and the functions that give one: `checked_*`
+PYCO_FEATURE(optionals, 8, 4)          // `?T`, `none`, `??`, `?.`, the `else` guard, `must`, and the functions that give one: `checked_*`
+PYCO_FEATURE(results, 8, 4)            // `result[T, E]`, `try` and `fail`
 PYCO_FEATURE(arrays, 9, 4)             // array types and literals, indexing and slices
 PYCO_FEATURE(maps, 9, 4)               // map types and literals
 PYCO_FEATURE(range_steps, 9, 4)        // a range's `by` step, of another size or descending

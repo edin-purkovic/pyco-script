@@ -37,8 +37,9 @@ endif()
 # ---- pyco: the library ----------------------------------------------------------------------------------------------
 # Each module is an object library of its own, so the layering check below can read every module's objects, and the
 # library is all of them. PYCO_MODULES lists the modules bottom up: a module builds only on those before it
-# (plans/003 V1).
-set(PYCO_MODULES core source diagnostics syntax semantic ir)
+# (plans/003 V1). bytecode/ is the runtime's, below everything of the compiler's, so it builds on core and source
+# alone and a runtime-only library can hold it without them (plans/003 07).
+set(PYCO_MODULES core source diagnostics bytecode syntax semantic ir)
 
 # pyco_add_module(<module> <sources>): pyco/src/<module>/'s object library, built as the library is.
 function(pyco_add_module module)
@@ -72,6 +73,10 @@ pyco_add_module(diagnostics
     pyco/src/diagnostics/list.cpp
     pyco/src/diagnostics/render_json.cpp
     pyco/src/diagnostics/render_text.cpp)
+pyco_add_module(bytecode
+    pyco/src/bytecode/opcodes.cpp
+    pyco/src/bytecode/program.cpp
+    pyco/src/bytecode/disassembler.cpp)
 pyco_add_module(syntax
     pyco/src/syntax/lexer.cpp
     pyco/src/syntax/tree.cpp

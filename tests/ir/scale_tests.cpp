@@ -77,9 +77,9 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
     for (uint32_t pass = 0; pass < (measured->passes ? ir::PASS_COUNT : 1) && kept; pass++)
     {
         clock_t started = clock();
-        kept = measured->passes ? ir::run_pass(&built.ir, 0, static_cast<ir::pass_t>(pass)) : ir::verify(&built.ir, 0, &message);
+        kept = measured->passes ? ir::run_pass(&built.ir, 0, static_cast<ir::pass_t>(pass)) : ir::verify(&built.ir, 0, &message) == ir::verified_t::held;
         seconds[pass] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
-        kept = kept && (!measured->passes || ir::verify(&built.ir, 0, &message));
+        kept = kept && (!measured->passes || ir::verify(&built.ir, 0, &message) == ir::verified_t::held);
     }
     if (message.bytes.count > 0)
     {

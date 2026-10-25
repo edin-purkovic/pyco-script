@@ -52,7 +52,6 @@ namespace pyco
             case node_kind_t::unary:
             case node_kind_t::undotted_field_value:
             case node_kind_t::named_argument:
-            case node_kind_t::binding_condition:
             case node_kind_t::label:
                 return _token_text(dump, shown.first_token);
             case node_kind_t::implicit_case:

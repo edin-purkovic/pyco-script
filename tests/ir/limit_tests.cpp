@@ -62,7 +62,7 @@ void functions_past_e9908_are_not_built(test::context_t *context)
     PYCO_CHECK(context, built.ir.functions.count == 3 && !built.ir.functions.data[0].built && built.ir.functions.data[1].built && built.ir.functions.data[2].built);
     // Verified, the built ones pass, and the one not built is refused as such.
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    PYCO_CHECK(context, ir::verify(&built.ir, 1, &message) && ir::verify(&built.ir, 2, &message) && !ir::verify(&built.ir, 0, &message));
+    PYCO_CHECK(context, ir::verify(&built.ir, 1, &message) == ir::verified_t::held && ir::verify(&built.ir, 2, &message) == ir::verified_t::held && ir::verify(&built.ir, 0, &message) == ir::verified_t::violated);
     core::destroy(&message.bytes);
     core::destroy(&shown.bytes);
     destroy(&built);
@@ -119,7 +119,7 @@ static size_t _stack_used(test::context_t *context, const char *text)
             core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
             for (uint32_t function = 0; function < built.ir.functions.count && verified; function++)
             {
-                verified = ir::verify(&built.ir, function, &message);
+                verified = ir::verify(&built.ir, function, &message) == ir::verified_t::held;
             }
             if (!verified)
             {
@@ -209,7 +209,7 @@ void a_function_builds_alone(test::context_t *context)
     PYCO_REQUIRE(context, ir::declare(&built.model, &built.program, &built.registry, &built.ir) && built.ir.functions.count == 2 && built.ir.entry == 1);
     PYCO_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 1));
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    PYCO_CHECK(context, !built.ir.functions.data[0].built && built.ir.functions.data[1].built && ir::verify(&built.ir, 1, &message));
+    PYCO_CHECK(context, !built.ir.functions.data[0].built && built.ir.functions.data[1].built && ir::verify(&built.ir, 1, &message) == ir::verified_t::held);
     interpreter::outcome_t outcome = {.allocator = context->allocator};
     PYCO_CHECK(context, interpreter::run(&built.ir, 1, {.data = nullptr, .count = 0}, {.recursion_limit = 10, .step_budget = 10}, &outcome) == interpreter::ran_t::unbuilt);
     interpreter::destroy(&outcome);

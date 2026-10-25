@@ -14,6 +14,13 @@ target_include_directories(pyco-interpreter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
 target_link_libraries(pyco-interpreter PUBLIC pyco)
 pyco_configure_target(pyco-interpreter)
 
+# pyco-evaluator: the bytecode evaluator (plans/003 07 R10), a test oracle as the interpreter is, never part of the
+# library: the dependency check refuses its namespace in libpyco.a too.
+add_library(pyco-evaluator STATIC evaluator/evaluator.cpp)
+target_include_directories(pyco-evaluator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pyco-evaluator PUBLIC pyco)
+pyco_configure_target(pyco-evaluator)
+
 # pyco_add_suite(<suite> [more sources] [LIBRARIES <libraries>]): tests/<suite>/run_tests.cpp, which holds the
 # suite's table and main, and the suite's other source files, named relative to its folder, linked with the test
 # libraries it names before pyco-test and pyco, so libpyco.a comes once and last. With the sanitizers on, every suite
@@ -39,7 +46,8 @@ pyco_add_suite(source)
 pyco_add_suite(diagnostics)
 pyco_add_suite(syntax parser_tests.cpp)
 pyco_add_suite(semantic checker_tests.cpp programs.cpp module_tests.cpp body_tests.cpp scale_tests.cpp)
-pyco_add_suite(ir programs.cpp dump_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp scale_tests.cpp LIBRARIES pyco-interpreter)
+pyco_add_suite(bytecode programs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp LIBRARIES pyco-evaluator)
+pyco_add_suite(ir programs.cpp dump_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-interpreter)
 pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp LIBRARIES pyco-interpreter)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit

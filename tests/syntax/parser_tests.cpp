@@ -499,6 +499,129 @@ static const _golden_t GOLDENS[] = {
       (bracket 1:7-1:25
         (function_type async 1:8-1:24)))))
 )dump"},
+    // A result type, `T or E` (08): `?` and `[]` bind tighter, parentheses group, and in a signature `or` belongs to
+    // the results, several of them the success as one results node.
+    {"T :: ?level or problem", R"dump((module 1:1-1:23
+  (definition 1:1-1:23
+    (name T 1:1-1:2)
+    (result_type 1:6-1:23
+      (optional_type 1:6-1:12
+        (name level 1:7-1:12))
+      (name problem 1:16-1:23))))
+)dump"},
+    {"T :: [](level or problem)", R"dump((module 1:1-1:26
+  (definition 1:1-1:26
+    (name T 1:1-1:2)
+    (array_type 1:6-1:26
+      (result_type 1:9-1:25
+        (name level 1:9-1:14)
+        (name problem 1:18-1:25)))))
+)dump"},
+    {"T :: [string: level or problem]", R"dump((module 1:1-1:32
+  (definition 1:1-1:32
+    (name T 1:1-1:2)
+    (map 1:6-1:32
+      (entry 1:7-1:31
+        (name string 1:7-1:13)
+        (result_type 1:15-1:31
+          (name level 1:15-1:20)
+          (name problem 1:24-1:31))))))
+)dump"},
+    {"T :: [string: ?(level or problem)]", R"dump((module 1:1-1:35
+  (definition 1:1-1:35
+    (name T 1:1-1:2)
+    (map 1:6-1:35
+      (entry 1:7-1:34
+        (name string 1:7-1:13)
+        (optional_type 1:15-1:34
+          (result_type 1:17-1:33
+            (name level 1:17-1:22)
+            (name problem 1:26-1:33)))))))
+)dump"},
+    {"T :: function(level or problem) (int, int) or problem", R"dump((module 1:1-1:54
+  (definition 1:1-1:54
+    (name T 1:1-1:2)
+    (function_type 1:6-1:54
+      (result_type 1:15-1:31
+        (name level 1:15-1:20)
+        (name problem 1:24-1:31))
+      (results 1:33-1:54
+        (result_type 1:33-1:54
+          (results 1:33-1:43
+            (name int 1:34-1:37)
+            (name int 1:39-1:42))
+          (name problem 1:47-1:54))))))
+)dump"},
+    {"T :: async[int or problem]", R"dump((module 1:1-1:27
+  (definition 1:1-1:27
+    (name T 1:1-1:2)
+    (task_type 1:6-1:27
+      (results 1:12-1:26
+        (result_type 1:12-1:26
+          (name int 1:12-1:15)
+          (name problem 1:19-1:26))))))
+)dump"},
+    {"load :: function(path string) level or load_error {\n    return level{}\n}", R"dump((module 1:1-3:2
+  (function 1:1-3:2
+    (name load 1:1-1:5)
+    (parameters 1:17-1:30
+      (parameter 1:18-1:29
+        (name path 1:18-1:22)
+        (name string 1:23-1:29)))
+    (results 1:31-1:50
+      (result_type 1:31-1:50
+        (name level 1:31-1:36)
+        (name load_error 1:40-1:50)))
+    (block 1:51-3:2
+      (return 2:5-2:19
+        (struct_literal 2:12-2:19
+          (name level 2:12-2:17))))))
+)dump"},
+    // A call's result called, after a name `fn` and its kin may misspell: `(` begins a type now, but never E0520's.
+    {"X :: fn(a)(b)", R"dump((module 1:1-1:14
+  (definition 1:1-1:14
+    (name X 1:1-1:2)
+    (postfix 1:6-1:14
+      (name fn 1:6-1:8)
+      (arguments 1:8-1:11
+        (name a 1:9-1:10))
+      (arguments 1:11-1:14
+        (name b 1:12-1:13)))))
+)dump"},
+    // Where a type sits inside an expression, `T or E` is one when only a type could be followed by what follows it
+    // (grammar.md "Ambiguities"): a bracket's item after an operand, a map key or value, a definition's right side.
+    {"X :: [stack[level or problem]{}, make[level or problem, int](), [level or problem: int]{}, [string: level or problem]{}]", R"dump((module 1:1-1:121
+  (definition 1:1-1:121
+    (name X 1:1-1:2)
+    (array 1:6-1:121
+      (struct_literal 1:7-1:32
+        (postfix 1:7-1:30
+          (name stack 1:7-1:12)
+          (bracket 1:12-1:30
+            (result_type 1:13-1:29
+              (name level 1:13-1:18)
+              (name problem 1:22-1:29)))))
+      (postfix 1:34-1:63
+        (name make 1:34-1:38)
+        (bracket 1:38-1:61
+          (result_type 1:39-1:55
+            (name level 1:39-1:44)
+            (name problem 1:48-1:55))
+          (name int 1:57-1:60))
+        (arguments 1:61-1:63))
+      (struct_literal 1:65-1:90
+        (map_type 1:65-1:88
+          (result_type 1:66-1:82
+            (name level 1:66-1:71)
+            (name problem 1:75-1:82))
+          (name int 1:84-1:87)))
+      (struct_literal 1:92-1:120
+        (map_type 1:92-1:118
+          (name string 1:93-1:99)
+          (result_type 1:101-1:117
+            (name level 1:101-1:106)
+            (name problem 1:110-1:117)))))))
+)dump"},
     // `function` with no block after its signature begins a function type, after `::` and at an operand (R8).
     {"T :: function(int, int) bool", R"dump((module 1:1-1:29
   (definition 1:1-1:29
@@ -773,7 +896,9 @@ static const _golden_t GOLDENS[] = {
       (if 2:5-2:50
         (name a 2:8-2:9)
         (block 2:10-2:13)
-        (binding value 2:22-2:37
+        (binding 2:22-2:37
+          (bindings 2:22-2:27
+            (name value 2:22-2:27))
           (postfix 2:31-2:37
             (name find 2:31-2:35)
             (arguments 2:35-2:37)))
@@ -862,6 +987,102 @@ static const _golden_t GOLDENS[] = {
         (blank _ 9:5-9:6)
         (expression 9:10-9:11
           (integer 5 9:10-9:11))))))
+)dump"},
+    // Several names in an `else` guard and an `if :=`, one for each value of a result's success (08).
+    {"main :: function() {\n    shape, count := parse(text) else {\n        return\n    }\n    if _, size := parse(text) {\n    }\n}", R"dump((module 1:1-7:2
+  (function 1:1-7:2
+    (name main 1:1-1:5)
+    (parameters 1:17-1:19)
+    (block 1:20-7:2
+      (guard 2:5-4:6
+        (declaration 2:5-2:32
+          (bindings 2:5-2:17
+            (name shape 2:5-2:10)
+            (name count 2:12-2:17))
+          (expressions 2:21-2:32
+            (postfix 2:21-2:32
+              (name parse 2:21-2:26)
+              (arguments 2:26-2:32
+                (name text 2:27-2:31)))))
+        (block 2:38-4:6
+          (return 3:9-3:15)))
+      (if 5:5-6:6
+        (binding 5:8-5:30
+          (bindings 5:8-5:15
+            (blank _ 5:8-5:9)
+            (name size 5:11-5:15))
+          (postfix 5:19-5:30
+            (name parse 5:19-5:24)
+            (arguments 5:24-5:30
+              (name text 5:25-5:29))))
+        (block 5:31-6:6)))))
+)dump"},
+    // The forms of optionals and results (08) and `is` (07): an `else` guard, `try` binding as a unary operator, `is`
+    // taking the fallback and a unary operand on its left, and `fail`.
+    {"main :: function() int {\n    found := find(name) else {\n        return 0\n    }\n    value := try parse(text) + 1\n    if event is .key_pressed(code, _) {\n"
+     "        fail problem.negative\n    }\n    small := maybe ?? 0 is 1 ..= 3\n    done := !ready is _\n    return value\n}",
+     R"dump((module 1:1-12:2
+  (function 1:1-12:2
+    (name main 1:1-1:5)
+    (parameters 1:17-1:19)
+    (results 1:20-1:23
+      (name int 1:20-1:23))
+    (block 1:24-12:2
+      (guard 2:5-4:6
+        (declaration 2:5-2:24
+          (bindings 2:5-2:10
+            (name found 2:5-2:10))
+          (expressions 2:14-2:24
+            (postfix 2:14-2:24
+              (name find 2:14-2:18)
+              (arguments 2:18-2:24
+                (name name 2:19-2:23)))))
+        (block 2:30-4:6
+          (return 3:9-3:17
+            (integer 0 3:16-3:17))))
+      (declaration 5:5-5:33
+        (bindings 5:5-5:10
+          (name value 5:5-5:10))
+        (expressions 5:14-5:33
+          (sum 5:14-5:33
+            (try 5:14-5:29
+              (postfix 5:18-5:29
+                (name parse 5:18-5:23)
+                (arguments 5:23-5:29
+                  (name text 5:24-5:28))))
+            + (integer 1 5:32-5:33))))
+      (if 6:5-8:6
+        (is 6:8-6:38
+          (name event 6:8-6:13)
+          (case_pattern .key_pressed 6:17-6:38
+            (name code 6:30-6:34)
+            (blank _ 6:36-6:37)))
+        (block 6:39-8:6
+          (fail 7:9-7:30
+            (postfix 7:14-7:30
+              (name problem 7:14-7:21)
+              (selector .negative 7:21-7:30)))))
+      (declaration 9:5-9:35
+        (bindings 9:5-9:10
+          (name small 9:5-9:10))
+        (expressions 9:14-9:35
+          (is 9:14-9:35
+            (fallback 9:14-9:24
+              (name maybe 9:14-9:19)
+              ?? (integer 0 9:23-9:24))
+            (range_pattern ..= 9:28-9:35
+              (integer 1 9:28-9:29)
+              (integer 3 9:34-9:35)))))
+      (declaration 10:5-10:24
+        (bindings 10:5-10:9
+          (name done 10:5-10:9))
+        (expressions 10:13-10:24
+          (is 10:13-10:24
+            (unary ! 10:13-10:19
+              (name ready 10:14-10:19))
+            (blank _ 10:23-10:24))))
+      (return 11:5-11:17
+        (name value 11:12-11:17)))))
 )dump"},
     // An inline function (12), and `emit` where a value goes, which E2005 refuses (the checker's).
     {"X :: apply(values, function(value int) int { return value * 2 })", R"dump((module 1:1-1:65
@@ -1370,7 +1591,17 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"X :: 1 < next() < 3", code_t::e0311, 1, 17, "<", "X :: 1 < next() && next() < 3", false},
     {"X :: 1 < await f < 3", code_t::e0311, 1, 18, "<", "X :: 1 < await f && await f < 3", false},
     {"X :: ready and armed", code_t::e0313, 1, 12, "and", "X :: ready && armed", true},
-    {"X :: ready or armed", code_t::e0313, 1, 12, "or", "X :: ready || armed", true},
+    {"X :: ready or late == 0", code_t::e0313, 1, 12, "or", "X :: ready || late == 0", true},
+    {"X :: [a or b]", code_t::e0313, 1, 9, "or", "X :: [a || b]", true},
+    {"X :: f(a or b)", code_t::e0313, 1, 10, "or", "X :: f(a || b)", true},
+    {"X :: x[(a or b)]", code_t::e0313, 1, 11, "or", "X :: x[(a || b)]", true},
+    {"X :: x[f(a or b, c)]", code_t::e0313, 1, 12, "or", "X :: x[f(a || b, c)]", true},
+    {"X :: x[a or b ..< c]", code_t::e0313, 1, 10, "or", "X :: x[a || b ..< c]", true},
+    {"X :: [k: a or b, j: c]", code_t::e0313, 1, 12, "or", "X :: [k: a || b, j: c]", true},
+    {"X :: [\"k\": a or b]", code_t::e0313, 1, 14, "or", "X :: [\"k\": a || b]", true},
+    {"T :: function() int or problem or other", code_t::e0810, 1, 32, "or other", nullptr, false},
+    {"T :: function() (int, int) or problem or other or more", code_t::e0810, 1, 39, "or other or more", nullptr, false},
+    {"X :: stack[a or b or c]{}", code_t::e0810, 1, 19, "or c", nullptr, false},
     {"X :: not count == 0", code_t::e0313, 1, 6, "not", "X :: !(count == 0)", true},
     {"X :: not ready", code_t::e0313, 1, 6, "not", "X :: !ready", true},
     {"X :: a == not b", code_t::e0313, 1, 11, "not", "X :: a == !b", true},
@@ -1461,6 +1692,14 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"T :: function(value int) bool", code_t::e0121, 1, 21, "int", nullptr, false},
     // A function's block on the next line is still its block (R8), with E0124.
     {"main :: function() int\n{\n    return 1\n}", code_t::e0124, 2, 1, "{", "main :: function() int {\n    return 1\n}", true},
+    // `is` is an operator a line can't begin (01 rule 3); a guard declares one name and one value; `fail`, `is` and
+    // `try` are keywords (08, 07).
+    {"main :: function() {\n    ready := event\n        is .closed\n}", code_t::e0122, 3, 9, "is", "main :: function() {\n    ready := event is\n        .closed\n}", true},
+    {"main :: function() {\n    a := first(), second() else {\n        return\n    }\n}", code_t::e0121, 2, 28, "else", nullptr, false},
+    {"main :: function() {\n    found := find()\n    else {\n        return 0\n    }\n}", code_t::e0121, 3, 5, "else", nullptr, false},
+    {"main :: function() {\n    fail := 1\n}", code_t::e0119, 2, 5, "fail", nullptr, false},
+    {"main :: function() {\n    is := 1\n}", code_t::e0119, 2, 5, "is", nullptr, false},
+    {"main :: function() {\n    try := 1\n}", code_t::e0119, 2, 5, "try", nullptr, false},
     // `return` takes a value only where one can begin, so a second `return` begins a statement of its own (AF5).
     {"main :: function() {\n    return return 1\n}", code_t::e0123, 2, 12, "return", "main :: function() {\n    return\n    return 1\n}", true},
 };
@@ -2217,6 +2456,8 @@ void parser_survives_random_expressions(test::context_t *context)
         " else ",
         "await ",
         "async ",
+        "try ",
+        " is ",
         "function",
         "and",
         "or",
@@ -2233,6 +2474,7 @@ void parser_survives_random_expressions(test::context_t *context)
         "++",
         ";",
         "return ",
+        "fail ",
         "for ",
         " in ",
         "while ",

@@ -830,53 +830,53 @@ void the_dump_shows_the_model(test::context_t *context)
     _check(context, "HALF :: LIMIT / 2.0\nLIMIT :: 21\nSMALL :: uint8(LIMIT) + 1\ntwice :: function(value int) int {\n    return value\n}\n", &checked);
     PYCO_REQUIRE(context, checked.checked);
     PYCO_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
-  #54 constant HALF main.pyco 1:1-1:5 : untyped float = 10.5 | 10.5
-  #55 constant LIMIT main.pyco 2:1-2:6 : untyped integer = 21 used 2
-  #56 constant SMALL main.pyco 3:1-3:6 : uint8 = 22
-  #57 function twice main.pyco 4:1-4:6 : function(int) int
-  #58 parameter value main.pyco 4:19-4:24 : int used 1
+  #55 constant HALF main.pyco 1:1-1:5 : untyped float = 10.5 | 10.5
+  #56 constant LIMIT main.pyco 2:1-2:6 : untyped integer = 21 used 2
+  #57 constant SMALL main.pyco 3:1-3:6 : uint8 = 22
+  #58 function twice main.pyco 4:1-4:6 : function(int) int
+  #59 parameter value main.pyco 4:19-4:24 : int used 1
 module main
 file main.pyco
 (module 1:1-7:1
   (definition 1:1-1:20
-    (name HALF 1:1-1:5 -> #54 HALF)
+    (name HALF 1:1-1:5 -> #55 HALF)
     (product 1:9-1:20 : untyped float = 10.5 | 10.5
-      (name LIMIT 1:9-1:14 -> #55 LIMIT : untyped integer = 21)
+      (name LIMIT 1:9-1:14 -> #56 LIMIT : untyped integer = 21)
       / (float 2.0 1:17-1:20 : untyped float = 2.0 | 2.0)))
   (definition 2:1-2:12
-    (name LIMIT 2:1-2:6 -> #55 LIMIT)
+    (name LIMIT 2:1-2:6 -> #56 LIMIT)
     (integer 21 2:10-2:12 : untyped integer = 21))
   (definition 3:1-3:26
-    (name SMALL 3:1-3:6 -> #56 SMALL)
+    (name SMALL 3:1-3:6 -> #57 SMALL)
     (sum 3:10-3:26 : uint8 = 22
       (postfix 3:10-3:22 : uint8 = 21
         (name uint8 3:10-3:15 -> #7 uint8 : uint8)
         (arguments 3:15-3:22 ~ conversion
-          (name LIMIT 3:16-3:21 -> #55 LIMIT : untyped integer = 21)))
+          (name LIMIT 3:16-3:21 -> #56 LIMIT : untyped integer = 21)))
       + (integer 1 3:25-3:26 : uint8 = 1)))
   (function 4:1-6:2
-    (name twice 4:1-4:6 -> #57 twice)
+    (name twice 4:1-4:6 -> #58 twice)
     (parameters 4:18-4:29
-      (parameter 4:19-4:28 -> #58 value
-        (name value 4:19-4:24 -> #58 value)
+      (parameter 4:19-4:28 -> #59 value
+        (name value 4:19-4:24 -> #59 value)
         (name int 4:25-4:28 -> #2 int : int)))
     (results 4:30-4:33
       (name int 4:30-4:33 -> #2 int : int))
     (block 4:34-6:2
       (return 5:5-5:17
-        (name value 5:12-5:17 -> #58 value : int)))))
+        (name value 5:12-5:17 -> #59 value : int)))))
 status compiled
 )dump"));
     _destroy(&checked);
     _check(context, "X :: \"a\"\n", &checked);
     PYCO_REQUIRE(context, checked.checked);
     PYCO_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
-  #54 constant X main.pyco 1:1-1:2 : error erroneous
+  #55 constant X main.pyco 1:1-1:2 : error erroneous
 module main
 file main.pyco
 (module 1:1-2:1
   (definition 1:1-1:9
-    (name X 1:1-1:2 -> #54 X)
+    (name X 1:1-1:2 -> #55 X)
     (string "a" 1:6-1:9 : error)))
 status unsupported strings main.pyco 1:6-1:9
 )dump"));
@@ -884,12 +884,12 @@ status unsupported strings main.pyco 1:6-1:9
     _check(context, "export LIMIT :: 1\n", &checked);
     PYCO_REQUIRE(context, checked.checked);
     PYCO_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
-  #54 constant LIMIT main.pyco 1:8-1:13 : untyped integer = 1 exported
+  #55 constant LIMIT main.pyco 1:8-1:13 : untyped integer = 1 exported
 module main
 file main.pyco
 (module 1:1-2:1
   (definition export 1:1-1:18
-    (name LIMIT 1:8-1:13 -> #54 LIMIT)
+    (name LIMIT 1:8-1:13 -> #55 LIMIT)
     (integer 1 1:17-1:18 : untyped integer = 1)))
 status compiled
 )dump"));

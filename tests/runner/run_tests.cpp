@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 using namespace pyco;
 
@@ -453,13 +454,15 @@ static void without_growth_leaves_out_long_input_cases(test::context_t *context)
     PYCO_CHECK(context, _contains(named, "nested: no case matches \"slow\"\n"));
 }
 
-// The sizes a fake measure was asked for, and the times it gives: linear, quadratic in its second phase, or linear with
-// one run of each larger size fifty times slower, as a run that load slowed.
+// The sizes a fake measure was asked for, and the times it gives: linear, quadratic in its second phase, linear with
+// one run of each larger size fifty times slower, as a run that load slowed, or linear phases in a whole run that
+// spends processor time quadratic in its items, as a cost in a phase no name times.
 enum class _fake_t
 {
     linear,
     quadratic,
     slowed,
+    whole_quadratic,
 };
 
 static uint32_t _measured_sizes[24];
@@ -479,6 +482,14 @@ static bool _fake_measure(test::context_t *context, void *user_data, uint32_t co
     {
         seconds[0] *= 50.0;
         seconds[1] *= 50.0;
+    }
+    if (fake == _fake_t::whole_quadratic)
+    {
+        // 1.6e-9 s per pair of items: 2.5 ms at 1250, past the floor, and 0.16 s at 10000.
+        clock_t until = clock() + static_cast<clock_t>(static_cast<double>(count) * static_cast<double>(count) * 1.6e-9 * CLOCKS_PER_SEC);
+        while (clock() < until)
+        {
+        }
     }
     return true;
 }
@@ -525,6 +536,17 @@ static void growth_fails_at_the_first_size_past_linear(test::context_t *context)
     PYCO_CHECK(context, _contains(failed, "nested: second grew 64.0 times for 8 times the items (1.000 s)\n"));
     PYCO_CHECK(context, _contains(failed, "second: 10000 items took 1.000 s, and 1250 took 0.016 s: 64.0 times, not linear"));
     PYCO_CHECK(context, !_contains(failed, "nested: first grew")); // the linear phase prints only at the whole size
+    // Each whole run is timed as well, on the same ladder: linear phases in a quadratic run fail at the eighth, on the
+    // whole run's own line.
+    _fake = _fake_t::whole_quadratic;
+    _capture_t whole = {};
+    _measured_count = 0;
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &whole), 1);
+    PYCO_CHECK(context, _measured_count == 12);
+    PYCO_CHECK(context, _contains(whole, "nested: the whole run grew ") && _contains(whole, "the whole run: 10000 items took ") && _contains(whole, "times, not linear"));
+    PYCO_CHECK(context, !_contains(whole, "nested: first grew") && !_contains(whole, "nested: second grew"));
+    // A linear whole run passes, its ratio printed at the whole size beside the phases'.
+    PYCO_CHECK(context, _contains(passed, "nested: the whole run grew "));
 }
 
 // ---- the table ------------------------------------------------------------------------------------------------------

@@ -44,7 +44,7 @@ static bool _is_host_module(void *user_data, core::string_view_t path)
     return core::equal(path, core::text("test"));
 }
 
-void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built)
+void compile_program(const allocator_t *allocator, const allocator_t *ir_allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built)
 {
     *built = {
         .files = files,
@@ -54,7 +54,7 @@ void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_
         .diagnostics = {.allocator = allocator},
         .program = {.allocator = allocator},
         .model = {.allocator = allocator},
-        .ir = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1},
+        .ir = {.allocator = ir_allocator, .functions = {.allocator = ir_allocator}, .types = {.allocator = ir_allocator}, ._by_symbol = {.allocator = ir_allocator}, .entry = -1},
         .compiled = false,
         .built = false,
         .violation = {.bytes = {.allocator = allocator}},
@@ -64,16 +64,27 @@ void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_
     bool kept = semantic::resolve(source, core::text("main.pyco"), &built->registry, &built->interner, &built->diagnostics, &built->program) &&
                 semantic::check(&built->program, &built->registry, &built->interner, &built->diagnostics, &built->model, options);
     built->compiled = kept && built->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&built->diagnostics);
-    bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir);
-    kept = kept && diagnostics::finish(&built->diagnostics, &built->registry);
-    built->built = constructed && kept;
-    for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
-    {
-        built->built = !built->ir.functions.data[function].built || ir::verify(&built->ir, function, &built->violation);
-    }
     // The resolver read the rows; the registry keeps their texts, which are the caller's.
     built->files = nullptr;
     built->count = 0;
+}
+
+bool build_ir(built_program_t *built)
+{
+    bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir);
+    // E9908 is the builder's, reported before the list is finished.
+    bool kept = diagnostics::finish(&built->diagnostics, &built->registry);
+    return kept && (!built->compiled || constructed);
+}
+
+void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built)
+{
+    compile_program(allocator, allocator, files, count, entry, built);
+    built->built = build_ir(built) && built->compiled;
+    for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
+    {
+        built->built = !built->ir.functions.data[function].built || ir::verify(&built->ir, function, &built->violation) == ir::verified_t::held;
+    }
 }
 
 void build_text(const allocator_t *allocator, const char *text, built_program_t *built)
@@ -176,7 +187,7 @@ bool optimize_program(built_program_t *built)
 {
     for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
     {
-        built->built = !built->ir.functions.data[function].built || ir::optimize(&built->ir, function, &built->violation);
+        built->built = !built->ir.functions.data[function].built || ir::optimize(&built->ir, function, &built->violation) == ir::verified_t::held;
     }
     return built->built;
 }
@@ -194,7 +205,7 @@ bool run_pass_on(built_program_t *built, ir::pass_t pass)
         {
             PYCO_UNUSED(core::append(&built->violation, core::text("the pass could not grow its scratch")));
         }
-        built->built = built->built && ir::verify(&built->ir, function, &built->violation);
+        built->built = built->built && ir::verify(&built->ir, function, &built->violation) == ir::verified_t::held;
     }
     return built->built;
 }

@@ -365,11 +365,14 @@ namespace pyco
             _check(context, false, file, line, message);
         }
 
-        // One size's times, each phase's the least of the runs so far.
+        // One size's times, each phase's the least of the runs so far, and after them the whole run's.
         static bool _measure_least(context_t *context, measure_function_t measure, void *user_data, uint32_t count, uint32_t phase_count, double *least, const char *name)
         {
             double seconds[GROWTH_PHASES] = {};
-            if (!measure(context, user_data, count, seconds))
+            clock_t started = clock();
+            bool measured = measure(context, user_data, count, seconds);
+            double whole = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+            if (!measured)
             {
                 char line[_LINE_SIZE];
                 snprintf(line, sizeof(line), "%s: %u items could not be measured", name, count);
@@ -380,6 +383,7 @@ namespace pyco
             {
                 least[phase] = seconds[phase] < least[phase] ? seconds[phase] : least[phase];
             }
+            least[phase_count] = whole < least[phase_count] ? whole : least[phase_count];
             return true;
         }
 
@@ -403,9 +407,9 @@ namespace pyco
                 // Each size of the pair three times, interleaved, and each time the least: a measurement, not a retry.
                 // A scan per item is about 64 times slower in every run, so its least still fails; a run load slowed
                 // decides nothing.
-                double smaller[GROWTH_PHASES];
-                double larger[GROWTH_PHASES];
-                for (uint32_t phase = 0; phase < GROWTH_PHASES; phase++)
+                double smaller[GROWTH_PHASES + 1];
+                double larger[GROWTH_PHASES + 1];
+                for (uint32_t phase = 0; phase <= GROWTH_PHASES; phase++)
                 {
                     smaller[phase] = 1e30;
                     larger[phase] = 1e30;
@@ -418,17 +422,18 @@ namespace pyco
                     }
                 }
                 bool linear = true;
-                for (uint32_t phase = 0; phase < phase_count; phase++)
+                for (uint32_t phase = 0; phase <= phase_count; phase++)
                 {
+                    const char *name = phase < phase_count ? names[phase] : "the whole run";
                     double ratio = larger[phase] / (smaller[phase] > floor ? smaller[phase] : floor);
                     if (step + 1 == PYCO_COUNT_OF(sizes) || ratio >= 24.0)
                     {
-                        snprintf(line, sizeof(line), "%s: %s grew %.1f times for 8 times the items (%.3f s)", context->_program, names[phase], ratio, larger[phase]);
+                        snprintf(line, sizeof(line), "%s: %s grew %.1f times for 8 times the items (%.3f s)", context->_program, name, ratio, larger[phase]);
                         _write(context->_output, line);
                     }
                     if (ratio >= 24.0)
                     {
-                        snprintf(line, sizeof(line), "%s: %u items took %.3f s, and %u took %.3f s: %.1f times, not linear", names[phase], sizes[step], larger[phase], sizes[step - 1], smaller[phase], ratio);
+                        snprintf(line, sizeof(line), "%s: %u items took %.3f s, and %u took %.3f s: %.1f times, not linear", name, sizes[step], larger[phase], sizes[step - 1], smaller[phase], ratio);
                         fail_at(context, __FILE__, __LINE__, line);
                         linear = false;
                     }

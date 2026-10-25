@@ -180,13 +180,13 @@ main :: function() int {
 
 ```grammar
 if_statement = "if" condition block [ "else" ( if_statement | block ) ] .
-condition    = [ name ":=" ] expression .
+condition    = [ identifier_list ":=" ] expression .
 ```
 
 The condition is a `bool` (E0401 otherwise; the fix for an integer writes `count != 0`). It needs no parentheses,
 and the bodies always have braces. `else if` chains as many conditions as are needed; the first that holds runs its
-block, and the rest are not evaluated. A header written `if name := value` binds an optional's value instead
-([08](08-optionals.md#getting-the-value-out)).
+block, and the rest are not evaluated. A header written `if name := value` binds an optional's value instead, and
+`if shape, count := value` each value of a result's success ([08](08-optionals-and-results.md#getting-the-value-out)).
 
 ```pyco
 classify :: function(value int) int {
@@ -516,7 +516,8 @@ defer_statement = "defer" block .
 ```
 
 `defer { ... }` schedules its block to run when control leaves the block that holds the `defer` statement, however it
-leaves: by reaching its end, by `break`, by `continue` or by `return`.
+leaves: by reaching its end, by `break`, by `continue`, or by `return` and the forms that return, `fail` and `try`
+([08](08-optionals-and-results.md)).
 
 - The deferred blocks of one block run in reverse order of their `defer` statements: the last one reached runs first. A
   `defer` statement that was never reached has nothing to run.
@@ -524,8 +525,9 @@ leaves: by reaching its end, by `break`, by `continue` or by `return`.
   ran.
 - On `return`, the returned values are evaluated first, then the deferred blocks run, then the function returns those
   values.
-- A deferred block may not leave itself: `return`, and a `break` or `continue` for a loop outside the deferred block,
-  are errors in it (E0416). A loop entirely inside the deferred block may use them.
+- A deferred block may not leave itself: `return`, `fail` and `try` ([08](08-optionals-and-results.md)), and a
+  `break` or `continue` for a loop outside the deferred block, are errors in it (E0416). A loop entirely inside the
+  deferred block may use them.
 - **Deferred blocks do not run when the program traps**: a trap stops the entry at once
   ([README](README.md#normative-terms)). Cancelling a coroutine runs them
   ([23](23-coroutines.md#cancellation)), so a deferred block can't wait or start a task: `await` and `async` in one are
@@ -596,8 +598,8 @@ main :: function() int {
 ## Unreachable code
 
 A statement that can never run is a warning (W0401), reported once per block at the first such statement. A statement
-can't run when it follows, in the same block, a `return`, `break` or `continue`; an `if` with an `else` whose every
-branch ends in one of those; or a `while { }` or `while true { }` that no `break` leaves.
+can't run when it follows, in the same block, a `return`, `fail`, `break` or `continue`; an `if` with an `else` whose
+every branch ends in one of those; or a `while { }` or `while true { }` that no `break` leaves.
 
 ```pyco
 main :: function() int {

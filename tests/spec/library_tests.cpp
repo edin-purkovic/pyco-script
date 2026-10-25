@@ -315,7 +315,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     bool sound = true;
     for (uint32_t function = 0; function < built->functions.count && sound; function++)
     {
-        sound = !built->functions.data[function].built || ir::verify(built, function, &out);
+        sound = !built->functions.data[function].built || ir::verify(built, function, &out) == ir::verified_t::held;
     }
     if (!sound)
     {
@@ -350,7 +350,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     bool optimizing = sound;
     for (uint32_t function = 0; function < built->functions.count && sound; function++)
     {
-        sound = !built->functions.data[function].built || ir::optimize(built, function, &out);
+        sound = !built->functions.data[function].built || ir::optimize(built, function, &out) == ir::verified_t::held;
     }
     if (optimizing && !sound)
     {

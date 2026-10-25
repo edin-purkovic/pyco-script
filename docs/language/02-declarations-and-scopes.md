@@ -70,6 +70,9 @@ any other: `small := uint8(3)`. A local can then be assigned new values of that 
   a call ([05](05-functions.md#multiple-results)). Every name on the left is new; a name that is already visible is an
   error (E0201), even when the others are new. `_` on the left discards that value
   ([04](04-statements.md#discarding-a-result)).
+- **A guard.** `player := find(name) else { return 0 }` declares the value of an optional, or each value of a result's
+  success, and runs the block, which must leave, when there is none
+  ([08](08-optionals-and-results.md#getting-the-value-out)).
 
 ```pyco
 main :: function() int {
@@ -212,11 +215,11 @@ so a script can never redefine one, and a reader always knows what `max(...)` me
 |---|---|
 | Types, which double as conversions ([03](03-scalars-and-operators.md#conversions)) | `bool` `int` `int8` `int16` `int32` `int64` `uint8` `uint16` `uint32` `uint64` `float` `float32` `float64` `string` |
 | Vector and matrix types ([15](15-vectors-and-matrices.md)) | `vec2` `vec3` `vec4` `ivec2` `ivec3` `ivec4` `quat` `mat3` `mat4` |
-| Generic types ([08](08-optionals.md), [11](11-values-and-references.md#spans)) | `optional` (the type `?T` names) `span` |
+| Generic types ([08](08-optionals-and-results.md), [11](11-values-and-references.md#spans)) | `optional` (the type `?T` names) `span` |
 | Constraints ([14](14-generics.md#constraints)) | `comparable` `ordered` `numeric` `integer` `hashable` |
 | Scalar functions ([03](03-scalars-and-operators.md#built-in-functions)) | `min` `max` `clamp` `abs` `wrapping_add` `wrapping_sub` `wrapping_mul` `wrapping_neg` `checked_add` `checked_sub` `checked_mul` `checked_neg` `saturating_add` `saturating_sub` `saturating_mul` `saturating_neg` `rotate_left` `rotate_right` |
 | Deliberate conversions ([03](03-scalars-and-operators.md#deliberate-conversions)) | `checked_convert` `saturating_convert` `wrapping_convert` `bit_cast` |
-| Checks ([04](04-statements.md#assert)) | `assert` |
+| Checks ([04](04-statements.md#assert), [08](08-optionals-and-results.md#getting-the-value-out)) | `assert` `must` |
 
 The universe stays this small on purpose: its functions are a fixed few, every one named as in shader languages, and
 everything else it holds is a type, whose names no script would give a local.

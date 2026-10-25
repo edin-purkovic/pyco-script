@@ -42,6 +42,26 @@ namespace pyco
         constexpr uint32_t ENDS_ASSIGN = 1u << 8;      // `=`, `:=`, a compound operator, `++` and `--`, after a statement's first expression
         constexpr uint32_t ENDS_BY = 1u << 9;          // an iterable's step
 
+        // Where a type sits inside an expression, so `T or E` there is a result type when what follows it is what only
+        // a type could be followed by (grammar.md "Ambiguities", 001/02 R21): the end of a bracket's item after an
+        // operand, a map key's `:`, the `]` after a map's one value whose key a type could be, `[string: T or E]`, and
+        // the end of a definition's right side.
+        enum class _type_place_t : uint8_t
+        {
+            none,
+            item,
+            key,
+            value,
+            definition,
+        };
+
+        // A place where a type may sit, and the level of the expression there, an item's own.
+        struct _type_site_t
+        {
+            _type_place_t place;
+            uint32_t level;
+        };
+
         struct _parser_t
         {
             const source::registry_t *registry;
@@ -56,6 +76,7 @@ namespace pyco
             uint32_t header;                          // one more than `brackets` in the header of an `if`, `while`, `for` or `match`, else 0
             uint32_t ends;                            // ENDS_*: what may follow the expression being parsed
             uint32_t line_operator;                   // the operator E0122 was last reported at, so it is reported once
+            _type_site_t type_site;                   // where a type may sit in the expression being parsed, if anywhere
             uint32_t bodies;                          // the function bodies open: 0 at the module level
             bool definitions_seen;                    // a definition came before, so an import here is E1701
             uint32_t imports_end;                     // the offset an import that came late moves to (E1701's fix)
@@ -149,10 +170,10 @@ namespace pyco
             return _kind(parser) != token_kind_t::end && !(_token(parser).flags & TOKEN_LINE_BREAK_BEFORE);
         }
 
-        // Whether a token can begin a type.
+        // Whether a token can begin a type, `(` for one in parentheses (08's `[](level or load_error)`).
         static bool _begins_type(token_kind_t kind)
         {
-            return kind == token_kind_t::identifier || kind == token_kind_t::left_bracket || kind == token_kind_t::question || kind == token_kind_t::question_question || kind == token_kind_t::keyword_function || kind == token_kind_t::keyword_async;
+            return kind == token_kind_t::identifier || kind == token_kind_t::left_bracket || kind == token_kind_t::left_parenthesis || kind == token_kind_t::question || kind == token_kind_t::question_question || kind == token_kind_t::keyword_function || kind == token_kind_t::keyword_async;
         }
 
         // Whether a token is a range's operator, `..` (E0410) among them.
@@ -434,6 +455,7 @@ namespace pyco
 
         static uint32_t _expression(_parser_t *parser);
         static uint32_t _type(_parser_t *parser);
+        static uint32_t _type_operand(_parser_t *parser);
 
         static uint32_t _part_expression(_parser_t *parser)
         {
@@ -453,6 +475,17 @@ namespace pyco
                 return 0;
             }
             uint32_t node = _type(parser);
+            _leave(parser);
+            return node;
+        }
+
+        static uint32_t _part_type_operand(_parser_t *parser)
+        {
+            if (!_enter(parser))
+            {
+                return 0;
+            }
+            uint32_t node = _type_operand(parser);
             _leave(parser);
             return node;
         }
@@ -495,6 +528,7 @@ namespace pyco
             case node_kind_t::fixed_array_type:
             case node_kind_t::map_type:
             case node_kind_t::optional_type:
+            case node_kind_t::result_type:
             case node_kind_t::function_type:
             case node_kind_t::task_type:
                 return true;
@@ -570,7 +604,7 @@ namespace pyco
                 _as_type(parser, value);
                 return;
             }
-            if (made == node_kind_t::map_type)
+            if (made == node_kind_t::map_type || made == node_kind_t::result_type)
             {
                 _as_type(parser, child(tree, node, 0));
                 _as_type(parser, child(tree, node, 1));
@@ -877,11 +911,41 @@ namespace pyco
         }
 
         static void _meeting(_parser_t *parser, uint32_t chain, uint32_t meeting);
+        static void _second_error_type(_parser_t *parser, uint32_t token);
+
+        // Whether the `or`s just read, and the operands from `mark` they join, are a result type where a type sits in
+        // the expression (_type_site_t): every operand is a type's shape, and what follows is what only a type could be
+        // followed by there.
+        static bool _joins_types(_parser_t *parser, uint32_t mark)
+        {
+            for (uint32_t index = mark; index < parser->pending.count; index++)
+            {
+                if (!_type_shaped(parser, parser->pending.data[index]))
+                {
+                    return false;
+                }
+            }
+            switch (parser->type_site.place)
+            {
+            case _type_place_t::item:
+                return _kind(parser) == token_kind_t::right_bracket || _kind(parser) == token_kind_t::comma;
+            case _type_place_t::key:
+                return _kind(parser) == token_kind_t::colon;
+            case _type_place_t::value:
+                return _kind(parser) == token_kind_t::right_bracket;
+            case _type_place_t::definition:
+                return _line_ends(parser) || _kind(parser) == token_kind_t::equal || _kind(parser) == token_kind_t::right_brace || _kind(parser) == token_kind_t::semicolon;
+            case _type_place_t::none:
+                return false;
+            }
+            return false;
+        }
 
         // A chain of `&&`, or of `||`, of comparisons. Mixing the two needs parentheses: the tree reads `&&` within
         // `||`, as C and the languages with `and` and `or` both do, and the operator where they first meet reports it
         // with the parentheses as its fix: E0313 when it is a word, E0312 when it is a symbol. Every other word is an
-        // E0313 of its own, with the plain replacement.
+        // E0313 of its own, with the plain replacement. Where a type sits in the expression, `T or E` is first read
+        // as far as its `or`s go, and is a result type when _joins_types says so, its second error type E0810.
         static uint32_t _logic(_parser_t *parser)
         {
             uint32_t first = _logic_operand(parser);
@@ -896,6 +960,38 @@ namespace pyco
             uint32_t meeting = UINT32_MAX; // the operator where `&&` and `||` first meet
             bool seen_and = false;
             bool seen_or = false;
+            if (parser->type_site.place != _type_place_t::none && parser->type_site.level == parser->level && _kind(parser) == token_kind_t::keyword_or && _type_shaped(parser, first))
+            {
+                while (_logic_follows(parser) && _kind(parser) == token_kind_t::keyword_or && _type_shaped(parser, parser->pending.data[parser->pending.count - 1]))
+                {
+                    _advance(parser);
+                    _pend(parser, _logic_operand(parser));
+                    if (parser->skipping)
+                    {
+                        return _drop(parser, mark);
+                    }
+                }
+                if (_joins_types(parser, mark))
+                {
+                    uint32_t success = parser->pending.data[mark];
+                    uint32_t error = parser->pending.data[mark + 1];
+                    _as_type(parser, success);
+                    _as_type(parser, error);
+                    if (parser->pending.count - mark > 2)
+                    {
+                        _second_error_type(parser, _first_token(parser, parser->pending.data[mark + 2]) - 1);
+                    }
+                    _drop(parser, mark);
+                    return _node(parser, node_kind_t::result_type, first_token, _last_token(parser, error), success, error);
+                }
+                // An expression after all: each `or` is the word E0313 replaces, closing a group of one.
+                for (uint32_t index = mark + 1; index < parser->pending.count; index++)
+                {
+                    _word(parser, _first_token(parser, parser->pending.data[index]) - 1, core::text("||"));
+                }
+                seen_or = true;
+                group_mark = parser->pending.count - 1;
+            }
             while (_logic_follows(parser))
             {
                 uint32_t operator_token = parser->at;
@@ -1069,10 +1165,19 @@ namespace pyco
             return _node(parser, node_kind_t::error, first_token, last_token, 0, 0);
         }
 
-        // One comparison of two operands: they don't chain (E0311).
+        static uint32_t _pattern(_parser_t *parser);
+
+        // One comparison of two operands, which don't chain (E0311), or a value's test against a pattern, `value is
+        // pattern` (07), at the comparisons' level, the pattern at the operator's.
         static uint32_t _comparison(_parser_t *parser)
         {
             uint32_t left = _fallback(parser);
+            if (!parser->skipping && _kind(parser) == token_kind_t::keyword_is && _operator_continues(parser))
+            {
+                _advance(parser);
+                uint32_t pattern = _pattern(parser);
+                return parser->skipping ? 0 : _node(parser, node_kind_t::is_test, _first_token(parser, left), _previous(parser), left, pattern);
+            }
             if (!_comparison_follows(parser))
             {
                 return left;
@@ -1294,8 +1399,8 @@ namespace pyco
             diagnostics::edit(parser->diagnostics, {.start = spanned.end, .end = spanned.end}, _text(parser, token));
         }
 
-        // `-`, `!`, `~` and `await` before an operand, which is one level below (R11). `not` here, where no `and` or
-        // `or` can follow it inside its operand, is E0313 read as `!`, and `++` and `--` are E0414.
+        // `-`, `!`, `~`, `await` and `try` before an operand, which is one level below (R11). `not` here, where no `and`
+        // or `or` can follow it inside its operand, is E0313 read as `!`, and `++` and `--` are E0414.
         static uint32_t _unary(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
@@ -1319,6 +1424,10 @@ namespace pyco
             if (current == token_kind_t::keyword_await)
             {
                 made = node_kind_t::await;
+            }
+            else if (current == token_kind_t::keyword_try)
+            {
+                made = node_kind_t::try_expression;
             }
             else if (current != token_kind_t::minus && current != token_kind_t::bang && current != token_kind_t::tilde && current != token_kind_t::keyword_not)
             {
@@ -1385,7 +1494,10 @@ namespace pyco
             parser->brackets++;
             uint32_t mark = _mark(parser);
             uint32_t outer = _follow(parser, ENDS_BRACKET | ENDS_COMMA | ENDS_RANGE);
+            _type_site_t site = parser->type_site;
+            parser->type_site = {.place = _type_place_t::item, .level = parser->level + 1};
             uint32_t item = _part_expression(parser);
+            parser->type_site = site;
             if (parser->skipping)
             {
                 return 0;
@@ -1424,7 +1536,9 @@ namespace pyco
                     break;
                 }
                 uint32_t item_token = parser->at;
+                parser->type_site = {.place = _type_place_t::item, .level = parser->level + 1};
                 uint32_t next = _part_expression(parser);
+                parser->type_site = site;
                 if (!parser->skipping && !_type_shaped(parser, next))
                 {
                     _expected_at(parser, item_token, core::text("a type"));
@@ -1772,7 +1886,7 @@ namespace pyco
                 parser->brackets--;
                 if (_same_line(parser) && _begins_type(_kind(parser)))
                 {
-                    uint32_t element = _part_type(parser);
+                    uint32_t element = _part_type_operand(parser);
                     return parser->skipping ? 0 : _node(parser, node_kind_t::array_type, first_token, _previous(parser), element, 0);
                 }
                 return _list(parser, node_kind_t::array_literal, mark, first_token, _previous(parser));
@@ -1782,12 +1896,17 @@ namespace pyco
                 return 0;
             }
             uint32_t outer = _follow(parser, ENDS_COMMA | ENDS_BRACKET | ENDS_COLON);
+            _type_site_t site = parser->type_site;
+            parser->type_site = {.place = _type_place_t::key, .level = parser->level};
             uint32_t key = _expression(parser);
+            parser->type_site = site;
             parser->ends = ENDS_COMMA | ENDS_BRACKET;
             if (!parser->skipping && _kind(parser) == token_kind_t::colon)
             {
                 _advance(parser);
+                parser->type_site = {.place = _type_shaped(parser, key) ? _type_place_t::value : _type_place_t::none, .level = parser->level};
                 uint32_t value = _expression(parser);
+                parser->type_site = site;
                 _leave(parser);
                 if (parser->skipping)
                 {
@@ -1846,7 +1965,7 @@ namespace pyco
                 parser->brackets--;
                 if (_same_line(parser) && _begins_type(_kind(parser)))
                 {
-                    uint32_t element = _part_type(parser);
+                    uint32_t element = _part_type_operand(parser);
                     return parser->skipping ? 0 : _node(parser, node_kind_t::fixed_array_type, first_token, _previous(parser), key, element);
                 }
                 _pend(parser, key);
@@ -1872,6 +1991,7 @@ namespace pyco
         }
 
         static uint32_t _function_type(_parser_t *parser, uint8_t flags);
+        static uint32_t _error_type(_parser_t *parser);
         static uint32_t _results(_parser_t *parser);
         static bool _results_follow(const _parser_t *parser);
         static void _annotations(_parser_t *parser);
@@ -2140,7 +2260,7 @@ namespace pyco
             {
                 return parser->header != parser->brackets + 1;
             }
-            return after == token_kind_t::arrow || (after != token_kind_t::keyword_async && _begins_type(after));
+            return after == token_kind_t::arrow || (after != token_kind_t::keyword_async && after != token_kind_t::left_parenthesis && _begins_type(after));
         }
 
         // `fn` and its kin in place of `function` (E0520), whose fix writes `function`.
@@ -2273,7 +2393,7 @@ namespace pyco
             token_kind_t next = _kind_ahead(parser, 1);
             if (next == token_kind_t::left_bracket)
             {
-                return _type(parser);
+                return _type_operand(parser);
             }
             if (next == token_kind_t::keyword_function)
             {
@@ -2323,8 +2443,8 @@ namespace pyco
             }
         }
 
-        // A match arm's pattern (07): `.case(bindings)`, `.case`, a constant, a range of constants, or `_`. `..` there
-        // is E0410, as in an index.
+        // A pattern (07), a match arm's or an `is`'s: `.case(bindings)`, `.case`, a constant, a range of constants, or
+        // `_`. `..` there is E0410, as in an index.
         static uint32_t _pattern(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
@@ -2532,7 +2652,7 @@ namespace pyco
                 return _bracket_operand(parser);
             case token_kind_t::question:
             case token_kind_t::question_question:
-                return _type(parser);
+                return _type_operand(parser);
             case token_kind_t::keyword_function:
                 return _function_operand(parser, 0);
             case token_kind_t::keyword_async:
@@ -2656,16 +2776,35 @@ namespace pyco
                 return _drop(parser, mark);
             }
             parser->brackets--;
-            if (parser->pending.count - mark == 1)
+            bool one = parser->pending.count - mark == 1;
+            if (one)
             {
                 _one_result_in_parentheses(parser, first_token, _previous(parser));
             }
+            if (!_continues(parser, token_kind_t::keyword_or))
+            {
+                return _list(parser, node_kind_t::results, mark, first_token, _previous(parser));
+            }
+            // `(a, b) or e` (08): the results are the success of one result type, its error type one level below.
+            uint32_t success = one ? parser->pending.data[mark] : _list(parser, node_kind_t::results, mark, first_token, _previous(parser));
+            _drop(parser, mark);
+            uint32_t error = 0;
+            if (_enter(parser))
+            {
+                error = _error_type(parser);
+                _leave(parser);
+            }
+            if (parser->skipping)
+            {
+                return 0;
+            }
+            _pend(parser, _node(parser, node_kind_t::result_type, first_token, _last_token(parser, error), success, error));
             return _list(parser, node_kind_t::results, mark, first_token, _previous(parser));
         }
 
         static bool _results_follow(const _parser_t *parser)
         {
-            return _same_line(parser) && (_begins_type(_kind(parser)) || _kind(parser) == token_kind_t::left_parenthesis);
+            return _same_line(parser) && _begins_type(_kind(parser));
         }
 
         // A parameter's type, with its mode: `&` and `&mutable` give it a node of its own.
@@ -2757,8 +2896,24 @@ namespace pyco
             return _list(parser, node_kind_t::task_type, mark, first_token, _previous(parser));
         }
 
-        // A type (grammar.md `type`), each of its parts one level below it. `??` is two `?` (R8).
-        static uint32_t _type(_parser_t *parser)
+        // A type in parentheses, which groups it (08's `[](level or load_error)`), the type one level below. The
+        // parentheses make no node of their own.
+        static uint32_t _parenthesized_type(_parser_t *parser)
+        {
+            _advance(parser); // `(`
+            parser->brackets++;
+            uint32_t inner = _part_type(parser);
+            if (!_expect(parser, token_kind_t::right_parenthesis))
+            {
+                return 0;
+            }
+            parser->brackets--;
+            return inner;
+        }
+
+        // A type that `or` does not join (grammar.md `type_operand`), each of its parts one level below it. `??` is two
+        // `?` (R8). What `?`, `[]` and `[N]` take is one, so they bind tighter than `or`: `?level or load_error`.
+        static uint32_t _type_operand(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
             switch (_kind(parser))
@@ -2773,12 +2928,15 @@ namespace pyco
                 {
                     _advance(parser);
                     parser->brackets--;
-                    uint32_t element = _part_type(parser);
+                    uint32_t element = _part_type_operand(parser);
                     return parser->skipping ? 0 : _node(parser, node_kind_t::array_type, first_token, _previous(parser), element, 0);
                 }
                 uint32_t inside_token = parser->at;
                 uint32_t outer = _follow(parser, ENDS_BRACKET | ENDS_COLON);
+                _type_site_t site = parser->type_site;
+                parser->type_site = {.place = _type_place_t::key, .level = parser->level + 1};
                 uint32_t inside = _part_expression(parser); // a fixed array's length, or a map's key type
+                parser->type_site = site;
                 parser->ends = outer;
                 if (!parser->skipping && _kind(parser) == token_kind_t::colon)
                 {
@@ -2801,13 +2959,13 @@ namespace pyco
                     return 0;
                 }
                 parser->brackets--;
-                uint32_t element = _part_type(parser);
+                uint32_t element = _part_type_operand(parser);
                 return parser->skipping ? 0 : _node(parser, node_kind_t::fixed_array_type, first_token, _previous(parser), inside, element);
             }
             case token_kind_t::question:
             {
                 _advance(parser);
-                uint32_t inner = _part_type(parser);
+                uint32_t inner = _part_type_operand(parser);
                 return parser->skipping ? 0 : _node(parser, node_kind_t::optional_type, first_token, _previous(parser), inner, 0);
             }
             case token_kind_t::question_question:
@@ -2817,7 +2975,7 @@ namespace pyco
                 {
                     return 0;
                 }
-                uint32_t inner = _part_type(parser);
+                uint32_t inner = _part_type_operand(parser);
                 _leave(parser);
                 if (parser->skipping)
                 {
@@ -2826,6 +2984,8 @@ namespace pyco
                 uint32_t inner_optional = _node(parser, node_kind_t::optional_type, first_token, _previous(parser), inner, 0);
                 return _node(parser, node_kind_t::optional_type, first_token, _previous(parser), inner_optional, 0);
             }
+            case token_kind_t::left_parenthesis:
+                return _parenthesized_type(parser);
             case token_kind_t::keyword_function:
                 return _function_type(parser, 0);
             case token_kind_t::keyword_async:
@@ -2841,6 +3001,50 @@ namespace pyco
             default:
                 return _expected(parser, core::text("a type"));
             }
+        }
+
+        // A second error type and those after it, `a or b or c` (E0810), from the `or` at `token` to here: read as the
+        // first two alone.
+        PYCO_NOINLINE static void _second_error_type(_parser_t *parser, uint32_t token)
+        {
+            diagnostics::report(parser->diagnostics, code_t::e0810, _span(parser, token, _previous(parser)));
+        }
+
+        // What follows a result type's success: `or` and its error type, at the level it is read at. A second error
+        // type and those after it are E0810, read and dropped.
+        static uint32_t _error_type(_parser_t *parser)
+        {
+            _advance(parser); // `or`
+            uint32_t error = _type_operand(parser);
+            if (!_continues(parser, token_kind_t::keyword_or))
+            {
+                return error;
+            }
+            uint32_t second = parser->at;
+            while (_continues(parser, token_kind_t::keyword_or))
+            {
+                _advance(parser);
+                _type_operand(parser);
+            }
+            if (parser->skipping)
+            {
+                return 0;
+            }
+            _second_error_type(parser, second);
+            return error;
+        }
+
+        // A type (grammar.md `type`): a type operand, or a result type, `T or E` (08), its success and its error type
+        // at its own level, as an operator's operands are.
+        static uint32_t _type(_parser_t *parser)
+        {
+            uint32_t success = _type_operand(parser);
+            if (!_continues(parser, token_kind_t::keyword_or))
+            {
+                return success;
+            }
+            uint32_t error = _error_type(parser);
+            return parser->skipping ? 0 : _node(parser, node_kind_t::result_type, _first_token(parser, success), _last_token(parser, error), success, error);
         }
 
         // ---- annotations (19) ---------------------------------------------------------------------------------------
@@ -3379,7 +3583,10 @@ namespace pyco
             {
                 return _drop(parser, mark);
             }
+            _type_site_t site = parser->type_site;
+            parser->type_site = {.place = _type_place_t::definition, .level = parser->level};
             _pend(parser, _expression(parser));
+            parser->type_site = site;
             if (made == node_kind_t::definition && _continues(parser, token_kind_t::equal))
             {
                 _advance(parser);
@@ -3522,6 +3729,21 @@ namespace pyco
             }
         }
 
+        // An `else` guard (08): the declaration of one value before `else`, then its block, one level below. Its names
+        // are a name for each value an optional or a result holds, which the checker counts; a declaration of several
+        // values is E0121 at the `else`.
+        static uint32_t _guard(_parser_t *parser, uint32_t declaration)
+        {
+            if (child_count(parser->tree, parser->tree->nodes.data[declaration].second) != 1)
+            {
+                return _expected(parser, core::text("one value before a guard's `else`"));
+            }
+            uint32_t first_token = _first_token(parser, declaration);
+            _advance(parser); // `else`
+            uint32_t block = _part_block(parser);
+            return parser->skipping ? 0 : _node(parser, node_kind_t::guard_declaration, first_token, _previous(parser), declaration, block);
+        }
+
         // A statement that begins with an expression (grammar.md "Ambiguities"), told by what follows its expressions:
         // `:=` a declaration, whose expressions must be names and blanks, `=` or a compound operator an assignment, `++`
         // or `--` an increment, and the end of the statement an expression statement. Its parts are one level below.
@@ -3563,7 +3785,16 @@ namespace pyco
                 uint32_t bindings = _list(parser, node_kind_t::bindings, mark, first_token, last_token);
                 _advance(parser);
                 uint32_t values = _expression_list(parser);
-                return parser->skipping ? 0 : _node(parser, node_kind_t::declaration, first_token, _previous(parser), bindings, values);
+                if (parser->skipping)
+                {
+                    return 0;
+                }
+                uint32_t declaration = _node(parser, node_kind_t::declaration, first_token, _previous(parser), bindings, values);
+                if (_kind(parser) != token_kind_t::keyword_else || _line_ends(parser))
+                {
+                    return declaration;
+                }
+                return _guard(parser, declaration);
             }
             if (written == token_kind_t::equal)
             {
@@ -3604,18 +3835,51 @@ namespace pyco
             diagnostics::edit(parser->diagnostics, _gap(parser, written - 1, written), core::text(" "));
         }
 
-        // An `if`'s or `else if`'s condition: an expression, or `name := value`, which binds an optional's value (08).
+        // Whether names and blanks joined by commas, then `:=`, begin the condition at the current token.
+        static bool _binds(const _parser_t *parser)
+        {
+            for (uint32_t at = parser->at; at < parser->last; at += 2)
+            {
+                token_kind_t bound = kind(parser->tokens[at]);
+                token_kind_t after = kind(parser->tokens[at + 1]);
+                if ((bound != token_kind_t::identifier && bound != token_kind_t::blank) || after == token_kind_t::colon_equal)
+                {
+                    return bound == token_kind_t::identifier || bound == token_kind_t::blank;
+                }
+                if (after != token_kind_t::comma)
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        // An `if`'s or `else if`'s condition: an expression, or `names := value`, which binds the value of an optional
+        // or each value of a result's success (08), a name for each, which the checker counts.
         static uint32_t _condition(_parser_t *parser)
         {
-            if (_kind(parser) != token_kind_t::identifier || _kind_ahead(parser, 1) != token_kind_t::colon_equal)
+            if (!_binds(parser))
             {
                 return _header_expression(parser, 0);
             }
             uint32_t first_token = parser->at;
-            _advance(parser);
-            _advance(parser);
+            uint32_t mark = _mark(parser);
+            while (!parser->skipping && _kind(parser) != token_kind_t::colon_equal)
+            {
+                _pend(parser, _leaf(parser, _kind(parser) == token_kind_t::blank ? node_kind_t::blank : node_kind_t::name));
+                if (_kind(parser) == token_kind_t::comma)
+                {
+                    _advance(parser);
+                }
+            }
+            if (parser->skipping)
+            {
+                return _drop(parser, mark);
+            }
+            uint32_t bindings = _list(parser, node_kind_t::bindings, mark, first_token, _previous(parser));
+            _advance(parser); // `:=`
             uint32_t value = _header_expression(parser, 0);
-            return parser->skipping ? 0 : _node(parser, node_kind_t::binding_condition, first_token, _previous(parser), value, 0);
+            return parser->skipping ? 0 : _node(parser, node_kind_t::binding_condition, first_token, _previous(parser), bindings, value);
         }
 
         // `if c { } else if d { } else { }`, one node however many `else if`s it has (R2), its conditions and blocks
@@ -4025,6 +4289,7 @@ namespace pyco
             case token_kind_t::keyword_emit:
             case token_kind_t::keyword_match:
             case token_kind_t::keyword_await:
+            case token_kind_t::keyword_try:
             case token_kind_t::keyword_if:
             case token_kind_t::keyword_not:
             case token_kind_t::dot:
@@ -4057,6 +4322,15 @@ namespace pyco
                 parser->ends = outer;
             }
             return parser->skipping ? _drop(parser, mark) : _list(parser, node_kind_t::return_statement, mark, first_token, _previous(parser));
+        }
+
+        // `fail` and its error (08), which starts on its line.
+        static uint32_t _fail_statement(_parser_t *parser)
+        {
+            uint32_t first_token = parser->at;
+            _advance(parser);
+            uint32_t error = _part_expression(parser);
+            return parser->skipping ? 0 : _node(parser, node_kind_t::fail_statement, first_token, _previous(parser), error, 0);
         }
 
         // `export` where it can't stand (E1710): before an import, or before a definition in a function body. It is
@@ -4141,6 +4415,8 @@ namespace pyco
                 return _jump(parser, node_kind_t::continue_statement);
             case token_kind_t::keyword_return:
                 return _return_statement(parser);
+            case token_kind_t::keyword_fail:
+                return _fail_statement(parser);
             case token_kind_t::keyword_defer:
             {
                 _advance(parser);
@@ -4200,12 +4476,14 @@ namespace pyco
             case token_kind_t::keyword_while:
             case token_kind_t::keyword_for:
             case token_kind_t::keyword_return:
+            case token_kind_t::keyword_fail:
             case token_kind_t::keyword_break:
             case token_kind_t::keyword_continue:
             case token_kind_t::keyword_defer:
             case token_kind_t::keyword_emit:
             case token_kind_t::keyword_match:
             case token_kind_t::keyword_await:
+            case token_kind_t::keyword_try:
             case token_kind_t::keyword_async:
             case token_kind_t::keyword_export:
             case token_kind_t::keyword_import:
@@ -4306,13 +4584,14 @@ namespace pyco
             return current == token_kind_t::identifier && _definition_head(parser);
         }
 
-        // Whether a statement that can't go on with an expression begins at the current token: `return`, `while`,
-        // `for`, `break`, `continue`, `defer`, `name :=`, or a label and its loop.
+        // Whether a statement that can't go on with an expression begins at the current token: `return`, `fail`,
+        // `while`, `for`, `break`, `continue`, `defer`, `name :=`, or a label and its loop.
         static bool _statement_starts(const _parser_t *parser)
         {
             switch (_kind(parser))
             {
             case token_kind_t::keyword_return:
+            case token_kind_t::keyword_fail:
             case token_kind_t::keyword_while:
             case token_kind_t::keyword_for:
             case token_kind_t::keyword_break:
@@ -4765,6 +5044,7 @@ namespace pyco
                 .header = 0,
                 .ends = 0,
                 .line_operator = UINT32_MAX,
+                .type_site = {.place = _type_place_t::none, .level = 0},
                 .bodies = 0,
                 .definitions_seen = false,
                 .imports_end = 0,

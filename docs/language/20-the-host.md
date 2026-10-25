@@ -292,8 +292,8 @@ main :: function() (int, int, ?test.object) {
 
 ### Host traps
 
-A host function that can fail should say so in its result, with a `?T` or an enum, so the script handles it with
-`match`, `??` or `if` ([07](07-enums-and-match.md#match), [08](08-optionals.md#getting-the-value-out)). When failing
+A host function that can fail should say so in its result, with a `?T` or a `T or E`, so the script handles it with
+`try`, `match`, `??` or `if` ([07](07-enums-and-match.md#match), [08](08-optionals-and-results.md)). When failing
 must stop the entry, the host function **traps with a host trap**, a name the host registered, written `module.name`, so
 it never collides with a language trap. It stops the entry as every trap does ([README](README.md#normative-terms)): at
 the call, with the script's call stack, and nothing after it runs. Host traps join `stack_overflow`, `budget_exhausted`

@@ -203,7 +203,8 @@ namespace pyco
         // V5, as R10 amends V16: the program run at O0 is checked against bytecode's capabilities, optimized in place,
         // the verifier after each pass, and run again, and the two runs must end alike, after as many steps and at the
         // same depth, with the optimized program using no capability the built one does not (R8). Anything else is
-        // `internal`'s text. False when an allocator refused.
+        // `internal`'s text. False when an allocator refused, in a pass and the verifier as anywhere else (D8): a
+        // refusal is never `internal`.
         static bool _run_optimized(compiled_t *compiled)
         {
             ir::capabilities_t built = {};
@@ -218,9 +219,10 @@ namespace pyco
             }
             for (uint32_t function = 0; function < compiled->ir.functions.count; function++)
             {
-                if (!ir::optimize(&compiled->ir, function, &compiled->internal))
+                ir::verified_t verified = ir::optimize(&compiled->ir, function, &compiled->internal);
+                if (verified != ir::verified_t::held)
                 {
-                    return true;
+                    return verified == ir::verified_t::violated;
                 }
             }
             if (!ir::check_capabilities(&compiled->ir, ir::CAPABILITIES_BYTECODE, &optimized))
@@ -259,9 +261,10 @@ namespace pyco
             }
             for (uint32_t function = 0; function < compiled->ir.functions.count; function++)
             {
-                if (!ir::verify(&compiled->ir, function, &compiled->internal))
+                ir::verified_t verified = ir::verify(&compiled->ir, function, &compiled->internal);
+                if (verified != ir::verified_t::held)
                 {
-                    return true;
+                    return verified == ir::verified_t::violated;
                 }
             }
             if (compiled->ir.entry < 0)

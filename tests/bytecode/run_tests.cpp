@@ -1,0 +1,32 @@
+// bytecode/run_tests.cpp - pyco-bytecode-tests: the bytecode (plans/003 07): the opcode table against core's evaluator
+// and the IR's, the encoding, the program and its builder, the disassembler's goldens, and the test-only evaluator on
+// hand-built programs. Each case's table row is here; the cases themselves are in the files cases.h names.
+
+#include "cases.h"
+
+using namespace pyco;
+
+static const test::case_t CASES[] = {
+    {"the_table_traps_as_the_evaluator_does", the_table_traps_as_the_evaluator_does},
+    {"the_table_agrees_with_the_irs", the_table_agrees_with_the_irs},
+    {"the_pages_hold_their_rows", the_pages_hold_their_rows},
+    {"types_and_traps_are_the_irs", types_and_traps_are_the_irs},
+    {"every_opcode_encodes_and_decodes", every_opcode_encodes_and_decodes},
+    {"decoding_refuses_what_is_no_instruction", decoding_refuses_what_is_no_instruction},
+    {"an_instruction_has_one_encoding", an_instruction_has_one_encoding},
+    {"a_program_reads_as_it_was_built", a_program_reads_as_it_was_built},
+    {"debug_info_changes_no_code", debug_info_changes_no_code},
+    {"the_builder_meets_the_encodings_limits", the_builder_meets_the_encodings_limits},
+    {"a_refused_build_leaks_nothing", a_refused_build_leaks_nothing},
+    {"the_block_is_bounded", the_block_is_bounded},
+    {"the_disassembly_shows_every_format", the_disassembly_shows_every_format},
+    {"the_evaluator_runs_each_family", the_evaluator_runs_each_family},
+    {"the_evaluator_calls_through_windows", the_evaluator_calls_through_windows},
+    {"the_evaluator_counts_as_the_interpreter_does", the_evaluator_counts_as_the_interpreter_does},
+    {"the_evaluator_refuses_malformed_code", the_evaluator_refuses_malformed_code},
+};
+
+int main(int argument_count, char **arguments)
+{
+    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+}

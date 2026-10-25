@@ -1501,31 +1501,37 @@ namespace pyco
             return kept;
         }
 
-        bool optimize(program_t *program, uint32_t function, core::string_builder_t *message)
+        verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message)
         {
             if (!program->functions.data[function].built)
             {
                 PYCO_UNUSED(core::append(message, core::text("function ")) && core::append_unsigned(message, function) && core::append(message, core::text(" was not built")));
-                return false;
+                return verified_t::violated;
             }
             for (uint32_t index = 0; index < PASS_COUNT; index++)
             {
                 pass_t pass = static_cast<pass_t>(index);
                 if (!run_pass(program, function, pass))
                 {
-                    PYCO_UNUSED(core::append(message, core::text("the ")) && core::append(message, pass_name(pass)) && core::append(message, core::text(" pass could not grow its scratch")));
-                    return false;
+                    return verified_t::refused;
                 }
-                // The verifier after each pass (R6), its text after the pass's name when it fails.
-                uint32_t before = message->bytes.count;
-                PYCO_UNUSED(core::append(message, core::text("after the ")) && core::append(message, pass_name(pass)) && core::append(message, core::text(" pass: ")));
-                if (!verify(program, function, message))
+                // The verifier after each pass (R6), its text after the pass's name when it finds a violation. The text
+                // goes to a builder of its own, which allocates only for a violation, so a sound function's check
+                // writes nothing a refusal could be lost in.
+                core::string_builder_t found = {.bytes = {.allocator = message->bytes.allocator}};
+                verified_t verified = verify(program, function, &found);
+                if (verified == verified_t::violated)
                 {
-                    return false;
+                    PYCO_UNUSED(core::append(message, core::text("after the ")) && core::append(message, pass_name(pass)) && core::append(message, core::text(" pass: ")) &&
+                                core::append(message, core::view(&found)));
                 }
-                message->bytes.count = before;
+                core::destroy(&found);
+                if (verified != verified_t::held)
+                {
+                    return verified;
+                }
             }
-            return true;
+            return verified_t::held;
         }
     } // namespace ir
 } // namespace pyco

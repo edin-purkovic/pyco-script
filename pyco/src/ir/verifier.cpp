@@ -103,7 +103,6 @@ namespace pyco
         static bool _refused(_verifier_t *verifier)
         {
             verifier->refused = true;
-            PYCO_UNUSED(core::append(verifier->message, core::text("the verifier's scratch could not grow")));
             return false;
         }
 
@@ -993,7 +992,7 @@ namespace pyco
 
         // ---- verifying ----------------------------------------------------------------------------------------------
 
-        bool verify(const program_t *program, uint32_t function, core::string_builder_t *message)
+        verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message)
         {
             const function_t *checked = &program->functions.data[function];
             const allocator_t *allocator = program->allocator;
@@ -1024,7 +1023,7 @@ namespace pyco
             if (!checked->built)
             {
                 PYCO_UNUSED(_fail(&verifier, NO_BLOCK, UINT32_MAX, "it was not built"));
-                return false;
+                return verified_t::violated;
             }
             bool kept = _check_values(&verifier) && _check_blocks(&verifier);
             for (uint32_t instruction = 0; instruction < checked->instructions.count && kept; instruction++)
@@ -1038,7 +1037,8 @@ namespace pyco
             }
             kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_regions(&verifier);
             _destroy(&verifier);
-            return kept;
+            return kept ? verified_t::held : verifier.refused ? verified_t::refused
+                                                              : verified_t::violated;
         }
     } // namespace ir
 } // namespace pyco

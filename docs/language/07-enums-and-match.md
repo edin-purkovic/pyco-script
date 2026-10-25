@@ -143,6 +143,8 @@ is a block, so each arm stands on a line of its own ([01](01-lexical.md#how-stat
   (`1 ..= 3`) matches every value in it.
 - **`_`** matches anything.
 - A pattern that is not a case of the value's enum, or a constant of another type, is an error (E0706).
+- A result is taken apart as any enum is, by `.ok(value)` and `.failed(error)`, and an optional is not: a `match` on
+  one is an error (E0806) whose fix writes `if value := maybe` ([08](08-optionals-and-results.md#optionals)).
 
 **Exhaustiveness.** A `match` must cover every value its subject can have: every case of an enum, both values of a
 `bool`, and the whole range of an integer type, which its constants and ranges may cover without a `_`; a match on
@@ -353,4 +355,51 @@ main :: function() string {
     return describe(0)
 }
 # expect: "any"
+```
+
+## is
+
+```grammar
+comparison = fallback [ comparison_operator fallback | "is" pattern ] .
+```
+
+`value is pattern` is a `bool` that asks whether a value matches one pattern, without listing the others:
+`if event is .key_pressed(code) { handle(code) }`.
+
+- Its patterns are `match`'s, every payload field listed (E0705), with `_` where one is unused, and a pattern that
+  can't match the value's type is an error (E0706). On an optional it is an error (E0806), as `match` is.
+- **Its bindings exist only where `is` is the whole condition of an `if` or a `while`**, in the block that condition
+  guards: an `if`'s first block, or a `while`'s body. Anywhere else (`pressed := event is .key_pressed(code)`, or
+  inside `&&`), a pattern that binds a name is an error (E0711) whose fix writes `_` for it.
+- `is` stands at the comparisons' level ([03](03-scalars-and-operators.md#precedence)), and like a comparison it does
+  not chain.
+
+```pyco
+event :: enum { key_pressed(code int), closed, resized(width int, height int) }
+
+handle :: function(happened event) int {
+    if happened is .key_pressed(code) {
+        return code
+    }
+    if happened is .closed {
+        return -1
+    }
+    return 0
+}
+
+main :: function() (int, int, int, bool) {
+    wide := event.resized(800, 600) is .resized(_, _)
+    return handle(event.key_pressed(65)), handle(event.closed), handle(event.resized(1, 2)), wide
+}
+# expect: 65, -1, 0, true
+```
+
+```pyco
+event :: enum { key_pressed(code int), closed }
+
+main :: function() bool {
+    happened := event.closed
+    pressed := happened is .key_pressed(code)   # expect error E0711 at "code"
+    return pressed
+}
 ```

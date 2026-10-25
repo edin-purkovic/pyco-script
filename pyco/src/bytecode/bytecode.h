@@ -1,0 +1,385 @@
+#pragma once
+// bytecode/bytecode.h - Pyco's bytecode (plans/003 07): the opcode table, the instruction encoding, and the program
+// that functions run from. It is on the runtime side of the boundary (V1), building on core and source alone, so a
+// runtime-only library holds no IR and no compiler; the compiler's codegen/ only calls the builder here, and stage 08's
+// verifier and stage 09's VM read what it builds.
+//
+// - **Registers** are 64-bit slots holding canonical bits (R2): a signed integer sign-extended, an unsigned one and a
+//   bool zero-extended, a float32's bits in the low 32 and zeros above, a float64's bits. They carry no tags (D5): each
+//   opcode fixes its operands' types, or a class of types it serves on canonical bits (R1). A function has 255
+//   registers for its values, and the 256th is the parallel moves' temporary.
+// - **An instruction** is one 32-bit word, `opcode | a << 8 | b << 16 | c << 24`, or two, the second holding an
+//   immediate, a branch offset, a constant's, a table's or a function's index, or a fourth register (R3). An opcode of
+//   the extended page is the primary `extended` with its code in `c`, a third register then in the second word.
+// - **A program** is one immutable block (R6) in D18's sections, which the M8 file format writes as they are, shared
+//   across threads (D8): its functions, their signatures' types, constant pools, code, jump tables, names sorted for a
+//   binary search, and the optional debug info that maps an instruction to its source range (R7, D18).
+
+#include "../source/source.h"
+
+namespace pyco
+{
+    namespace bytecode
+    {
+        // ---- types --------------------------------------------------------------------------------------------------
+
+        // The types a register holds in M3, in core's order (core::scalar_kind_t).
+        enum class type_t : uint8_t
+        {
+            boolean = 0,
+            int8,
+            int16,
+            int32,
+            int64,
+            uint8,
+            uint16,
+            uint32,
+            uint64,
+            float32,
+            float64,
+        };
+
+        constexpr uint32_t TYPE_COUNT = 11;
+
+        core::string_view_t type_name(type_t type); // as 03 writes it: "int32"
+        core::scalar_kind_t scalar_kind(type_t type);
+        bool is_integer(type_t type);
+        bool is_signed(type_t type);
+        bool is_float(type_t type);
+        // Whether `bits` are canonical for `type`, as a register holds them.
+        bool is_canonical(type_t type, uint64_t bits);
+
+        // The type an opcode's register has, or the class of types one opcode serves (R1).
+        enum class type_class_t : uint8_t
+        {
+            none = 0, // no register
+            boolean,
+            int8,
+            int16,
+            int32,
+            int64,
+            uint8,
+            uint16,
+            uint32,
+            uint64,
+            float32,
+            float64,
+            integer,          // any integer type
+            signed_integer,   // any signed integer type
+            unsigned_integer, // any unsigned integer type
+            integer_or_bool,  // any integer type, or bool: equality
+            unsigned_or_bool, // any unsigned integer type, or bool: equality with a zero-extended immediate
+            scalar,           // any type: a move, and a load, whose type its `b` names
+        };
+
+        // Whether a register of `type` is one of the class.
+        bool in_class(type_class_t type_class, type_t type);
+        core::string_view_t class_name(type_class_t type_class);
+
+        // ---- traps --------------------------------------------------------------------------------------------------
+
+        // Every trap an instruction may raise in M3: 03's four, 04's `assertion_failed`, and the limits' two, as the IR
+        // names them (ir::trap_t), which a case holds to each other.
+        enum class trap_t : uint8_t
+        {
+            none = 0,
+            integer_overflow,
+            division_by_zero,
+            shift_out_of_range,
+            conversion_out_of_range,
+            assertion_failed,
+            budget_exhausted,
+            stack_overflow,
+        };
+
+        constexpr uint32_t TRAP_COUNT = 8;
+
+        constexpr uint32_t trap_bit(trap_t trap)
+        {
+            return 1u << static_cast<uint32_t>(trap);
+        }
+
+        constexpr uint32_t TRAP_INTEGER_OVERFLOW = trap_bit(trap_t::integer_overflow);
+        constexpr uint32_t TRAP_DIVISION_BY_ZERO = trap_bit(trap_t::division_by_zero);
+        constexpr uint32_t TRAP_SHIFT_OUT_OF_RANGE = trap_bit(trap_t::shift_out_of_range);
+        constexpr uint32_t TRAP_CONVERSION_OUT_OF_RANGE = trap_bit(trap_t::conversion_out_of_range);
+        constexpr uint32_t TRAP_ASSERTION_FAILED = trap_bit(trap_t::assertion_failed);
+        constexpr uint32_t TRAP_BUDGET_EXHAUSTED = trap_bit(trap_t::budget_exhausted);
+        constexpr uint32_t TRAP_STACK_OVERFLOW = trap_bit(trap_t::stack_overflow);
+
+        core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
+        // The trap core's evaluator reports, as bytecode names it.
+        trap_t trap_of(core::scalar_trap_t trap);
+
+        // ---- the opcode table (opcodes.inc) -------------------------------------------------------------------------
+
+        // How an instruction's words hold its operands. `a` is the first word's second byte, `b` its third and `c` its
+        // fourth; a second word, where the format has one, follows.
+        enum class format_t : uint8_t
+        {
+            abc,                     // a written; b and c read
+            abc_count,               // a written; b read, and c a count of any integer type
+            abcd,                    // a written; b, c and d read, d the second word's low byte
+            ab,                      // a written; b read
+            ab_immediate,            // a written; b read; the second word an immediate of the type, by its extension
+            a_type_immediate,        // a written, of the type b names; the second word an immediate, by its extension
+            a_type_constant,         // a written, of the type b names; the second word a constant's index in the pool
+            branch_registers,        // a and b read; the second word an offset, taken when the comparison holds
+            branch_registers_unless, // a and b read; the second word an offset, taken when the comparison does not hold
+            branch_short,            // a read; b and c a 16-bit immediate, b its low byte; the second word an offset
+            branch_bool,             // a read, a bool; the second word an offset, taken when it is true
+            branch_bool_unless,      // a read, a bool; the second word an offset, taken when it is false
+            jump,                    // the second word an offset
+            switch_table,            // a read, the selector; the second word a jump table's index
+            call,                    // a the window's first register; b arguments, c results; the second word a function
+            return_values,           // b registers from a
+            step,                    // nothing
+            trap,                    // a the trap_t raised
+            extended,                // c the extended page's code; the row's own format says the rest
+        };
+
+        enum class page_t : uint8_t
+        {
+            primary = 0,
+            extended,
+        };
+
+        enum class opcode_t : uint16_t
+        {
+#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) name,
+#include "opcodes.inc"
+#undef PYCO_OPCODE
+        };
+
+        struct opcode_info_t
+        {
+            core::string_view_t name; // as the disassembler writes it
+            format_t format;
+            page_t page;
+            uint8_t code; // its byte on its page, in the table's order
+            type_class_t result;
+            type_class_t operands;
+            uint32_t traps; // TRAP_* bits
+            bool evaluated; // core's evaluator computes it, as `evaluation` of `kind` and `other`
+            core::operation_t evaluation;
+            core::scalar_kind_t kind;
+            core::scalar_kind_t other;
+            core::string_view_t semantics;
+        };
+
+        const opcode_info_t &opcode_info(opcode_t opcode);
+        uint32_t opcode_count();
+        // The rows on a page, each a code from 0 on, the primary page's `extended` included.
+        uint32_t page_count(page_t page);
+        // The opcode of a page's code; false for a code no row has.
+        bool opcode_at(page_t page, uint8_t code, opcode_t *opcode);
+
+        // ---- instructions (opcodes.cpp) -----------------------------------------------------------------------------
+
+        // An instruction, decoded: its registers and its second word, as its format reads them. `word` is an
+        // immediate's 32 bits, an offset's (as two's complement), or an index; `d` is abcd's fourth register.
+        struct instruction_t
+        {
+            opcode_t opcode;
+            uint8_t a;
+            uint8_t b;
+            uint8_t c;
+            uint8_t d;
+            uint32_t word;
+        };
+
+        // How many words an instruction of `opcode` takes: 1, or 2 with a second word.
+        uint32_t instruction_words(opcode_t opcode);
+        // Writes the instruction's words into `out`, which has room for 2, and gives how many it wrote.
+        uint32_t encode(const instruction_t &instruction, uint32_t *out);
+        // The instruction at `at` of `code`'s `count` words, and its length in words. False when the words there are no
+        // instruction: a code no row of its page has, or one cut short by the end.
+        bool decode(const uint32_t *code, uint32_t count, uint32_t at, instruction_t *instruction, uint32_t *words);
+
+        // A jump's or a branch's target: its offset counts words from the instruction's end.
+        inline int64_t target_of(uint32_t at, uint32_t words, uint32_t word)
+        {
+            return static_cast<int64_t>(at) + words + static_cast<int32_t>(word);
+        }
+
+        // A short immediate's value, as the opcode's class extends it: sign extension for the signed types, zero
+        // extension for the rest.
+        uint64_t short_immediate(const instruction_t &instruction);
+        // An immediate's value as a type extends it, from 32 bits.
+        uint64_t extend(type_t type, uint32_t word);
+
+        // ---- limits -------------------------------------------------------------------------------------------------
+
+        // What the encoding bounds (R9): a register is a byte, and the 256th of a frame is the parallel moves'
+        // temporary; a call's argument and result counts are bytes too, and a branch's offset is 32 bits of words.
+        constexpr uint32_t FRAME_REGISTERS_MAXIMUM = 256;
+        constexpr uint32_t VALUE_REGISTERS_MAXIMUM = 255; // E9909's number
+        constexpr uint8_t TEMPORARY_REGISTER = 255;
+        constexpr uint32_t PARAMETERS_MAXIMUM = 255;          // E9910's: parameters
+        constexpr uint32_t RESULTS_MAXIMUM = 255;             // E9910's: results, write-backs included
+        constexpr uint32_t FUNCTION_WORDS_MAXIMUM = 1u << 30; // E9912's: within an offset's reach both ways
+
+        // Whether a function of `words` words is within E9912's limit, as the builder checks each instruction.
+        constexpr bool function_fits(uint64_t words)
+        {
+            return words <= FUNCTION_WORDS_MAXIMUM;
+        }
+
+        // A program's block is at most this many bytes, since its sections' offsets are 32 bits (D18's files hold them
+        // so). Functions within their own limits can pass it together, so it is a limit of its own, which codegen
+        // reports at the program's level (07-2).
+        constexpr uint64_t PROGRAM_BYTES_MAXIMUM = UINT32_MAX;
+
+        // ---- programs (program.cpp) ---------------------------------------------------------------------------------
+
+        // The sections of a program's block, in their order: the functions' records, the signatures' types, the
+        // constant pools, the code, the jump tables' directory and the tables, the names, the functions by name, and
+        // the debug entries.
+        constexpr uint32_t SECTION_COUNT = 9;
+
+        // Where a block's sections go: each section's offset and size in bytes, and the block's.
+        struct block_layout_t
+        {
+            uint32_t offsets[SECTION_COUNT];
+            uint32_t sizes[SECTION_COUNT];
+            uint32_t size;
+        };
+
+        // The layout of a block whose sections are `sizes` bytes: the header first, then each section at the next
+        // multiple of 8, worked out in 64 bits. False when a section or the block would pass PROGRAM_BYTES_MAXIMUM.
+        bool lay_out_block(const uint64_t (&sizes)[SECTION_COUNT], block_layout_t *layout);
+
+        // A program: one block from `allocator`, immutable once built, read through the functions below.
+        struct program_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            uint8_t *block;
+            uint32_t size; // bytes
+        };
+
+        // A jump table: an entry for each selector from `low`, as a uint64 the selector minus `low` below `count`, and
+        // the default offset for every other. Offsets count words from the `switch`'s end.
+        struct table_t
+        {
+            uint64_t low;
+            uint32_t count;
+            int32_t default_offset;
+            const int32_t *offsets;
+        };
+
+        // A debug entry: an instruction's word offset in its function and its source range (R7).
+        struct debug_entry_t
+        {
+            uint32_t offset;
+            source::range_t range;
+        };
+
+        // One function of a program, as views into its block.
+        struct function_t
+        {
+            core::string_view_t name;
+            core::view_t<const type_t> parameters;
+            core::view_t<const type_t> results; // the declared results, then a write-back for each `&mutable` parameter
+            uint32_t write_back_count;
+            uint32_t frame_size; // registers, the window's included
+            core::view_t<const uint32_t> code;
+            core::view_t<const uint64_t> constants;
+            uint32_t table_count;
+            source::range_t name_range;                // with debug info; else empty
+            core::view_t<const debug_entry_t> entries; // with debug info, by offset; else none
+        };
+
+        uint32_t function_count(const program_t *program);
+        function_t function(const program_t *program, uint32_t index);
+        // The jump table at `index` of the function at `function`.
+        table_t table(const program_t *program, uint32_t function, uint32_t index);
+        // The function named `name`, by a binary search of the sorted names (V8's handle is its index).
+        bool find(const program_t *program, core::string_view_t name, uint32_t *index);
+        bool has_debug(const program_t *program);
+        // The range of the instruction at `offset` of the function at `function`: false without debug info, or when it
+        // has no entry, which an instruction that can't trap never has.
+        bool debug_range(const program_t *program, uint32_t function, uint32_t offset, source::range_t *range);
+        void destroy(program_t *program);
+
+        // ---- building (program.cpp) ---------------------------------------------------------------------------------
+
+        // What building a part of a program gave: it is kept, the allocator refused, which is no fault of the input (D8),
+        // or it passes one of the limits above, which the caller reports as its E99xx at the function's name.
+        enum class built_t : uint8_t
+        {
+            kept = 0,
+            refused,
+            limited,
+        };
+
+        struct _function_record_t
+        {
+            uint32_t name_first;
+            uint32_t name_length;
+            uint32_t types_first;
+            uint32_t parameter_count;
+            uint32_t result_count;
+            uint32_t write_back_count;
+            uint32_t frame_size;
+            uint32_t code_first;
+            uint32_t code_count;
+            uint32_t constants_first;
+            uint32_t constants_count;
+            uint32_t tables_first;
+            uint32_t tables_count;
+            uint32_t debug_first;
+            uint32_t debug_count;
+            uint32_t name_start;
+            uint32_t name_end;
+        };
+
+        // A program as it is built: functions one at a time, each begun, its instructions emitted, its constants and
+        // tables added, and ended, then the whole laid out by `finish`. Everything is in the order given, so the same
+        // input gives the same bytes (V13), and constants are interned in a map looked up and never iterated.
+        struct builder_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            bool debug;                   // whether the program keeps debug info (R7), which changes no other byte
+            core::array_t<_function_record_t> functions;
+            core::array_t<uint8_t> types;
+            core::array_t<uint64_t> constants;
+            core::array_t<uint32_t> code;
+            core::array_t<uint32_t> table_directory; // each table's first word in `tables`
+            core::array_t<uint32_t> tables;
+            core::array_t<char> names;
+            core::array_t<uint32_t> entries;            // the debug entries: offset, start and end for each
+            core::hash_map_t<uint64_t, uint32_t> _pool; // the open function's constants, by bits, to their index
+            bool _open;
+        };
+
+        // Begins a function: its name, as the host finds it, its name's range, for a trap at its entry, and its
+        // signature. Limited past PARAMETERS_MAXIMUM or RESULTS_MAXIMUM.
+        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const type_t> results, uint32_t write_back_count);
+        // The open function's next instruction's word offset, where a branch to it points.
+        uint32_t here(const builder_t *builder);
+        // Appends an instruction, and with debug info its range when it can trap or is a `step` or a `call`. Limited
+        // when the function would pass FUNCTION_WORDS_MAXIMUM.
+        built_t emit(builder_t *builder, const instruction_t &instruction, source::range_t range);
+        // Sets the second word of the open function's instruction at `at`, a branch's offset once its target is known.
+        void patch(builder_t *builder, uint32_t at, uint32_t word);
+        // The open function's pool index of a constant, interned by its bits.
+        bool add_constant(builder_t *builder, uint64_t bits, uint32_t *index);
+        // Adds a jump table to the open function and gives its index there.
+        bool add_table(builder_t *builder, uint64_t low, core::view_t<const int32_t> offsets, int32_t default_offset, uint32_t *index);
+        // Ends the open function with its frame's size. Limited past FRAME_REGISTERS_MAXIMUM.
+        built_t end_function(builder_t *builder, uint32_t frame_size);
+        // Lays out the program, its block from the builder's allocator. The builder can then be destroyed. Limited when
+        // the block would pass PROGRAM_BYTES_MAXIMUM.
+        built_t finish(const builder_t *builder, program_t *program);
+        void destroy(builder_t *builder);
+
+        // ---- the disassembler (disassembler.cpp) --------------------------------------------------------------------
+
+        // The program as text, for golden tests: each function's index, name, signature, frame, constants and tables,
+        // then its instructions, one a line at its word offset, a register as `r3`, a branch's target as `-> 12`, and
+        // an instruction's source range as `@line:column` when the program has debug info and `registry` is given. The
+        // format is stable: tests compare it byte for byte. False when `out` can't grow, or an instruction does not
+        // decode, whose offset it then names.
+        bool disassemble(const program_t *program, const source::registry_t *registry, core::string_builder_t *out);
+    } // namespace bytecode
+} // namespace pyco

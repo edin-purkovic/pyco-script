@@ -658,6 +658,7 @@ namespace pyco
             switch (kind)
             {
             case syntax::node_kind_t::declaration:
+            case syntax::node_kind_t::guard_declaration:
             case syntax::node_kind_t::typed_declaration:
             case syntax::node_kind_t::assignment:
             case syntax::node_kind_t::compound_assignment:
@@ -670,6 +671,7 @@ namespace pyco
             case syntax::node_kind_t::break_statement:
             case syntax::node_kind_t::continue_statement:
             case syntax::node_kind_t::return_statement:
+            case syntax::node_kind_t::fail_statement:
             case syntax::node_kind_t::defer_statement:
             case syntax::node_kind_t::emit:
             case syntax::node_kind_t::block:
@@ -1274,6 +1276,7 @@ namespace pyco
             case syntax::node_kind_t::fixed_array_type:
             case syntax::node_kind_t::map_type:
             case syntax::node_kind_t::optional_type:
+            case syntax::node_kind_t::result_type:
             case syntax::node_kind_t::function_type:
             case syntax::node_kind_t::task_type:
                 return _definition_class_t::alias;

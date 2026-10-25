@@ -10,7 +10,7 @@ result. The signature is the contract the reader, the author and the compiler al
 function_definition = name "::" [ "async" ] "function" [ type_parameters ] parameters [ results ] block .
 parameters          = "(" [ parameter { "," parameter } [ "," ] ] ")" .
 parameter           = annotations [ "&" [ "mutable" ] ] name type .
-results             = type | "(" type "," type { "," type } [ "," ] ")" .
+results             = type | "(" type "," type { "," type } [ "," ] ")" [ "or" type_operand ] .
 ```
 
 `name :: function(first int, second float) int { ... }` defines a function at the module level (E0212 inside a
@@ -24,7 +24,9 @@ the module, before or after it.
 - **Results** follow the parameter list: one type, or several in parentheses ([multiple results](#multiple-results)).
   A function with no result type returns nothing. A single result type in parentheses, `function() (int)`, is a second
   spelling of `function() int` and is an error (E0523) whose fix removes the parentheses. `->` before the result type
-  is an error (E0518) whose fix removes it.
+  is an error (E0518) whose fix removes it. A function that may fail returns a result, `level or load_error`, and with
+  several values `(layout, int) or parse_error`, where `or` belongs to the results
+  ([08](08-optionals-and-results.md#results)).
 - `fn`, `func`, `fun` and `def` in the place of `function` are an error (E0520) with a fix to `function`.
 - **`async` before `function`** makes the function a coroutine, which can wait and is called with `await` or `async`
   ([23](23-coroutines.md#async-functions)).
@@ -340,8 +342,8 @@ returns too. In a function with results it carries a value for each of them.
   is an error (E0504).
 - **Every path returns.** In a function with results, the body must end in a terminating statement, or it could
   reach its end with nothing to return (E0501, reported at the body's closing `}`). A terminating statement is:
-  a `return`; a block whose last statement is terminating; an `if` with an `else` whose every branch is terminating;
-  or a `while { }` or `while true { }` that no `break` leaves.
+  a `return` or a `fail` ([08](08-optionals-and-results.md#results)); a block whose last statement is terminating; an
+  `if` with an `else` whose every branch is terminating; or a `while { }` or `while true { }` that no `break` leaves.
 
 ```pyco
 first_square_above :: function(limit int) int {

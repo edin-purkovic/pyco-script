@@ -54,7 +54,7 @@ void the_interpreter_runs_what_the_builder_makes(test::context_t *context)
         // A `&mutable` parameter's write-back carries what the callee's deferred blocks wrote (04's count_down).
         {"a write-back after the defers",
          "count_down :: function(&mutable exits int) int {\n    remaining := 3\n    while remaining > 0 {\n        defer { exits++ }\n        remaining--\n        if remaining == 1 { continue }\n    }\n"
-         "    defer { exits += 100 }\n    return remaining\n}\n\nmain :: function() (int, int) {\n    exits := 0\n    result := count_down(&mutable exits)\n    return result, exits\n}\n",
+         "    defer { exits += 100 }\n    return remaining\n}\n\nmain :: function() (int, int) {\n    exits := 0\n    left := count_down(&mutable exits)\n    return left, exits\n}\n",
          "returned 0, 103"},
         // 03 "Logic": the right operand runs only when the left does not decide.
         {"short circuits", "main :: function() (bool, bool) {\n    count := 0\n    guarded := count != 0 && 10 / count > 1\n    either := count == 0 || 10 / count > 1\n    return guarded, either\n}\n",

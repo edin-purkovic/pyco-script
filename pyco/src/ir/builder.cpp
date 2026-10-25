@@ -85,7 +85,7 @@ namespace pyco
                 else
                 {
                     declared = 1;
-                    kept = core::push(&ir->types, type_of(result));
+                    kept = kept && core::push(&ir->types, type_of(result));
                 }
                 // Then a write-back for each `&mutable` parameter, in parameter order.
                 uint32_t write_backs = 0;
@@ -345,6 +345,7 @@ namespace pyco
 
         // ---- the pre-walk -------------------------------------------------------------------------------------------
 
+        // A new slot, or _NO_SLOT once the builder has stopped, when its arrays may not hold it.
         static uint32_t _declare_slot(_builder_t *builder, semantic::symbol_t symbol, type_t type, uint32_t depth)
         {
             uint32_t slot = builder->slot_types.count;
@@ -355,7 +356,7 @@ namespace pyco
             {
                 _refused(builder);
             }
-            return slot;
+            return _stopped(builder) ? _NO_SLOT : slot;
         }
 
         static void _write(_builder_t *builder, uint32_t slot)
@@ -409,6 +410,10 @@ namespace pyco
                     _push(builder, &builder->written_slots, slot);
                     range.count++;
                 }
+            }
+            if (_stopped(builder))
+            {
+                return; // a push refused: the range counts slots `written_slots` may not hold
             }
             if (!core::insert(&builder->written, open.node, range))
             {
@@ -752,10 +757,12 @@ namespace pyco
                 row.first_result = 0;
             }
             _push(builder, &function->instructions, row);
-            if (!_stopped(builder))
+            if (_stopped(builder))
             {
-                core::at(&function->blocks, builder->current).instruction_count++;
+                // A push refused, here or before: the instruction may not be there for a caller to read.
+                return UINT32_MAX;
             }
+            core::at(&function->blocks, builder->current).instruction_count++;
             _limit(builder, operand_count);
             return instruction;
         }
@@ -1492,6 +1499,10 @@ namespace pyco
             value_t condition = _value(builder, _argument_node(builder, _child(builder, arguments, 0)));
             source::range_t range = _range(builder, node);
             uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            if (_stopped(builder))
+            {
+                return; // the region may not be there to read
+            }
             uint32_t failed = _new_block(builder, selection, 0);
             uint32_t passed = _new_block(builder, core::at(&builder->function->regions, selection).parent, 0);
             uint32_t edge = _terminate(builder, opcode_t::branch, &condition, 1, 2, 0, range);
@@ -2236,7 +2247,7 @@ namespace pyco
             {
                 semantic::symbol_t symbol = _symbol(builder, _child(builder, parameters, index));
                 uint32_t slot = _declare_slot(builder, symbol, types[index], 0);
-                if (semantic::parameter_mode(table, signature, index) == semantic::parameter_mode_t::mutable_reference)
+                if (slot != _NO_SLOT && semantic::parameter_mode(table, signature, index) == semantic::parameter_mode_t::mutable_reference)
                 {
                     _push(builder, &builder->written_slots, slot);
                 }

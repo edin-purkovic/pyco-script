@@ -316,6 +316,47 @@ void examples_are_judged_whole(test::context_t *context)
     spec::destroy(&specification);
 }
 
+void a_refused_judgement_is_no_mismatch(test::context_t *context)
+{
+    // D8, on 06-2's audit: an example built, verified, run, optimized with the verifier after each pass and run again,
+    // judged under a refusal sweep. A judgement refused anywhere is `judge`'s false, in the passes and the verifier as
+    // in any phase before them, and never a mismatch, `internal` or other; a whole one passes. Nothing leaks.
+    static const char CHAPTER[] = "```pyco\ntwice :: function(value int) int {\n    return value * 2\n}\n\nmain :: function() int {\n    small := 3\n    total := 0\n    {\n"
+                                  "        defer { total += 1 }\n        for index in 0 ..< small {\n            total += twice(index)\n        }\n    }\n    return total\n}\n# expect: 7\n```\n";
+    spec::specification_t specification = {};
+    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_REQUIRE(context, specification.examples.count == 1 && specification.problems.count == 0);
+    spec::manifest_t manifest = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text("")) && manifest.problems.count == 0);
+    bool clean = true;
+    uint64_t refused = 1;
+    for (; refused < 40000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        spec::judgement_t judgement = {};
+        tracking.fail_at = refused;
+        bool judged = spec::judge(core::allocator_of(&tracking), &specification, &manifest, 0, &judgement);
+        bool whole = tracking.fail_at > core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        clean = judged == whole && (!judged || (judgement.verdict == spec::verdict_t::passed && judgement.comparison.mismatches.count == 0));
+        if (!clean)
+        {
+            printf("refusing allocation %llu: judged %u, whole %u, verdict %u, %u mismatches, internal: %.*s\n", static_cast<unsigned long long>(refused), judged, whole, static_cast<uint32_t>(judgement.verdict),
+                   judgement.comparison.mismatches.count, static_cast<int>(judgement.compiled.internal.bytes.count), judgement.compiled.internal.bytes.data);
+        }
+        spec::destroy(&judgement);
+        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        core::destroy(&tracking);
+        if (whole)
+        {
+            break;
+        }
+    }
+    PYCO_CHECK(context, clean && refused >= 2 && refused < 40000);
+    spec::destroy(&manifest);
+    spec::destroy(&specification);
+}
+
 // Whether a file's side arrays hold the error type as some node's type.
 static bool _types_hold_error(const semantic::model_t *model)
 {

@@ -329,12 +329,21 @@ namespace pyco
 
         // ---- verifying (verifier.cpp) -------------------------------------------------------------------------------
 
+        // What a check of a function found: every invariant held, a violation, which a caller makes an internal error
+        // and never a diagnostic, or an allocator's refusal, which is no fault of the IR, so a caller reports it as the
+        // refusal it is (D8).
+        enum class verified_t : uint32_t
+        {
+            held = 0,
+            violated, // `message` names the first violation
+            refused,  // an allocator refused, and `message` is as it was
+        };
+
         // Whether a built function keeps the IR's invariants (R6): its structure, SSA dominance, reachability, types,
         // positions, regions and counts. It is the compiler's check on itself, run after the builder and after every
         // pass in every build. On a violation it appends the first one's text to `message`, naming the function, the
-        // block, the instruction and the rule, and returns false; a caller makes that an internal error, never a
-        // diagnostic. It needs no recursion. False also when its scratch can't grow, with that said in `message`.
-        bool verify(const program_t *program, uint32_t function, core::string_builder_t *message);
+        // block, the instruction and the rule. It needs no recursion. Refused when its scratch can't grow.
+        verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message);
 
         // ---- passes (passes.cpp) ------------------------------------------------------------------------------------
 
@@ -359,9 +368,9 @@ namespace pyco
         // constant at its first use. False when an allocator refused, the function then as it was.
         bool run_pass(program_t *program, uint32_t function, pass_t pass);
         // Runs R7's passes in order on a built function, verifying it after each (R6). On a violation it appends the
-        // pass's name and the verifier's text to `message` and returns false, which a caller makes an internal error.
-        // False also for a function not built, and when an allocator refused, with that said in `message`.
-        bool optimize(program_t *program, uint32_t function, core::string_builder_t *message);
+        // pass's name and the verifier's text to `message`; a function not built is one too. Refused when a pass or
+        // the verifier was, the function then as the passes before it left it, which still verifies.
+        verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message);
 
         // ---- capabilities (capabilities.cpp) ------------------------------------------------------------------------
 

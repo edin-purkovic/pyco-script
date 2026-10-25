@@ -64,9 +64,10 @@ qualified_name = name [ "." name ] .
   ([07](07-enums-and-match.md#match), [04](04-statements.md#discarding-a-result)).
 - `member_name`: the name after a selector's or a pattern's `.`, of a field, a method, a component, a case or a
   module's member. `none` is a keyword, and there it names the optional's empty case
-  ([08](08-optionals.md#the-type)): `.none` in a pattern ([07](07-enums-and-match.md#match)), as `.some(value)` names
-  the other, and `optional[int].none`. Every other `.` takes a `name`, so `none` is never one there: a field value's
-  (`.x = 1`), a method definition's (`point.length ::`), a module path's and a qualified name's.
+  ([08](08-optionals-and-results.md#optionals)): `optional[int].none`, and `.none` in a pattern, which is E0806's
+  since an optional is not taken apart by its cases ([07](07-enums-and-match.md#match)). Every other `.` takes a
+  `name`, so `none` is never one there: a field value's (`.x = 1`), a method definition's (`point.length ::`), a
+  module path's and a qualified name's.
 - `qualified_name`: a name, or a name reached through an import's module name, `geometry.point`
   ([17](17-modules.md#imports)).
 
@@ -78,13 +79,15 @@ qualified_name = name [ "." name ] .
 function_definition = name "::" [ "async" ] "function" [ type_parameters ] parameters [ results ] block .
 parameters          = "(" [ parameter { "," parameter } [ "," ] ] ")" .
 parameter           = annotations [ "&" [ "mutable" ] ] name type .
-results             = type | "(" type "," type { "," type } [ "," ] ")" .
+results             = type | "(" type "," type { "," type } [ "," ] ")" [ "or" type_operand ] .
 ```
 
 - `function_definition`: [05](05-functions.md#definitions); `async` makes it a coroutine
   ([23](23-coroutines.md#async-functions)), and type parameters make it generic ([14](14-generics.md#type-parameters)).
 - `parameters`, `parameter`: [05](05-functions.md#parameters).
-- `results`: one type, or two or more in parentheses ([05](05-functions.md#definitions)).
+- `results`: one type, or two or more in parentheses ([05](05-functions.md#definitions)). In a signature `or` belongs
+  to the results, so `(layout, int) or parse_error` returns both values or the error
+  ([08](08-optionals-and-results.md#results)).
 
 ### Structs and methods
 
@@ -164,22 +167,27 @@ annotation_argument  = [ name "=" ] expression .
 ## Types
 
 ```grammar
-type           = named_type | array_type | map_type | optional_type | function_type | task_type .
+type           = type_operand [ "or" type_operand ] .
+type_operand   = named_type | array_type | map_type | optional_type | function_type | task_type | "(" type ")" .
 named_type     = qualified_name [ type_arguments ] .
-array_type     = "[" [ expression ] "]" type .
+array_type     = "[" [ expression ] "]" type_operand .
 map_type       = "[" type ":" type "]" .
-optional_type  = "?" type .
+optional_type  = "?" type_operand .
 function_type  = "function" "(" [ parameter_type { "," parameter_type } [ "," ] ] ")" [ results ] .
 parameter_type = [ "&" [ "mutable" ] ] type .
 task_type      = "async" "[" [ results ] "]" .
 ```
 
-- `type`: [03](03-scalars-and-operators.md#type-names).
+- `type`: [03](03-scalars-and-operators.md#type-names), or with `or` a result type, its success on the left and its
+  error type on the right ([08](08-optionals-and-results.md#results)). `?` and `[]` bind tighter, so
+  `?level or load_error` is an optional level or a load error. A second error type, `a or b or c`, is E0810.
+- `type_operand`: a type `or` does not join; in parentheses, any type, which they group: `[](level or load_error)` is
+  an array of results ([08](08-optionals-and-results.md#results)).
 - `named_type`: a scalar, vector, matrix or defined type, a type parameter, or a generic type with its arguments,
   `span[int]` ([11](11-values-and-references.md#spans)) and `optional[int]` among them.
 - `array_type`, `map_type`: `[]T`, `[N]T` and `[K: V]` ([09](09-arrays-and-maps.md#types-and-literals)). A fixed
   array's length is a constant expression.
-- `optional_type`: [08](08-optionals.md#the-type).
+- `optional_type`: [08](08-optionals-and-results.md#optionals).
 - `function_type`, `parameter_type`: [12](12-functions-as-parameters.md#function-types-and-values).
 - `task_type`: the type of a started task ([23](23-coroutines.md#starting-a-task)).
 
@@ -187,9 +195,10 @@ task_type      = "async" "[" [ results ] "]" .
 
 ```grammar
 block                = "{" [ statement { line_end statement } [ line_end ] ] "}" .
-statement            = declaration | assignment | increment | expression_statement | if_statement
-                       | while_statement | for_statement | break_statement | continue_statement
-                       | return_statement | defer_statement | emit_statement | block | constant_definition .
+statement            = declaration | guard_declaration | assignment | increment | expression_statement
+                       | if_statement | while_statement | for_statement | break_statement | continue_statement
+                       | return_statement | fail_statement | defer_statement | emit_statement | block
+                       | constant_definition .
 expression_statement = expression .
 expression_list      = expression { "," expression } .
 ```
@@ -204,11 +213,14 @@ expression_list      = expression { "," expression } .
   assignment ([04](04-statements.md#assignment)) or a `return` ([05](05-functions.md#multiple-results)).
 
 ```grammar
-declaration     = identifier_list ":=" expression_list .
-identifier_list = binding { "," binding } .
+declaration       = identifier_list ":=" expression_list .
+identifier_list   = binding { "," binding } .
+guard_declaration = identifier_list ":=" expression "else" block .
 ```
 
 - `declaration`, `identifier_list`: [02](02-declarations-and-scopes.md#local-declarations).
+- `guard_declaration`: the `else` guard ([08](08-optionals-and-results.md#getting-the-value-out)), whose block may
+  not reach its end. It names an optional's value, or each value of a result's success.
 
 ```grammar
 assignment        = target_list "=" expression_list | target compound_operator expression .
@@ -225,15 +237,15 @@ increment         = postfix ( "++" | "--" ) .
 
 ```grammar
 if_statement    = "if" condition block [ "else" ( if_statement | block ) ] .
-condition       = [ name ":=" ] expression .
+condition       = [ identifier_list ":=" ] expression .
 while_statement = [ label ":" ] "while" [ expression ] block .
 for_statement   = [ label ":" ] "for" [ binding "," ] [ "&" [ "mutable" ] ] binding "in" iterable block .
 iterable        = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] .
 ```
 
 - `if_statement`: [04](04-statements.md#if).
-- `condition`: a condition ([04](04-statements.md#if)), or with `:=` the binding of an optional's value
-  ([08](08-optionals.md#getting-the-value-out)).
+- `condition`: a condition ([04](04-statements.md#if)), or with `:=` the binding of an optional's value, or of each
+  value of a result's success ([08](08-optionals-and-results.md#getting-the-value-out)).
 - `while_statement`: [04](04-statements.md#while).
 - `for_statement`, `iterable`: a range ([04](04-statements.md#for)), or a collection with an optional position and a
   reference ([09](09-arrays-and-maps.md#iteration)).
@@ -242,11 +254,13 @@ iterable        = expression [ ( "..<" | "..=" ) expression [ "by" expression ] 
 break_statement    = "break" [ label ] .
 continue_statement = "continue" [ label ] .
 return_statement   = "return" [ expression_list ] .
+fail_statement     = "fail" expression .
 defer_statement    = "defer" block .
 ```
 
 - `break_statement`, `continue_statement`: [04](04-statements.md#break-and-continue).
 - `return_statement`: [05](05-functions.md#returns).
+- `fail_statement`: [08](08-optionals-and-results.md#results).
 - `defer_statement`: [04](04-statements.md#defer).
 
 ## Expressions
@@ -254,14 +268,14 @@ defer_statement    = "defer" block .
 ```grammar
 expression          = ternary | logic .
 logic               = comparison { "&&" comparison } | comparison { "||" comparison } .
-comparison          = fallback [ comparison_operator fallback ] .
+comparison          = fallback [ comparison_operator fallback | "is" pattern ] .
 fallback            = operand [ "??" fallback ] .
 operand             = arithmetic | bitwise | shift .
 arithmetic          = term { ( "+" | "-" ) term } .
 term                = unary { ( "*" | "/" | "%" ) unary } .
 bitwise             = unary { "&" unary } | unary { "|" unary } | unary { "^" unary } .
 shift               = unary ( "<<" | ">>" ) unary .
-unary               = ( "-" | "!" | "~" ) unary | await_expression | postfix .
+unary               = ( "-" | "!" | "~" ) unary | await_expression | try_expression | postfix .
 postfix             = primary { selector | index | type_arguments | arguments } .
 primary             = literal | name | "this" | "(" expression ")" | struct_literal | array_literal | map_literal
                       | inline_function | match | start_expression .
@@ -271,7 +285,7 @@ ternary             = "if" expression "then" expression "else" expression .
 
 - `expression`, `logic`, `comparison`, `fallback`, `operand`, `arithmetic`, `term`, `bitwise`, `shift`, `unary`,
   `comparison_operator`: the partial order of [03](03-scalars-and-operators.md#precedence). Mixing operators it does
-  not relate is E0312, and a chain of comparisons E0311.
+  not relate is E0312, and a chain of comparisons E0311. `is` with a pattern is [07](07-enums-and-match.md#is).
 - `postfix`: an operand followed by members, indices, type arguments and calls, applied left to right
   ([03](03-scalars-and-operators.md#precedence)).
 - `primary`: [03](03-scalars-and-operators.md#precedence). `this` is a method's receiver
@@ -289,7 +303,8 @@ call      = postfix arguments .
 
 - `selector`: a field, a method, a component or a swizzle ([06](06-structs-and-methods.md#fields),
   [15](15-vectors-and-matrices.md#components-and-swizzles)), a name reached through a module
-  ([17](17-modules.md#imports)), or with `?.` through an optional ([08](08-optionals.md#getting-the-value-out)).
+  ([17](17-modules.md#imports)), or with `?.` through an optional
+  ([08](08-optionals-and-results.md#getting-the-value-out)).
 - `index`: an element, or with a range a slice ([09](09-arrays-and-maps.md#indexing-and-slicing)).
 - `arguments`, `argument`: [05](05-functions.md#calls); `&mutable` marks the argument of a `&mutable` parameter
   ([05](05-functions.md#parameters)).
@@ -306,7 +321,7 @@ map_entry       = expression ":" expression .
 inline_function = "function" parameters [ results ] block .
 ```
 
-- `literal`: the literals of [01](01-lexical.md#tokens), and `none` ([08](08-optionals.md#the-type)).
+- `literal`: the literals of [01](01-lexical.md#tokens), and `none` ([08](08-optionals-and-results.md#optionals)).
 - `struct_literal`, `field_value`: [06](06-structs-and-methods.md#struct-literals). With no field values it is the
   default value of any type, `[]int{}` and `?int{}` among them ([06](06-structs-and-methods.md#default-values)).
 - `array_literal`, `map_literal`, `map_entry`: [09](09-arrays-and-maps.md#types-and-literals).
@@ -325,11 +340,13 @@ constant = [ "-" ] integer_literal | character_literal | string_literal | "true"
 
 ```grammar
 await_expression = "await" unary .
+try_expression   = "try" unary .
 start_expression = "async" call .
 emit_statement   = "emit" call .
 ```
 
 - `await_expression`: [23](23-coroutines.md#awaiting-in-place). It binds as the unary operators do.
+- `try_expression`: [08](08-optionals-and-results.md#passing-a-failure-up). It binds as the unary operators do.
 - `start_expression`: [23](23-coroutines.md#starting-a-task).
 - `emit_statement`: [20](20-the-host.md#events-and-emit). It is a statement only.
 
@@ -344,9 +361,9 @@ decimal_digit = "0" … "9" .
 identifier    = letter { letter | decimal_digit | "_" }
                 | "_" ( letter | decimal_digit | "_" ) { letter | decimal_digit | "_" } .
 keyword       = "and" | "as" | "async" | "await" | "break" | "by" | "continue" | "defer" | "distinct" | "else"
-                | "emit" | "enum" | "export" | "false" | "for" | "function" | "if" | "import" | "in" | "interface"
-                | "match" | "mutable" | "none" | "not" | "or" | "return" | "struct" | "then" | "this" | "true"
-                | "while" .
+                | "emit" | "enum" | "export" | "fail" | "false" | "for" | "function" | "if" | "import" | "in"
+                | "interface" | "is" | "match" | "mutable" | "none" | "not" | "or" | "return" | "struct" | "then"
+                | "this" | "true" | "try" | "while" .
 ```
 
 - `letter`, `decimal_digit`, `identifier`: [01](01-lexical.md#tokens). `_` alone is the blank, not an identifier
@@ -416,11 +433,21 @@ The grammar alone reads some text two ways. Each is settled as follows.
 - **`[` in a type** begins a map type when a `:` follows its first part, and an array type otherwise.
 - **`?`** begins an optional type where a type is expected and at an operand (`?int{}`). After an operand, `?.` is a
   member and `??` a fallback. In a type, `??` is two `?`: `??int` is an optional optional.
+- **`or`** joins two types into a result type where a type is expected. In an expression it is no operator (E0313),
+  except where a type sits inside one and only a type could be followed by what follows `a or b`: an item of a bracket
+  after an operand that ends at its `]` or `,` (type arguments, `stack[level or load_error]{}`), a map's key before
+  its `:`, a map's one value before its `]` when its key could be a type (`[string: level or load_error]{}`), and a
+  definition's right side that `a or b` ends (`outcome :: level or load_error`). There `a or b`, each side of a
+  type's shape, is a result type, and the checker reads it by what its sides denote, as it reads a bracket: one whose
+  sides are values (`values[ready or done]`, `LIMIT :: ready or done`) is E0313 then. Parentheses in an expression
+  hold an expression, so `x[(a or b)]` is E0313, as are `[a or b]` and `f(a or b)`.
 - **`if` at a statement's start** begins an `if_statement`, and anywhere else a ternary.
 - **`name :` at a statement's start** is a label only when `while` or `for` follows it. Anything else after it is a
   local written with its type, which is E0205.
 - **A statement that starts with an expression** is told by what follows its expressions: `:=` a declaration, `=` or a
   compound operator an assignment, `++` or `--` an increment, and the end of the statement an expression statement.
+  A declaration whose value is followed by `else` on its line is a guard; a ternary's `else` is the ternary's, so the
+  guard's comes after it.
 - **`async` at an operand** begins a task type's default value before `[` (`async[int]{}`), and a start expression
   otherwise. **`function` at an operand** begins an inline function when a `{` follows its signature, on its line or
   (E0124) the next, and a function type otherwise, as after `::`: `[string: function(int) int]{}` and
@@ -437,7 +464,7 @@ level below the construct it is part of:
 
 - **what a bracket holds:** the expression in parentheses, a call's arguments, an index or type arguments, a
   literal's elements, entries and field values, an interpolation's expression, and an annotation's arguments;
-- **the operand of a prefix:** of `-`, `!` and `~`, of `await`, and the call after `async` or `emit`;
+- **the operand of a prefix:** of `-`, `!` and `~`, of `await` and `try`, and the call after `async` or `emit`;
 - **the parts of a construct a keyword begins:** a ternary's conditions and arms, a `match`'s subject and arms and
   an arm's pattern and result, an inline function's parameters, results and block, and a statement's expressions,
   types and blocks;
@@ -454,11 +481,12 @@ one level below it, as a definition's are. A signature has its parameters and re
   are one level below the construct;
 - a case's payload is what its parentheses hold, one level below the case.
 
-**Everything an operator joins is at the operator's own level:** both operands of a binary operator, every operand of
-a chain (`a + b - c`, `a && b && c`, `a ?? b ?? c`), the operand a member, an index, type arguments or a call follow
-(`a.b().c[0].d()`), and the type a literal's `{` follows. So is the `if` after an `else`: an `if` with its `else if`s,
-in a statement or a ternary, is one construct, all its conditions and arms or blocks one level below it. A block's
-statements are at the block's own level.
+**Everything an operator joins is at the operator's own level:** both operands of a binary operator, the two types an
+`or` joins, the value and the pattern of an `is`, every operand of a chain (`a + b - c`, `a && b && c`,
+`a ?? b ?? c`), the operand a member, an index, type arguments or a call follow (`a.b().c[0].d()`), and the type a
+literal's `{` follows. So is the `if` after an `else`: an `if` with its `else if`s, in a statement or a ternary, is one
+construct, all its conditions and arms or blocks one level below it. A block's statements are at the block's own
+level.
 
 Every construct that adds a level begins with a token of its own, so a part's level is known at its first token.
 **A part at level 257 is an error (E9907)**, reported once, at the first token of the first such part. The bound is
@@ -512,6 +540,7 @@ the rules on top of it. Each is specified in its chapter; this list gathers them
 | E0607 | A type form where a value goes, `[]int` or `?int` ([06](06-structs-and-methods.md#default-values)) |
 | E0702 | A case without its enum's name, `.circle(1.0)`, in an expression ([07](07-enums-and-match.md#enum-definitions)) |
 | E0707 | `->` or `:` in place of `=>` ([07](07-enums-and-match.md#match)) |
+| E0810 | A second error type, `a or b or c` ([08](08-optionals-and-results.md#results)) |
 | E0912 | An empty `[]` with no type ([09](09-arrays-and-maps.md#types-and-literals)) |
 | E1303 | A member of an interface that is not a method ([13](13-interfaces.md#interface-definitions)) |
 | E1602 | `distinct` before something that is not a type ([16](16-type-definitions.md#distinct-types)) |

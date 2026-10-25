@@ -78,8 +78,9 @@ namespace pyco
             {"saturating_convert", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::saturating_convert, feature_t::none, 0},
             {"wrapping_convert", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::wrapping_convert, feature_t::none, 0},
             {"bit_cast", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::bit_cast, feature_t::none, 0},
-            // Checks (04).
+            // Checks (04), and `must`, which takes an optional's or a result's value or traps (08).
             {"assert", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::assertion, feature_t::none, 0},
+            {"must", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::optionals, 0},
         };
 
         bool _build_universe(_checker_t *checker)

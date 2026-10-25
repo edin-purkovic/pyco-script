@@ -841,23 +841,63 @@ namespace pyco
             }
         }
 
-        // `if name := value { }` (08), which binds an optional's value in its block: M4's. The name is declared in
-        // error, so its uses are quiet, and the value is checked.
+        // `if names := value { }` (08), which binds an optional's value, or a result's success, in its block: M4's. The
+        // names are declared in error, so their uses are quiet, and the value is checked.
         PYCO_NOINLINE static bool _binding_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
         {
             _unsupported(checker, feature_t::optionals, context.file, _range(context, condition));
+            _expression(checker, context, syntax::child(context.tree, condition, 1), TYPE_NONE);
+            _open_block(checker, context, block);
+            if (checker->refused)
+            {
+                return true;
+            }
+            uint32_t bindings = syntax::child(context.tree, condition, 0);
+            for (uint32_t index = 0; index < syntax::child_count(context.tree, bindings) && !checker->refused; index++)
+            {
+                uint32_t binding = syntax::child(context.tree, bindings, index);
+                if (_kind(context, binding) != syntax::node_kind_t::name)
+                {
+                    continue;
+                }
+                core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, binding).first_token).payload};
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::local, .name = name, .module = context.module, .file = context.file, .node = condition, .name_node = binding, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
+                if (symbol._value != 0 && !core::find(&context.body->names, name) && (!core::insert(&context.body->names, name, symbol) || !core::push(&context.body->declared, symbol)))
+                {
+                    _refused(checker);
+                }
+            }
+            bool runs = _statements(checker, context, block);
+            _close_block(checker, context);
+            return runs;
+        }
+
+        // `if value is .case(names) { }`, and a `while` whose whole condition is one (07), whose pattern's names exist in
+        // the block: M4's. The names are declared in error, so their uses are quiet, and the value is checked.
+        PYCO_NOINLINE static bool _pattern_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
+        {
+            _unsupported(checker, feature_t::match, context.file, _range(context, condition));
             _expression(checker, context, syntax::child(context.tree, condition, 0), TYPE_NONE);
             _open_block(checker, context, block);
             if (checker->refused)
             {
                 return true;
             }
-            uint32_t token = _node(context, condition).first_token;
-            core::name_t name = {core::at(&context.tree->tokens.tokens, token).payload};
-            symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::local, .name = name, .module = context.module, .file = context.file, .node = condition, .name_node = condition, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
-            if (symbol._value != 0 && !core::find(&context.body->names, name) && (!core::insert(&context.body->names, name, symbol) || !core::push(&context.body->declared, symbol)))
+            uint32_t pattern = syntax::child(context.tree, condition, 1);
+            uint32_t count = _kind(context, pattern) == syntax::node_kind_t::case_pattern ? syntax::child_count(context.tree, pattern) : 0;
+            for (uint32_t index = 0; index < count; index++)
             {
-                _refused(checker);
+                uint32_t binding = syntax::child(context.tree, pattern, index);
+                if (_kind(context, binding) != syntax::node_kind_t::name)
+                {
+                    continue;
+                }
+                core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, binding).first_token).payload};
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::local, .name = name, .module = context.module, .file = context.file, .node = binding, .name_node = binding, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
+                if (symbol._value != 0 && !core::find(&context.body->names, name) && (!core::insert(&context.body->names, name, symbol) || !core::push(&context.body->declared, symbol)))
+                {
+                    _refused(checker);
+                }
             }
             bool runs = _statements(checker, context, block);
             _close_block(checker, context);
@@ -884,6 +924,10 @@ namespace pyco
                 if (index + 1 < count && _kind(context, part) == syntax::node_kind_t::binding_condition)
                 {
                     runs = _binding_block(checker, context, part, syntax::child(context.tree, node, index + 1)) || runs;
+                }
+                else if (index + 1 < count && _kind(context, part) == syntax::node_kind_t::is_test)
+                {
+                    runs = _pattern_block(checker, context, part, syntax::child(context.tree, node, index + 1)) || runs;
                 }
                 else
                 {
@@ -967,14 +1011,23 @@ namespace pyco
                 index = 1;
             }
             bool endless = true;
-            if (index + 1 < count)
+            uint32_t condition = index + 1 < count ? syntax::child(context.tree, node, index) : 0;
+            bool pattern = condition != 0 && _kind(context, condition) == syntax::node_kind_t::is_test;
+            if (condition != 0 && !pattern)
             {
-                uint32_t condition = syntax::child(context.tree, node, index);
                 _condition(checker, context, condition);
                 endless = _is_true(context, condition);
             }
+            endless = endless && !pattern;
             _push_loop(checker, context, node, label);
-            _block(checker, context, syntax::child(context.tree, node, count - 1));
+            if (pattern)
+            {
+                PYCO_UNUSED(_pattern_block(checker, context, condition, syntax::child(context.tree, node, count - 1)));
+            }
+            else
+            {
+                _block(checker, context, syntax::child(context.tree, node, count - 1));
+            }
             bool left = _pop_loop(context);
             return !endless || left;
         }
@@ -1168,7 +1221,9 @@ namespace pyco
         // `return` (05 "Returns"): a value for each result (E0502, E0503, E0504), each of its type (E0316), an untyped
         // one taking it; or one call whose result list is the function's, forwarded. It never leaves a deferred block
         // (E0416), and one that would is held to nothing more: removing it, E0416's one remedy, takes its count and
-        // its types with it, so only its values' own errors stand.
+        // its types with it, so only its values' own errors stand. A result in error says nothing of how many values it
+        // takes, since a result type's success may be several (08's `(layout, int) or parse_error`), so only the
+        // values' own errors stand then too.
         PYCO_NOINLINE static void _return(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             const type_table_t *types = &checker->model->types;
@@ -1195,6 +1250,11 @@ namespace pyco
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0502, keyword);
                 }
+                return;
+            }
+            if (same(result, TYPE_ERROR))
+            {
+                _unwanted(checker, context, node);
                 return;
             }
             if (wanted == 0)
@@ -1239,6 +1299,25 @@ namespace pyco
             context.body->defers++;
             _block(checker, context, syntax::child(context.tree, node, 0));
             context.body->defers--;
+        }
+
+        // `names := value else { }`, the `else` guard (08): M4's. The value is checked, then the block, where the names
+        // are not yet visible, and then the names are declared in error, so their uses are quiet.
+        PYCO_NOINLINE static void _guard(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            _unsupported(checker, feature_t::optionals, context.file, _range(context, node));
+            uint32_t declaration = syntax::child(context.tree, node, 0);
+            uint32_t bindings = syntax::child(context.tree, declaration, 0);
+            _expression(checker, context, syntax::child(context.tree, syntax::child(context.tree, declaration, 1), 0), TYPE_NONE);
+            PYCO_UNUSED(_block(checker, context, syntax::child(context.tree, node, 1)));
+            for (uint32_t index = 0; index < syntax::child_count(context.tree, bindings); index++)
+            {
+                uint32_t binding = syntax::child(context.tree, bindings, index);
+                if (_kind(context, binding) == syntax::node_kind_t::name)
+                {
+                    _declare(checker, context, binding, _local_row(context, symbol_kind_t::local, declaration, binding, {.type = TYPE_ERROR, .value = {0}}), _node(context, bindings).last_token + 1);
+                }
+            }
         }
 
         // One statement, checked: whether the code after it can run. `return`, `break` and `continue` end it, as do an
@@ -1302,6 +1381,14 @@ namespace pyco
             case syntax::node_kind_t::emit:
                 _unsupported(checker, feature_t::events, context.file, _range(context, node));
                 break;
+            case syntax::node_kind_t::guard_declaration:
+                _guard(checker, context, node);
+                break;
+            case syntax::node_kind_t::fail_statement:
+                // `fail error` (08), M4's: its error is checked, and it ends the code after it, as `return` does.
+                _unsupported(checker, feature_t::results, context.file, _range(context, node));
+                _expression(checker, context, syntax::child(context.tree, node, 0), TYPE_NONE);
+                return false;
             default:
                 return false; // an error node, which the parser reported (K4)
             }

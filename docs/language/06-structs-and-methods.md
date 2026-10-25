@@ -85,7 +85,7 @@ main :: function() int {
 | A struct | Every field at its default, or at its type's default where it has none |
 | Integers, floats | `0`, `0.0` |
 | `bool`, `string` | `false`, `""` |
-| `?T` | `none` ([08](08-optionals.md)) |
+| `?T` | `none` ([08](08-optionals-and-results.md#optionals)) |
 | `[]T`, `[K: V]` | Empty ([09](09-arrays-and-maps.md)) |
 | `[N]T` | `N` elements, each `T{}` |
 | An enum without payloads | Its first case ([07](07-enums-and-match.md)) |

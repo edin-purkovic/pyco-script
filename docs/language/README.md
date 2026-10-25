@@ -15,7 +15,7 @@ compiler, the VM and every test are built against.
 | 05 | [Functions](05-functions.md) | Definitions, parameters and references, calls, returns and multiple results, recursion |
 | 06 | [Structs and methods](06-structs-and-methods.md) | Struct definitions, default values, literals, fields, methods and `this` |
 | 07 | [Enums and match](07-enums-and-match.md) | Enums with and without payloads, `match`, patterns, exhaustiveness |
-| 08 | [Optionals](08-optionals.md) | `?T`, `none`, unwrapping with `if`, `??`, `unwrap()` and `?.` |
+| 08 | [Optionals and results](08-optionals-and-results.md) | `?T`, `none`, `T or E`, `fail`, getting the value out with `if`, `??`, the `else` guard, `must` and `?.`, and `try` |
 | 09 | [Arrays and maps](09-arrays-and-maps.md) | `[]T`, `[N]T`, `[K: V]`, their operations, and iteration |
 | 10 | [Strings](10-strings.md) | Strings, format specifiers, and the text form of every value |
 | 11 | [Values and references](11-values-and-references.md) | Copying and destroying, equality, exclusivity, spans |

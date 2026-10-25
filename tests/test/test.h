@@ -20,8 +20,8 @@
 // 0 when every case passed, 1 when one failed, and 2 for a usage error, a filter that matches no case included, so a
 // misspelt name never passes.
 //
-// A long-input case times one phase at growing sizes with `grows_linearly`, and its row is
-// `{"renames_scale_linearly", renames_scale_linearly, true}`.
+// A long-input case times its phases at growing sizes with `grows_linearly`, which times each whole run beside them,
+// and its row is `{"renames_scale_linearly", renames_scale_linearly, true}`.
 //
 // Every case runs under a tracking allocator of its own, `context->allocator`, and a case passes only if, when it
 // returns, it has freed everything it allocated from it and misused nothing: each leak and each misuse (a double or
@@ -104,7 +104,8 @@ namespace pyco
         };
 
         // The processor time, in seconds, each of a case's phases takes on `count` items, each timed alone, into
-        // `seconds`, one for each name the case gives; false when they could not be measured.
+        // `seconds`, one for each name the case gives; false when they could not be measured. A call is the whole run
+        // the case makes of `count` items, which `grows_linearly` times as well.
         using measure_function_t = bool (*)(context_t *context, void *user_data, uint32_t count, double *seconds);
 
         constexpr uint32_t GROWTH_PHASES = 8; // the most phases one measure times
@@ -120,6 +121,10 @@ namespace pyco
         // slower in every run, and a run that load slowed decides nothing. On macOS the growth cases ask for the
         // performance cores. Each phase's ratio at `count` is printed for the stage to record, and a failing one with
         // both sizes' times. False when the case failed.
+        // Each call of `measure`, the whole run, is timed too, as one more phase, "the whole run", held to the same
+        // ladder: a cost put back in a phase the case does not time fails as early as one in a phase it does
+        // (003-06-2's known gap, N9). The phases stay timed alone, so the rest of a run's linear work does not dilute
+        // them.
         bool grows_linearly(context_t *context, const char *const *names, uint32_t phase_count, measure_function_t measure, void *user_data, uint32_t count);
 
         struct run_description_t

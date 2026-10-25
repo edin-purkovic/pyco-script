@@ -131,10 +131,11 @@ These words are reserved and cannot name anything but an annotation, whose `@` m
 
 | Words | Status |
 |---|---|
-| `break` `by` `continue` `defer` `distinct` `else` `enum` `false` `for` `function` `if` `in` `interface` `match` `mutable` `none` `return` `struct` `then` `this` `true` `while` | Keywords |
+| `break` `by` `continue` `defer` `distinct` `else` `enum` `fail` `false` `for` `function` `if` `in` `interface` `is` `match` `mutable` `none` `return` `struct` `then` `this` `true` `try` `while` | Keywords |
 | `as` `emit` `export` `import` | Keywords: imports ([17](17-modules.md#imports)), `export` ([17](17-modules.md#export)) and `emit` ([20](20-the-host.md#events-and-emit)) |
 | `async` `await` | Keywords: coroutines ([23](23-coroutines.md)) |
-| `and` `not` `or` | Reserved so that their use gets a diagnostic naming `&&`, `!` and `||` ([03](03-scalars-and-operators.md#logic)) |
+| `or` | Keyword: a result type, `T or E` ([08](08-optionals-and-results.md#results)); in an expression reserved, as `and` and `not` are |
+| `and` `not` | Reserved so that their use gets a diagnostic naming `&&` and `!`, and `||` for `or` in an expression ([03](03-scalars-and-operators.md#logic)) |
 
 The names of the built-in types and functions (`int`, `float`, `min`, `assert`, ...) are not keywords. They are names
 in the universe scope ([02](02-declarations-and-scopes.md#the-universe-scope)).
@@ -160,7 +161,7 @@ main :: function() int {
 | `..<` `..=` | Ranges ([04](04-statements.md#for)) |
 | `(` `)` `{` `}` `,` `:` | Grouping, calls, blocks, lists, labels, map types and literals |
 | `[` `]` `.` | Arrays and indexing ([09](09-arrays-and-maps.md)), type arguments ([14](14-generics.md)), fields and methods ([06](06-structs-and-methods.md)) |
-| `?` `??` `?.` | Optional types, fallbacks and chaining ([08](08-optionals.md)) |
+| `?` `??` `?.` | Optional types, fallbacks and chaining ([08](08-optionals-and-results.md)) |
 | `=>` | The arms of a `match` ([07](07-enums-and-match.md)) |
 | `@` | Annotations ([19](19-annotations.md)) |
 
@@ -430,11 +431,11 @@ The line ending is the only thing that ends a statement. There are no semicolons
    `]`, `}`, `++` or `--`. After any other token, such as a binary operator, `,`, `.`, `:=`, `=`, `::`, `then` or
    `else`, the statement continues on the next line. An annotation never ends a line: the line ending after one is
    whitespace, so the annotation belongs to the declaration that follows ([19](19-annotations.md#where-annotations-go)).
-3. **A line never starts with a binary operator.** A line whose first token is a binary operator (`+ - * / % & | ^ <<
-   >> && || == != < <= > >= ??`) is an error (E0122), because the previous line has already ended. The diagnostic says
-   to end the previous line with the operator instead, and the compiler then reads the operator as if it stood there,
-   so the expression goes on. A `match` arm whose pattern is a negative constant, `-1 => ...`, begins its line with
-   that pattern's `-`, which is no operator ([07](07-enums-and-match.md#match)).
+3. **A line never starts with a binary operator.** A line whose first token is a binary operator (`+ - * / % & | ^
+   << >> && || == != < <= > >= ?? is`) is an error (E0122), because the previous line has already ended. The
+   diagnostic says to end the previous line with the operator instead, and the compiler then reads the operator as if
+   it stood there, so the expression goes on. A `match` arm whose pattern is a negative constant, `-1 => ...`, begins
+   its line with that pattern's `-`, which is no operator ([07](07-enums-and-match.md#match)).
 4. **A block's `}` ends its last statement**, so a short block fits on one line: `if done { break }`.
 5. **One statement per line.** A token that starts a new statement on a line where one has just ended is an error
    (E0123). The compiler then reads it as if a line ending stood before it.

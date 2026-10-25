@@ -330,7 +330,7 @@ void the_verifier_finds_each_violation(test::context_t *context)
         build_text(context->allocator, PROGRAM, &built);
         bool broken = built.built && _break(&built.ir, row.broken);
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-        bool passed = ir::verify(&built.ir, 0, &message) && ir::verify(&built.ir, 1, &message);
+        bool passed = ir::verify(&built.ir, 0, &message) == ir::verified_t::held && ir::verify(&built.ir, 1, &message) == ir::verified_t::held;
         uint32_t at = 0;
         bool named = !passed && core::find(core::view(&message), core::text(row.rule), &at);
         if (!broken || !named)
@@ -340,6 +340,61 @@ void the_verifier_finds_each_violation(test::context_t *context)
         PYCO_CHECK(context, broken && named);
         core::destroy(&message.bytes);
         destroy(&built);
+    }
+}
+
+void a_refusal_is_no_violation(test::context_t *context)
+{
+    // D8, on 06-2's audit: under a refusal sweep, a refused run of the verifier or of `optimize` says it was refused,
+    // with nothing in `message`, and a whole one says what it finds: sound IR held, IR broken in one way violated, and
+    // sound IR optimized held. A refused `optimize` leaves IR that still verifies. Nothing leaks.
+    const char *const FORMS[3] = {"verifying sound IR", "verifying broken IR", "optimizing"};
+    for (uint32_t form = 0; form < 3; form++)
+    {
+        bool clean = true;
+        uint64_t refused = 1;
+        for (; refused < 4000 && clean; refused++)
+        {
+            core::tracking_allocator_t tracking = {.parent = context->allocator};
+            built_program_t built = {};
+            build_text(core::allocator_of(&tracking), PROGRAM, &built);
+            clean = built.built && (form != 1 || _break(&built.ir, _broken_t::operand_type));
+            core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+            tracking.fail_at = core::allocation_count(&tracking) + refused;
+            ir::verified_t verified = ir::verified_t::held;
+            for (uint32_t function = 0; function < 2 && clean && verified == ir::verified_t::held; function++)
+            {
+                verified = form == 2 ? ir::optimize(&built.ir, function, &message) : ir::verify(&built.ir, function, &message);
+            }
+            bool whole = tracking.fail_at > core::allocation_count(&tracking);
+            tracking.fail_at = 0;
+            if (whole)
+            {
+                clean = clean && verified == (form == 1 ? ir::verified_t::violated : ir::verified_t::held) && (form == 1) == (message.bytes.count > 0);
+            }
+            else
+            {
+                clean = clean && verified == ir::verified_t::refused && message.bytes.count == 0;
+            }
+            for (uint32_t function = 0; function < 2 && clean && form == 2; function++)
+            {
+                clean = ir::verify(&built.ir, function, &message) == ir::verified_t::held;
+            }
+            if (!clean)
+            {
+                printf("%s, refusing allocation %llu from the start: verdict %u%s: %.*s\n", FORMS[form], static_cast<unsigned long long>(refused), static_cast<uint32_t>(verified), whole ? ", whole" : "",
+                       static_cast<int>(message.bytes.count), message.bytes.data);
+            }
+            core::destroy(&message.bytes);
+            destroy(&built);
+            clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+            core::destroy(&tracking);
+            if (whole)
+            {
+                break;
+            }
+        }
+        PYCO_CHECK(context, clean && refused >= 2 && refused < 4000);
     }
 }
 
@@ -496,7 +551,7 @@ void the_verifier_judges_dominance_on_random_graphs(test::context_t *context)
         PYCO_REQUIRE(context, program.functions.count == 1);
         bool expected = defined == used ? after : _dominates_by_search(count, defined, used, &successors, &stack);
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-        bool accepted = ir::verify(&program, 0, &message);
+        bool accepted = ir::verify(&program, 0, &message) == ir::verified_t::held;
         if (accepted != expected)
         {
             if (wrong++ == 0)

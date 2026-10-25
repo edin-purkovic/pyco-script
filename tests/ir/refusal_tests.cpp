@@ -1,0 +1,128 @@
+// tests/ir/refusal_tests.cpp - a refusal at every allocation of the IR's pipeline (D8, on 07-1's three early defects):
+// the IR built, every function verified, run, optimized with the verifier after each pass, and run again, on a
+// program that reaches every allocating path of the builder, refused at each allocation in turn. A refusal there must
+// end the pipeline as a refusal, with nothing leaked, and never as an assert, a violation or another outcome; on
+// `sanitize`, a read past an array a refused push left short would show.
+
+#include "programs.h"
+
+#include <stdio.h>
+
+using namespace pyco;
+
+// A function of sixteen parameters of four types and one result, declared first, so the signatures' types grow at a
+// parameter of a one-result function, where a refusal absorbed would shift the signature (07-1's D1); a defer chain
+// left by `return`, `break` and `continue`, so it ends in a `switch` of three cases, and by a labelled `break` and
+// `continue` from an inner loop; calls with two results and a `&mutable` write-back; an `else if` chain; an endless loop
+// left by `break` past a `continue`; and an `assert`.
+static const char EVERY_PATH[] = "mixed :: function(a int, b float, c bool, d int64, e int, f float, g bool, h int64, i int, j float, k bool, l int64, m int, n float, o bool, p int64) int {\n"
+                                 "    if c && g && k && o {\n        return a + e + i + m + int(d + h + l + p)\n    }\n    return int(b + f + j + n)\n}\n\n"
+                                 "pair :: function(value int, &mutable total int) (int, int) {\n    total += value\n    return value * 2, value + 1\n}\n\n"
+                                 "classify :: function(value int) int {\n    if value < 0 {\n        return -1\n    } else if value == 0 {\n        return 0\n    } else if value < 10 {\n"
+                                 "        return 1\n    } else {\n        return 2\n    }\n}\n\n"
+                                 "find :: function(limit int) int {\n    total := 0\n    for index in 0 ..< limit {\n        defer { total += 100 }\n        if index == 3 {\n"
+                                 "            return index + total\n        }\n        if index == 1 {\n            continue\n        }\n        if index > 5 {\n            break\n        }\n"
+                                 "        total += index\n    }\n    return total\n}\n\n"
+                                 "main :: function() int {\n    total := 0\n    sum := 0\n    outer: for index in 0 ..< 4 {\n        defer { sum += 1 }\n"
+                                 "        for inner in 0 ..< 3 {\n            if inner == 2 {\n                continue outer\n            }\n            if index == 3 {\n"
+                                 "                break outer\n            }\n            doubled, next := pair(inner, &mutable total)\n"
+                                 "            sum += doubled + next + classify(index - 1)\n        }\n    }\n    count := 0\n    while {\n        count++\n"
+                                 "        if count == 2 {\n            continue\n        }\n        if count > 3 {\n            break\n        }\n    }\n"
+                                 "    assert(count == 4)\n    return sum + total + count + find(10) + mixed(1, 2.0, true, 4, 5, 6.0, true, 8, 9, 10.0, true, 12, 13, 14.0, true, 16)\n}\n";
+
+enum class _ended_t : uint32_t
+{
+    whole,
+    refused,
+    faulted, // a violation, or a run that reached a function not built
+};
+
+// The pipeline on `built`'s compiled program into `ir`, whose allocator `before` and `after` share: built, verified,
+// run into `before`, optimized, and run into `after`. How it ended, and why when it faulted.
+static _ended_t _through(built_program_t *built, ir::program_t *ir, interpreter::outcome_t *before, interpreter::outcome_t *after, core::string_builder_t *why)
+{
+    if (!ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, ir))
+    {
+        return _ended_t::refused;
+    }
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 100000};
+    for (uint32_t step = 0; step < 2; step++)
+    {
+        for (uint32_t function = 0; function < ir->functions.count; function++)
+        {
+            ir::verified_t verified = step == 0 ? ir::verify(ir, function, why) : ir::optimize(ir, function, why);
+            if (verified != ir::verified_t::held)
+            {
+                return verified == ir::verified_t::refused ? _ended_t::refused : _ended_t::faulted;
+            }
+        }
+        interpreter::ran_t ran = interpreter::run(ir, static_cast<uint32_t>(ir->entry), {.data = nullptr, .count = 0}, limits, step == 0 ? before : after);
+        if (ran != interpreter::ran_t::ran)
+        {
+            return ran == interpreter::ran_t::refused ? _ended_t::refused : _ended_t::faulted;
+        }
+    }
+    return _ended_t::whole;
+}
+
+static ir::program_t _empty_ir(const allocator_t *allocator)
+{
+    return {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
+}
+
+void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
+{
+    const ir_file_t file = {"main.pyco", EVERY_PATH};
+    built_program_t built = {};
+    compile_program(context->allocator, context->allocator, &file, 1, true, &built);
+    PYCO_REQUIRE(context, built.compiled && build_ir(&built));
+    ir::destroy(&built.ir);
+    built.ir = _empty_ir(context->allocator);
+    // Whole, it runs alike at both levels, as every run does.
+    core::string_builder_t why = {.bytes = {.allocator = context->allocator}};
+    interpreter::outcome_t expected = {.allocator = context->allocator};
+    interpreter::outcome_t optimized = {.allocator = context->allocator};
+    bool whole = _through(&built, &built.ir, &expected, &optimized, &why) == _ended_t::whole;
+    PYCO_CHECK(context, whole && expected.trap == ir::trap_t::none && interpreter::same(&expected, &optimized, &why));
+    interpreter::destroy(&optimized);
+    bool clean = whole;
+    uint64_t refused = 1;
+    for (; refused < 100000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+        const allocator_t *allocator = core::allocator_of(&tracking);
+        ir::program_t ir = _empty_ir(allocator);
+        interpreter::outcome_t before = {.allocator = allocator};
+        interpreter::outcome_t after = {.allocator = allocator};
+        core::clear(&why);
+        _ended_t ended = _through(&built, &ir, &before, &after, &why);
+        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        if (reached)
+        {
+            clean = ended == _ended_t::refused && why.bytes.count == 0;
+        }
+        else
+        {
+            clean = ended == _ended_t::whole && interpreter::same(&expected, &before, &why) && interpreter::same(&before, &after, &why);
+        }
+        if (!clean)
+        {
+            printf("refusing allocation %llu of the IR's: ended %u, %s: %.*s\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(ended), reached ? "refused" : "whole", static_cast<int>(why.bytes.count),
+                   why.bytes.data);
+        }
+        interpreter::destroy(&after);
+        interpreter::destroy(&before);
+        ir::destroy(&ir);
+        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        core::destroy(&tracking);
+        if (!reached)
+        {
+            break;
+        }
+    }
+    PYCO_CHECK(context, clean && refused >= 2 && refused < 100000);
+    core::destroy(&why);
+    interpreter::destroy(&expected);
+    destroy(&built);
+}

@@ -1106,6 +1106,9 @@ namespace pyco
             case syntax::node_kind_t::optional_type:
                 _unsupported(checker, feature_t::optionals, context.file, range);
                 break;
+            case syntax::node_kind_t::result_type:
+                _unsupported(checker, feature_t::results, context.file, range);
+                break;
             case syntax::node_kind_t::function_type:
                 _unsupported(checker, (_node(context, node).flags & syntax::NODE_ASYNC) ? feature_t::coroutines : feature_t::function_values, context.file, range);
                 break;
@@ -1192,9 +1195,9 @@ namespace pyco
             {
                 return; // its block sees its own parameters
             }
-            if (kind == syntax::node_kind_t::match)
+            if (kind == syntax::node_kind_t::match || kind == syntax::node_kind_t::is_test)
             {
-                count = count > 0 ? 1 : 0; // its subject alone: an arm's names are its pattern's
+                count = count > 0 ? 1 : 0; // its subject alone: an arm's names are its pattern's, as an `is`'s are
             }
             for (uint32_t index = first; index < count; index++)
             {
@@ -1298,7 +1301,11 @@ namespace pyco
                 _unsupported(checker, feature_t::function_values, context.file, range);
                 break;
             case syntax::node_kind_t::match:
+            case syntax::node_kind_t::is_test:
                 _unsupported(checker, feature_t::match, context.file, range);
+                break;
+            case syntax::node_kind_t::try_expression:
+                _unsupported(checker, feature_t::results, context.file, range);
                 break;
             case syntax::node_kind_t::await:
             case syntax::node_kind_t::start:
@@ -1317,10 +1324,12 @@ namespace pyco
             case syntax::node_kind_t::fixed_array_type:
             case syntax::node_kind_t::map_type:
             case syntax::node_kind_t::optional_type:
+            case syntax::node_kind_t::result_type:
             case syntax::node_kind_t::function_type:
             case syntax::node_kind_t::task_type:
                 // A type's form where a value goes, `items := []int`, is 06's E0607, M4's: unsupported by its form's
-                // feature, as where a type goes, so `[]int` is arrays' and `?int` optionals'.
+                // feature, as where a type goes, so `[]int` is arrays' and `?int` optionals'. A result type there,
+                // `values[ready or done]`, is E0313 when its operands are values (08), M4's too.
                 _resolve_type(checker, context, node);
                 return ERROR_OPERAND;
             default:

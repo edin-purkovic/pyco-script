@@ -196,6 +196,7 @@ static const test::case_t CASES[] = {
     {"hash_map_iteration_allows_replacing_values", hash_map_iteration_allows_replacing_values},
     {"hash_map_grows_exactly_at_its_load_limit", hash_map_grows_exactly_at_its_load_limit},
     {"hash_map_capacity_edges", hash_map_capacity_edges},
+    {"hash_map_reset_costs_what_it_held", hash_map_reset_costs_what_it_held},
     {"pool_zero_value_and_null_handle", pool_zero_value_and_null_handle},
     {"pool_refuses_stale_and_foreign_handles", pool_refuses_stale_and_foreign_handles},
     {"pool_retires_a_slot_whose_generation_would_wrap", pool_retires_a_slot_whose_generation_would_wrap},

@@ -72,18 +72,25 @@ namespace pyco
             return value >= static_cast<uint32_t>(first) && value <= static_cast<uint32_t>(last);
         }
 
-        // The codes the checker reports where every place they arise is checked (plans/003 04 K1): with bodies walked
-        // (05 R12), every error of chapters 02-05 and 17 that M3 reports, 20's two and E9902, but E0501, whose flow
-        // analysis is 003-05-2's, as the warnings are.
+        // The codes the checker reports where every place they arise is checked (plans/003 04 K1): at 05's end, every
+        // code of chapters 02-05 and 17 that M3 reports, its warnings included, 20's two and E9902 (05 R7).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
-                _within(code, code_t::e0502, code_t::e0512) || _within(code, code_t::e1702, code_t::e1706) || _within(code, code_t::e1711, code_t::e1713))
+                _within(code, code_t::e0501, code_t::e0512) || _within(code, code_t::e1702, code_t::e1706) || _within(code, code_t::e1711, code_t::e1713))
             {
                 return true;
             }
             switch (code)
             {
+            case code_t::w0201:
+            case code_t::w0202:
+            case code_t::w0203:
+            case code_t::w0401:
+            case code_t::w0402:
+            case code_t::w0501:
+            case code_t::w1701:
+            case code_t::w1702:
             case code_t::e0413:
             case code_t::e0416:
             case code_t::e0418:

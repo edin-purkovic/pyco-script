@@ -28,7 +28,7 @@ void resolver_finds_modules_by_17s_rules(test::context_t *context)
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
     PYCO_REQUIRE(context, compiled.checked);
-    PYCO_CHECK(context, lists_as(context, &compiled, "", "the modules"));
+    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:4 `X`\n", "the modules"));
     PYCO_CHECK(context, modules_are(context, &compiled, "main: main.pyco | gfx: gfx/scale.pyco gfx/texture.pyco | physics.queries: physics/queries.pyco"));
     // The files are read in the walk's order, imports in source order and a directory's files sorted, so the registry's
     // order does not depend on the source's (V13).
@@ -83,17 +83,23 @@ void paths_that_name_nothing_are_reported(test::context_t *context)
     const program_case_t PROGRAMS[] = {
         {"nothing", {{"main.pyco", "import physics\n"}}, 1, "E1702 main.pyco:1 `physics`\n"},
         {"both", {{"main.pyco", "import shapes\n"}, {"shapes.pyco", "X :: 1\n"}, {"shapes/circle.pyco", "Y :: 2\n"}}, 3, "E1703 main.pyco:1 `shapes`\n"},
-        {"directory first", {{"main.pyco", "import gfx\nimport gfx.texture\n"}, {"gfx/texture.pyco", "X :: 1\n"}}, 2, "E1704 main.pyco:2 `gfx.texture`\n"},
-        {"file first", {{"main.pyco", "import gfx.texture\nimport gfx\n"}, {"gfx/texture.pyco", "X :: 1\n"}}, 2, "E1704 main.pyco:1 `gfx.texture`\n"},
-        {"directory later", {{"main.pyco", "import gfx.texture\nimport other\n"}, {"other.pyco", "import gfx\n"}, {"gfx/texture.pyco", "X :: 1\n"}}, 3, "E1704 main.pyco:1 `gfx.texture`\n"},
+        {"directory first", {{"main.pyco", "import gfx\nimport gfx.texture\n"}, {"gfx/texture.pyco", "X :: 1\n"}}, 2, "W0203 gfx/texture.pyco:1 `X`\n"
+                                                                                                                      "E1704 main.pyco:2 `gfx.texture`\n"},
+        {"file first", {{"main.pyco", "import gfx.texture\nimport gfx\n"}, {"gfx/texture.pyco", "X :: 1\n"}}, 2, "W0203 gfx/texture.pyco:1 `X`\n"
+                                                                                                                 "E1704 main.pyco:1 `gfx.texture`\n"},
+        {"directory later", {{"main.pyco", "import gfx.texture\nimport other\n"}, {"other.pyco", "import gfx\n"}, {"gfx/texture.pyco", "X :: 1\n"}}, 3, "W0203 gfx/texture.pyco:1 `X`\n"
+                                                                                                                                                        "E1704 main.pyco:1 `gfx.texture`\n"
+                                                                                                                                                        "W1701 other.pyco:1 `gfx`\n"},
         {"math", {{"main.pyco", "import math\n"}, {"math.pyco", "X :: 1\n"}}, 2, "E1712 main.pyco:1 `math`\n"},
         {"strings", {{"main.pyco", "import strings\n"}, {"strings/text.pyco", "X :: 1\n"}}, 2, "E1712 main.pyco:1 `strings`\n"},
         {"host", {{"main.pyco", "import test\n"}, {"test.pyco", "X :: 1\n"}}, 2, "E1712 main.pyco:1 `test`\n"},
         {"twice", {{"main.pyco", "import physics\nimport other\n"}, {"other.pyco", "import physics\n"}}, 2, "E1702 main.pyco:1 `physics`\nE1702 other.pyco:1 `physics`\n"},
-        {"unread", {{"main.pyco", "X :: 1\n"}, {"junk.pyco", "X :: (\n"}}, 2, ""},
+        {"unread", {{"main.pyco", "X :: 1\n"}, {"junk.pyco", "X :: (\n"}}, 2, "W0203 main.pyco:1 `X`\n"},
         // A module path's names and an `as` name are snake_case (17, E0207).
-        {"a path's case", {{"main.pyco", "import Shapes\n"}, {"Shapes.pyco", "X :: 1\n"}}, 2, "E0207 main.pyco:1 `Shapes`\n"},
-        {"an alias's case", {{"main.pyco", "import shapes as Forms\n"}, {"shapes.pyco", "X :: 1\n"}}, 2, "E0207 main.pyco:1 `Forms`\n"},
+        {"a path's case", {{"main.pyco", "import Shapes\n"}, {"Shapes.pyco", "X :: 1\n"}}, 2, "W0203 Shapes.pyco:1 `X`\n"
+                                                                                              "E0207 main.pyco:1 `Shapes`\n"},
+        {"an alias's case", {{"main.pyco", "import shapes as Forms\n"}, {"shapes.pyco", "X :: 1\n"}}, 2, "E0207 main.pyco:1 `Forms`\n"
+                                                                                                         "W0203 shapes.pyco:1 `X`\n"},
     };
     run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
     // A host that declares `math` or `strings` has taken a path the language reserves (17 "The import graph").
@@ -113,18 +119,40 @@ void import_cycles_are_one_report_per_component(test::context_t *context)
     // E1711 once per strongly connected component of the import graph: at the first import into it made by its first
     // module in path order, the root ordered by its own path, with a label on each other import within it.
     const program_case_t PROGRAMS[] = {
-        {"two", {{"main.pyco", "import first\n"}, {"first.pyco", "import second\n"}, {"second.pyco", "import first\n"}}, 3, "E1711 first.pyco:1 `second`\n  label second.pyco:1 `first` in the cycle\n"},
-        {"itself", {{"main.pyco", "import shapes\n"}, {"shapes.pyco", "import shapes\n"}}, 2, "E1711 shapes.pyco:1 `shapes`\n"},
-        {"the root", {{"main.pyco", "import alpha\n"}, {"alpha.pyco", "import main\n"}}, 2, "E1711 alpha.pyco:1 `main`\n  label main.pyco:1 `alpha` in the cycle\n"},
+        {"two", {{"main.pyco", "import first\n"}, {"first.pyco", "import second\n"}, {"second.pyco", "import first\n"}}, 3, "E1711 first.pyco:1 `second`\n"
+                                                                                                                            "  label second.pyco:1 `first` in the cycle\n"
+                                                                                                                            "W1701 main.pyco:1 `first`\n"
+                                                                                                                            "W1701 second.pyco:1 `first`\n"},
+        {"itself", {{"main.pyco", "import shapes\n"}, {"shapes.pyco", "import shapes\n"}}, 2, "W1701 main.pyco:1 `shapes`\n"
+                                                                                              "E1711 shapes.pyco:1 `shapes`\n"},
+        {"the root", {{"main.pyco", "import alpha\n"}, {"alpha.pyco", "import main\n"}}, 2, "E1711 alpha.pyco:1 `main`\n"
+                                                                                            "  label main.pyco:1 `alpha` in the cycle\n"
+                                                                                            "W1701 main.pyco:1 `alpha`\n"},
         {"two components",
          {{"main.pyco", "import a\nimport c\n"}, {"a.pyco", "import b\n"}, {"b.pyco", "import a\n"}, {"c.pyco", "import d\n"}, {"d.pyco", "import c\n"}},
          5,
-         "E1711 a.pyco:1 `b`\n  label b.pyco:1 `a` in the cycle\nE1711 c.pyco:1 `d`\n  label d.pyco:1 `c` in the cycle\n"},
+         "E1711 a.pyco:1 `b`\n"
+         "  label b.pyco:1 `a` in the cycle\n"
+         "W1701 b.pyco:1 `a`\n"
+         "E1711 c.pyco:1 `d`\n"
+         "  label d.pyco:1 `c` in the cycle\n"
+         "W1701 d.pyco:1 `c`\n"
+         "W1701 main.pyco:1 `a`\n"
+         "W1701 main.pyco:2 `c`\n"},
         {"two cycles in one component",
          {{"main.pyco", "import a\n"}, {"a.pyco", "import b\nimport c\n"}, {"b.pyco", "import a\n"}, {"c.pyco", "import a\n"}},
          4,
-         "E1711 a.pyco:1 `b`\n  label a.pyco:2 `c` in the cycle\n  label b.pyco:1 `a` in the cycle\n  label c.pyco:1 `a` in the cycle\n"},
-        {"layered", {{"main.pyco", "import a\nimport b\n"}, {"a.pyco", "import b\n"}, {"b.pyco", "X :: 1\n"}}, 3, ""},
+         "E1711 a.pyco:1 `b`\n"
+         "  label a.pyco:2 `c` in the cycle\n"
+         "  label b.pyco:1 `a` in the cycle\n"
+         "  label c.pyco:1 `a` in the cycle\n"
+         "W1701 b.pyco:1 `a`\n"
+         "W1701 c.pyco:1 `a`\n"
+         "W1701 main.pyco:1 `a`\n"},
+        {"layered", {{"main.pyco", "import a\nimport b\n"}, {"a.pyco", "import b\n"}, {"b.pyco", "X :: 1\n"}}, 3, "W1701 a.pyco:1 `b`\n"
+                                                                                                                  "W0203 b.pyco:1 `X`\n"
+                                                                                                                  "W1701 main.pyco:1 `a`\n"
+                                                                                                                  "W1701 main.pyco:2 `b`\n"},
     };
     run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
@@ -143,11 +171,15 @@ void imports_follow_the_shadowing_ban(test::context_t *context)
         {"a definition in an earlier file",
          {{"main.pyco", "import gfx\n"}, {"gfx/a.pyco", "LIMIT :: 1\n"}, {"gfx/b.pyco", "import shapes { LIMIT }\n"}, {"shapes.pyco", "export LIMIT :: 2\n"}},
          4,
-         "E0201 gfx/b.pyco:1 `LIMIT`\n  label gfx/a.pyco:1 `LIMIT` declared here first\n"},
+         "E0201 gfx/b.pyco:1 `LIMIT`\n"
+         "  label gfx/a.pyco:1 `LIMIT` declared here first\n"
+         "W1701 main.pyco:1 `gfx`\n"},
         {"a definition in a later file",
          {{"main.pyco", "import gfx\n"}, {"gfx/a.pyco", "import shapes { LIMIT }\n"}, {"gfx/b.pyco", "LIMIT :: 1\n"}, {"shapes.pyco", "export LIMIT :: 2\n"}},
          4,
-         "E0201 gfx/b.pyco:1 `LIMIT`\n  label gfx/a.pyco:1 `LIMIT` declared here first\n"},
+         "E0201 gfx/b.pyco:1 `LIMIT`\n"
+         "  label gfx/a.pyco:1 `LIMIT` declared here first\n"
+         "W1701 main.pyco:1 `gfx`\n"},
         {"two imports",
          {{"main.pyco", "import shapes { SIDE }\nimport sizes { SIDE }\n"}, {"shapes.pyco", "export SIDE :: 1\n"}, {"sizes.pyco", "export SIDE :: 2\n"}},
          3,
@@ -165,7 +197,7 @@ void imports_follow_the_shadowing_ban(test::context_t *context)
          {{"main.pyco", "import shapes { side }\n\nf :: function(side int) {\n}\n"}, {"shapes.pyco", "export side :: function() {\n}\n"}},
          2,
          "E0201 main.pyco:3 `side`\n  label main.pyco:1 `side` declared here first\n"},
-        {"reached through", {{"main.pyco", "import shapes\n\nSIDE :: shapes.SIDE\n"}, {"shapes.pyco", "export SIDE :: 1\n"}}, 2, ""},
+        {"reached through", {{"main.pyco", "import shapes\n\nSIDE :: shapes.SIDE\n"}, {"shapes.pyco", "export SIDE :: 1\n"}}, 2, "W0203 main.pyco:3 `SIDE`\n"},
     };
     run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
@@ -178,22 +210,50 @@ void exports_are_checked_where_they_are_reached(test::context_t *context)
     // in error makes the names it binds quiet.
     const char *shapes = "export area :: function() int {\n    return 1\n}\n\nscale :: function() int {\n    return 2\n}\n\nHIDDEN :: 3\n";
     const program_case_t PROGRAMS[] = {
-        {"a missing name", {{"main.pyco", "import shapes { area, missing }\n"}, {"shapes.pyco", shapes}}, 2, "E1705 main.pyco:1 `missing`\n"},
-        {"a private name", {{"main.pyco", "import shapes { area, scale }\n"}, {"shapes.pyco", shapes}}, 2, "E1705 main.pyco:1 `scale`\n  note `scale` exists but is not exported\n"},
-        {"a private qualified name", {{"main.pyco", "import shapes\n\nX :: shapes.HIDDEN\n"}, {"shapes.pyco", shapes}}, 2, "E1713 main.pyco:3 `shapes.HIDDEN`\n  note `HIDDEN` exists but is not exported\n"},
-        {"a missing qualified name", {{"main.pyco", "import shapes\n\nX :: shapes.NOTHING + 1\n"}, {"shapes.pyco", shapes}}, 2, "E1713 main.pyco:3 `shapes.NOTHING`\n"},
-        {"a module as a value", {{"main.pyco", "import shapes\n\nX :: shapes\n"}, {"shapes.pyco", shapes}}, 2, "E1715 main.pyco:3 `shapes`\n  note a module is reached through its exports, as `shapes.name`\n"},
-        {"a module called", {{"main.pyco", "import shapes\n\nX :: shapes(1)\n"}, {"shapes.pyco", shapes}}, 2, "E1715 main.pyco:3 `shapes`\n  note a module is reached through its exports, as `shapes.name`\n"},
-        {"a module as a type", {{"main.pyco", "import shapes\n\nf :: function(s shapes) {\n}\n"}, {"shapes.pyco", shapes}}, 2, "E1715 main.pyco:3 `shapes`\n  note a module is reached through its exports, as `shapes.name`\n"},
-        {"twice", {{"main.pyco", "import shapes\nimport shapes\n"}, {"shapes.pyco", shapes}}, 2, "E1706 main.pyco:2 `import shapes`\n"},
-        {"twice with another name", {{"main.pyco", "import shapes\nimport shapes as forms\n"}, {"shapes.pyco", shapes}}, 2, "E1706 main.pyco:2 `import shapes as forms`\n"},
-        {"twice selectively", {{"main.pyco", "import shapes { area }\nimport shapes { area }\n"}, {"shapes.pyco", shapes}}, 2, "E1706 main.pyco:2 `import shapes { area }`\n"},
-        {"each form once", {{"main.pyco", "import shapes\nimport shapes { area }\n"}, {"shapes.pyco", shapes}}, 2, ""},
+        {"a missing name", {{"main.pyco", "import shapes { area, missing }\n"}, {"shapes.pyco", shapes}}, 2, "E1705 main.pyco:1 `missing`\n"
+                                                                                                             "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                             "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"a private name", {{"main.pyco", "import shapes { area, scale }\n"}, {"shapes.pyco", shapes}}, 2, "E1705 main.pyco:1 `scale`\n"
+                                                                                                           "  note `scale` exists but is not exported\n"
+                                                                                                           "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                           "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"a private qualified name", {{"main.pyco", "import shapes\n\nX :: shapes.HIDDEN\n"}, {"shapes.pyco", shapes}}, 2, "E1713 main.pyco:3 `shapes.HIDDEN`\n"
+                                                                                                                           "  note `HIDDEN` exists but is not exported\n"
+                                                                                                                           "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                                           "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"a missing qualified name", {{"main.pyco", "import shapes\n\nX :: shapes.NOTHING + 1\n"}, {"shapes.pyco", shapes}}, 2, "E1713 main.pyco:3 `shapes.NOTHING`\n"
+                                                                                                                                "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                                                "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"a module as a value", {{"main.pyco", "import shapes\n\nX :: shapes\n"}, {"shapes.pyco", shapes}}, 2, "E1715 main.pyco:3 `shapes`\n"
+                                                                                                               "  note a module is reached through its exports, as `shapes.name`\n"
+                                                                                                               "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                               "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"a module called", {{"main.pyco", "import shapes\n\nX :: shapes(1)\n"}, {"shapes.pyco", shapes}}, 2, "E1715 main.pyco:3 `shapes`\n"
+                                                                                                              "  note a module is reached through its exports, as `shapes.name`\n"
+                                                                                                              "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                              "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"a module as a type", {{"main.pyco", "import shapes\n\nf :: function(s shapes) {\n}\n"}, {"shapes.pyco", shapes}}, 2, "E1715 main.pyco:3 `shapes`\n"
+                                                                                                                               "  note a module is reached through its exports, as `shapes.name`\n"
+                                                                                                                               "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                                               "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"twice", {{"main.pyco", "import shapes\nimport shapes\n"}, {"shapes.pyco", shapes}}, 2, "E1706 main.pyco:2 `import shapes`\n"
+                                                                                                 "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                 "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"twice with another name", {{"main.pyco", "import shapes\nimport shapes as forms\n"}, {"shapes.pyco", shapes}}, 2, "E1706 main.pyco:2 `import shapes as forms`\n"
+                                                                                                                            "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                                            "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"twice selectively", {{"main.pyco", "import shapes { area }\nimport shapes { area }\n"}, {"shapes.pyco", shapes}}, 2, "E1706 main.pyco:2 `import shapes { area }`\n"
+                                                                                                                               "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                                               "W0203 shapes.pyco:9 `HIDDEN`\n"},
+        {"each form once", {{"main.pyco", "import shapes\nimport shapes { area }\n"}, {"shapes.pyco", shapes}}, 2, "W1701 main.pyco:1 `shapes`\n"
+                                                                                                                   "W1702 main.pyco:2 `area`\n"
+                                                                                                                   "W0203 shapes.pyco:5 `scale`\n"
+                                                                                                                   "W0203 shapes.pyco:9 `HIDDEN`\n"},
         // Two modules of one directory, whose paths share their first name and their length.
         {"two modules of one directory",
          {{"main.pyco", "import gfx.mesh\nimport gfx.texture\nimport gfx.mesh { A }\nimport gfx.texture { B }\n\nX :: mesh.A + texture.B + A + B\n"}, {"gfx/mesh.pyco", "export A :: 1\n"}, {"gfx/texture.pyco", "export B :: 2\n"}},
          3,
-         ""},
+         "W0203 main.pyco:6 `X`\n"},
         {"through a missing module", {{"main.pyco", "import physics\nimport physics { G }\n\nX :: physics.G\nY :: G\n"}}, 1, "E1702 main.pyco:1 `physics`\nE1702 main.pyco:2 `physics`\n"},
         // A definition in error is reported where it stands, and its import is quiet.
         {"a definition in error", {{"main.pyco", "import shapes { x }\n\nY :: x\n"}, {"shapes.pyco", "x := 1\n"}}, 2, "E0213 shapes.pyco:1 `x`\n"},
@@ -216,7 +276,10 @@ void repeated_imports_bind_their_names(test::context_t *context)
         {"a clash once",
          {{"main.pyco", "import gfx\n"}, {"gfx/a.pyco", "SIDE :: 1\n"}, {"gfx/b.pyco", "import shapes { SIDE }\nimport shapes { SIDE }\n"}, {"shapes.pyco", shapes}},
          4,
-         "E0201 gfx/b.pyco:1 `SIDE`\n  label gfx/a.pyco:1 `SIDE` declared here first\nE1706 gfx/b.pyco:2 `import shapes { SIDE }`\n"},
+         "E0201 gfx/b.pyco:1 `SIDE`\n"
+         "  label gfx/a.pyco:1 `SIDE` declared here first\n"
+         "E1706 gfx/b.pyco:2 `import shapes { SIDE }`\n"
+         "W1701 main.pyco:1 `gfx`\n"},
         {"twice in one list", {{"main.pyco", "import shapes { SIDE, SIDE }\n"}, {"shapes.pyco", shapes}}, 2, "E0201 main.pyco:1 `SIDE`\n  label main.pyco:1 `SIDE` declared here first\n"},
         {"a list after E1714", {{"main.pyco", "import shapes as forms { SIDE }\nimport shapes { OTHER }\n\nX :: OTHER + forms.SIDE\n"}, {"shapes.pyco", shapes}}, 2, "E1714 main.pyco:1 `as forms`\n"},
         {"its name after E1714", {{"main.pyco", "import shapes as forms { SIDE }\nimport shapes { SIDE }\nimport shapes as forms\n\nX :: SIDE + forms.OTHER\n"}, {"shapes.pyco", shapes}}, 2, "E1714 main.pyco:1 `as forms`\n"},
@@ -252,7 +315,10 @@ void repeated_imports_are_fixed_as_17_says(test::context_t *context)
         {"import shapes { SIDE }\nimport shapes { OTHER, OTHER }\n", 0, "machine `list its names in the first import`\nimport shapes { SIDE, OTHER }\n"},
         // A third gives the first only what no earlier list has, so each fix is correct alone and with the others.
         {"import shapes { SIDE }\nimport shapes { OTHER }\nimport shapes { OTHER, THIRD }\n", 1, "machine `list its names in the first import`\nimport shapes { SIDE, THIRD }\nimport shapes { OTHER }\n"},
-        {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE\n", 0, "manual `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: forms.SIDE\n"},
+        // Under a name of its own: the first's name at each use, once every use is known (05 R11).
+        {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE + forms.OTHER\n", 0, "machine `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: shapes.SIDE + shapes.OTHER\n"},
+        // In an `unsupported` compilation a use may stand unseen inside a construct, so it is manual.
+        {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE\nTEXT :: \"a\"\n", 0, "manual `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: forms.SIDE\nTEXT :: \"a\"\n"},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_COUNT_OF(FIXES); index++)
@@ -286,13 +352,13 @@ void imports_reach_constants_across_modules(test::context_t *context)
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
     PYCO_REQUIRE(context, compiled.checked);
-    PYCO_CHECK(context, lists_as(context, &compiled, "", "across modules"));
+    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:4 `AREA`\nW0203 main.pyco:5 `DOUBLED`\n", "across modules"));
     PYCO_CHECK(context, value_is(context, &compiled, "AREA", "16") && value_is(context, &compiled, "DOUBLED", "8"));
     destroy_program(&compiled);
     const program_file_t aliased[] = {{"main.pyco", "import shapes as forms\n\nX :: forms.DOUBLE + 1\n"}, {"shapes.pyco", "export DOUBLE :: SIDE * 2\nSIDE :: 4\n"}};
     compile_program(context->allocator, context->allocator, aliased, PYCO_COUNT_OF(aliased), nullptr, &compiled);
     PYCO_REQUIRE(context, compiled.checked);
-    PYCO_CHECK(context, lists_as(context, &compiled, "", "an alias") && value_is(context, &compiled, "X", "9"));
+    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:3 `X`\n", "an alias") && value_is(context, &compiled, "X", "9"));
     destroy_program(&compiled);
     const program_file_t cycle[] = {{"main.pyco", "import other\n\nexport A :: other.B + 1\n"}, {"other.pyco", "import main\n\nexport B :: main.A + 1\n"}};
     compile_program(context->allocator, context->allocator, cycle, PYCO_COUNT_OF(cycle), nullptr, &compiled);
@@ -345,7 +411,7 @@ void the_required_entry_point_is_checked(test::context_t *context)
     static char parameters[256];
     static char constant[256];
     snprintf(parameters, sizeof(parameters), "E2007 main.pyco:1 `main`\n%s", note);
-    snprintf(constant, sizeof(constant), "E0206 main.pyco:1 `main`\nE2007 main.pyco:1 `main`\n%s", note);
+    snprintf(constant, sizeof(constant), "E2007 main.pyco:1 `main`\n%sE0206 main.pyco:1 `main`\n", note); // E0206 waits for every use
     const program_case_t PROGRAMS[] = {
         {"missing", {{"main.pyco", "start :: function() int {\n    return 1\n}\n"}}, 1, "E2006 main.pyco:4 ``\n"},
         {"parameters", {{"main.pyco", "main :: function(count int) int {\n    return count\n}\n"}}, 1, parameters},
@@ -415,6 +481,212 @@ status compiled
     destroy_program(&compiled);
 }
 
+void a_name_bound_once_records_the_first_import(test::context_t *context)
+{
+    // A name an earlier import of the module binds is bound once (04's AJ2): the later list's entry records the earlier
+    // import's symbol, so its uses and its entry mean one thing, and the repetition is E1706 alone.
+    const program_file_t files[] = {{"main.pyco", "import shapes { SIDE }\nimport shapes { SIDE }\n\nAREA :: SIDE\n"}, {"shapes.pyco", "export SIDE :: 4\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
+    PYCO_REQUIRE(context, compiled.checked);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    PYCO_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
+    const char *expected = R"dump(symbols
+  #54 constant AREA main.pyco 4:1-4:5 : untyped integer = 4
+  #55 constant SIDE shapes.pyco 1:8-1:12 : untyped integer = 4 exported used 1
+  #56 imported_name SIDE main.pyco 1:17-1:21 -> #55 used 1
+module main
+file main.pyco
+(module 1:1-5:1
+  (import 1:1-1:23
+    (module_path 1:8-1:14
+      (name shapes 1:8-1:14))
+    (import_names 1:15-1:23
+      (name SIDE 1:17-1:21 -> #56 SIDE)))
+  (import 2:1-2:23
+    (module_path 2:8-2:14
+      (name shapes 2:8-2:14))
+    (import_names 2:15-2:23
+      (name SIDE 2:17-2:21 -> #56 SIDE)))
+  (definition 4:1-4:13
+    (name AREA 4:1-4:5 -> #54 AREA)
+    (name SIDE 4:9-4:13 -> #55 SIDE : untyped integer = 4)))
+module shapes
+file shapes.pyco
+(module 1:1-2:1
+  (definition export 1:1-1:17
+    (name SIDE 1:8-1:12 -> #55 SIDE)
+    (integer 4 1:16-1:17 : untyped integer = 4)))
+status failed
+)dump";
+    bool same = same_text(core::view(&out), expected);
+    if (!same)
+    {
+        printf("the dump is:\n%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
+    }
+    PYCO_CHECK(context, same && lists_as(context, &compiled, "E1706 main.pyco:2 `import shapes { SIDE }`\n", "bound once"));
+    core::destroy(&out);
+    destroy_program(&compiled);
+}
+
+void unused_imports_are_removed(test::context_t *context)
+{
+    // W1701 and W1702 (17), each with its machine fix: a qualified import's lines; a listed name with its comma, or
+    // the import's lines when every name it lists is unused, so each fix is right alone. An import has no `_`
+    // exemption.
+    struct fix_t
+    {
+        const char *text;
+        uint32_t diagnostic;
+        code_t code;
+        const char *fixed;
+    };
+    const fix_t FIXES[] = {
+        {"import shapes\n\nmain :: function() int {\n    return 1\n}\n", 0, code_t::w1701, "machine `remove it`\n\nmain :: function() int {\n    return 1\n}\n"},
+        {"import shapes as _forms\n\nmain :: function() int {\n    return 1\n}\n", 0, code_t::w1701, "machine `remove it`\n\nmain :: function() int {\n    return 1\n}\n"},
+        {"import shapes { SIDE, OTHER }\n\nmain :: function() int {\n    return SIDE\n}\n", 0, code_t::w1702, "machine `remove it`\nimport shapes { SIDE }\n\nmain :: function() int {\n    return SIDE\n}\n"},
+        {"import shapes { SIDE, OTHER }\n\nmain :: function() int {\n    return OTHER\n}\n", 0, code_t::w1702, "machine `remove it`\nimport shapes { OTHER }\n\nmain :: function() int {\n    return OTHER\n}\n"},
+        {"import shapes { SIDE, OTHER, THIRD }\n\nmain :: function() int {\n    return SIDE + THIRD\n}\n", 0, code_t::w1702, "machine `remove it`\nimport shapes { SIDE, THIRD }\n\nmain :: function() int {\n    return SIDE + THIRD\n}\n"},
+        {"import shapes { SIDE, OTHER }\n\nmain :: function() int {\n    return 1\n}\n", 0, code_t::w1702, "machine `remove it`\n\nmain :: function() int {\n    return 1\n}\n"},
+        {"import shapes { SIDE, OTHER }\n\nmain :: function() int {\n    return 1\n}\n", 1, code_t::w1702, "machine `remove it`\n\nmain :: function() int {\n    return 1\n}\n"},
+    };
+    uint32_t rows = 0;
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(FIXES); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", FIXES[index].text}, {"shapes.pyco", "export SIDE :: 1\nexport OTHER :: 2\nexport THIRD :: 3\n"}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), "main", &compiled);
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        bool right = compiled.checked && FIXES[index].diagnostic < diagnostics::count(&compiled.diagnostics) &&
+                     diagnostics::diagnostic(&compiled.diagnostics, FIXES[index].diagnostic).code == FIXES[index].code && fixed_text(&compiled, FIXES[index].diagnostic, &out) && same_text(core::view(&out), FIXES[index].fixed);
+        if (!right)
+        {
+            printf("the fixes of `%s` are:\n%.*s", FIXES[index].text, static_cast<int>(out.bytes.count), out.bytes.data);
+            lists_as(context, &compiled, "", FIXES[index].text);
+            test::fail_at(context, __FILE__, __LINE__, FIXES[index].text);
+        }
+        core::destroy(&out);
+        destroy_program(&compiled);
+        rows++;
+    }
+    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(FIXES));
+}
+
+void undefined_names_note_a_directorys_other_files(test::context_t *context)
+{
+    // E0202's note (17, 05 R11) for a name another file of a module's directory defines, when the module is that one
+    // file: gfx.mesh, beside gfx/scale.pyco. The first file in path order names it. A file of the root's directory,
+    // which is no module, and a file the program reads as a module of its own get none.
+    const char *note = "  note `scaled` is defined in gfx/scale.pyco, another file of the directory gfx/; import `gfx` to use the directory as one module\n";
+    static char in_a_body[512];
+    static char at_the_module_level[512];
+    snprintf(in_a_body, sizeof(in_a_body), "E0202 gfx/mesh.pyco:2 `scaled`\n%s", note);
+    snprintf(at_the_module_level, sizeof(at_the_module_level), "E0202 gfx/mesh.pyco:1 `scaled`\n%s", note);
+    const char *scale = "scaled :: function(id int, factor int) int {\n    return id * factor\n}\n";
+    const program_case_t PROGRAMS[] = {
+        {"17's", {{"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.load_mesh(2)\n}\n"}, {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return scaled(id, 20)\n}\n"}, {"gfx/scale.pyco", scale}}, 3, in_a_body},
+        {"at the module level", {{"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.X\n}\n"}, {"gfx/mesh.pyco", "export X :: scaled\n"}, {"gfx/scale.pyco", scale}}, 3, at_the_module_level},
+        {"the first in path order",
+         {{"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.load_mesh(2)\n}\n"}, {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return scaled(id, 20)\n}\n"}, {"gfx/scale.pyco", scale}, {"gfx/zoom.pyco", scale}},
+         4,
+         in_a_body},
+        {"a file of the root's directory", {{"main.pyco", "import shapes\n\nmain :: function() int {\n    return shapes.load(2)\n}\n"}, {"shapes.pyco", "export load :: function(id int) int {\n    return scaled(id, 20)\n}\n"}, {"scale.pyco", scale}}, 3, "E0202 shapes.pyco:2 `scaled`\n"},
+        {"a file the program reads",
+         {{"main.pyco", "import gfx.mesh\nimport gfx.scale\n\nmain :: function() int {\n    return mesh.load_mesh(2) + scale.ONE\n}\n"}, {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return scaled(id, 20)\n}\n"}, {"gfx/scale.pyco", "export ONE :: 1\n\nscaled :: function(id int, factor int) int {\n    return id * factor\n}\n"}},
+         3,
+         "E0202 gfx/mesh.pyco:2 `scaled`\nW0203 gfx/scale.pyco:3 `scaled`\n"},
+        {"another module's name", {{"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.load_mesh(2) + scaled(1, 2)\n}\n"}, {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return id\n}\n"}, {"gfx/scale.pyco", scale}}, 3, "E0202 main.pyco:4 `scaled`\n"},
+        {"a name no file defines", {{"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.load_mesh(2)\n}\n"}, {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return zoomed(id, 20)\n}\n"}, {"gfx/scale.pyco", scale}}, 3, "E0202 gfx/mesh.pyco:2 `zoomed`\n"},
+    };
+    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void siblings_are_read_only_for_a_note(test::context_t *context)
+{
+    // E0202's note reads a directory's other files only when it needs them, once per compilation (003-05-2's AL1): a
+    // program with no E0202 reads no file it does not import, and two file modules of one directory, each with an
+    // E0202 the note names, read each of the directory's other files once.
+    const char *scale = "scaled :: function(id int, factor int) int {\n    return id * factor\n}\n";
+    const program_file_t quiet[] = {
+        {"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.load_mesh(2)\n}\n"},
+        {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return id\n}\n"},
+        {"gfx/scale.pyco", scale},
+        {"gfx/zoom.pyco", scale},
+    };
+    uint32_t quiet_reads[PYCO_COUNT_OF(quiet)] = {};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, quiet, PYCO_COUNT_OF(quiet), "main", &compiled, quiet_reads);
+    PYCO_CHECK(context, compiled.checked && compiled.model.status == semantic::status_t::compiled);
+    PYCO_CHECK_EQUAL(context, quiet_reads[0], 1u);
+    PYCO_CHECK_EQUAL(context, quiet_reads[1], 1u);
+    PYCO_CHECK_EQUAL(context, quiet_reads[2], 0u);
+    PYCO_CHECK_EQUAL(context, quiet_reads[3], 0u);
+    destroy_program(&compiled);
+
+    const program_file_t noted[] = {
+        {"main.pyco", "import gfx.mesh\nimport gfx.light\n\nmain :: function() int {\n    return mesh.load_mesh(2) + light.load_light(3)\n}\n"},
+        {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return scaled(id, 20)\n}\n"},
+        {"gfx/light.pyco", "export load_light :: function(id int) int {\n    return scaled(id, 30)\n}\n"},
+        {"gfx/scale.pyco", scale},
+        {"gfx/zoom.pyco", scale},
+    };
+    uint32_t noted_reads[PYCO_COUNT_OF(noted)] = {};
+    compile_program(context->allocator, context->allocator, noted, PYCO_COUNT_OF(noted), "main", &compiled, noted_reads);
+    PYCO_REQUIRE(context, compiled.checked);
+    const char *note = "  note `scaled` is defined in gfx/scale.pyco, another file of the directory gfx/; import `gfx` to use the directory as one module\n";
+    static char expected[640];
+    snprintf(expected, sizeof(expected), "E0202 gfx/light.pyco:2 `scaled`\n%sE0202 gfx/mesh.pyco:2 `scaled`\n%s", note, note);
+    PYCO_CHECK(context, lists_as(context, &compiled, expected, "two modules of one directory"));
+    PYCO_CHECK_EQUAL(context, noted_reads[3], 1u);
+    PYCO_CHECK_EQUAL(context, noted_reads[4], 1u);
+    destroy_program(&compiled);
+}
+
+void renames_reach_other_modules(test::context_t *context)
+{
+    // An exported name's rename (02, 05 R11) edits every module that uses it: a selector, a selective import's entry
+    // and that name's uses in its file. An `as` name's renames its uses in its file. A module path's E0207 has no fix,
+    // since renaming a path renames a file. An exported name's new name is looked for in every module, so one another
+    // module has makes the rename manual (003-05-2's AL4).
+    struct rename_t
+    {
+        program_file_t files[2];
+        code_t code;
+        const char *fixed;
+    };
+    const rename_t RENAMES[] = {
+        {{{"main.pyco", "import shapes\nimport shapes { getArea }\n\nmain :: function() int {\n    return shapes.getArea(2) + getArea(3)\n}\n"}, {"shapes.pyco", "export getArea :: function(side int) int {\n    return side * side\n}\n"}},
+         code_t::e0207,
+         "machine `rename it `get_area` at every use`\nexport get_area :: function(side int) int {\n    return side * side\n}\n# main.pyco\nimport shapes\nimport shapes { get_area }\n\nmain :: function() int {\n    return shapes.get_area(2) + get_area(3)\n}\n"},
+        {{{"main.pyco", "import shapes as Forms\n\nmain :: function() int {\n    return Forms.SIDE + Forms.SIDE\n}\n"}, {"shapes.pyco", "export SIDE :: 1\n"}},
+         code_t::e0207,
+         "machine `rename it `forms` at every use`\nimport shapes as forms\n\nmain :: function() int {\n    return forms.SIDE + forms.SIDE\n}\n"},
+        {{{"main.pyco", "import Shapes\n\nmain :: function() int {\n    return Shapes.SIDE\n}\n"}, {"Shapes.pyco", "export SIDE :: 1\n"}}, code_t::e0207, ""},
+        {{{"main.pyco", "import shapes { Limit }\n\nLIMIT :: 1\n\nmain :: function() int {\n    return LIMIT + Limit\n}\n"}, {"shapes.pyco", "export Limit :: 3\n"}},
+         code_t::e0206,
+         "manual `rename it `LIMIT` at every use`\nexport LIMIT :: 3\n# main.pyco\nimport shapes { LIMIT }\n\nLIMIT :: 1\n\nmain :: function() int {\n    return LIMIT + LIMIT\n}\n"},
+    };
+    uint32_t rows = 0;
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(RENAMES); index++)
+    {
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, RENAMES[index].files, 2, "main", &compiled);
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        bool right = compiled.checked && diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == RENAMES[index].code && fixed_text(&compiled, 0, &out) &&
+                     same_text(core::view(&out), RENAMES[index].fixed);
+        if (!right)
+        {
+            printf("the fixes of `%s` are:\n%.*s", RENAMES[index].files[0].text, static_cast<int>(out.bytes.count), out.bytes.data);
+            lists_as(context, &compiled, "", RENAMES[index].files[0].text);
+            test::fail_at(context, __FILE__, __LINE__, RENAMES[index].files[0].text);
+        }
+        core::destroy(&out);
+        destroy_program(&compiled);
+        rows++;
+    }
+    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(RENAMES));
+}
+
 // A chain of `count` modules after main.pyco, each importing the next; the last imports the first when `closed`.
 struct _chain_t
 {
@@ -451,6 +723,7 @@ void long_import_chains_resolve_on_their_own_stack(test::context_t *context)
 {
     // The resolver keeps a queue of files and the import graph's walk its own stack (K3), so a chain of 3,000 modules
     // costs no native stack; closed into a cycle, it is one E1711 with a label on each of the other 2,999 imports.
+    // Each import is unused, W1701 in every module without an error, which the case leaves to the warnings' cases.
     const uint32_t count = 3000;
     for (uint32_t closed = 0; closed < 2; closed++)
     {
@@ -459,7 +732,14 @@ void long_import_chains_resolve_on_their_own_stack(test::context_t *context)
         compiled_program_t compiled = {};
         compile_program(context->allocator, context->allocator, chain.files.data, chain.files.count, nullptr, &compiled);
         PYCO_CHECK(context, compiled.checked && compiled.program.modules.count == count + 1);
-        uint32_t reports = diagnostics::count(&compiled.diagnostics);
+        uint32_t reports = 0;
+        uint32_t first_error = 0;
+        for (uint32_t index = 0; index < diagnostics::count(&compiled.diagnostics); index++)
+        {
+            bool error = diagnostics::diagnostic(&compiled.diagnostics, index).severity == diagnostics::severity_t::error;
+            first_error = error && reports == 0 ? index : first_error;
+            reports += error;
+        }
         if (closed == 0)
         {
             PYCO_CHECK_EQUAL(context, reports, 0u);
@@ -467,7 +747,7 @@ void long_import_chains_resolve_on_their_own_stack(test::context_t *context)
         else
         {
             PYCO_REQUIRE(context, reports == 1);
-            diagnostics::diagnostic_t cycle = diagnostics::diagnostic(&compiled.diagnostics, 0);
+            diagnostics::diagnostic_t cycle = diagnostics::diagnostic(&compiled.diagnostics, first_error);
             PYCO_CHECK(context, cycle.code == code_t::e1711 && cycle.labels.count == count - 1);
             PYCO_CHECK(context, same_text(source::file(&compiled.registry, source::position(&compiled.registry, cycle.range.start).file).path, "m0.pyco"));
         }

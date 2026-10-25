@@ -3,6 +3,10 @@
 // checker (expressions.cpp, calls.cpp). A body's scope is one map from name to symbol, since the shadowing ban lets at
 // most one symbol of a name be visible (D12), with the names each open block declared, which its end removes.
 //
+// Flow is decided in the same walk (R4): each statement's check answers whether the code after it can run, by 04's and
+// 05's structural rules alone, so what can never run (W0401) and a function that can reach its end (E0501) come from
+// one answer, and no constant's value changes either.
+//
 // Statements recurse with the blocks they hold, within the parser's nesting bound, so each handler keeps little in its
 // frame across the recursion and what follows it is a function of its own (K3).
 
@@ -100,52 +104,74 @@ namespace pyco
             return {.kind = kind, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = node, .name_node = name_node, .type = operand.type, .value = operand.value, .flags = same(operand.type, TYPE_ERROR) ? SYMBOL_ERRONEOUS : 0u};
         }
 
-        // The name node with which `statement` declares `name` directly in its block, or 0.
-        static uint32_t _declares(const _context_t &context, uint32_t statement, core::name_t name)
+        static uint64_t _in_block(uint32_t block, core::name_t name)
         {
-            switch (_kind(context, statement))
+            return (static_cast<uint64_t>(block) << 32) | name._value;
+        }
+
+        // A name `statement`, the block's child `index`, declares directly in it, kept unless an earlier one does.
+        static void _index_name(_checker_t *checker, const _context_t &context, uint32_t block, uint32_t index, uint32_t name_node)
+        {
+            uint64_t key = _in_block(block, _name(context, name_node));
+            if (_kind(context, name_node) == syntax::node_kind_t::name && !core::find(&context.body->declarations, key) && !core::insert(&context.body->declarations, key, {.statement = index, .name_node = name_node}))
             {
-            case syntax::node_kind_t::declaration:
+                _refused(checker);
+            }
+        }
+
+        // The names a block's statements declare directly in it, read once (003-05-2's AL2 sweep): a declaration's
+        // bindings, a typed declaration's name, and a local constant's.
+        static void _index_block(_checker_t *checker, const _context_t &context, uint32_t block)
+        {
+            uint32_t count = syntax::child_count(context.tree, block);
+            for (uint32_t index = 0; index < count; index++)
             {
-                uint32_t bindings = syntax::child(context.tree, statement, 0);
-                for (uint32_t index = 0; index < syntax::child_count(context.tree, bindings); index++)
+                uint32_t statement = syntax::child(context.tree, block, index);
+                switch (_kind(context, statement))
                 {
-                    uint32_t binding = syntax::child(context.tree, bindings, index);
-                    if (_kind(context, binding) == syntax::node_kind_t::name && core::equal(_name(context, binding), name))
+                case syntax::node_kind_t::declaration:
+                {
+                    uint32_t bindings = syntax::child(context.tree, statement, 0);
+                    for (uint32_t binding = 0; binding < syntax::child_count(context.tree, bindings); binding++)
                     {
-                        return binding;
+                        _index_name(checker, context, block, index, syntax::child(context.tree, bindings, binding));
                     }
+                    break;
                 }
-                return 0;
+                case syntax::node_kind_t::typed_declaration:
+                case syntax::node_kind_t::definition:
+                case syntax::node_kind_t::typed_definition:
+                    _index_name(checker, context, block, index, syntax::child(context.tree, statement, 0));
+                    break;
+                default:
+                    break;
+                }
             }
-            case syntax::node_kind_t::typed_declaration:
-            case syntax::node_kind_t::definition:
-            case syntax::node_kind_t::typed_definition:
+            if (!core::insert(&context.body->indexed, block, true))
             {
-                uint32_t name_node = syntax::child(context.tree, statement, 0);
-                return _kind(context, name_node) == syntax::node_kind_t::name && core::equal(_name(context, name_node), name) ? name_node : 0;
-            }
-            default:
-                return 0;
+                _refused(checker);
             }
         }
 
         // E0203's search (05 R1): a declaration of `name` directly in an open block, from the statement being checked
-        // on, that one included for its own initializer, the innermost block first; 0 when there is none.
-        static uint32_t _declared_further_down(const _context_t &context, core::name_t name)
+        // on, that one included for its own initializer, the innermost block first; 0 when there is none. A lookup
+        // fails only when no open block declares the name before its statement being checked, since such a
+        // declaration would be visible, so a block's first declaration of the name is the one, when it stands at or
+        // after that statement. The open blocks are as many as the nesting, at most 256.
+        static uint32_t _declared_further_down(_checker_t *checker, const _context_t &context, core::name_t name)
         {
             const _body_t *body = context.body;
-            for (uint32_t open = body->blocks.count; open > 0; open--)
+            for (uint32_t open = body->blocks.count; open > 0 && !checker->refused; open--)
             {
                 const _block_t &block = core::at(&body->blocks, open - 1);
-                uint32_t count = syntax::child_count(context.tree, block.node);
-                for (uint32_t index = block.statement; index < count; index++)
+                if (!core::find(&body->indexed, block.node))
                 {
-                    uint32_t found = _declares(context, syntax::child(context.tree, block.node, index), name);
-                    if (found != 0)
-                    {
-                        return found;
-                    }
+                    _index_block(checker, context, block.node);
+                }
+                const _declaration_t *found = core::find(&body->declarations, _in_block(block.node, name));
+                if (found && found->statement >= block.statement)
+                {
+                    return found->name_node;
                 }
             }
             return 0;
@@ -164,7 +190,7 @@ namespace pyco
                 _refused(checker);
             }
             source::range_t range = _range(context, name_node);
-            uint32_t later = _declared_further_down(context, name);
+            uint32_t later = _declared_further_down(checker, context, name);
             if (later != 0)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0203, range, _text(checker, range));
@@ -172,6 +198,7 @@ namespace pyco
                 return;
             }
             diagnostics::report(checker->diagnostics, code_t::e0202, range, _text(checker, range));
+            _sibling_note(checker, context, name);
             if (assignment != 0)
             {
                 // `=` where `:=` was meant (02, D12).
@@ -473,9 +500,10 @@ namespace pyco
             symbol_t symbol = _meaning(checker, found);
             if (symbol._value != found._value)
             {
-                _row(checker, found).uses++; // the import's own use
+                _use(checker, found); // the import's own use
             }
             _record_symbol(context, target, symbol);
+            _row(checker, symbol).writes++; // a write alone, never a use (05 R5)
             const symbol_row_t &row = _row(checker, symbol);
             if (row.flags & SYMBOL_ERRONEOUS)
             {
@@ -534,7 +562,7 @@ namespace pyco
             if (_kind(context, target) == syntax::node_kind_t::postfix && syntax::child_count(context.tree, target) == 2 && _is_qualified(checker, context, target, &module))
             {
                 // `shapes.LIMIT = 1`: an export, which no assignment reaches.
-                _row(checker, module).uses++;
+                _use(checker, module);
                 _record_symbol(context, syntax::child(context.tree, target, 0), module);
                 symbol_t reached = _export(checker, context, target, module, true);
                 if (reached._value == 0)
@@ -760,27 +788,47 @@ namespace pyco
 
         // ---- control ------------------------------------------------------------------------------------------------
 
-        static void _statement(_checker_t *checker, const _context_t &context, uint32_t node);
+        static bool _statement(_checker_t *checker, const _context_t &context, uint32_t node);
 
-        // The statements of the innermost open block, each the one being checked in turn, for E0203's search.
-        static void _statements(_checker_t *checker, const _context_t &context, uint32_t block)
+        // W0401 at a block's first statement that can never run (04 "Unreachable code"), once per block and never
+        // inside code that can't run already, kept until the warnings are wanted (uses.cpp).
+        static void _unreachable(_checker_t *checker, const _context_t &context, uint32_t node)
         {
-            uint32_t count = syntax::child_count(context.tree, block);
-            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            context.body->dead = true;
+            if (!core::push(&checker->unreachable, {.file = context.file, .node = node}))
             {
-                _at_statement(context, index);
-                _statement(checker, context, syntax::child(context.tree, block, index));
+                _refused(checker);
             }
         }
 
-        static void _block(_checker_t *checker, const _context_t &context, uint32_t block)
+        // The statements of the innermost open block, each the one being checked in turn, for E0203's search, and every
+        // one checked in full whether it can run or not. Whether the code after the block can run: once a statement
+        // ends what follows it, nothing after it in the block runs.
+        static bool _statements(_checker_t *checker, const _context_t &context, uint32_t block)
+        {
+            uint32_t count = syntax::child_count(context.tree, block);
+            bool dead = context.body->dead;
+            bool runs = true;
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                uint32_t statement = syntax::child(context.tree, block, index);
+                if (!runs && !context.body->dead)
+                {
+                    _unreachable(checker, context, statement);
+                }
+                _at_statement(context, index);
+                runs = _statement(checker, context, statement) && runs;
+            }
+            context.body->dead = dead;
+            return runs;
+        }
+
+        static bool _block(_checker_t *checker, const _context_t &context, uint32_t block)
         {
             _open_block(checker, context, block);
-            if (!checker->refused)
-            {
-                _statements(checker, context, block);
-            }
+            bool runs = checker->refused || _statements(checker, context, block);
             _close_block(checker, context);
+            return runs;
         }
 
         // A condition (04): a `bool`, E0401 otherwise.
@@ -795,14 +843,14 @@ namespace pyco
 
         // `if name := value { }` (08), which binds an optional's value in its block: M4's. The name is declared in
         // error, so its uses are quiet, and the value is checked.
-        PYCO_NOINLINE static void _binding_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
+        PYCO_NOINLINE static bool _binding_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
         {
             _unsupported(checker, feature_t::optionals, context.file, _range(context, condition));
             _expression(checker, context, syntax::child(context.tree, condition, 0), TYPE_NONE);
             _open_block(checker, context, block);
             if (checker->refused)
             {
-                return;
+                return true;
             }
             uint32_t token = _node(context, condition).first_token;
             core::name_t name = {core::at(&context.tree->tokens.tokens, token).payload};
@@ -811,37 +859,43 @@ namespace pyco
             {
                 _refused(checker);
             }
-            _statements(checker, context, block);
+            bool runs = _statements(checker, context, block);
             _close_block(checker, context);
+            return runs;
         }
 
-        // `if`, its `else if`s and its `else` (04): a condition and its block, in turn, then the last block alone.
-        PYCO_NOINLINE static void _if(_checker_t *checker, const _context_t &context, uint32_t node)
+        // `if`, its `else if`s and its `else` (04): a condition and its block, in turn, then the last block alone. It
+        // ends what follows it when it has an `else` and every branch ends (R4); its conditions' values never count.
+        PYCO_NOINLINE static bool _if(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t count = syntax::child_count(context.tree, node);
+            bool otherwise = false;
+            bool runs = false;
             for (uint32_t index = 0; index < count;)
             {
                 uint32_t part = syntax::child(context.tree, node, index);
                 if (_kind(context, part) == syntax::node_kind_t::block)
                 {
-                    _block(checker, context, part);
+                    otherwise = true;
+                    runs = _block(checker, context, part) || runs;
                     index++;
                     continue;
                 }
                 if (index + 1 < count && _kind(context, part) == syntax::node_kind_t::binding_condition)
                 {
-                    _binding_block(checker, context, part, syntax::child(context.tree, node, index + 1));
+                    runs = _binding_block(checker, context, part, syntax::child(context.tree, node, index + 1)) || runs;
                 }
                 else
                 {
                     _condition(checker, context, part);
                     if (index + 1 < count)
                     {
-                        _block(checker, context, syntax::child(context.tree, node, index + 1));
+                        runs = _block(checker, context, syntax::child(context.tree, node, index + 1)) || runs;
                     }
                 }
                 index += 2;
             }
+            return runs || !otherwise;
         }
 
         // A loop's label (04 "Labels"): snake_case, in a namespace of its own, never one an enclosing loop has (E0407).
@@ -849,7 +903,6 @@ namespace pyco
         {
             uint32_t token = _node(context, label).first_token;
             source::range_t range = _token_range(context, token);
-            _check_spelling(checker, range, false);
             core::name_t name = {core::at(&context.tree->tokens.tokens, token).payload};
             const _body_t *body = context.body;
             for (uint32_t index = body->loops.count; index > 0; index--)
@@ -865,28 +918,45 @@ namespace pyco
             if (symbol._value != 0)
             {
                 _record_symbol(context, label, symbol);
+                _check_name(checker, context, label, false);
             }
             return symbol;
         }
 
         static void _push_loop(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t label)
         {
-            if (!core::push(&context.body->loops, {.node = node, .label = label, .defers = context.body->defers}))
+            if (!core::push(&context.body->loops, {.node = node, .label = label, .defers = context.body->defers, .left = false}))
             {
                 _refused(checker);
             }
         }
 
-        static void _pop_loop(const _context_t &context)
+        // Pops the innermost loop: whether a `break` left it.
+        static bool _pop_loop(const _context_t &context)
         {
-            if (context.body->loops.count > 0)
+            if (context.body->loops.count == 0)
             {
-                context.body->loops.count--;
+                return true; // its push was refused
             }
+            bool left = core::at(&context.body->loops, context.body->loops.count - 1).left;
+            context.body->loops.count--;
+            return left;
         }
 
-        // `[label:] while [condition] { }` (04).
-        PYCO_NOINLINE static void _while(_checker_t *checker, const _context_t &context, uint32_t node)
+        // Whether a `while`'s condition is the literal `true`, which with none makes an endless loop (04): a constant
+        // that holds `true`, or anything folded to it, makes none (R4). Parentheses change no expression.
+        static bool _is_true(const _context_t &context, uint32_t node)
+        {
+            while (_kind(context, node) == syntax::node_kind_t::parenthesized)
+            {
+                node = syntax::child(context.tree, node, 0);
+            }
+            return _kind(context, node) == syntax::node_kind_t::boolean && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, node).first_token)) == syntax::token_kind_t::keyword_true;
+        }
+
+        // `[label:] while [condition] { }` (04). An endless one, `while { }` or `while true { }`, ends what follows it
+        // unless a `break` leaves it.
+        PYCO_NOINLINE static bool _while(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t count = syntax::child_count(context.tree, node);
             uint32_t index = 0;
@@ -896,13 +966,17 @@ namespace pyco
                 label = _label(checker, context, node, syntax::child(context.tree, node, 0));
                 index = 1;
             }
+            bool endless = true;
             if (index + 1 < count)
             {
-                _condition(checker, context, syntax::child(context.tree, node, index));
+                uint32_t condition = syntax::child(context.tree, node, index);
+                _condition(checker, context, condition);
+                endless = _is_true(context, condition);
             }
             _push_loop(checker, context, node, label);
             _block(checker, context, syntax::child(context.tree, node, count - 1));
-            _pop_loop(context);
+            bool left = _pop_loop(context);
+            return !endless || left;
         }
 
         // A `for` range's bounds (04 "for"): one integer type, untyped bounds adapting and two untyped ones `int`;
@@ -968,7 +1042,7 @@ namespace pyco
 
         // `[label:] for name in first ..< last { }` (04): its variable a read-only local of the bounds' type, new for
         // each iteration and visible in the body only. `&item` and two names are 09's.
-        PYCO_NOINLINE static void _for(_checker_t *checker, const _context_t &context, uint32_t node)
+        PYCO_NOINLINE static bool _for(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t count = syntax::child_count(context.tree, node);
             uint32_t index = 0;
@@ -1002,11 +1076,12 @@ namespace pyco
             }
             _close_block(checker, context);
             _pop_loop(context);
+            return true; // its range may be empty
         }
 
         // E0411's loop, read as the parser keeps it: its init declared in a scope around a `while condition` whose body
         // ends with its step (04).
-        PYCO_NOINLINE static void _c_style_for(_checker_t *checker, const _context_t &context, uint32_t node)
+        PYCO_NOINLINE static bool _c_style_for(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t count = syntax::child_count(context.tree, node);
             uint32_t index = 0;
@@ -1018,12 +1093,12 @@ namespace pyco
             }
             if (count < index + 4)
             {
-                return; // the parser kept less than a loop: init, condition, step and block
+                return false; // the parser kept less than a loop: init, condition, step and block; quiet (K4)
             }
             _open_block(checker, context, node);
             if (checker->refused)
             {
-                return;
+                return true;
             }
             _at_statement(context, index);
             _statement(checker, context, syntax::child(context.tree, node, index));
@@ -1035,22 +1110,24 @@ namespace pyco
             _at_statement(context, index + 2);
             _statement(checker, context, syntax::child(context.tree, node, index + 2));
             _close_block(checker, context);
+            return true; // it has a condition
         }
 
         // `break` and `continue` (04): the innermost loop, or the one their label names (E0406), from no further than
-        // the deferred block around them (E0416); outside every loop, E0405.
+        // the deferred block around them (E0416); outside every loop, E0405. A `break` that may leave its loop leaves
+        // it, so an endless one ends nothing: one in error never runs, and is held to nothing more.
         PYCO_NOINLINE static void _jump(_checker_t *checker, const _context_t &context, uint32_t node)
         {
-            const _body_t *body = context.body;
+            _body_t *body = context.body;
             source::range_t keyword = _token_range(context, _node(context, node).first_token);
-            const _loop_t *target = nullptr;
+            _loop_t *target = nullptr;
             if (syntax::child_count(context.tree, node) > 0)
             {
                 uint32_t label = syntax::child(context.tree, node, 0);
                 core::name_t name = _name(context, label);
                 for (uint32_t index = body->loops.count; index > 0 && !target; index--)
                 {
-                    const _loop_t &loop = core::at(&body->loops, index - 1);
+                    _loop_t &loop = core::at(&body->loops, index - 1);
                     target = loop.label._value != 0 && core::equal(_row(checker, loop.label).name, name) ? &loop : nullptr;
                 }
                 if (!target)
@@ -1060,7 +1137,7 @@ namespace pyco
                     return;
                 }
                 _record_symbol(context, label, target->label);
-                _row(checker, target->label).uses++;
+                _use(checker, target->label);
             }
             else if (body->loops.count > 0)
             {
@@ -1074,7 +1151,9 @@ namespace pyco
             if (body->defers > target->defers)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0416, keyword, _text(checker, keyword));
+                return;
             }
+            target->left = target->left || _kind(context, node) == syntax::node_kind_t::break_statement;
         }
 
         // Each value of a `return` that can't be one, checked for its own errors.
@@ -1162,7 +1241,11 @@ namespace pyco
             context.body->defers--;
         }
 
-        static void _statement(_checker_t *checker, const _context_t &context, uint32_t node)
+        // One statement, checked: whether the code after it can run. `return`, `break` and `continue` end it, as do an
+        // `if` and an endless `while` that end, and a block that does; nothing else does (04, 05 R4). A `match`, M4's,
+        // may end it, and a statement the parser could not read may have, so neither makes the code after it a
+        // mistake: what can't be judged claims nothing (V3).
+        static bool _statement(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             switch (_kind(context, node))
             {
@@ -1195,53 +1278,75 @@ namespace pyco
                 break;
             case syntax::node_kind_t::expression_statement:
                 _expression_statement(checker, context, node);
-                break;
+                return _kind(context, syntax::child(context.tree, node, 0)) != syntax::node_kind_t::match;
             case syntax::node_kind_t::if_statement:
-                _if(checker, context, node);
-                break;
+                return _if(checker, context, node);
             case syntax::node_kind_t::while_statement:
-                _while(checker, context, node);
-                break;
+                return _while(checker, context, node);
             case syntax::node_kind_t::for_statement:
-                _for(checker, context, node);
-                break;
+                return _for(checker, context, node);
             case syntax::node_kind_t::c_style_for:
-                _c_style_for(checker, context, node);
-                break;
+                return _c_style_for(checker, context, node);
             case syntax::node_kind_t::break_statement:
             case syntax::node_kind_t::continue_statement:
                 _jump(checker, context, node);
-                break;
+                return false;
             case syntax::node_kind_t::return_statement:
                 _return(checker, context, node);
-                break;
+                return false;
             case syntax::node_kind_t::defer_statement:
                 _defer(checker, context, node);
                 break;
             case syntax::node_kind_t::block:
-                _block(checker, context, node);
-                break;
+                return _block(checker, context, node);
             case syntax::node_kind_t::emit:
                 _unsupported(checker, feature_t::events, context.file, _range(context, node));
                 break;
             default:
-                break; // an error node, which the parser reported (K4)
+                return false; // an error node, which the parser reported (K4)
             }
+            return true;
         }
 
         // ---- bodies -------------------------------------------------------------------------------------------------
 
-        // A function's body: its parameters in its own scope, visible everywhere in it (02), then its block.
+        // E0501 at a body's closing `}` (05 "Returns") when the function has results and the end of its body can be
+        // reached: by reachability, so code after a `return` is W0401's, not this. A result in error was reported
+        // where it is written.
+        static void _falls_off(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t block)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t result = result_type(types, _row(checker, function).type);
+            bool several = _is_results(checker, result);
+            bool quiet = same(result, TYPE_ERROR) || (several && result_count(types, result) == 0);
+            for (uint32_t index = 0; several && index < result_count(types, result) && !quiet; index++)
+            {
+                quiet = same(result_at(types, result, index), TYPE_ERROR);
+            }
+            if (quiet)
+            {
+                return;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0501, _token_range(context, _node(context, block).last_token));
+        }
+
+        // A function's body: its parameters in its own scope, visible everywhere in it (02), then its block, every use
+        // in it the function's.
         static void _check_body(_checker_t *checker, symbol_t function)
         {
             const symbol_row_t row = _row(checker, function);
+            // A body's maps are emptied at the cost of what the last one held, not of their capacity, so one large body
+            // costs the bodies after it nothing (003-05-2's AL2 sweep).
             _body_t *body = &checker->body;
-            core::clear(&body->names);
+            core::reset(&body->names);
             core::clear(&body->declared);
             core::clear(&body->blocks);
             core::clear(&body->loops);
-            core::clear(&body->undefined);
+            core::reset(&body->undefined);
+            core::reset(&body->indexed);
+            core::reset(&body->declarations);
             body->defers = 0;
+            body->dead = false;
             body->function = function;
             _context_t context = _context(checker, row.file);
             context.body = body;
@@ -1260,7 +1365,12 @@ namespace pyco
                     _refused(checker);
                 }
             }
-            _block(checker, context, block);
+            checker->owner = function;
+            if (_block(checker, context, block) && !checker->refused)
+            {
+                _falls_off(checker, context, function, block);
+            }
+            checker->owner = {0};
         }
 
         static bool _has_body(_checker_t *checker, symbol_t function)

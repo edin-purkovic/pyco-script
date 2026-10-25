@@ -74,7 +74,7 @@ what the fix does, and which kind it is.
 | E0204 | An assignment to a constant | | [Assignment](02-declarations-and-scopes.md#assignment) |
 | E0205 | A local declared with a written type, `x: int = 5` or `x: int` | machine: `x := T{}` for `x: T`; for `x: T = value`, `x := T(value)` when `T` is scalar and the value an untyped constant, `x := value` when it already is a `T`; manual otherwise | [Local declarations](02-declarations-and-scopes.md#local-declarations) |
 | E0206 | A constant whose name is not in UPPER_SNAKE case (with an optional leading `_`) | machine (manual on a collision): rename | [Names](02-declarations-and-scopes.md#names) |
-| E0207 | A name, other than a constant's, that is not in snake_case | machine (manual on a collision): rename | [Names](02-declarations-and-scopes.md#names) |
+| E0207 | A name, other than a constant's, that is not in snake_case | machine (manual on a collision): rename; none for a module path's, since renaming a path renames a file | [Names](02-declarations-and-scopes.md#names) |
 | E0208 | A name containing `__` | manual: rename | [Names](02-declarations-and-scopes.md#names) |
 | E0209 | A constant whose expression is not a constant expression | | [Constants](02-declarations-and-scopes.md#constants) |
 | E0210 | A constant that depends on itself, labels on every definition in the cycle | | [Constants](02-declarations-and-scopes.md#constants) |
@@ -368,7 +368,7 @@ what the fix does, and which kind it is.
 | E9902 | An integer constant expression with an intermediate magnitude of `2^128` or more | [Constants](02-declarations-and-scopes.md#constants) |
 | E9903 | A constant whose computation goes past compile-time evaluation's recursion, step or memory limit; the message names the limit | [Traps and limits](18-compile-time-evaluation.md#traps-and-limits) |
 | E9904 | A compilation whose sources reach 2^31 bytes, each file counting one byte more for its end; reported at the start of the file that reaches it, which is kept with no text. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
-| E9905 | More than 10,000 diagnostics in one compilation: the next is reported as E9905, at its own position, and the rest are dropped. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9905 | More than 10,000 diagnostics in one compilation: the next error is reported as E9905, at its own position, and every later diagnostic is dropped. A warning past the limit is dropped without a report, since a warning never stops a module compiling. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9906 | Interpolations nested more than 16 deep, reported at the 17th `{` | [Interpolation](01-lexical.md#interpolation) |
 | E9907 | A part of the program nested more than 256 levels deep, reported at the first token of the first part at level 257 | [Nesting](grammar.md#nesting) |
 

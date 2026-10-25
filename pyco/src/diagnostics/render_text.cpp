@@ -13,6 +13,10 @@
 //
 // The caret line keeps the source line's tabs, so it lines up under any tab width. Bytes that are not valid UTF-8,
 // and control characters other than the tab, are shown as U+FFFD, so the output is always valid UTF-8 text.
+//
+// Each piece of source shown is bounded, so the text costs each diagnostic a fixed size, whatever its line's length
+// (003-05-2's AL5): the excerpt shows at most 64 bytes of the line before the range's start and 64 from it, cut at a
+// character, with `…` where the line goes on; an edit's old or new text past 64 bytes shows its first 64, then `…`.
 
 #include "diagnostics.h"
 
@@ -84,6 +88,46 @@ namespace pyco
             _append_shown(writer, {.data = text.data + start, .length = text.length - start});
         }
 
+        // The most of a line an excerpt shows on each side of its range's start, and of an edit's text.
+        constexpr uint32_t SHOWN_BYTES = 64;
+
+        static bool _continues(core::string_view_t text, uint32_t at)
+        {
+            return at < text.length && (static_cast<unsigned char>(text.data[at]) & 0xC0) == 0x80;
+        }
+
+        // `at` moved back to the start of the character it falls in, so a cut never splits one.
+        static uint32_t _character_start(core::string_view_t text, uint32_t at)
+        {
+            for (uint32_t back = 0; back < 3 && at > 0 && _continues(text, at); back++)
+            {
+                at--;
+            }
+            return at;
+        }
+
+        // `at` moved on to the next character's start, no further than `limit`.
+        static uint32_t _character_after(core::string_view_t text, uint32_t at, uint32_t limit)
+        {
+            for (uint32_t on = 0; on < 3 && at < limit && _continues(text, at); on++)
+            {
+                at++;
+            }
+            return at;
+        }
+
+        // An edit's text, its first SHOWN_BYTES when it is longer, then `…`.
+        static void _append_edit_text(_writer_t *writer, core::string_view_t text)
+        {
+            if (text.length <= SHOWN_BYTES)
+            {
+                _append_escaped(writer, text);
+                return;
+            }
+            _append_escaped(writer, core::slice(text, 0, _character_start(text, SHOWN_BYTES)));
+            _append(writer, "\xE2\x80\xA6");
+        }
+
         static void _append_place(_writer_t *writer, const source::registry_t *registry, source::location_t location)
         {
             source::position_t position = source::position(registry, location);
@@ -105,33 +149,43 @@ namespace pyco
         }
 
         // The range's first line, then carets under the range, to the line's end when the range goes past it, and one
-        // caret at least, for an empty range.
+        // caret at least, for an empty range. Of a long line, the window around the range's start alone, `…` marking
+        // each cut end, and the caret line under the window.
         static void _append_excerpt(_writer_t *writer, const source::registry_t *registry, source::range_t range)
         {
-            source::position_t start = source::position(registry, range.start);
-            core::string_view_t line = source::line_text(registry, start.file, start.line);
-            uint32_t line_offset = source::line_starts(registry, start.file).data[start.line - 1];
-            uint32_t digits = _digit_count(start.line);
+            uint32_t file_index = 0;
+            source::file_of(registry, range.start, &file_index);
+            uint32_t number = source::line_of(registry, range.start);
+            core::string_view_t line = source::line_text(registry, file_index, number);
+            uint32_t line_offset = source::line_starts(registry, file_index).data[number - 1];
+            uint32_t offset = range.start._value - source::file(registry, file_index).base;
+            uint32_t before = offset - line_offset;
+            uint32_t from = before > SHOWN_BYTES ? _character_after(line, before - SHOWN_BYTES, before) : 0;
+            uint32_t to = before < line.length && line.length - before > SHOWN_BYTES ? _character_start(line, before + SHOWN_BYTES) : line.length;
+            core::string_view_t shown = core::slice(line, from, to);
+            uint32_t digits = _digit_count(number);
             _append(writer, " ");
-            _append_number(writer, start.line);
+            _append_number(writer, number);
             _append(writer, " | ");
-            _append_shown(writer, line);
+            _append(writer, from > 0 ? "\xE2\x80\xA6" : "");
+            _append_shown(writer, shown);
+            _append(writer, to < line.length ? "\xE2\x80\xA6" : "");
             _append(writer, "\n ");
             _append_repeated(writer, ' ', digits);
             _append(writer, " | ");
-            uint32_t before = start.offset - line_offset;
+            _append(writer, from > 0 ? " " : "");
             uint32_t carets = 0;
-            uint32_t end_offset = range.end._value > range.start._value ? start.offset + (range.end._value - range.start._value) : start.offset;
-            for (uint32_t at = 0; at < line.length;)
+            uint32_t end_offset = range.end._value > range.start._value ? offset + (range.end._value - range.start._value) : offset;
+            for (uint32_t at = 0; at < shown.length;)
             {
                 uint32_t code_point = 0;
-                uint32_t size = core::decode_utf8(line.data + at, line.length - at, &code_point);
+                uint32_t size = core::decode_utf8(shown.data + at, shown.length - at, &code_point);
                 size = size ? size : 1;
-                if (at < before)
+                if (from + at < before)
                 {
-                    _append(writer, line.data[at] == '\t' ? "\t" : " ");
+                    _append(writer, shown.data[at] == '\t' ? "\t" : " ");
                 }
-                else if (line_offset + at < end_offset)
+                else if (line_offset + from + at < end_offset)
                 {
                     carets++;
                 }
@@ -193,19 +247,19 @@ namespace pyco
                         if (old_text.length == 0)
                         {
                             _append(&writer, ": insert `");
-                            _append_escaped(&writer, edit.replacement);
+                            _append_edit_text(&writer, edit.replacement);
                         }
                         else if (edit.replacement.length == 0)
                         {
                             _append(&writer, ": remove `");
-                            _append_escaped(&writer, old_text);
+                            _append_edit_text(&writer, old_text);
                         }
                         else
                         {
                             _append(&writer, ": replace `");
-                            _append_escaped(&writer, old_text);
+                            _append_edit_text(&writer, old_text);
                             _append(&writer, "` with `");
-                            _append_escaped(&writer, edit.replacement);
+                            _append_edit_text(&writer, edit.replacement);
                         }
                         _append(&writer, "`\n");
                     }

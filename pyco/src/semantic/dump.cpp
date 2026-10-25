@@ -231,6 +231,10 @@ namespace pyco
                 {
                     written = core::append(out, core::text(" used ")) && core::append_unsigned(out, row.uses);
                 }
+                if (written && row.writes != 0)
+                {
+                    written = core::append(out, core::text(" written ")) && core::append_unsigned(out, row.writes);
+                }
                 written = written && core::append_byte(out, '\n');
             }
             for (uint32_t module = 0; module < program->modules.count && written; module++)

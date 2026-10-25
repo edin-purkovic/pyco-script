@@ -327,11 +327,12 @@ namespace pyco
             return true;
         }
 
-        // The whitespace that begins the line `token` stands on.
+        // The whitespace that begins the line `token` stands on, found by the line alone, so a long line costs it
+        // nothing (003-05-2's AL2 sweep).
         static core::string_view_t _indentation(const _parser_t *parser, uint32_t token)
         {
-            source::position_t position = source::position(parser->registry, parser->tokens[token].start);
-            core::string_view_t line = source::line_text(parser->registry, position.file, position.line);
+            uint32_t at = source::line_of(parser->registry, parser->tokens[token].start);
+            core::string_view_t line = source::line_text(parser->registry, parser->tree->file, at);
             uint32_t length = 0;
             while (length < line.length && (line.data[length] == ' ' || line.data[length] == '\t'))
             {
@@ -2172,8 +2173,8 @@ namespace pyco
             {
                 return false;
             }
-            uint32_t line = source::position(parser->registry, _token(parser).start).line;
-            return line <= source::position(parser->registry, range(parser->tokens[parser->at - 1]).end).line + 1;
+            uint32_t line = source::line_of(parser->registry, _token(parser).start);
+            return line <= source::line_of(parser->registry, range(parser->tokens[parser->at - 1]).end) + 1;
         }
 
         // The function type of a signature whose parameters and results were read: its entries become types (12).
@@ -4592,19 +4593,21 @@ namespace pyco
         {
             source::range_t written = range(parser->tree, import);
             diagnostics::report(parser->diagnostics, code_t::e1701, written);
-            source::position_t position = source::position(parser->registry, written.start);
+            // Lines and offsets alone, never columns, so a long line costs each import nothing (003-05-2's AL2 sweep).
+            uint32_t base = source::file(parser->registry, parser->tree->file).base;
+            uint32_t line = source::line_of(parser->registry, written.start);
             core::view_t<const uint32_t> starts = source::line_starts(parser->registry, parser->tree->file);
             uint32_t first = _first_token(parser, import);
             uint32_t after = _last_token(parser, import) + 1;
             bool alone = (first == 0 || (parser->tokens[first].flags & TOKEN_LINE_BREAK_BEFORE)) && (after >= parser->last || (parser->tokens[after].flags & TOKEN_LINE_BREAK_BEFORE));
-            uint32_t line_start = starts.data[position.line - 1];
+            uint32_t line_start = starts.data[line - 1];
             if (!alone)
             {
                 bool blank = first > 0 && _blank_gap(parser, first - 1, first);
-                line_start = blank ? source::position(parser->registry, _end_of(parser, first - 1)).offset : position.offset;
+                line_start = (blank ? _end_of(parser, first - 1)._value : written.start._value) - base;
             }
-            uint32_t next_start = position.line < starts.count ? starts.data[position.line] : source::file(parser->registry, parser->tree->file).text.length;
-            next_start = alone ? next_start : source::position(parser->registry, written.end).offset;
+            uint32_t next_start = line < starts.count ? starts.data[line] : source::file(parser->registry, parser->tree->file).text.length;
+            next_start = alone ? next_start : written.end._value - base;
             if (parser->imports_end >= line_start)
             {
                 return; // no top lies before it to move it to: what came before it shares the imports' line
@@ -4630,9 +4633,9 @@ namespace pyco
         // that begin the file.
         static void _imports_end_after(_parser_t *parser, uint32_t import)
         {
-            source::position_t position = source::position(parser->registry, range(parser->tree, import).end);
+            uint32_t line = source::line_of(parser->registry, range(parser->tree, import).end);
             core::view_t<const uint32_t> starts = source::line_starts(parser->registry, parser->tree->file);
-            parser->imports_end = position.line < starts.count ? starts.data[position.line] : source::file(parser->registry, parser->tree->file).text.length;
+            parser->imports_end = line < starts.count ? starts.data[line] : source::file(parser->registry, parser->tree->file).text.length;
         }
 
         // One item of the module (17): an import, which comes before every definition (E1701), a definition with its

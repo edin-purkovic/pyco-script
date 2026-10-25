@@ -1,0 +1,682 @@
+// tests/semantic/scale_tests.cpp - long inputs (plans/003 05, 003-05-2's AL1-AL2 and their sweep): each cost the
+// checker, the resolver, the parser or the diagnostics pay once per item of a program, held to growing linearly. Each
+// case compiles its program at a size and at an eighth of it, timing both by processor time in the same build: linear
+// work takes about 8 times as long for 8 times the items, and a scan of the program's items once per item up to 64
+// times, so 24 or more fails, on any machine and in any build. The large size is well under a second on `release`.
+// Each case says which scan it keeps out.
+
+#include "cases.h"
+#include "programs.h"
+
+#include <stdio.h>
+#include <time.h>
+
+using namespace pyco;
+using code_t = diagnostics::code_t;
+
+// A program's files written into one buffer, each path and text ended by a NUL, then the files pointing into it.
+struct _written_t
+{
+    core::string_builder_t bytes;
+    core::array_t<uint32_t> parts; // where each path and each text starts, in turn
+    core::array_t<program_file_t> files;
+    bool kept;
+};
+
+static void _put(_written_t *written, const char *text)
+{
+    written->kept = written->kept && core::append(&written->bytes, core::text(text));
+}
+
+static void _put_number(_written_t *written, uint32_t number)
+{
+    char digits[16];
+    int length = snprintf(digits, sizeof(digits), "%u", number);
+    written->kept = written->kept && core::append(&written->bytes, {.data = digits, .length = static_cast<uint32_t>(length)});
+}
+
+// Ends the part being written, a path or a text, and starts the next.
+static void _end_part(_written_t *written)
+{
+    written->kept = written->kept && core::append_byte(&written->bytes, '\0') && core::push(&written->parts, written->bytes.bytes.count);
+}
+
+static _written_t _written(const allocator_t *allocator)
+{
+    _written_t written = {.bytes = {.bytes = {.allocator = allocator}}, .parts = {.allocator = allocator}, .files = {.allocator = allocator}, .kept = true};
+    written.kept = core::push(&written.parts, 0u);
+    return written;
+}
+
+// The files, once every part is written, since the buffer no longer moves.
+static bool _files(_written_t *written)
+{
+    for (uint32_t part = 0; written->kept && part + 1 < written->parts.count; part += 2)
+    {
+        const char *data = written->bytes.bytes.data;
+        written->kept = core::push(&written->files, {data + written->parts.data[part], data + written->parts.data[part + 1]});
+    }
+    return written->kept;
+}
+
+static void _destroy(_written_t *written)
+{
+    core::destroy(&written->bytes);
+    core::destroy(&written->parts);
+    core::destroy(&written->files);
+}
+
+// Writes the program of `count` items.
+using write_t = void (*)(_written_t *written, uint32_t count);
+// Whether the compilation of `count` items ended as it must.
+using ends_right_t = bool (*)(const compiled_program_t *compiled, uint32_t count);
+
+// The processor time compiling `count` items takes, and whether it ended as it must; false when writing was refused.
+static bool _run(test::context_t *context, write_t write, ends_right_t ends_right, uint32_t count, clock_t *ticks, bool *right)
+{
+    _written_t written = _written(context->allocator);
+    write(&written, count);
+    bool kept = _files(&written);
+    compiled_program_t compiled = {};
+    clock_t started = clock();
+    if (kept)
+    {
+        compile_program(context->allocator, context->allocator, written.files.data, written.files.count, "main", &compiled);
+    }
+    *ticks = clock() - started;
+    *right = kept && compiled.checked && ends_right(&compiled, count);
+    if (kept)
+    {
+        destroy_program(&compiled);
+    }
+    _destroy(&written);
+    return kept;
+}
+
+// `large`'s time for `count` items against `small`'s for an eighth as many, which counts as 2 ms at least, so a fast
+// build's small run is no noise. The ratio is printed for the stage to record.
+static void _grows_linearly(test::context_t *context, const char *name, uint32_t count, clock_t small, clock_t large)
+{
+    const clock_t floor = CLOCKS_PER_SEC / 500;
+    clock_t base = small > floor ? small : floor;
+    printf("pyco-semantic-tests: %s grew %.1f times for 8 times the items (%.3f s)\n", name, static_cast<double>(large) / static_cast<double>(base), static_cast<double>(large) / CLOCKS_PER_SEC);
+    if (large >= 24 * base)
+    {
+        printf("%s: %u items took %.3f s, and %u took %.3f s: %.1f times, not linear\n", name, count, static_cast<double>(large) / CLOCKS_PER_SEC, count / 8, static_cast<double>(small) / CLOCKS_PER_SEC,
+               static_cast<double>(large) / static_cast<double>(base));
+        test::fail_at(context, __FILE__, __LINE__, name);
+    }
+}
+
+// The program of `count` items against the one of an eighth as many.
+static void _scales_linearly(test::context_t *context, const char *name, write_t write, ends_right_t ends_right, uint32_t count)
+{
+    clock_t small = 0;
+    clock_t large = 0;
+    bool small_right = false;
+    bool large_right = false;
+    PYCO_REQUIRE(context, _run(context, write, ends_right, count / 8, &small, &small_right) && _run(context, write, ends_right, count, &large, &large_right));
+    PYCO_CHECK(context, large_right);
+    _grows_linearly(context, name, count, small, large);
+}
+
+static bool _first_is(const compiled_program_t *compiled, code_t code, diagnostics::applicability_t applicability, uint32_t edits)
+{
+    if (diagnostics::count(&compiled->diagnostics) == 0)
+    {
+        return false;
+    }
+    diagnostics::diagnostic_t first = diagnostics::diagnostic(&compiled->diagnostics, 0);
+    return first.code == code && first.fixes.count == 1 && first.fixes.data[0].applicability == applicability && first.fixes.data[0].edits.count == edits;
+}
+
+static const uint32_t FULL = diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 1; // a list the limit filled, E9905 last
+
+static bool _ends(const compiled_program_t *compiled, semantic::status_t status, uint32_t diagnostics)
+{
+    return compiled->model.status == status && diagnostics::count(&compiled->diagnostics) == diagnostics;
+}
+
+// ---- the renames and E1706's fix (AL2) ------------------------------------------------------------------------------
+
+static void _write_renames(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n    total := 0\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    countOf");
+        _put_number(written, index);
+        _put(written, " := 1\n    total += countOf");
+        _put_number(written, index);
+        _put(written, "\n");
+    }
+    _put(written, "    return total\n}\n");
+    _end_part(written);
+}
+
+static bool _renames_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // past the limit, every size ends alike
+    return _ends(compiled, semantic::status_t::failed, FULL) && _first_is(compiled, code_t::e0207, diagnostics::applicability_t::machine, 2);
+}
+
+void renames_scale_linearly(test::context_t *context)
+{
+    // 200,000 misspelled locals of one body, each used once: each rename finds its places in one index of the recorded
+    // nodes and its collisions by lookup, never by a scan of every node and every symbol.
+    _scales_linearly(context, "renames", _write_renames, _renames_end_right, 200000);
+}
+
+static void _write_repeated_imports(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "import shapes\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "import shapes as form");
+        _put_number(written, index);
+        _put(written, "\n");
+    }
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "X");
+        _put_number(written, index);
+        _put(written, " :: form");
+        _put_number(written, index);
+        _put(written, ".SIDE\n");
+    }
+    _put(written, "\nmain :: function() int {\n    return shapes.SIDE\n}\n");
+    _end_part(written);
+    _put(written, "shapes.pyco");
+    _end_part(written);
+    _put(written, "export SIDE :: 1\n");
+    _end_part(written);
+}
+
+static bool _repeated_imports_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // past the limit, every size ends alike
+    return _ends(compiled, semantic::status_t::failed, FULL) && _first_is(compiled, code_t::e1706, diagnostics::applicability_t::machine, 2);
+}
+
+void repeated_imports_scale_linearly(test::context_t *context)
+{
+    // 100,000 second imports of one module, each under a name of its own and used once: each E1706's fix finds its
+    // uses in the renames' index, never by a scan of its file's nodes.
+    _scales_linearly(context, "repeated imports", _write_repeated_imports, _repeated_imports_end_right, 100000);
+}
+
+// ---- lists of names (AL2, AL3) --------------------------------------------------------------------------------------
+
+// `export A0 :: 0` and on, `count` of them, as shapes.pyco.
+static void _put_exports(_written_t *written, uint32_t count)
+{
+    _put(written, "shapes.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "export A");
+        _put_number(written, index);
+        _put(written, " :: ");
+        _put_number(written, index);
+        _put(written, "\n");
+    }
+    _end_part(written);
+}
+
+// `import shapes { A0, ..., }` of `count` names.
+static void _put_list(_written_t *written, uint32_t count)
+{
+    _put(written, "import shapes { ");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "A");
+        _put_number(written, index);
+        _put(written, ", ");
+    }
+    _put(written, "}\n");
+}
+
+static void _write_unused_names(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put_list(written, count);
+    _put(written, "\nmain :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+    _put_exports(written, count);
+}
+
+static bool _unused_names_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // past the limit, every size ends alike
+    return _ends(compiled, semantic::status_t::compiled, diagnostics::DIAGNOSTIC_MAXIMUM_COUNT) && _first_is(compiled, code_t::w1702, diagnostics::applicability_t::machine, 1);
+}
+
+void unused_names_scale_linearly(test::context_t *context)
+{
+    // One import listing 200,000 names on one line, every one unused: whether all are unused is decided once for the
+    // import, each name's place in the list is a lookup, and each removal finds its lines without counting columns.
+    // Past the limit the warnings are dropped, and the program still compiles (AL3).
+    _scales_linearly(context, "unused names", _write_unused_names, _unused_names_end_right, 200000);
+}
+
+static void _write_repeated_lists(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put_list(written, count);
+    _put_list(written, count);
+    _put(written, "\nmain :: function() int {\n    return A0\n}\n");
+    _end_part(written);
+    _put_exports(written, count);
+}
+
+static bool _repeated_lists_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // one E1706 at any size
+    return _ends(compiled, semantic::status_t::failed, 1) && _first_is(compiled, code_t::e1706, diagnostics::applicability_t::machine, 1);
+}
+
+void repeated_lists_scale_linearly(test::context_t *context)
+{
+    // The same list of 100,000 names twice: each name of the second asks whether an earlier import binds it, and
+    // whether its own list has it already, by lookup, never by a scan of either list.
+    _scales_linearly(context, "repeated lists", _write_repeated_lists, _repeated_lists_end_right, 100000);
+}
+
+// ---- imports and modules (the AL2 sweep) ----------------------------------------------------------------------------
+
+static void _write_many_imports(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "import missing");
+        _put_number(written, index);
+        _put(written, "\n");
+    }
+    _put(written, "\nmain :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+static bool _full_of(const compiled_program_t *compiled, code_t code)
+{
+    return _ends(compiled, semantic::status_t::failed, FULL) && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code;
+}
+
+static bool _many_imports_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // past the limit, every size ends alike
+    return _full_of(compiled, code_t::e1702);
+}
+
+void imports_of_many_modules_scale_linearly(test::context_t *context)
+{
+    // 200,000 imports of as many modules, none of them found: each import finds an earlier one of its path in its
+    // form, and each name it binds an earlier binding, by lookup, never by a scan of the file's imports.
+    _scales_linearly(context, "imports of many modules", _write_many_imports, _many_imports_end_right, 200000);
+}
+
+static void _write_directory(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "import parts.missing");
+        _put_number(written, index);
+        _put(written, "\n");
+    }
+    _put(written, "\nmain :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "parts/part");
+        _put_number(written, index);
+        _put(written, ".pyco");
+        _end_part(written);
+        _put(written, "X :: 1\n");
+        _end_part(written);
+    }
+}
+
+void a_directory_of_many_files_scales_linearly(test::context_t *context)
+{
+    // A directory of 100,000 files, and 100,000 imports of modules beside them that are not there: each path finds its
+    // file in the directory's listing by a binary search, never by a scan of the listing.
+    _scales_linearly(context, "a directory of many files", _write_directory, _many_imports_end_right, 100000);
+}
+
+static void _write_cycles(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "import loop");
+        _put_number(written, index);
+        _put(written, "\n");
+    }
+    for (uint32_t index = 0; index < 20 * count; index++)
+    {
+        _put(written, "import missing");
+        _put_number(written, index);
+        _put(written, "\n");
+    }
+    _put(written, "\nmain :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "loop");
+        _put_number(written, index);
+        _put(written, ".pyco");
+        _end_part(written);
+        _put(written, "import loop");
+        _put_number(written, index);
+        _put(written, "\n");
+        _end_part(written);
+    }
+}
+
+static bool _cycles_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // past the limit, every size ends alike
+    return _ends(compiled, semantic::status_t::failed, FULL);
+}
+
+void import_cycles_scale_linearly(test::context_t *context)
+{
+    // 20,000 modules that each import themselves, beside 400,000 imports that find nothing: each cycle's report labels
+    // its own members' imports, never every import of the program once per cycle.
+    _scales_linearly(context, "import cycles", _write_cycles, _cycles_end_right, 20000);
+}
+
+// ---- signatures and calls (the AL2 sweep) ---------------------------------------------------------------------------
+
+// `name :: function(p0 int, ...)` of `count` parameters, `marker` before each, returning its first.
+static void _put_function(_written_t *written, const char *name, const char *marker, uint32_t count)
+{
+    _put(written, name);
+    _put(written, " :: function(");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, index > 0 ? ", " : "");
+        _put(written, marker);
+        _put(written, "p");
+        _put_number(written, index);
+        _put(written, " int");
+    }
+    _put(written, ") int {\n    return p0\n}\n\n");
+}
+
+static void _write_parameters(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put_function(written, "many", "", count);
+    _put(written, "main :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+static bool _compiled_full(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // past the limit, every size ends alike
+    return _ends(compiled, semantic::status_t::compiled, diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
+}
+
+void parameters_scale_linearly(test::context_t *context)
+{
+    // A function of 300,000 parameters: each one's name meets the earlier ones' in a map, never in a scan of the
+    // parameters before it.
+    _scales_linearly(context, "parameters", _write_parameters, _compiled_full, 300000);
+}
+
+static void _write_references(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put_function(written, "many", "&", count);
+    _put(written, "main :: function() int {\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    v");
+        _put_number(written, index);
+        _put(written, " := 1\n");
+    }
+    _put(written, "    return many(");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, index > 0 ? ", v" : "v");
+        _put_number(written, index);
+    }
+    _put(written, ")\n}\n");
+    _end_part(written);
+}
+
+void references_scale_linearly(test::context_t *context)
+{
+    // A call passing 200,000 locals to as many `&` parameters: each reference asks a map kept by the call's serial
+    // whether the call passes its variable already (E0511), never the call's other arguments.
+    _scales_linearly(context, "references", _write_references, _compiled_full, 200000);
+}
+
+// ---- bodies (the AL2 sweep) -----------------------------------------------------------------------------------------
+
+static void _write_undefined_names(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    _ = unknown");
+        _put_number(written, index);
+        _put(written, "\n");
+    }
+    _put(written, "    return 0\n}\n");
+    _end_part(written);
+}
+
+static bool _undefined_names_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // past the limit, every size ends alike
+    return _full_of(compiled, code_t::e0202);
+}
+
+void undefined_names_scale_linearly(test::context_t *context)
+{
+    // A body of 100,000 statements, each using a name nothing declares: E0203's search reads each open block's
+    // declarations once, into a map, never the rest of every open block once per undefined name.
+    _scales_linearly(context, "undefined names", _write_undefined_names, _undefined_names_end_right, 100000);
+}
+
+static void _write_large_body(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    _v");
+        _put_number(written, index);
+        _put(written, " := 1\n");
+    }
+    _put(written, "    return 0\n}\n");
+    for (uint32_t index = 0; index < count / 10; index++)
+    {
+        _put(written, "\n_empty");
+        _put_number(written, index);
+        _put(written, " :: function() {\n}\n");
+    }
+    _end_part(written);
+}
+
+static bool _compiled_clean(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // clean at any size
+    return _ends(compiled, semantic::status_t::compiled, 0);
+}
+
+void bodies_after_a_large_one_scale_linearly(test::context_t *context)
+{
+    // A body of 500,000 locals, then 50,000 empty functions: each body's maps are emptied at the cost of what the one
+    // before held (core::reset), never of the capacity the large one left them.
+    _scales_linearly(context, "bodies after a large one", _write_large_body, _compiled_clean, 500000);
+}
+
+// ---- long lines (the AL2 sweep) -------------------------------------------------------------------------------------
+
+static void _write_signatures_on_one_line(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n    return 0\n}\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "_f");
+        _put_number(written, index);
+        _put(written, " :: function() { } ");
+    }
+    _put(written, "\n");
+    _end_part(written);
+}
+
+static bool _at_most_full(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // the limit bounds every size
+    return diagnostics::count(&compiled->diagnostics) <= FULL;
+}
+
+void signatures_on_one_line_scale_linearly(test::context_t *context)
+{
+    // 100,000 functions on one line, each a second statement there (E0123): whether each body's `{` follows its
+    // signature, and each fix's indentation, are found by the lines alone (source::line_of), never by counting the
+    // columns before them.
+    _scales_linearly(context, "signatures on one line", _write_signatures_on_one_line, _at_most_full, 100000);
+}
+
+static void _write_imports_on_one_line(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "import early");
+        _put_number(written, index);
+        _put(written, " ");
+    }
+    _put(written, "\n\nmain :: function() int {\n    return 0\n}\n\nX :: 1");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, " import late");
+        _put_number(written, index);
+    }
+    _put(written, "\n");
+    _end_part(written);
+}
+
+static bool _full(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_UNUSED(count); // past the limit, every size ends alike
+    return diagnostics::count(&compiled->diagnostics) == FULL;
+}
+
+void imports_on_one_line_scale_linearly(test::context_t *context)
+{
+    // 100,000 imports on the first line, and 100,000 more on one line after a definition: where the imports end, and
+    // each late one's move to them (E1701), are found by lines and offsets alone, never by counting columns.
+    _scales_linearly(context, "imports on one line", _write_imports_on_one_line, _full, 100000);
+}
+
+// ---- one fix of many edits (the AL2 sweep) --------------------------------------------------------------------------
+
+static void _write_many_uses(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n    countOfThings := 0\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    countOfThings += 1\n");
+    }
+    _put(written, "    return countOfThings\n}\n");
+    _end_part(written);
+}
+
+static bool _many_uses_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    return _ends(compiled, semantic::status_t::failed, 1) && _first_is(compiled, code_t::e0207, diagnostics::applicability_t::machine, count + 2);
+}
+
+void a_rename_of_many_uses_scales_linearly(test::context_t *context)
+{
+    // One misspelled local written 200,000 times: its rename's edits are checked against each other once, by a sort at
+    // `finish`, never each against the fix's others, which in a build with asserts is E² of them.
+    _scales_linearly(context, "a rename of many uses", _write_many_uses, _many_uses_end_right, 200000);
+}
+
+// ---- rendering (AL5) ------------------------------------------------------------------------------------------------
+
+static void _write_undefined_on_one_line(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n    return u0");
+    for (uint32_t index = 1; index < count; index++)
+    {
+        _put(written, " + u");
+        _put_number(written, index);
+    }
+    _put(written, "\n}\n");
+    _end_part(written);
+}
+
+// The processor time rendering the diagnostics of `count` undefined names on one line takes, as text and as JSON; false
+// when a step was refused or the compilation did not report one E0202 a name.
+static bool _render(test::context_t *context, uint32_t count, clock_t *text_ticks, clock_t *json_ticks)
+{
+    _written_t written = _written(context->allocator);
+    _write_undefined_on_one_line(&written, count);
+    bool kept = _files(&written);
+    compiled_program_t compiled = {};
+    if (kept)
+    {
+        compile_program(context->allocator, context->allocator, written.files.data, written.files.count, "main", &compiled);
+    }
+    kept = kept && compiled.checked && diagnostics::count(&compiled.diagnostics) == count;
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    clock_t started = clock();
+    kept = kept && diagnostics::render_text(&compiled.diagnostics, &compiled.registry, &out);
+    *text_ticks = clock() - started;
+    core::clear(&out);
+    started = clock();
+    kept = kept && diagnostics::render_json(&compiled.diagnostics, &compiled.registry, &out);
+    *json_ticks = clock() - started;
+    core::destroy(&out);
+    if (written.kept)
+    {
+        destroy_program(&compiled);
+    }
+    _destroy(&written);
+    return kept;
+}
+
+void rendering_scales_linearly(test::context_t *context)
+{
+    // 10,000 E0202s on one line of about 90 KB, rendered as text and as JSON: each position counts its column from a
+    // mark of the line (source::position), and each excerpt shows a window of the line, so each diagnostic costs a
+    // bounded size, never its line's length.
+    const uint32_t count = 10000;
+    clock_t small_text = 0;
+    clock_t small_json = 0;
+    clock_t large_text = 0;
+    clock_t large_json = 0;
+    PYCO_REQUIRE(context, _render(context, count / 8, &small_text, &small_json) && _render(context, count, &large_text, &large_json));
+    _grows_linearly(context, "the text form", count, small_text, large_text);
+    _grows_linearly(context, "the JSON form", count, small_json, large_json);
+}

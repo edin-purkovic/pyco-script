@@ -25,8 +25,8 @@ void checking_is_deterministic(pyco::test::context_t *context);
 void checker_refusal_is_reported(pyco::test::context_t *context);
 
 // semantic/module_tests.cpp: programs of several modules, found by the standard resolver over a source in memory: 17's
-// rules for paths and the import graph, file scopes, exports and qualified names, the modules M3 does not have, and the
-// required entry point (K5).
+// rules for paths and the import graph, file scopes, exports and qualified names, the modules M3 does not have, the
+// required entry point (K5), and what needs every use: unused imports, E0202's note and renames across modules.
 void resolver_finds_modules_by_17s_rules(pyco::test::context_t *context);
 void files_are_registered_in_their_program_modules(pyco::test::context_t *context);
 void paths_that_name_nothing_are_reported(pyco::test::context_t *context);
@@ -39,11 +39,17 @@ void imports_reach_constants_across_modules(pyco::test::context_t *context);
 void unsupported_modules_end_the_compilation(pyco::test::context_t *context);
 void the_required_entry_point_is_checked(pyco::test::context_t *context);
 void the_dump_shows_imports(pyco::test::context_t *context);
+void a_name_bound_once_records_the_first_import(pyco::test::context_t *context);
+void unused_imports_are_removed(pyco::test::context_t *context);
+void undefined_names_note_a_directorys_other_files(pyco::test::context_t *context);
+void siblings_are_read_only_for_a_note(pyco::test::context_t *context);
+void renames_reach_other_modules(pyco::test::context_t *context);
 void long_import_chains_resolve_on_their_own_stack(pyco::test::context_t *context);
 void resolver_refusal_is_reported(pyco::test::context_t *context);
 void checker_stack_at_the_nesting_limit(pyco::test::context_t *context);
 
-// body_tests.cpp: function bodies (plans/003 05): their statements, scopes, calls, fixes and what M3 lacks in them.
+// body_tests.cpp: function bodies (plans/003 05): their statements, scopes, calls, fixes and what M3 lacks in them,
+// their flow, the warnings, renames and scalars' default values.
 void bodies_report_each_statements_mistakes(pyco::test::context_t *context);
 void bodies_resolve_names_in_their_scopes(pyco::test::context_t *context);
 void calls_follow_their_signatures(pyco::test::context_t *context);
@@ -52,3 +58,23 @@ void bodies_go_on_past_what_m3_lacks(pyco::test::context_t *context);
 void local_constants_fold_and_untyped_floats_wait_for_every_use(pyco::test::context_t *context);
 void long_bodies_cost_no_stack(pyco::test::context_t *context);
 void the_dump_shows_a_body(pyco::test::context_t *context);
+void flow_follows_04s_and_05s_rules(pyco::test::context_t *context);
+void warnings_follow_02_04_05_17(pyco::test::context_t *context);
+void renames_reach_every_use(pyco::test::context_t *context);
+void scalar_default_values_are_constants(pyco::test::context_t *context);
+// scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
+void renames_scale_linearly(pyco::test::context_t *context);
+void repeated_imports_scale_linearly(pyco::test::context_t *context);
+void unused_names_scale_linearly(pyco::test::context_t *context);
+void repeated_lists_scale_linearly(pyco::test::context_t *context);
+void imports_of_many_modules_scale_linearly(pyco::test::context_t *context);
+void a_directory_of_many_files_scales_linearly(pyco::test::context_t *context);
+void import_cycles_scale_linearly(pyco::test::context_t *context);
+void parameters_scale_linearly(pyco::test::context_t *context);
+void references_scale_linearly(pyco::test::context_t *context);
+void undefined_names_scale_linearly(pyco::test::context_t *context);
+void bodies_after_a_large_one_scale_linearly(pyco::test::context_t *context);
+void signatures_on_one_line_scale_linearly(pyco::test::context_t *context);
+void imports_on_one_line_scale_linearly(pyco::test::context_t *context);
+void a_rename_of_many_uses_scales_linearly(pyco::test::context_t *context);
+void rendering_scales_linearly(pyco::test::context_t *context);

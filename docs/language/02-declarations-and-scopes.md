@@ -379,11 +379,14 @@ main :: function() int {
 A declaration that nothing uses is usually a mistake, and is a warning. Warnings never change what a program does,
 and a module that has any error reports no warnings.
 
-- **W0201** a local that is never read and never assigned after its declaration.
-- **W0202** a local that is assigned after its declaration but never read. The warning is at the declaration.
+- **W0201** a local that is never read and never assigned after its declaration. A local constant and a loop variable
+  are locals here.
+- **W0202** a local that is assigned after its declaration but never read. The warning is at the declaration. `=`,
+  `op=`, `++` and `--` write a local and never read it, so a counter that is only ever incremented is W0202.
 - **W0203** a module-level definition, not exported ([17](17-modules.md#export)), that nothing in the module uses. An
   entry point the host registers counts as used ([20](20-the-host.md#entry-points)); the example runner registers
-  `main`.
+  `main`. Uses from definitions that are unused themselves don't count, so a function that only calls itself is
+  unused, and so are two that only call each other.
 - An unused parameter is W0501 ([05](05-functions.md#parameters)), and an unused label W0402
   ([04](04-statements.md#labels)).
 

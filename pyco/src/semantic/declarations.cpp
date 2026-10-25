@@ -229,6 +229,131 @@ namespace pyco
             }
             source::range_t range = _range(context, name_node);
             diagnostics::report(checker->diagnostics, code_t::e0202, range, _text(checker, range));
+            _sibling_note(checker, context, name);
+        }
+
+        // A directory's name, as `sibling_names` keys it.
+        static uint64_t _sibling_key(uint32_t directory, core::name_t name)
+        {
+            return (static_cast<uint64_t>(directory) << 32) | name._value;
+        }
+
+        // The name each module-level definition of `tree` declares, kept for `directory` from `path` unless a file
+        // before it in path order declares it already (V13).
+        static void _keep_definitions(_checker_t *checker, const syntax::tree_t *tree, uint32_t directory, core::string_view_t path)
+        {
+            uint32_t count = syntax::child_count(tree, 0);
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                uint32_t item = syntax::child(tree, 0, index);
+                switch (syntax::kind(core::at(&tree->nodes, item)))
+                {
+                case syntax::node_kind_t::definition:
+                case syntax::node_kind_t::typed_definition:
+                case syntax::node_kind_t::distinct_definition:
+                case syntax::node_kind_t::function_definition:
+                case syntax::node_kind_t::struct_definition:
+                case syntax::node_kind_t::enum_definition:
+                case syntax::node_kind_t::interface_definition:
+                    break;
+                default:
+                    continue; // an import, a method, which names no definition of its own, or anything in error
+                }
+                uint32_t first = 0;
+                uint32_t children = syntax::child_count(tree, item);
+                while (first < children && syntax::kind(core::at(&tree->nodes, syntax::child(tree, item, first))) == syntax::node_kind_t::annotation)
+                {
+                    first++;
+                }
+                const syntax::node_t *name = first < children ? &core::at(&tree->nodes, syntax::child(tree, item, first)) : nullptr;
+                if (!name || syntax::kind(*name) != syntax::node_kind_t::name)
+                {
+                    continue;
+                }
+                uint64_t key = _sibling_key(directory, {core::at(&tree->tokens.tokens, name->first_token).payload});
+                if (!core::find(&checker->sibling_names, key) && !core::insert(&checker->sibling_names, key, path))
+                {
+                    _refused(checker);
+                }
+            }
+        }
+
+        // A sibling directory's files, read through the program's source for their definitions' names, once per
+        // compilation (003-05-2's AL1). Each is parsed into a scratch registry, with a scratch diagnostics list, both
+        // discarded, so nothing it holds is reported and none of its places enter the compilation; a file that can't be
+        // read gives none.
+        static void _read_siblings(_checker_t *checker, uint32_t directory)
+        {
+            const program_t *program = checker->program;
+            const sibling_directory_t &described = core::at(&program->sibling_directories, directory);
+            const allocator_t *allocator = checker->allocator;
+            for (uint32_t index = 0; index < described.file_count && !checker->refused; index++)
+            {
+                core::string_view_t path = core::at(&program->sibling_files, described.first_file + index);
+                core::string_view_t text = {};
+                if (!program->source.read(program->source.user_data, path, &text))
+                {
+                    continue;
+                }
+                source::registry_t scratch = {.allocator = allocator};
+                diagnostics::list_t quiet = {.allocator = allocator};
+                syntax::tree_t tree = {.allocator = allocator};
+                uint32_t registered = 0;
+                if (source::add_file(&scratch, path, text, 0, &registered) == source::add_result_t::refused || !syntax::parse(&scratch, registered, checker->interner, &quiet, &tree))
+                {
+                    _refused(checker);
+                }
+                else
+                {
+                    _keep_definitions(checker, &tree, directory, path);
+                }
+                syntax::destroy(&tree);
+                diagnostics::destroy(&quiet);
+                source::destroy(&scratch);
+            }
+        }
+
+        void _sibling_note(_checker_t *checker, const _context_t &context, core::name_t name)
+        {
+            const program_t *program = checker->program;
+            uint32_t siblings = core::at(&program->modules, context.module).siblings;
+            if (siblings == 0 || !program->source.read)
+            {
+                return; // no directory's files beside it, or a program built by hand
+            }
+            uint32_t directory = siblings - 1;
+            if (!core::at(&checker->siblings_read, directory))
+            {
+                core::at(&checker->siblings_read, directory) = true;
+                _read_siblings(checker, directory);
+            }
+            const core::string_view_t *found = core::find(&checker->sibling_names, _sibling_key(directory, name));
+            if (!found)
+            {
+                return;
+            }
+            // `gfx/scale.pyco` beside the module `gfx.mesh`: the directory `gfx/`, which is the module `gfx`.
+            core::string_view_t path = *found;
+            core::string_view_t module = core::at(&program->modules, context.module).path;
+            uint32_t dot = module.length;
+            while (dot > 0 && module.data[dot - 1] != '.')
+            {
+                dot--;
+            }
+            uint32_t slash = path.length;
+            while (slash > 0 && path.data[slash - 1] != '/')
+            {
+                slash--;
+            }
+            core::string_builder_t *note = _scratch(checker);
+            if (!core::append(note, core::text("`")) || !core::append(note, core::text_of(checker->interner, name)) || !core::append(note, core::text("` is defined in ")) || !core::append(note, path) ||
+                !core::append(note, core::text(", another file of the directory ")) || !core::append(note, core::slice(path, 0, slash)) || !core::append(note, core::text("; import `")) ||
+                !core::append(note, core::slice(module, 0, dot > 0 ? dot - 1 : 0)) || !core::append(note, core::text("` to use the directory as one module")))
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
         }
 
         void _refused(_checker_t *checker)
@@ -295,35 +420,58 @@ namespace pyco
             return true;
         }
 
-        // A name's case and `__`, one diagnostic a name: E0208 first, since renaming fixes the case as well.
-        void _check_name(_checker_t *checker, const _context_t &context, uint32_t name_node, bool constant)
-        {
-            _check_spelling(checker, _range(context, name_node), constant);
-        }
-
-        void _check_spelling(_checker_t *checker, source::range_t range, bool constant)
+        // A name's case and `__`, one diagnostic a name: E0208 first, since renaming fixes the case as well; otherwise
+        // the case's code, or none.
+        static code_t _misspelled(_checker_t *checker, source::range_t range, bool constant)
         {
             core::string_view_t name = _text(checker, range);
             for (uint32_t at = 0; at < name.length; at++)
             {
                 if (static_cast<unsigned char>(name.data[at]) >= 0x80)
                 {
-                    return; // the lexer's E0104 stands at the character: one mistake once
+                    return code_t::none; // the lexer's E0104 stands at the character: one mistake once
                 }
             }
             uint32_t doubled = 0;
             if (core::find(name, core::text("__"), &doubled))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0208, range, name);
-                return;
+                return code_t::none;
             }
             if (constant && !_is_upper_snake_case(name))
             {
-                diagnostics::report(checker->diagnostics, code_t::e0206, range, name);
+                return code_t::e0206;
             }
-            else if (!constant && !_is_snake_case(name))
+            return !constant && !_is_snake_case(name) ? code_t::e0207 : code_t::none;
+        }
+
+        void _check_name(_checker_t *checker, const _context_t &context, uint32_t node, bool constant)
+        {
+            source::range_t range = _token_range(context, _node(context, node).first_token);
+            code_t code = _misspelled(checker, range, constant);
+            if (code != code_t::none && !core::push(&checker->renames, {.code = code, .file = context.file, .node = node, .range = range}))
             {
-                diagnostics::report(checker->diagnostics, code_t::e0207, range, name);
+                _refused(checker);
+            }
+        }
+
+        void _check_spelling(_checker_t *checker, source::range_t range, bool constant)
+        {
+            code_t code = _misspelled(checker, range, constant);
+            if (code != code_t::none)
+            {
+                diagnostics::report(checker->diagnostics, code, range, _text(checker, range));
+            }
+        }
+
+        void _use(_checker_t *checker, symbol_t symbol)
+        {
+            symbol_row_t &row = _row(checker, symbol);
+            row.uses++;
+            bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function;
+            if (definition && !core::push(&checker->definition_uses, {.from = checker->owner, .to = symbol}))
+            {
+                _refused(checker);
             }
         }
 
@@ -677,29 +825,94 @@ namespace pyco
             }
         }
 
-        // Whether two imports of a file name one module: their paths, name for name.
-        static bool _same_path(const _context_t &context, uint32_t first, uint32_t second)
+        // A file's imports as collection meets them, so a repeated import finds an earlier one by lookup, never by a
+        // scan of the file's imports (003-05-2's AL2 sweep). Two imports of a file name one module when their paths
+        // are one, name for name, so each path of a file has a slot: `first_of_file << 32` beside the dotted path,
+        // interned as a name, keys it. A slot keeps its first import in each form, and each name it binds in each form
+        // its earliest name node. An import's own entries go in once it is collected, so a lookup sees only earlier
+        // imports.
+        struct _seen_t
         {
-            uint32_t one = syntax::child(context.tree, first, 0);
-            uint32_t other = syntax::child(context.tree, second, 0);
-            uint32_t count = syntax::child_count(context.tree, one);
-            if (count != syntax::child_count(context.tree, other))
+            core::hash_map_t<uint64_t, uint32_t> slots;
+            core::array_t<uint32_t> first_qualified; // per slot: 1 + the earliest qualified import's index, 0 for none
+            core::array_t<uint32_t> first_selective;
+            core::hash_map_t<uint64_t, uint32_t> qualified; // a slot and a name it binds, to its earliest name node
+            core::hash_map_t<uint64_t, uint32_t> selective;
+            core::hash_map_t<uint64_t, bool> listed; // an import's index and a name its list holds
+            core::string_builder_t dotted;
+        };
+
+        static uint64_t _pair(uint32_t high, uint32_t low)
+        {
+            return (static_cast<uint64_t>(high) << 32) | low;
+        }
+
+        // The slot of an import's path in its file.
+        static uint32_t _slot(_checker_t *checker, _seen_t *seen, const _context_t &context, uint32_t first_of_file, uint32_t import)
+        {
+            uint32_t path = syntax::child(context.tree, import, 0);
+            uint32_t count = syntax::child_count(context.tree, path);
+            core::clear(&seen->dotted);
+            bool kept = true;
+            for (uint32_t index = 0; index < count && kept; index++)
             {
-                return false;
+                kept = (index == 0 || core::append_byte(&seen->dotted, '.')) && core::append(&seen->dotted, core::text_of(checker->interner, _name(context, syntax::child(context.tree, path, index))));
             }
-            for (uint32_t index = 0; index < count; index++)
+            core::name_t dotted = {};
+            kept = kept && core::intern(checker->interner, core::view(&seen->dotted), &dotted);
+            const uint32_t *known = kept ? core::find(&seen->slots, _pair(first_of_file, dotted._value)) : nullptr;
+            if (known)
             {
-                if (!core::equal(_name(context, syntax::child(context.tree, one, index)), _name(context, syntax::child(context.tree, other, index))))
-                {
-                    return false;
-                }
+                return *known;
             }
-            return true;
+            uint32_t slot = seen->first_qualified.count;
+            if (!kept || !core::insert(&seen->slots, _pair(first_of_file, dotted._value), slot) || !core::push(&seen->first_qualified, 0u) || !core::push(&seen->first_selective, 0u))
+            {
+                _refused(checker);
+                return 0;
+            }
+            return slot;
+        }
+
+        // What a collected import adds for the imports after it: its form's first, and each name it binds.
+        static void _seen(_checker_t *checker, _seen_t *seen, const _context_t &context, uint32_t slot, uint32_t index, uint32_t import)
+        {
+            if (checker->refused)
+            {
+                return;
+            }
+            uint32_t alias = 0;
+            uint32_t names = 0;
+            _import_forms(context, import, &alias, &names);
+            if (alias == 0 || names == 0)
+            {
+                // E1714's, with both, takes part in no comparison of forms (_repeated).
+                uint32_t &first = names == 0 ? core::at(&seen->first_qualified, slot) : core::at(&seen->first_selective, slot);
+                first = first != 0 ? first : index + 1;
+            }
+            bool kept = true;
+            if (alias != 0 || names == 0)
+            {
+                uint32_t bound = _bound_name(context, import, alias);
+                uint64_t key = _pair(slot, _name(context, bound)._value);
+                kept = core::find(&seen->qualified, key) || core::insert(&seen->qualified, key, bound);
+            }
+            uint32_t count = names != 0 ? syntax::child_count(context.tree, names) : 0;
+            for (uint32_t listed = 0; listed < count && kept; listed++)
+            {
+                uint32_t name_node = syntax::child(context.tree, names, listed);
+                uint64_t key = _pair(slot, _name(context, name_node)._value);
+                kept = _kind(context, name_node) != syntax::node_kind_t::name || core::find(&seen->selective, key) || core::insert(&seen->selective, key, name_node);
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
         }
 
         // The selective names' forms and the qualified form an import has: an alias or no list is qualified, a list is
         // selective, and E1714's both are both.
-        static void _import_forms(const _context_t &context, uint32_t import, uint32_t *alias, uint32_t *names)
+        void _import_forms(const _context_t &context, uint32_t import, uint32_t *alias, uint32_t *names)
         {
             *alias = 0;
             *names = 0;
@@ -719,7 +932,7 @@ namespace pyco
         }
 
         // The name a qualified import binds: its `as` name, or its path's last.
-        static uint32_t _bound_name(const _context_t &context, uint32_t import, uint32_t alias)
+        uint32_t _bound_name(const _context_t &context, uint32_t import, uint32_t alias)
         {
             uint32_t path = syntax::child(context.tree, import, 0);
             return alias != 0 ? alias : syntax::child(context.tree, path, syntax::child_count(context.tree, path) - 1);
@@ -728,42 +941,17 @@ namespace pyco
         // The name node of an earlier import of the file that names the same module and binds `name` in the same form,
         // or 0. A name two imports bind is bound once, by the earlier: the later import's mistake is the repetition
         // (E1706, or E1714's), so nothing more is reported at its name.
-        static uint32_t _bound_before(const _checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index, bool selective, core::name_t name)
+        static uint32_t _bound_before(const _seen_t *seen, uint32_t slot, bool selective, core::name_t name)
         {
-            const program_t *program = checker->program;
-            uint32_t node = core::at(&program->imports, index).node;
-            for (uint32_t earlier = first_import; earlier < index; earlier++)
-            {
-                uint32_t other = core::at(&program->imports, earlier).node;
-                if (!_same_path(context, other, node))
-                {
-                    continue;
-                }
-                uint32_t alias = 0;
-                uint32_t names = 0;
-                _import_forms(context, other, &alias, &names);
-                if (!selective && (alias != 0 || names == 0) && core::equal(_name(context, _bound_name(context, other, alias)), name))
-                {
-                    return _bound_name(context, other, alias);
-                }
-                uint32_t count = selective && names != 0 ? syntax::child_count(context.tree, names) : 0;
-                for (uint32_t listed = 0; listed < count; listed++)
-                {
-                    uint32_t name_node = syntax::child(context.tree, names, listed);
-                    if (_kind(context, name_node) == syntax::node_kind_t::name && core::equal(_name(context, name_node), name))
-                    {
-                        return name_node;
-                    }
-                }
-            }
-            return 0;
+            const uint32_t *found = core::find(selective ? &seen->selective : &seen->qualified, _pair(slot, name._value));
+            return found ? *found : 0;
         }
 
         // Whether an earlier import binds the name at `name_node` already (_bound_before), which then means what the
         // earlier's does.
-        static bool _bound_once(_checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index, bool selective, uint32_t name_node)
+        static bool _bound_once(const _seen_t *seen, uint32_t slot, const _context_t &context, bool selective, uint32_t name_node)
         {
-            uint32_t earlier = _bound_before(checker, context, first_import, index, selective, _name(context, name_node));
+            uint32_t earlier = _bound_before(seen, slot, selective, _name(context, name_node));
             if (earlier != 0)
             {
                 _record_symbol(context, name_node, core::at(&context.side->symbols, earlier));
@@ -773,7 +961,7 @@ namespace pyco
 
         // What removing an import takes: its lines, line endings and trailing comments included, when it stands on
         // lines of its own, as E1701's move does; its text alone when it shares a line.
-        static source::range_t _removal(_checker_t *checker, const _context_t &context, uint32_t node)
+        source::range_t _removal(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             source::range_t written = _range(context, node);
             const core::array_t<syntax::token_t> &tokens = context.tree->tokens.tokens;
@@ -787,42 +975,37 @@ namespace pyco
             }
             uint32_t file = context.tree->file;
             core::view_t<const uint32_t> starts = source::line_starts(checker->registry, file);
-            source::position_t start = source::position(checker->registry, written.start);
-            source::position_t end = source::position(checker->registry, written.end);
-            uint32_t next = end.line < starts.count ? starts.data[end.line] : source::file(checker->registry, file).text.length;
-            return {.start = source::location(checker->registry, file, starts.data[start.line - 1]), .end = source::location(checker->registry, file, next)};
+            // Lines alone, never columns, so a removal costs nothing for a long line (003-05-2's AL2 sweep).
+            uint32_t start = source::line_of(checker->registry, written.start);
+            uint32_t end = source::line_of(checker->registry, written.end);
+            uint32_t next = end < starts.count ? starts.data[end] : source::file(checker->registry, file).text.length;
+            return {.start = source::location(checker->registry, file, starts.data[start - 1]), .end = source::location(checker->registry, file, next)};
         }
 
-        // E1706's fix for a second qualified import (17 "Imports"). One that binds the module's name as an earlier one
-        // does binds nothing new, and removing it is a machine fix. One under a name of its own is removed by writing
-        // the first's name at each use of its own, which the shadowing ban keeps correct, but that needs every use, and
-        // bodies hold them (05): until then the fix is manual.
-        static void _repeated_qualified(_checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index, uint32_t first, uint32_t alias)
+        // E1706 for a second qualified import (17 "Imports"). One that binds the module's name as an earlier one does
+        // binds nothing new, and removing it is a machine fix. One under a name of its own is removed by writing the
+        // first's name at each use of its own, which the shadowing ban keeps correct; that needs every use, so it is
+        // reported once every body is checked (uses.cpp).
+        static void _repeated_qualified(_checker_t *checker, const _seen_t *seen, uint32_t slot, const _context_t &context, uint32_t index, uint32_t first, uint32_t alias)
         {
             uint32_t node = core::at(&checker->program->imports, index).node;
             uint32_t bound = _bound_name(context, node, alias);
-            if (_bound_before(checker, context, first_import, index, false, _name(context, bound)) != 0)
+            if (_bound_before(seen, slot, false, _name(context, bound)) != 0)
             {
+                diagnostics::report(checker->diagnostics, code_t::e1706, _range(context, node));
                 diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove it"));
                 diagnostics::edit(checker->diagnostics, _removal(checker, context, node), {});
                 return;
             }
-            uint32_t first_alias = 0;
-            uint32_t first_names = 0;
-            _import_forms(context, first, &first_alias, &first_names);
-            core::string_builder_t *message = _scratch(checker);
-            if (!core::append(message, core::text("remove it, and write `")) || !core::append(message, _text(checker, _range(context, _bound_name(context, first, first_alias)))) ||
-                !core::append(message, core::text("` for `")) || !core::append(message, _text(checker, _range(context, bound))) || !core::append(message, core::text("` at each use")))
+            if (!core::push(&checker->repetitions, {.file = context.file, .node = node, .first = first, .bound = bound}))
             {
                 _refused(checker);
             }
-            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::view(message));
-            diagnostics::edit(checker->diagnostics, _removal(checker, context, node), {});
         }
 
         // E1706's fix for a second selective import: the names no earlier list has, if any, go into the first's list,
         // and the import is removed, a machine fix either way.
-        static void _repeated_selective(_checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index, uint32_t first, uint32_t names)
+        static void _repeated_selective(_checker_t *checker, _seen_t *seen, uint32_t slot, const _context_t &context, uint32_t index, uint32_t first, uint32_t names)
         {
             uint32_t node = core::at(&checker->program->imports, index).node;
             core::string_builder_t *added = _scratch(checker);
@@ -830,17 +1013,22 @@ namespace pyco
             for (uint32_t listed = 0; listed < count; listed++)
             {
                 uint32_t name_node = syntax::child(context.tree, names, listed);
-                if (_kind(context, name_node) != syntax::node_kind_t::name || _bound_before(checker, context, first_import, index, true, _name(context, name_node)) != 0)
+                if (_kind(context, name_node) != syntax::node_kind_t::name)
                 {
                     continue;
                 }
-                bool again = false;
-                for (uint32_t earlier = 0; earlier < listed && !again; earlier++)
+                // A name the list holds twice is added once.
+                uint64_t key = _pair(index, _name(context, name_node)._value);
+                bool again = core::find(&seen->listed, key) != nullptr;
+                if (!again && !core::insert(&seen->listed, key, true))
                 {
-                    uint32_t other = syntax::child(context.tree, names, earlier);
-                    again = _kind(context, other) == syntax::node_kind_t::name && core::equal(_name(context, other), _name(context, name_node));
+                    _refused(checker);
                 }
-                if (!again && (!core::append(added, core::text(", ")) || !core::append(added, _text(checker, _range(context, name_node)))))
+                if (again || _bound_before(seen, slot, true, _name(context, name_node)) != 0)
+                {
+                    continue;
+                }
+                if (!core::append(added, core::text(", ")) || !core::append(added, _text(checker, _range(context, name_node))))
                 {
                     _refused(checker);
                 }
@@ -865,37 +1053,27 @@ namespace pyco
 
         // E1706 at a second import of one module in one form in a file. An import with both `as` and a list (E1714)
         // takes part in no comparison, earlier or later, since its form is what fixing E1714 decides.
-        static void _repeated(_checker_t *checker, const _context_t &context, uint32_t first_import, uint32_t index)
+        static void _repeated(_checker_t *checker, _seen_t *seen, uint32_t slot, const _context_t &context, uint32_t index)
         {
             const program_t *program = checker->program;
             uint32_t node = core::at(&program->imports, index).node;
             uint32_t alias = 0;
             uint32_t names = 0;
             _import_forms(context, node, &alias, &names);
-            if (alias != 0 && names != 0)
+            uint32_t earlier = names == 0 ? core::at(&seen->first_qualified, slot) : core::at(&seen->first_selective, slot);
+            if ((alias != 0 && names != 0) || earlier == 0)
             {
                 return;
             }
-            for (uint32_t earlier = first_import; earlier < index; earlier++)
+            uint32_t first = core::at(&program->imports, earlier - 1).node;
+            if (names == 0)
             {
-                uint32_t first = core::at(&program->imports, earlier).node;
-                uint32_t first_alias = 0;
-                uint32_t first_names = 0;
-                _import_forms(context, first, &first_alias, &first_names);
-                if ((first_alias != 0 && first_names != 0) || (first_names != 0) != (names != 0) || !_same_path(context, first, node))
-                {
-                    continue;
-                }
+                _repeated_qualified(checker, seen, slot, context, index, first, alias);
+            }
+            else
+            {
                 diagnostics::report(checker->diagnostics, code_t::e1706, _range(context, node));
-                if (names == 0)
-                {
-                    _repeated_qualified(checker, context, first_import, index, first, alias);
-                }
-                else
-                {
-                    _repeated_selective(checker, context, first_import, index, first, names);
-                }
-                return;
+                _repeated_selective(checker, seen, slot, context, index, first, names);
             }
         }
 
@@ -907,8 +1085,18 @@ namespace pyco
         static void _collect_imports(_checker_t *checker)
         {
             const program_t *program = checker->program;
+            const allocator_t *allocator = checker->allocator;
+            _seen_t seen = {
+                .slots = {.allocator = allocator},
+                .first_qualified = {.allocator = allocator},
+                .first_selective = {.allocator = allocator},
+                .qualified = {.allocator = allocator},
+                .selective = {.allocator = allocator},
+                .listed = {.allocator = allocator},
+                .dotted = {.bytes = {.allocator = allocator}},
+            };
             uint32_t first_of_file = 0;
-            for (uint32_t index = 0; index < program->imports.count; index++)
+            for (uint32_t index = 0; index < program->imports.count && !checker->refused; index++)
             {
                 const import_t import = core::at(&program->imports, index);
                 if (index == 0 || core::at(&program->imports, index - 1).file != import.file)
@@ -920,9 +1108,14 @@ namespace pyco
                 uint32_t path_count = syntax::child_count(context.tree, path);
                 for (uint32_t name = 0; name < path_count; name++)
                 {
-                    _check_name(checker, context, syntax::child(context.tree, path, name), false); // E0207's module paths
+                    _check_spelling(checker, _range(context, syntax::child(context.tree, path, name)), false); // E0207's module paths
                 }
-                _repeated(checker, context, first_of_file, index);
+                uint32_t slot = _slot(checker, &seen, context, first_of_file, import.node);
+                if (checker->refused)
+                {
+                    break; // the model is incomplete, and no slot stands for this import
+                }
+                _repeated(checker, &seen, slot, context, index);
                 feature_t feature = _import_feature(import.kind);
                 uint32_t flags = import.kind == import_kind_t::module ? 0 : SYMBOL_ERRONEOUS;
                 uint32_t alias = 0;
@@ -935,7 +1128,7 @@ namespace pyco
                     {
                         _check_name(checker, context, alias, false);
                     }
-                    if (!_bound_once(checker, context, first_of_file, index, false, name_node))
+                    if (!_bound_once(&seen, slot, context, false, name_node))
                     {
                         _bind_import(checker, context, {.kind = symbol_kind_t::module_name, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = flags, .target_module = import.module});
                     }
@@ -944,7 +1137,7 @@ namespace pyco
                 for (uint32_t listed = 0; listed < count; listed++)
                 {
                     uint32_t name_node = syntax::child(context.tree, names, listed);
-                    if (_kind(context, name_node) != syntax::node_kind_t::name || _bound_once(checker, context, first_of_file, index, true, name_node))
+                    if (_kind(context, name_node) != syntax::node_kind_t::name || _bound_once(&seen, slot, context, true, name_node))
                     {
                         continue;
                     }
@@ -970,7 +1163,15 @@ namespace pyco
                     uint32_t listed_flags = target._value != 0 ? 0 : SYMBOL_ERRONEOUS;
                     _bind_import(checker, context, {.kind = symbol_kind_t::imported_name, .name = name, .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = listed_flags, .target = target});
                 }
+                _seen(checker, &seen, context, slot, index, import.node);
             }
+            core::destroy(&seen.slots);
+            core::destroy(&seen.first_qualified);
+            core::destroy(&seen.first_selective);
+            core::destroy(&seen.qualified);
+            core::destroy(&seen.selective);
+            core::destroy(&seen.listed);
+            core::destroy(&seen.dotted);
         }
 
         // ---- the entry point (20 "Entry points", K5) ----------------------------------------------------------------
@@ -1000,6 +1201,7 @@ namespace pyco
                 diagnostics::report(checker->diagnostics, code_t::e2006, {.start = end, .end = end}, required);
                 return;
             }
+            checker->entry = *found;
             const symbol_row_t &row = _row(checker, *found);
             if (row.flags & SYMBOL_ERRONEOUS)
             {
@@ -1183,20 +1385,18 @@ namespace pyco
 
         // A parameter's name against what is visible where it is declared: the file's imports, the module, the universe
         // and the function's earlier parameters (05: "a parameter and a module-level definition never share a name").
-        static void _check_parameter_name(_checker_t *checker, const _context_t &context, uint32_t name_node, core::view_t<const symbol_t> earlier)
+        // An earlier parameter is one lookup, never a scan of the others (003-05-2's AL2 sweep).
+        static void _check_parameter_name(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t name_node)
         {
             core::name_t name = _name(context, name_node);
             source::range_t range = _range(context, name_node);
             _check_name(checker, context, name_node, false);
-            for (uint32_t index = 0; index < earlier.count; index++)
+            const _parameter_name_t *earlier = core::find(&checker->parameter_names, name);
+            if (earlier && earlier->function._value == function._value)
             {
-                const symbol_row_t &other = _row(checker, earlier.data[index]);
-                if (core::equal(other.name, name))
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
-                    diagnostics::label(checker->diagnostics, _range(context, other.name_node), core::text("declared here first"));
-                    return;
-                }
+                diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+                diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier->parameter).name_node), core::text("declared here first"));
+                return;
             }
             symbol_t visible = _lookup(checker, context, name);
             if (visible._value == 0)
@@ -1249,9 +1449,16 @@ namespace pyco
                 type_t type = name_index + 1 < parts ? _resolve_type(checker, context, syntax::child(context.tree, parameter, name_index + 1)) : TYPE_ERROR;
                 uint8_t flags = _node(context, parameter).flags;
                 parameter_mode_t mode = (flags & syntax::NODE_MUTABLE) ? parameter_mode_t::mutable_reference : ((flags & syntax::NODE_REFERENCE) ? parameter_mode_t::reference : parameter_mode_t::value);
-                _check_parameter_name(checker, context, name_node, {.data = parameters->data, .count = parameters->count});
+                _check_parameter_name(checker, context, function, name_node);
                 symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = parameter, .name_node = name_node, .type = type, .mode = mode});
                 if (symbol._value == 0 || !core::push(parameters, symbol) || !core::push(types, type) || !core::push(modes, mode))
+                {
+                    _refused(checker);
+                    return;
+                }
+                // The first of the function's parameters to take the name is the one a later clash names.
+                const _parameter_name_t *taken = core::find(&checker->parameter_names, _name(context, name_node));
+                if (!(taken && taken->function._value == function._value) && !core::insert(&checker->parameter_names, _name(context, name_node), {.function = function, .parameter = symbol}))
                 {
                     _refused(checker);
                     return;
@@ -1357,7 +1564,8 @@ namespace pyco
             model->files.allocator = model->allocator;
             if (!add_built_in_types(&model->types) || !core::push(&model->symbols, {}) || !core::push(&checker->declared, {}) || !core::push(&model->constants, {}) ||
                 !core::push(&checker->floats, {}) || !core::resize(&model->files, program->files.count) || !core::resize(&checker->file_modules, program->files.count) ||
-                !core::resize(&checker->scopes, program->modules.count) || !core::resize(&checker->file_scopes, program->files.count))
+                !core::resize(&checker->scopes, program->modules.count) || !core::resize(&checker->file_scopes, program->files.count) ||
+                !core::resize(&checker->siblings_read, program->sibling_directories.count))
             {
                 return false;
             }
@@ -1418,8 +1626,17 @@ namespace pyco
             core::destroy(&checker->body.blocks);
             core::destroy(&checker->body.loops);
             core::destroy(&checker->body.undefined);
+            core::destroy(&checker->body.indexed);
+            core::destroy(&checker->body.declarations);
             core::destroy(&checker->misplaced);
-            core::destroy(&checker->references);
+            core::destroy(&checker->referenced);
+            core::destroy(&checker->parameter_names);
+            core::destroy(&checker->definition_uses);
+            core::destroy(&checker->unreachable);
+            core::destroy(&checker->renames);
+            core::destroy(&checker->repetitions);
+            core::destroy(&checker->siblings_read);
+            core::destroy(&checker->sibling_names);
         }
 
         bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options)
@@ -1444,10 +1661,20 @@ namespace pyco
                 .floats = {.allocator = allocator},
                 .computations = {.allocator = allocator},
                 .text = {.bytes = {.allocator = allocator}},
-                .body = {.function = {0}, .names = {.allocator = allocator}, .declared = {.allocator = allocator}, .blocks = {.allocator = allocator}, .loops = {.allocator = allocator}, .defers = 0, .undefined = {.allocator = allocator}},
+                .body = {.function = {0}, .names = {.allocator = allocator}, .declared = {.allocator = allocator}, .blocks = {.allocator = allocator}, .loops = {.allocator = allocator}, .defers = 0, .undefined = {.allocator = allocator}, .dead = false, .indexed = {.allocator = allocator}, .declarations = {.allocator = allocator}},
                 .misplaced = {.allocator = allocator},
-                .references = {.allocator = allocator},
                 .no_results = {0},
+                .entry = {0},
+                .owner = {0},
+                .definition_uses = {.allocator = allocator},
+                .unreachable = {.allocator = allocator},
+                .renames = {.allocator = allocator},
+                .repetitions = {.allocator = allocator},
+                .siblings_read = {.allocator = allocator},
+                .sibling_names = {.allocator = allocator},
+                .parameter_names = {.allocator = allocator},
+                .calls = 0,
+                .referenced = {.allocator = allocator},
             };
             if (!_start(&checker))
             {
@@ -1511,6 +1738,7 @@ namespace pyco
             {
                 _finish_untyped_floats(&checker);
             }
+            _check_uses(&checker);
             core::destroy(&symbols);
             core::destroy(&types);
             core::destroy(&modes);

@@ -46,6 +46,7 @@ void hash_map_counts_only_changes_that_move_entries(pyco::test::context_t *conte
 void hash_map_iteration_allows_replacing_values(pyco::test::context_t *context);
 void hash_map_grows_exactly_at_its_load_limit(pyco::test::context_t *context);
 void hash_map_capacity_edges(pyco::test::context_t *context);
+void hash_map_reset_costs_what_it_held(pyco::test::context_t *context);
 void pool_zero_value_and_null_handle(pyco::test::context_t *context);
 void pool_refuses_stale_and_foreign_handles(pyco::test::context_t *context);
 void pool_retires_a_slot_whose_generation_would_wrap(pyco::test::context_t *context);

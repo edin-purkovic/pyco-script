@@ -217,8 +217,8 @@ namespace pyco
         {
             _record_symbol(context, node, symbol);
             source::range_t range = _range(context, node);
+            _use(checker, symbol);
             symbol_row_t &row = _row(checker, symbol);
-            row.uses++;
             switch (row.kind)
             {
             case symbol_kind_t::constant:
@@ -290,7 +290,7 @@ namespace pyco
             symbol_t meaning = _meaning(checker, symbol);
             if (meaning._value != symbol._value)
             {
-                _row(checker, symbol).uses++; // the import's own use, for 05's W1702
+                _use(checker, symbol); // the import's own use, for 05's W1702
             }
             return _symbol_operand(checker, context, node, meaning);
         }
@@ -1058,11 +1058,11 @@ namespace pyco
                 symbol_t symbol = _meaning(checker, found);
                 if (symbol._value != found._value)
                 {
-                    _row(checker, found).uses++;
+                    _use(checker, found);
                 }
                 _record_symbol(context, node, symbol);
+                _use(checker, symbol);
                 symbol_row_t &row = _row(checker, symbol);
-                row.uses++;
                 if (row.flags & SYMBOL_ERRONEOUS)
                 {
                     break; // reported where it was declared
@@ -1108,7 +1108,7 @@ namespace pyco
                 symbol_t module = {0};
                 if (_is_qualified(checker, context, node, &module))
                 {
-                    _row(checker, module).uses++;
+                    _use(checker, module);
                     _record_symbol(context, operand, module);
                     symbol_t reached = _export(checker, context, node, module, true);
                     if (reached._value == 0)
@@ -1210,6 +1210,33 @@ namespace pyco
             }
         }
 
+        // `T{}` of a scalar type (06 "Default values", 05's F3): its default value, `0`, `0.0` or `false`, a constant
+        // expression as a literal whose field values are all constant is, so E0205's fix `x := T{}` compiles in M3.
+        // Any other `T{...}` is beyond M3's subset.
+        static bool _scalar_default(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t *value)
+        {
+            uint32_t type_node = syntax::child(context.tree, node, 0);
+            if (syntax::child_count(context.tree, node) != 1 || _kind(context, type_node) != syntax::node_kind_t::name)
+            {
+                return false;
+            }
+            symbol_t found = _lookup(checker, context, _name(context, type_node));
+            symbol_t symbol = _meaning(checker, found);
+            if (symbol._value == 0 || _row(checker, symbol).kind != symbol_kind_t::built_in_type || !is_scalar(_row(checker, symbol).type))
+            {
+                return false;
+            }
+            if (symbol._value != found._value)
+            {
+                _use(checker, found);
+            }
+            _record_symbol(context, type_node, symbol);
+            _use(checker, symbol);
+            type_t type = _row(checker, symbol).type;
+            *value = {.type = type, .value = _typed_value(checker, type, 0)};
+            return true;
+        }
+
         // Every form that does not recurse: the leaves, `_`, and the constructs beyond M3's subset, each ended
         // `unsupported` with its feature (R5) and its parts checked.
         PYCO_NOINLINE static _operand_t _other_expression(_checker_t *checker, const _context_t &context, uint32_t node)
@@ -1243,8 +1270,13 @@ namespace pyco
                 break;
             case syntax::node_kind_t::struct_literal:
             {
-                // `T { ... }` goes by its type (06): an array's, a map's or an optional's is theirs, anything else a
-                // struct's.
+                // `T { ... }` goes by its type (06): a scalar's default value is M3's, an array's, a map's or an
+                // optional's is theirs, and anything else a struct's.
+                _operand_t value = ERROR_OPERAND;
+                if (_scalar_default(checker, context, node, &value))
+                {
+                    return value;
+                }
                 syntax::node_kind_t type = _kind(context, syntax::child(context.tree, node, 0));
                 bool array = type == syntax::node_kind_t::array_type || type == syntax::node_kind_t::fixed_array_type;
                 feature_t feature = array ? feature_t::arrays : (type == syntax::node_kind_t::map_type ? feature_t::maps : (type == syntax::node_kind_t::optional_type ? feature_t::optionals : feature_t::structs));

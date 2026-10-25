@@ -52,6 +52,82 @@ namespace pyco
             }
         }
 
+        // Whether `text` from `at` to `to` is ASCII alone, read eight bytes at a time.
+        static bool _ascii(core::string_view_t text, uint32_t at, uint32_t to)
+        {
+            for (; at + 8 <= to; at += 8)
+            {
+                uint64_t word = 0;
+                memcpy(&word, text.data + at, 8);
+                if (word & 0x8080808080808080ull)
+                {
+                    return false;
+                }
+            }
+            for (; at < to; at++)
+            {
+                if (static_cast<unsigned char>(text.data[at]) & 0x80)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // A file's column marks (source.h), from the line starts just added: each line's steps of the column count
+        // walked from its start, a run of ASCII taken whole, since each of its bytes is a step, and anything else
+        // decoded as `position` decodes it.
+        static bool _add_column_marks(registry_t *registry, core::string_view_t text, core::view_t<const uint32_t> starts)
+        {
+            uint32_t first = registry->_column_marks.count;
+            uint32_t blocks = text.length / COLUMN_MARK_SPACING + 1;
+            if (!core::resize(&registry->_column_marks, first + blocks))
+            {
+                return false;
+            }
+            column_mark_t *marks = registry->_column_marks.data + first;
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                marks[block] = {.offset = UINT32_MAX, .column = 0};
+            }
+            uint32_t block = 0;
+            for (uint32_t line = 0; line < starts.count; line++)
+            {
+                uint32_t at = starts.data[line];
+                uint32_t end = line + 1 < starts.count ? starts.data[line + 1] : text.length;
+                uint32_t counted = 0;
+                // The line's end is the next line's start, whose count starts again, so no mark of this line's is
+                // there.
+                while (at < end && block < blocks)
+                {
+                    while (block < blocks && at >= block * COLUMN_MARK_SPACING)
+                    {
+                        marks[block++] = {.offset = at, .column = counted};
+                    }
+                    if (block >= blocks)
+                    {
+                        break;
+                    }
+                    // To the next multiple, or the line's end: whole when it is ASCII, step by step otherwise.
+                    uint32_t next = block * COLUMN_MARK_SPACING < end ? block * COLUMN_MARK_SPACING : end;
+                    if (_ascii(text, at, next))
+                    {
+                        counted += next - at;
+                        at = next;
+                        continue;
+                    }
+                    while (at < next)
+                    {
+                        uint32_t code_point = 0;
+                        uint32_t size = core::decode_utf8(text.data + at, text.length - at, &code_point);
+                        at += size ? size : 1;
+                        counted++;
+                    }
+                }
+            }
+            return true;
+        }
+
         add_result_t add_file(registry_t *registry, core::string_view_t path, core::string_view_t text, uint32_t module, uint32_t *file)
         {
             registry->_files.allocator = registry->allocator;
@@ -71,11 +147,10 @@ namespace pyco
                 result = add_result_t::too_large;
             }
             uint32_t first_line = registry->_line_starts.count;
-            if (!core::push(&registry->_line_starts, 0u) || !_add_line_starts(registry, text))
-            {
-                registry->_line_starts.count = first_line;
-                return add_result_t::refused;
-            }
+            uint32_t first_mark = registry->_column_marks.count;
+            registry->_column_marks.allocator = registry->allocator;
+            bool kept = core::push(&registry->_line_starts, 0u) && _add_line_starts(registry, text) &&
+                        _add_column_marks(registry, text, {.data = registry->_line_starts.data + first_line, .count = registry->_line_starts.count - first_line});
             file_t added = {
                 .path = path,
                 .text = text,
@@ -83,10 +158,12 @@ namespace pyco
                 .base = static_cast<uint32_t>(used),
                 .line_count = registry->_line_starts.count - first_line,
                 ._first_line = first_line,
+                ._first_mark = first_mark,
             };
-            if (!core::push(&registry->_files, added))
+            if (!kept || !core::push(&registry->_files, added))
             {
                 registry->_line_starts.count = first_line;
+                registry->_column_marks.count = first_mark;
                 return add_result_t::refused;
             }
             registry->_used = static_cast<uint32_t>(used + text.length + 1);
@@ -158,16 +235,9 @@ namespace pyco
             return true;
         }
 
-        position_t position(const registry_t *registry, location_t location)
+        // The last line whose start is at or before `offset`, from 1.
+        static uint32_t _line(core::view_t<const uint32_t> starts, uint32_t offset)
         {
-            uint32_t file_index = 0;
-            bool found = file_of(registry, location, &file_index);
-            PYCO_ASSERT(found, "a location some file of the registry has");
-            PYCO_UNUSED(found); // checked by the assert only
-            const file_t &in = file(registry, file_index);
-            uint32_t offset = location._value - in.base;
-            core::view_t<const uint32_t> starts = line_starts(registry, file_index);
-            // The last line whose start is at or before the offset.
             uint32_t low = 0;
             uint32_t high = starts.count;
             while (low < high)
@@ -182,10 +252,42 @@ namespace pyco
                     high = middle;
                 }
             }
+            return low;
+        }
+
+        uint32_t line_of(const registry_t *registry, location_t location)
+        {
+            uint32_t file_index = 0;
+            bool found = file_of(registry, location, &file_index);
+            PYCO_ASSERT(found, "a location some file of the registry has");
+            PYCO_UNUSED(found); // checked by the assert only
+            return _line(line_starts(registry, file_index), location._value - file(registry, file_index).base);
+        }
+
+        position_t position(const registry_t *registry, location_t location)
+        {
+            uint32_t file_index = 0;
+            bool found = file_of(registry, location, &file_index);
+            PYCO_ASSERT(found, "a location some file of the registry has");
+            PYCO_UNUSED(found); // checked by the assert only
+            const file_t &in = file(registry, file_index);
+            uint32_t offset = location._value - in.base;
+            core::view_t<const uint32_t> starts = line_starts(registry, file_index);
+            uint32_t low = _line(starts, offset);
             uint32_t line_start = starts.data[low - 1];
-            // Columns count code points; a byte that does not begin valid UTF-8 counts as one, as a tab does.
-            uint32_t column = 1;
-            for (uint32_t at = line_start; at < offset; column++)
+            // Columns count code points; a byte that does not begin valid UTF-8 counts as one, as a tab does. The count
+            // starts at the mark at or before the offset when it is on the offset's line, and else at the line's start,
+            // which is then within two spacings of the offset.
+            const column_mark_t *marks = registry->_column_marks.data + in._first_mark;
+            uint32_t block = offset / COLUMN_MARK_SPACING;
+            if (marks[block].offset > offset && block > 0)
+            {
+                block--;
+            }
+            const column_mark_t &mark = marks[block];
+            bool marked = mark.offset <= offset && mark.offset >= line_start;
+            uint32_t column = marked ? mark.column + 1 : 1;
+            for (uint32_t at = marked ? mark.offset : line_start; at < offset; column++)
             {
                 uint32_t code_point = 0;
                 uint32_t size = core::decode_utf8(in.text.data + at, in.text.length - at, &code_point);
@@ -228,6 +330,7 @@ namespace pyco
         {
             core::destroy(&registry->_files);
             core::destroy(&registry->_line_starts);
+            core::destroy(&registry->_column_marks);
             *registry = {.allocator = registry->allocator};
         }
     } // namespace source

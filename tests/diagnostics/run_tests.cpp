@@ -266,6 +266,69 @@ static void the_report_past_the_limit_is_e9905(test::context_t *context)
     core::free(context->allocator, text, size, 1);
 }
 
+// `warnings` reports of W0201 in warned.pyco, module 1, then `errors` of E0202 in wrong.pyco, module 2, each at its own
+// offset of `text`, two bytes a report, into `list`, finished. The error's module is another, so `finish` keeps the
+// warnings (diagnostics.md, "Errors and warnings together"), and the caller's `text` outlives the registry.
+static bool _warnings_then_errors(source::registry_t *registry, diagnostics::list_t *list, core::string_view_t text, uint32_t warnings, uint32_t errors)
+{
+    uint32_t warned = 0;
+    uint32_t wrong = 0;
+    bool kept = source::add_file(registry, core::text("warned.pyco"), core::slice(text, 0, 2 * warnings), 1, &warned) == source::add_result_t::added &&
+                source::add_file(registry, core::text("wrong.pyco"), core::slice(text, 2 * warnings, text.length), 2, &wrong) == source::add_result_t::added;
+    for (uint32_t index = 0; index < warnings && kept; index++)
+    {
+        kept = diagnostics::report(list, diagnostics::code_t::w0201, _range(registry, warned, 2 * index, 2 * index + 1), core::text("a"));
+    }
+    for (uint32_t index = 0; index < errors && kept; index++)
+    {
+        kept = diagnostics::report(list, diagnostics::code_t::e0202, _range(registry, wrong, 2 * index, 2 * index + 1), core::text("a"));
+    }
+    return kept && diagnostics::finish(list, registry);
+}
+
+static void warnings_past_the_limit_are_dropped(test::context_t *context)
+{
+    // A warning never stops a module compiling (diagnostics.md), so past the limit one is dropped with no report, and
+    // the list stays free of errors (05 on 003-05-2's AL3): 10,001 warnings keep 10,000.
+    const uint32_t warnings = diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 1;
+    const uint32_t size = 2 * warnings;
+    char *text = static_cast<char *>(core::allocate(context->allocator, size, 1));
+    PYCO_REQUIRE(context, text != nullptr);
+    memset(text, 'a', size);
+    source::registry_t registry = {.allocator = context->allocator};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    PYCO_CHECK(context, _warnings_then_errors(&registry, &list, {.data = text, .length = size}, warnings, 0));
+    PYCO_CHECK_EQUAL(context, diagnostics::count(&list), diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
+    PYCO_CHECK(context, !diagnostics::has_errors(&list));
+    diagnostics::destroy(&list);
+    source::destroy(&registry);
+    core::free(context->allocator, text, size, 1);
+}
+
+static void an_error_past_the_limit_is_e9905(test::context_t *context)
+{
+    // 10,000 warnings fill the list, and the error after them is E9905 at its own range, last (05 on 003-05-2's AL3).
+    const uint32_t warnings = diagnostics::DIAGNOSTIC_MAXIMUM_COUNT;
+    const uint32_t size = 2 * (warnings + 1);
+    char *text = static_cast<char *>(core::allocate(context->allocator, size, 1));
+    PYCO_REQUIRE(context, text != nullptr);
+    memset(text, 'a', size);
+    source::registry_t registry = {.allocator = context->allocator};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    PYCO_CHECK(context, _warnings_then_errors(&registry, &list, {.data = text, .length = size}, warnings, 1));
+    bool counted = diagnostics::count(&list) == diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 1;
+    PYCO_CHECK(context, counted && diagnostics::has_errors(&list));
+    if (counted)
+    {
+        diagnostics::diagnostic_t first = diagnostics::diagnostic(&list, 0);
+        diagnostics::diagnostic_t last = diagnostics::diagnostic(&list, diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
+        PYCO_CHECK(context, first.code == diagnostics::code_t::w0201 && last.code == diagnostics::code_t::e9905 && source::position(&registry, last.range.start).offset == 0);
+    }
+    diagnostics::destroy(&list);
+    source::destroy(&registry);
+    core::free(context->allocator, text, size, 1);
+}
+
 static void list_refusal_changes_nothing(test::context_t *context)
 {
     bool clean = true;
@@ -402,6 +465,49 @@ static void text_shows_the_source_and_carets(test::context_t *context)
     source::destroy(&registry);
 }
 
+static void text_shows_a_window_of_a_long_line(test::context_t *context)
+{
+    // A long line's excerpt is 64 bytes on each side of the range's start, `…` where the line goes on, and an edit's
+    // text past 64 bytes its first 64 and `…`, so each diagnostic's text is bounded whatever its line (003-05-2's AL5).
+    char line[208];
+    memset(line, 'a', 100);
+    memcpy(line + 100, "target", 6);
+    memset(line + 106, 'b', 100);
+    line[206] = '\n';
+    line[207] = '\0';
+    char inserted[101];
+    memset(inserted, 'c', 100);
+    inserted[100] = '\0';
+    source::registry_t registry = {.allocator = context->allocator};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    uint32_t file = 0;
+    PYCO_REQUIRE(context, source::add_file(&registry, core::text("long.pyco"), core::text(line), 0, &file) == source::add_result_t::added);
+    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, file, 100, 106)));
+    PYCO_REQUIRE(context, diagnostics::fix(&list, diagnostics::applicability_t::manual, core::text("rewrite it")));
+    PYCO_REQUIRE(context, diagnostics::edit(&list, _range(&registry, file, 0, 0), core::text(inserted)));
+    PYCO_REQUIRE(context, diagnostics::edit(&list, _range(&registry, file, 1, 206), core::text("")));
+    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    PYCO_REQUIRE(context, diagnostics::render_text(&list, &registry, &text));
+    core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
+    bool built = core::append(&expected, core::text("long.pyco:1:101: error E0106: `;` does not end a statement in Pyco: a line ending does\n 1 | \xE2\x80\xA6")) &&
+                 core::append_repeated(&expected, 'a', 64) && core::append(&expected, core::text("target")) && core::append_repeated(&expected, 'b', 58) &&
+                 core::append(&expected, core::text("\xE2\x80\xA6\n   |  ")) && core::append_repeated(&expected, ' ', 64) && core::append(&expected, core::text("^^^^^^\nfix (manual): rewrite it\n  long.pyco:1:1: insert `")) &&
+                 core::append_repeated(&expected, 'c', 64) && core::append(&expected, core::text("\xE2\x80\xA6`\n  long.pyco:1:2: remove `")) && core::append_repeated(&expected, 'a', 64) &&
+                 core::append(&expected, core::text("\xE2\x80\xA6`\n"));
+    PYCO_REQUIRE(context, built);
+    bool same = core::equal(core::view(&text), core::view(&expected));
+    PYCO_CHECK(context, same);
+    if (!same)
+    {
+        fprintf(stderr, "rendered:\n%.*s\n", static_cast<int>(text.bytes.count), text.bytes.data);
+    }
+    core::destroy(&expected);
+    core::destroy(&text);
+    diagnostics::destroy(&list);
+    source::destroy(&registry);
+}
+
 static void renderer_refusal_leaves_the_output_as_it_was(test::context_t *context)
 {
     source::registry_t registry = {.allocator = context->allocator};
@@ -450,6 +556,7 @@ static int32_t _deliberate_overlapping_edits()
     diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("two edits"));
     diagnostics::edit(&list, _range(&registry, file, 1, 4), core::text("x"));
     diagnostics::edit(&list, _range(&registry, file, 3, 5), core::text("y"));
+    diagnostics::finish(&list, &registry); // where the edits are checked, once, against each other
     diagnostics::destroy(&list);
     source::destroy(&registry);
     return 0;
@@ -463,9 +570,12 @@ static const test::case_t CASES[] = {
     {"warnings_go_when_an_error_remains", warnings_go_when_an_error_remains},
     {"warnings_go_only_where_their_module_has_an_error", warnings_go_only_where_their_module_has_an_error},
     {"the_report_past_the_limit_is_e9905", the_report_past_the_limit_is_e9905},
+    {"warnings_past_the_limit_are_dropped", warnings_past_the_limit_are_dropped},
+    {"an_error_past_the_limit_is_e9905", an_error_past_the_limit_is_e9905},
     {"list_refusal_changes_nothing", list_refusal_changes_nothing},
     {"json_escapes_and_lays_out_every_field", json_escapes_and_lays_out_every_field},
     {"text_shows_the_source_and_carets", text_shows_the_source_and_carets},
+    {"text_shows_a_window_of_a_long_line", text_shows_a_window_of_a_long_line},
     {"renderer_refusal_leaves_the_output_as_it_was", renderer_refusal_leaves_the_output_as_it_was},
 };
 

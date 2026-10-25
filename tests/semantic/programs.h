@@ -16,6 +16,12 @@ struct memory_source_t
     const program_file_t *files;
     uint32_t count;
     const char *host; // a module the host declares besides `test`, or none
+    uint32_t *reads;  // each file's reads, by its index in `files`, counted when a case asks
+    // Built once, so a program of many files costs the source no scan per call: each file by its path, and each
+    // directory's `.pyco` files directly in it, as a chain through `next_in`.
+    pyco::core::hash_map_t<pyco::core::string_view_t, uint32_t> by_path;
+    pyco::core::hash_map_t<pyco::core::string_view_t, uint32_t> first_in; // a directory to 1 + its first file
+    pyco::core::array_t<uint32_t> next_in;                                // a file to 1 + the next of its directory, 0 for none
 };
 
 // A program resolved from `main.pyco` and checked, with everything it needs.
@@ -40,9 +46,10 @@ struct program_case_t
     const char *listing;
 };
 
-void compile_hosted(const pyco::allocator_t *allocator, const pyco::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled);
+// `reads`, when given, holds a count for each file, which each read of it adds to.
+void compile_hosted(const pyco::allocator_t *allocator, const pyco::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads = nullptr);
 // As compile_hosted, with the runner's test host alone.
-void compile_program(const pyco::allocator_t *allocator, const pyco::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled);
+void compile_program(const pyco::allocator_t *allocator, const pyco::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads = nullptr);
 void destroy_program(compiled_program_t *compiled);
 bool same_text(pyco::core::string_view_t text, const char *expected);
 // Each diagnostic as `E1711 first.pyco:1 \`second\``, in the final order, with its labels and notes below it.
@@ -58,5 +65,6 @@ bool value_is(pyco::test::context_t *context, const compiled_program_t *compiled
 // Each program of a table compiled with `entry` required, its listing held to the row's, a failure named at `file`
 // and `line`.
 void run_programs(pyco::test::context_t *context, const program_case_t *programs, uint32_t count, const char *entry, const char *file, int32_t line);
-// Diagnostic `index`'s fixes, each as its kind and message, then its file's text with the fix's edits applied.
+// Diagnostic `index`'s fixes, each as its kind and message, then its file's text with the fix's edits applied, and
+// then each other file the fix edits, after a `# path` line.
 bool fixed_text(const compiled_program_t *compiled, uint32_t index, pyco::core::string_builder_t *out);

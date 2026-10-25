@@ -217,6 +217,10 @@ export area :: function(width int, height int) int {
     return width * height
 }
 
+export doubled_area :: function(width int, height int) int {
+    return scale(area(width, height))
+}
+
 scale :: function(value int) int {
     return value * 2
 }
@@ -229,6 +233,10 @@ main :: function() int {
     return shapes.scale(3)   # expect error E1713 at "shapes.scale"
 }
 # file: shapes.pyco
+export doubled :: function(value int) int {
+    return scale(value)
+}
+
 scale :: function(value int) int {
     return value * 2
 }
@@ -305,14 +313,22 @@ export area :: function(width int, height int) int {
 
 ```pyco
 import shapes   # expect warning W1701 at "shapes"
-import math { sqrt, floor }   # expect warning W1702 at "floor"
+import scales { quarter, double }   # expect warning W1702 at "double"
 
 main :: function() float {
-    return sqrt(16.0)
+    return quarter(16.0)
 }
 # file: shapes.pyco
 export area :: function(width int, height int) int {
     return width * height
+}
+# file: scales.pyco
+export quarter :: function(value float) float {
+    return value / 4.0
+}
+
+export double :: function(value float) float {
+    return value * 2.0
 }
 # expect: 4.0
 ```

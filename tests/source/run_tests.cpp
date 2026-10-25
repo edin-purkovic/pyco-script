@@ -53,6 +53,11 @@ static void line_tables_follow_every_line_ending(test::context_t *context)
     // The carriage return of a pair belongs to its line's ending: the line feed is still on line 2.
     position = source::position(&registry, _at(&registry, file, 5));
     PYCO_CHECK(context, position.line == 2 && position.column == 4);
+    // line_of gives position's line at every offset, its end included, without counting the column.
+    for (uint32_t offset = 0; offset <= 10; offset++)
+    {
+        PYCO_CHECK_EQUAL(context, source::line_of(&registry, _at(&registry, file, offset)), source::position(&registry, _at(&registry, file, offset)).line);
+    }
     source::destroy(&registry);
 }
 
@@ -84,6 +89,76 @@ static void columns_count_code_points(test::context_t *context)
         PYCO_CHECK_EQUAL(context, position.line, 1u);
     }
     source::destroy(&registry);
+}
+
+// The column `position` counts from a line's start, the reference its marks must agree with.
+static uint32_t _reference_column(core::string_view_t text, uint32_t line_start, uint32_t offset)
+{
+    uint32_t column = 1;
+    for (uint32_t at = line_start; at < offset; column++)
+    {
+        uint32_t code_point = 0;
+        uint32_t size = core::decode_utf8(text.data + at, text.length - at, &code_point);
+        at += size ? size : 1;
+    }
+    return column;
+}
+
+static const uint32_t COLUMN_LINE_FIRST = source::COLUMN_MARK_SPACING - 1;
+static const uint32_t COLUMN_LINE_SECOND = source::COLUMN_MARK_SPACING - 2;
+
+static void columns_hold_on_long_lines(test::context_t *context)
+{
+    // Long lines of ASCII, characters of two, three and four bytes, invalid bytes and tabs, with every kind of line
+    // ending, so the column marks (003-05-2's AL5) fall inside characters, at line starts and past a line's end: at
+    // every offset, the end included, `position` gives the line and column of a count from the line's start.
+    const char *pieces[] = {"a", "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80", "\xFF", "\t", "bc"};
+    const char *endings[] = {"\n", "\r\n", "\r"};
+    char *text = static_cast<char *>(core::allocate(context->allocator, 40000, 1));
+    PYCO_REQUIRE(context, text != nullptr);
+    // A line of 511 bytes and its line feed, then one of 510 and its carriage return and line feed: each next line
+    // starts exactly at a multiple of the spacing, where its own mark must count from 0.
+    memset(text, 'x', COLUMN_LINE_FIRST);
+    text[COLUMN_LINE_FIRST] = '\n';
+    memset(text + COLUMN_LINE_FIRST + 1, 'y', COLUMN_LINE_SECOND);
+    memcpy(text + COLUMN_LINE_FIRST + 1 + COLUMN_LINE_SECOND, "\r\n", 2);
+    uint32_t length = 2 * source::COLUMN_MARK_SPACING;
+    uint32_t seed = 7;
+    for (uint32_t line = 0; line < 12; line++)
+    {
+        uint32_t bytes = line % 3 == 0 ? 3000 : (line % 3 == 1 ? 511 : 1);
+        for (uint32_t written = 0; written < bytes && length < 39000;)
+        {
+            seed = seed * 1103515245u + 12345u;
+            const char *piece = pieces[(seed >> 16) % PYCO_COUNT_OF(pieces)];
+            uint32_t size = static_cast<uint32_t>(strlen(piece));
+            memcpy(text + length, piece, size);
+            length += size;
+            written += size;
+        }
+        const char *ending = endings[line % PYCO_COUNT_OF(endings)];
+        memcpy(text + length, ending, strlen(ending));
+        length += static_cast<uint32_t>(strlen(ending));
+    }
+    source::registry_t registry = {.allocator = context->allocator};
+    uint32_t file = 0;
+    core::string_view_t view = {.data = text, .length = length};
+    PYCO_REQUIRE(context, source::add_file(&registry, core::text("long.pyco"), view, 0, &file) == source::add_result_t::added);
+    core::view_t<const uint32_t> starts = source::line_starts(&registry, file);
+    uint32_t line = 1;
+    uint32_t wrong = 0;
+    for (uint32_t offset = 0; offset <= length; offset++)
+    {
+        while (line < starts.count && starts.data[line] <= offset)
+        {
+            line++;
+        }
+        source::position_t position = source::position(&registry, _at(&registry, file, offset));
+        wrong += position.line != line || position.column != _reference_column(view, starts.data[line - 1], offset) ? 1 : 0;
+    }
+    PYCO_CHECK_EQUAL(context, wrong, 0u);
+    source::destroy(&registry);
+    core::free(context->allocator, text, 40000, 1);
 }
 
 static void locations_are_one_space_across_files(test::context_t *context)
@@ -211,6 +286,7 @@ static const test::case_t CASES[] = {
     {"line_tables_follow_every_line_ending", line_tables_follow_every_line_ending},
     {"an_empty_file_has_one_line_and_its_end", an_empty_file_has_one_line_and_its_end},
     {"columns_count_code_points", columns_count_code_points},
+    {"columns_hold_on_long_lines", columns_hold_on_long_lines},
     {"locations_are_one_space_across_files", locations_are_one_space_across_files},
     {"files_keep_the_module_they_are_given", files_keep_the_module_they_are_given},
     {"registry_refusal_changes_nothing", registry_refusal_changes_nothing},

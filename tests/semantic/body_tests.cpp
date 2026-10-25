@@ -28,7 +28,7 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
     // declarations, misplaced definitions, assignment and its targets, compound assignment, `++`, expression
     // statements, conditions, loops and labels, `defer`, `return`, and the ternary's arms.
     const program_case_t PROGRAMS[] = {
-        _one("a local", "f :: function() int {\n    count := 1\n    return count\n}\n", ""),
+        _one("a local", "f :: function() int {\n    count := 1\n    return count\n}\n", "W0203 main.pyco:1 `f`\n"),
         _one("more values", "f :: function() int {\n    first, second := 1, 2, 3\n    return first + second\n}\n", "E0420 main.pyco:2 `1, 2, 3`\n"),
         _one("one value for two", "f :: function() int {\n    first, second := 1\n    return first\n}\n", "E0420 main.pyco:2 `1`\n"),
         _one("three names for two results", CALLEES "f :: function() int {\n    low, middle, high := pair()\n    return low\n}\n", "E0515 main.pyco:13 `low, middle, high`\n"),
@@ -36,8 +36,14 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
         _one("a name for none", CALLEES "f :: function() int {\n    nothing := reset()\n    return 1\n}\n", "E0514 main.pyco:13 `reset()`\n"),
         _one("two results as an argument", CALLEES "f :: function() int {\n    return square(pair())\n}\n", "E0514 main.pyco:13 `pair()`\n"),
         _one("none discarded", CALLEES "f :: function() {\n    _ = reset()\n}\n", "E0514 main.pyco:13 `reset()`\n"),
-        _one("two results discarded", CALLEES "f :: function() {\n    _ = pair()\n    _ = square(2)\n    _ = 5\n}\n", ""),
-        _one("destructured", CALLEES "f :: function() int {\n    low, _ := pair()\n    return low\n}\n", ""),
+        _one("two results discarded", CALLEES "f :: function() {\n    _ = pair()\n    _ = square(2)\n    _ = 5\n}\n", "W0203 main.pyco:1 `square`\n"
+                                                                                                                      "W0203 main.pyco:5 `pair`\n"
+                                                                                                                      "W0203 main.pyco:9 `reset`\n"
+                                                                                                                      "W0203 main.pyco:12 `f`\n"),
+        _one("destructured", CALLEES "f :: function() int {\n    low, _ := pair()\n    return low\n}\n", "W0203 main.pyco:1 `square`\n"
+                                                                                                         "W0203 main.pyco:5 `pair`\n"
+                                                                                                         "W0203 main.pyco:9 `reset`\n"
+                                                                                                         "W0203 main.pyco:12 `f`\n"),
         _one("`_` read", "f :: function() int {\n    value := _\n    return value\n}\n", "E0404 main.pyco:2 `_`\n"),
         _one("`_` declared", "f :: function() {\n    _ := 5\n}\n", "E0404 main.pyco:2 `_`\n"),
         _one("a written type", "f :: function() int {\n    count: int = 5\n    return count\n}\n", "E0205 main.pyco:2 `count: int`\n"),
@@ -52,7 +58,7 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
         _one("a by-value parameter", "f :: function(steps int) int {\n    steps -= 1\n    return steps\n}\n",
              "E0507 main.pyco:2 `steps`\n  note a by-value parameter is the caller's value, copied: make it `&mutable` for the caller's variable to change, or copy it into a local\n"),
         _one("a `&` parameter", "f :: function(&value int) {\n    value = 0\n}\n", "E0512 main.pyco:2 `value`\n  note a `&` parameter only reads the caller's value: make it `&mutable` for the caller's variable to change\n"),
-        _one("a `&mutable` parameter", "f :: function(&mutable value int) {\n    value = 0\n    value += 1\n    value++\n}\n", ""),
+        _one("a `&mutable` parameter", "f :: function(&mutable value int) {\n    value = 0\n    value += 1\n    value++\n}\n", "W0203 main.pyco:1 `f`\n"),
         _one("a loop variable", "f :: function() {\n    for index in 0 ..< 3 {\n        index += 2\n    }\n}\n", "E0408 main.pyco:3 `index`\n"),
         _one("a call", CALLEES "f :: function() {\n    square(2) = 2\n}\n", "E0413 main.pyco:13 `square(2)`\n"),
         _one("a function", CALLEES "f :: function() {\n    reset = 1\n}\n", "E0413 main.pyco:13 `reset`\n"),
@@ -60,9 +66,14 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
         _one("an undeclared target", "f :: function() {\n    total = 5\n}\n", "E0202 main.pyco:2 `total`\n  note `:=` declares a new local\n"),
         _one("another type", "f :: function() {\n    count := 1\n    count = true\n}\n", "E0316 main.pyco:3 `true`\n"),
         _one("a constant too large", "f :: function() {\n    small := uint8(1)\n    small = 300\n}\n", "E0304 main.pyco:3 `300`\n"),
-        _one("a swap", "f :: function() int {\n    first := 1\n    second := 2\n    first, second = second, first\n    return first\n}\n", ""),
+        _one("a swap", "f :: function() int {\n    first := 1\n    second := 2\n    first, second = second, first\n    return first\n}\n", "W0203 main.pyco:1 `f`\n"),
         _one("three values for two", "f :: function() {\n    first := 1\n    second := 2\n    first, second = 1, 2, 3\n}\n", "E0420 main.pyco:4 `1, 2, 3`\n"),
-        _one("results assigned", CALLEES "f :: function() {\n    low := 0\n    high := 0\n    low, high = pair()\n}\n", ""),
+        _one("results assigned", CALLEES "f :: function() {\n    low := 0\n    high := 0\n    low, high = pair()\n}\n", "W0203 main.pyco:1 `square`\n"
+                                                                                                                        "W0203 main.pyco:5 `pair`\n"
+                                                                                                                        "W0203 main.pyco:9 `reset`\n"
+                                                                                                                        "W0203 main.pyco:12 `f`\n"
+                                                                                                                        "W0202 main.pyco:13 `low`\n"
+                                                                                                                        "W0202 main.pyco:14 `high`\n"),
         _one("a result of another type", CALLEES "f :: function() {\n    low := 0.5\n    high := 0\n    low, high = pair()\n}\n", "E0316 main.pyco:15 `pair()`\n"),
         // Compound assignment and `++` take the operator's rules (04).
         _one("a float into an int", "f :: function() {\n    count := 1\n    count += 0.5\n}\n", "E0305 main.pyco:3 `0.5`\n"),
@@ -70,7 +81,8 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
              "E0301 main.pyco:4 `count += ratio`\n  label main.pyco:4 `count` this is `int`\n  label main.pyco:4 `ratio` this is `float`\n"),
         _one("a bool", "f :: function() {\n    ready := true\n    ready += 1\n}\n", "E0302 main.pyco:3 `ready += 1`\n"),
         _one("a zero divisor", "f :: function() {\n    count := 1\n    count /= 0\n}\n", "E0306 main.pyco:3 `0`\n"),
-        _one("a shift by another type", "f :: function() {\n    bits := 1\n    count := uint8(2)\n    bits <<= count\n}\n", ""),
+        _one("a shift by another type", "f :: function() {\n    bits := 1\n    count := uint8(2)\n    bits <<= count\n}\n", "W0203 main.pyco:1 `f`\n"
+                                                                                                                            "W0202 main.pyco:2 `bits`\n"),
         _one("a bool incremented", "f :: function() {\n    ready := true\n    ready++\n}\n", "E0302 main.pyco:3 `ready++`\n"),
         _one("`_` compounded", "f :: function() {\n    _ += 1\n    _++\n}\n", "E0404 main.pyco:2 `_`\nE0404 main.pyco:3 `_`\n"),
         // Expression statements (04).
@@ -79,7 +91,10 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
         _one("a value dropped", CALLEES "f :: function() {\n    square(2)\n}\n", "E0403 main.pyco:13 `square(2)`\n"),
         _one("a built-in's value dropped", "f :: function() {\n    count := 1\n    abs(count)\n    saturating_convert[uint8](count)\n}\n", "E0403 main.pyco:3 `abs(count)`\nE0403 main.pyco:4 `saturating_convert[uint8](count)`\n"),
         _one("results dropped", CALLEES "f :: function() {\n    pair()\n}\n", "E0403 main.pyco:13 `pair()`\n"),
-        _one("calls that return nothing", CALLEES "f :: function() {\n    reset()\n    assert(true)\n}\n", ""),
+        _one("calls that return nothing", CALLEES "f :: function() {\n    reset()\n    assert(true)\n}\n", "W0203 main.pyco:1 `square`\n"
+                                                                                                           "W0203 main.pyco:5 `pair`\n"
+                                                                                                           "W0203 main.pyco:9 `reset`\n"
+                                                                                                           "W0203 main.pyco:12 `f`\n"),
         // Conditions (04).
         _one("an assertion's condition", "f :: function() {\n    count := 1\n    assert(count)\n}\n", "E0401 main.pyco:3 `count`\n"),
         _one("an assertion's arguments", "f :: function() {\n    assert()\n}\n", "E0505 main.pyco:2 `assert()`\n"),
@@ -89,21 +104,21 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
         _one("floats", "f :: function() {\n    for step in 0.0 ..< 1.0 {\n    }\n}\n", "E0409 main.pyco:2 `0.0 ..< 1.0`\n"),
         _one("two integer types", "f :: function() {\n    for step in int8(0) ..< int16(3) {\n    }\n}\n",
              "E0301 main.pyco:2 `int8(0) ..< int16(3)`\n  label main.pyco:2 `int8(0)` this is `int8`\n  label main.pyco:2 `int16(3)` this is `int16`\n"),
-        _one("an untyped bound adapting", "f :: function() int8 {\n    total := int8(0)\n    for step in 0 ..= int8(3) {\n        total += step\n    }\n    return total\n}\n", ""),
+        _one("an untyped bound adapting", "f :: function() int8 {\n    total := int8(0)\n    for step in 0 ..= int8(3) {\n        total += step\n    }\n    return total\n}\n", "W0203 main.pyco:1 `f`\n"),
         _one("an untyped bound too large", "f :: function() {\n    for step in 0 ..= int8(300) {\n    }\n}\n", "E0304 main.pyco:2 `int8(300)`\n"),
         // Jumps and labels (04).
         _one("`break` outside a loop", "f :: function() {\n    break\n}\n", "E0405 main.pyco:2 `break`\n"),
         _one("`continue` outside a loop", "f :: function() {\n    continue\n}\n", "E0405 main.pyco:2 `continue`\n"),
         _one("a label no loop has", "f :: function() {\n    while true {\n        break outer\n    }\n}\n", "E0406 main.pyco:3 `outer`\n"),
         _one("a label an enclosing loop has", "f :: function() {\n    grid: while true {\n        grid: while true {\n            break grid\n        }\n    }\n}\n", "E0407 main.pyco:3 `grid`\n"),
-        _one("sibling loops' labels", "f :: function() {\n    grid: while true {\n        break grid\n    }\n    grid: while true {\n        continue grid\n    }\n}\n", ""),
+        _one("sibling loops' labels", "f :: function() {\n    grid: while true {\n        break grid\n    }\n    grid: while true {\n        continue grid\n    }\n}\n", "W0203 main.pyco:1 `f`\n"),
         _one("a label's case", "f :: function() {\n    Outer: while true {\n        break Outer\n    }\n}\n", "E0207 main.pyco:2 `Outer`\n"),
-        _one("a label beside a local", "f :: function() int {\n    outer := 1\n    outer: while true {\n        break outer\n    }\n    return outer\n}\n", ""),
+        _one("a label beside a local", "f :: function() int {\n    outer := 1\n    outer: while true {\n        break outer\n    }\n    return outer\n}\n", "W0203 main.pyco:1 `f`\n"),
         // `defer` (04).
         _one("a return in a deferred block", "f :: function() int {\n    defer {\n        return 1\n    }\n    return 0\n}\n", "E0416 main.pyco:3 `return`\n"),
         _one("a break out of one", "f :: function() {\n    while true {\n        defer {\n            break\n        }\n    }\n}\n", "E0416 main.pyco:4 `break`\n"),
         _one("a labelled break out of one", "f :: function() {\n    outer: while true {\n        defer {\n            while true {\n                break outer\n            }\n        }\n    }\n}\n", "E0416 main.pyco:5 `break`\n"),
-        _one("a loop inside one", "f :: function() {\n    defer {\n        while true {\n            break\n        }\n    }\n}\n", ""),
+        _one("a loop inside one", "f :: function() {\n    defer {\n        while true {\n            break\n        }\n    }\n}\n", "W0203 main.pyco:1 `f`\n"),
         // A return out of one is held to nothing more than E0416, whose remedy removes it (one mistake, one report),
         // but its values are still checked as expressions.
         _one("no value out of one, for a result", "f :: function() int {\n    defer {\n        return\n    }\n    return 0\n}\n", "E0416 main.pyco:3 `return`\n"),
@@ -116,18 +131,21 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
         _one("a value for none", "f :: function() {\n    return 0\n}\n", "E0503 main.pyco:2 `0`\n"),
         _one("one value for two", "f :: function() (int, int) {\n    return 1\n}\n", "E0504 main.pyco:2 `return 1`\n"),
         _one("three values for two", "f :: function() (int, int) {\n    return 1, 2, 3\n}\n", "E0504 main.pyco:2 `return 1, 2, 3`\n"),
-        _one("forwarded", CALLEES "f :: function() (int, int) {\n    return pair()\n}\n", ""),
+        _one("forwarded", CALLEES "f :: function() (int, int) {\n    return pair()\n}\n", "W0203 main.pyco:1 `square`\n"
+                                                                                          "W0203 main.pyco:5 `pair`\n"
+                                                                                          "W0203 main.pyco:9 `reset`\n"
+                                                                                          "W0203 main.pyco:12 `f`\n"),
         _one("forwarded from another count", CALLEES "f :: function() (int, int, int) {\n    return pair()\n}\n", "E0504 main.pyco:13 `return pair()`\n"),
         _one("forwarded from other types", CALLEES "f :: function() (int, float) {\n    return pair()\n}\n", "E0316 main.pyco:13 `pair()`\n"),
         _one("a value of another type", "f :: function() int {\n    return true\n}\n", "E0316 main.pyco:2 `true`\n"),
         _one("a float for an int", "f :: function() int {\n    return 2.5\n}\n", "E0305 main.pyco:2 `2.5`\n"),
         _one("two results for one", CALLEES "f :: function() int {\n    return pair()\n}\n", "E0514 main.pyco:13 `pair()`\n"),
-        _one("values taking the results' types", "f :: function() (uint8, float64) {\n    return 200, 0.1\n}\n", ""),
+        _one("values taking the results' types", "f :: function() (uint8, float64) {\n    return 200, 0.1\n}\n", "W0203 main.pyco:1 `f`\n"),
         // The ternary's arms (04).
         _one("arms of two types", "f :: function() {\n    ready := true\n    count := 1\n    ratio := 0.5\n    value := if ready then count else ratio\n}\n", "E0418 main.pyco:5 `ratio`\n"),
         _one("an arm that returns nothing", CALLEES "f :: function() {\n    ready := true\n    value := if ready then reset() else 1\n}\n", "E0419 main.pyco:14 `reset()`\n"),
-        _one("untyped arms taking their place's type", "f :: function() uint8 {\n    ready := true\n    small := uint8(1)\n    small = if ready then 1 else 2\n    return if ready then 3 else small\n}\n", ""),
-        _one("untyped arms at their default", "f :: function() float {\n    ready := true\n    ratio := if ready then 1 else 2.5\n    return ratio\n}\n", ""),
+        _one("untyped arms taking their place's type", "f :: function() uint8 {\n    ready := true\n    small := uint8(1)\n    small = if ready then 1 else 2\n    return if ready then 3 else small\n}\n", "W0203 main.pyco:1 `f`\n"),
+        _one("untyped arms at their default", "f :: function() float {\n    ready := true\n    ratio := if ready then 1 else 2.5\n    return ratio\n}\n", "W0203 main.pyco:1 `f`\n"),
         _one("an arm too large for its place", "f :: function() {\n    ready := true\n    small := uint8(1)\n    small = if ready then 300 else 2\n}\n", "E0304 main.pyco:4 `300`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
@@ -146,9 +164,11 @@ void bodies_resolve_names_in_their_scopes(test::context_t *context)
         _one("a module-level definition", "LIMIT :: 1\n\nf :: function() int {\n    LIMIT :: 2\n    return LIMIT\n}\n", "E0201 main.pyco:4 `LIMIT`\n  label main.pyco:1 `LIMIT` declared here first\n"),
         {.name = "an import", .files = {{"main.pyco", "import shapes { area }\n\nf :: function() int {\n    area := 2\n    return area\n}\n"}, {"shapes.pyco", "export area :: function() int {\n    return 1\n}\n"}}, .count = 2, .listing = "E0201 main.pyco:4 `area`\n  label main.pyco:1 `area` declared here first\n"},
         _one("a loop variable", "f :: function() {\n    count := 1\n    for count in 0 ..< 3 {\n    }\n}\n", "E0201 main.pyco:3 `count`\n  label main.pyco:2 `count` declared here first\n"),
-        _one("sibling blocks", "f :: function() int {\n    total := 0\n    if total == 0 {\n        step := 5\n        total += step\n    }\n    if total > 0 {\n        step := 1\n        total -= step\n    }\n    step := 10\n    return total + step\n}\n", ""),
-        _one("a loop variable's scope", "f :: function() int {\n    for index in 0 ..< 3 {\n    }\n    index := 1\n    return index\n}\n", ""),
-        _one("a deferred block's scope", "f :: function() int {\n    defer {\n        step := 1\n    }\n    step := 2\n    return step\n}\n", ""),
+        _one("sibling blocks", "f :: function() int {\n    total := 0\n    if total == 0 {\n        step := 5\n        total += step\n    }\n    if total > 0 {\n        step := 1\n        total -= step\n    }\n    step := 10\n    return total + step\n}\n", "W0203 main.pyco:1 `f`\n"),
+        _one("a loop variable's scope", "f :: function() int {\n    for index in 0 ..< 3 {\n    }\n    index := 1\n    return index\n}\n", "W0203 main.pyco:1 `f`\n"
+                                                                                                                                           "W0201 main.pyco:2 `index`\n"),
+        _one("a deferred block's scope", "f :: function() int {\n    defer {\n        step := 1\n    }\n    step := 2\n    return step\n}\n", "W0203 main.pyco:1 `f`\n"
+                                                                                                                                              "W0201 main.pyco:3 `step`\n"),
         // Order (02 "Blocks and scopes").
         _one("used before", "f :: function() int {\n    doubled := base * 2\n    base := 21\n    return doubled + base\n}\n", "E0203 main.pyco:2 `base`\n  label main.pyco:3 `base` declared here\n"),
         _one("in its own initializer", "f :: function() int {\n    count := count + 1\n    return count\n}\n", "E0203 main.pyco:2 `count`\n  label main.pyco:2 `count` declared here\n"),
@@ -161,7 +181,7 @@ void bodies_resolve_names_in_their_scopes(test::context_t *context)
         _one("a local in one", "f :: function() int {\n    base := 4\n    LIMIT :: base * 2\n    return LIMIT\n}\n", "E0209 main.pyco:3 `base`\n"),
         _one("a parameter in one", "f :: function(count int) int {\n    LIMIT :: count\n    return LIMIT\n}\n", "E0209 main.pyco:2 `count`\n"),
         _one("its type written", "f :: function() int64 {\n    LIMIT :: int64 = 5\n    return LIMIT\n}\n", "E0211 main.pyco:2 `int64 = 5`\n"),
-        {.name = "an import's constant in one", .files = {{"main.pyco", "import shapes\nimport shapes { SIDE }\n\nf :: function() int {\n    AREA :: SIDE * shapes.SIDE\n    return AREA\n}\n"}, {"shapes.pyco", "export SIDE :: 3\n"}}, .count = 2, .listing = ""},
+        {.name = "an import's constant in one", .files = {{"main.pyco", "import shapes\nimport shapes { SIDE }\n\nf :: function() int {\n    AREA :: SIDE * shapes.SIDE\n    return AREA\n}\n"}, {"shapes.pyco", "export SIDE :: 3\n"}}, .count = 2, .listing = "W0203 main.pyco:4 `f`\n"},
         _one("its case", "f :: function() int {\n    tile :: 16\n    return tile\n}\n", "E0206 main.pyco:2 `tile`\n"),
         _one("an alias in a body", "f :: function() {\n    small :: uint8\n}\n", "E0212 main.pyco:2 `small`\n"),
         _one("names' case and `__`", "f :: function() {\n    playerHealth := 100\n    player__health := 100\n}\n", "E0207 main.pyco:2 `playerHealth`\nE0208 main.pyco:3 `player__health`\n"),
@@ -184,7 +204,10 @@ void calls_follow_their_signatures(test::context_t *context)
         _one("too many arguments", CALLEES "f :: function() int {\n    return square(2, 3)\n}\n", "E0505 main.pyco:13 `square(2, 3)`\n  label main.pyco:1 `square` defined here\n"),
         _one("an argument of another type", CALLEES "f :: function() int {\n    ratio := 0.5\n    return square(ratio)\n}\n", "E0506 main.pyco:14 `ratio`\n  label main.pyco:1 `value` this parameter takes `int`\n"),
         _one("an untyped argument too large", "small :: function(value uint8) {\n}\n\nf :: function() {\n    small(300)\n}\n", "E0304 main.pyco:5 `300`\n"),
-        _one("an untyped argument taking its parameter's type", "small :: function(value uint8, ratio float64) {\n}\n\nf :: function() {\n    small(200, 0.1)\n}\n", ""),
+        _one("an untyped argument taking its parameter's type", "small :: function(value uint8, ratio float64) {\n}\n\nf :: function() {\n    small(200, 0.1)\n}\n", "W0203 main.pyco:1 `small`\n"
+                                                                                                                                                                     "W0501 main.pyco:1 `value`\n"
+                                                                                                                                                                     "W0501 main.pyco:1 `ratio`\n"
+                                                                                                                                                                     "W0203 main.pyco:4 `f`\n"),
         _one("a local called", "f :: function() int {\n    count := 3\n    return count(2)\n}\n", "E0521 main.pyco:3 `count`\n"),
         _one("a marker missing", MODES "f :: function() {\n    count := 5\n    reset(count)\n}\n", "E0508 main.pyco:25 `count`\n"),
         _one("a bare `&` for `&mutable`", MODES "f :: function() {\n    count := 5\n    reset(&count)\n}\n", "E0522 main.pyco:25 `&`\n"),
@@ -195,20 +218,50 @@ void calls_follow_their_signatures(test::context_t *context)
         _one("a by-value parameter", MODES "f :: function(value int) {\n    reset(&mutable value)\n}\n", "E0510 main.pyco:24 `value`\n"),
         _one("a loop variable", MODES "f :: function() {\n    for index in 0 ..< 3 {\n        reset(&mutable index)\n    }\n}\n", "E0510 main.pyco:25 `index`\n"),
         _one("an expression, unmarked", MODES "f :: function() {\n    count := 5\n    reset(count + 1)\n}\n", "E0510 main.pyco:25 `count + 1`\n"),
-        _one("a `&mutable` parameter passed on", MODES "f :: function(&mutable value int) {\n    reset(&mutable value)\n}\n", ""),
+        _one("a `&mutable` parameter passed on", MODES "f :: function(&mutable value int) {\n    reset(&mutable value)\n}\n", "W0203 main.pyco:1 `reset`\n"
+                                                                                                                              "W0203 main.pyco:5 `swap`\n"
+                                                                                                                              "W0203 main.pyco:11 `peek`\n"
+                                                                                                                              "W0203 main.pyco:15 `update`\n"
+                                                                                                                              "W0203 main.pyco:19 `look`\n"
+                                                                                                                              "W0203 main.pyco:23 `f`\n"),
         _one("a variable of another type", MODES "f :: function() {\n    ratio := 0.5\n    reset(&mutable ratio)\n}\n", "E0506 main.pyco:25 `ratio`\n  label main.pyco:1 `value` this parameter takes `int`\n"),
         _one("one variable twice", MODES "f :: function() {\n    count := 5\n    swap(&mutable count, &mutable count)\n}\n", "E0511 main.pyco:25 `count`\n  label main.pyco:25 `count` passed here too\n"),
         _one("and to a `&` parameter", MODES "f :: function() {\n    count := 5\n    peek(&mutable count, count)\n}\n", "E0511 main.pyco:25 `count`\n  label main.pyco:25 `count` passed here too\n"),
-        _one("and by value", MODES "f :: function() {\n    count := 5\n    update(&mutable count, count)\n}\n", ""),
-        _one("to two `&` parameters", MODES "f :: function() int {\n    count := 5\n    return look(count, count)\n}\n", ""),
-        _one("in two calls", MODES "f :: function() {\n    count := 5\n    reset(&mutable count)\n    reset(&mutable count)\n}\n", ""),
-        _one("in a call inside the call", MODES "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\nf :: function() {\n    count := 5\n    update(&mutable count, bump(&mutable count))\n}\n", ""),
+        _one("and by value", MODES "f :: function() {\n    count := 5\n    update(&mutable count, count)\n}\n", "W0203 main.pyco:1 `reset`\n"
+                                                                                                                "W0203 main.pyco:5 `swap`\n"
+                                                                                                                "W0203 main.pyco:11 `peek`\n"
+                                                                                                                "W0203 main.pyco:15 `update`\n"
+                                                                                                                "W0203 main.pyco:19 `look`\n"
+                                                                                                                "W0203 main.pyco:23 `f`\n"),
+        _one("to two `&` parameters", MODES "f :: function() int {\n    count := 5\n    return look(count, count)\n}\n", "W0203 main.pyco:1 `reset`\n"
+                                                                                                                         "W0203 main.pyco:5 `swap`\n"
+                                                                                                                         "W0203 main.pyco:11 `peek`\n"
+                                                                                                                         "W0203 main.pyco:15 `update`\n"
+                                                                                                                         "W0203 main.pyco:19 `look`\n"
+                                                                                                                         "W0203 main.pyco:23 `f`\n"),
+        _one("in two calls", MODES "f :: function() {\n    count := 5\n    reset(&mutable count)\n    reset(&mutable count)\n}\n", "W0203 main.pyco:1 `reset`\n"
+                                                                                                                                   "W0203 main.pyco:5 `swap`\n"
+                                                                                                                                   "W0203 main.pyco:11 `peek`\n"
+                                                                                                                                   "W0203 main.pyco:15 `update`\n"
+                                                                                                                                   "W0203 main.pyco:19 `look`\n"
+                                                                                                                                   "W0203 main.pyco:23 `f`\n"),
+        _one("in a call inside the call", MODES "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\nf :: function() {\n    count := 5\n    update(&mutable count, bump(&mutable count))\n}\n", "W0203 main.pyco:1 `reset`\n"
+                                                                                                                                                                                                                               "W0203 main.pyco:5 `swap`\n"
+                                                                                                                                                                                                                               "W0203 main.pyco:11 `peek`\n"
+                                                                                                                                                                                                                               "W0203 main.pyco:15 `update`\n"
+                                                                                                                                                                                                                               "W0203 main.pyco:19 `look`\n"
+                                                                                                                                                                                                                               "W0203 main.pyco:23 `bump`\n"
+                                                                                                                                                                                                                               "W0203 main.pyco:28 `f`\n"),
         _one("recursion", "fibonacci :: function(n int) int {\n    if n < 2 {\n        return n\n    }\n    return fibonacci(n - 1) + fibonacci(n - 2)\n}\n\n"
                           "is_even :: function(n int) bool {\n    return if n == 0 then true else is_odd(n - 1)\n}\n\nis_odd :: function(n int) bool {\n    return if n == 0 then false else is_even(n - 1)\n}\n",
-             ""),
-        {.name = "through imports", .files = {{"main.pyco", "import shapes\nimport shapes { area }\n\nf :: function() int {\n    return shapes.area(2, 3) + area(1, 1)\n}\n"}, {"shapes.pyco", "export area :: function(width int, height int) int {\n    return width * height\n}\n"}}, .count = 2, .listing = ""},
+             "W0203 main.pyco:1 `fibonacci`\n"
+             "W0203 main.pyco:8 `is_even`\n"
+             "W0203 main.pyco:12 `is_odd`\n"),
+        {.name = "through imports", .files = {{"main.pyco", "import shapes\nimport shapes { area }\n\nf :: function() int {\n    return shapes.area(2, 3) + area(1, 1)\n}\n"}, {"shapes.pyco", "export area :: function(width int, height int) int {\n    return width * height\n}\n"}}, .count = 2, .listing = "W0203 main.pyco:4 `f`\n"},
         {.name = "an import's count", .files = {{"main.pyco", "import shapes\n\nf :: function() int {\n    return shapes.area(2)\n}\n"}, {"shapes.pyco", "export area :: function(width int, height int) int {\n    return width * height\n}\n"}}, .count = 2, .listing = "E0505 main.pyco:4 `shapes.area(2)`\n  label shapes.pyco:1 `area` defined here\n"},
-        {.name = "a private name through its module", .files = {{"main.pyco", "import shapes\n\nf :: function() int {\n    return shapes.scale(3)\n}\n"}, {"shapes.pyco", "scale :: function(value int) int {\n    return value * 2\n}\n"}}, .count = 2, .listing = "E1713 main.pyco:4 `shapes.scale`\n  note `scale` exists but is not exported\n"},
+        {.name = "a private name through its module", .files = {{"main.pyco", "import shapes\n\nf :: function() int {\n    return shapes.scale(3)\n}\n"}, {"shapes.pyco", "scale :: function(value int) int {\n    return value * 2\n}\n"}}, .count = 2, .listing = "E1713 main.pyco:4 `shapes.scale`\n"
+                                                                                                                                                                                                                                                                    "  note `scale` exists but is not exported\n"
+                                                                                                                                                                                                                                                                    "W0203 shapes.pyco:1 `scale`\n"},
         {.name = "a module as a value", .files = {{"main.pyco", "import shapes\n\nf :: function() int {\n    return shapes\n}\n"}, {"shapes.pyco", "export SIDE :: 1\n"}}, .count = 2, .listing = "E1715 main.pyco:4 `shapes`\n  note a module is reached through its exports, as `shapes.name`\n"},
     };
 #undef MODES
@@ -335,9 +388,9 @@ void the_dump_shows_a_body(test::context_t *context)
     const char *expected = R"dump(symbols
   #54 function swap main.pyco 1:1-1:5 : function(&mutable int, &int) used 1
   #55 function main main.pyco 5:1-5:5 : function() int
-  #56 parameter first main.pyco 1:27-1:32 : int by &mutable
+  #56 parameter first main.pyco 1:27-1:32 : int by &mutable written 1
   #57 parameter second main.pyco 1:39-1:45 : int by & used 1
-  #58 local total main.pyco 6:5-6:10 : int used 3
+  #58 local total main.pyco 6:5-6:10 : int used 3 written 1
   #59 local_constant LIMIT main.pyco 7:5-7:10 : untyped integer = 2 used 1
   #60 label outer main.pyco 8:5-8:11 used 1
   #61 loop_variable index main.pyco 8:16-8:21 : int used 1
@@ -444,12 +497,13 @@ void local_constants_fold_and_untyped_floats_wait_for_every_use(test::context_t 
     const program_file_t folded[] = {{"main.pyco", "SPEED :: 4\n\nf :: function() int64 {\n    TILE :: SPEED * 4\n    WIDE :: int64(TILE) + 1\n    return WIDE\n}\n"}};
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, folded, 1, nullptr, &compiled);
-    PYCO_CHECK(context, lists_as(context, &compiled, "", "folded") && _local_constant_is(context, &compiled, "TILE", "16") && _local_constant_is(context, &compiled, "WIDE", "17"));
+    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:1 `SPEED`\nW0203 main.pyco:3 `f`\n", "folded") && _local_constant_is(context, &compiled, "TILE", "16") && _local_constant_is(context, &compiled, "WIDE", "17"));
     destroy_program(&compiled);
     const program_case_t PROGRAMS[] = {
         _one("unused at the module level", "INFINITE :: 1.0 / 0.0\n\nf :: function() int {\n    return 1\n}\n", "E0309 main.pyco:1 `1.0 / 0.0`\n"),
         _one("unused in a body", "f :: function() int {\n    INFINITE :: 1.0 / 0.0\n    return 1\n}\n", "E0309 main.pyco:2 `1.0 / 0.0`\n"),
-        _one("used in a body's float64", "LARGE :: 1e300 * 10.0\n\nf :: function() float64 {\n    return LARGE\n}\n", ""),
+        _one("used in a body's float64", "LARGE :: 1e300 * 10.0\n\nf :: function() float64 {\n    return LARGE\n}\n", "W0203 main.pyco:1 `LARGE`\n"
+                                                                                                                      "W0203 main.pyco:3 `f`\n"),
         _one("used in an expression in error", "LARGE :: 1e300 * 10.0\n\nf :: function() float64 {\n    return LARGE + missing\n}\n", "E0202 main.pyco:4 `missing`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
@@ -470,7 +524,159 @@ void long_bodies_cost_no_stack(test::context_t *context)
     const program_file_t files[] = {{"main.pyco", text.bytes.data}};
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, files, 1, nullptr, &compiled);
-    PYCO_CHECK(context, lists_as(context, &compiled, "", "a long body") && compiled.model.status == semantic::status_t::compiled);
+    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:1 `f`\n", "a long body") && compiled.model.status == semantic::status_t::compiled);
     destroy_program(&compiled);
     core::destroy(&text);
+}
+
+void flow_follows_04s_and_05s_rules(test::context_t *context)
+{
+    // One answer per statement, by 04's and 05's structural rules alone (05 R4): a function with results whose body can
+    // reach its end is E0501 at its `}`, and a block's first statement that can never run is W0401, once per block and
+    // never inside code that can't run already, which is still checked. Only the literal `true` makes an endless loop;
+    // a constant's value never decides anything.
+    const program_case_t PROGRAMS[] = {
+        _one("an empty body with a result", "main :: function() int {\n}\n", "E0501 main.pyco:2 `}`\n"),
+        _one("an if without an else", "main :: function() int {\n    ready := true\n    if ready {\n        return 1\n    }\n}\n", "E0501 main.pyco:6 `}`\n"),
+        _one("every branch returns", "main :: function() int {\n    ready := true\n    if ready {\n        return 1\n    } else {\n        return 2\n    }\n}\n", ""),
+        _one("an else if without an else", "main :: function() int {\n    count := 1\n    if count > 0 {\n        return 1\n    } else if count < 0 {\n        return -1\n    }\n}\n", "E0501 main.pyco:8 `}`\n"),
+        _one("only the else returns", "main :: function() int {\n    ready := true\n    if ready {\n        ready = false\n    } else {\n        return 2\n    }\n}\n", "E0501 main.pyco:8 `}`\n"),
+        _one("an endless loop", "main :: function() int {\n    count := 0\n    while {\n        if count > 3 {\n            return count\n        }\n        count++\n    }\n}\n", ""),
+        _one("an endless `while true`", "main :: function() int {\n    count := 0\n    while true {\n        if count > 3 {\n            return count\n        }\n        count++\n    }\n}\n", ""),
+        _one("a parenthesized `true`", "main :: function() int {\n    count := 0\n    while (true) {\n        if count > 3 {\n            return count\n        }\n        count++\n    }\n}\n", ""),
+        _one("a constant holding `true`", "ALWAYS :: true\n\nmain :: function() int {\n    while ALWAYS {\n        return 1\n    }\n}\n", "E0501 main.pyco:7 `}`\n"),
+        _one("a `break` leaves it", "main :: function() int {\n    while true {\n        break\n    }\n}\n", "E0501 main.pyco:5 `}`\n"),
+        _one("a `continue` leaves nothing", "main :: function() int {\n    count := 0\n    while true {\n        count++\n        if count > 3 {\n            return count\n        }\n        continue\n    }\n}\n", ""),
+        _one("an inner loop's `break`", "main :: function() int {\n    while true {\n        while true {\n            break\n        }\n    }\n}\n", ""),
+        _one("a labelled `break` of it", "main :: function() int {\n    outer: while true {\n        while true {\n            break outer\n        }\n    }\n}\n", "E0501 main.pyco:7 `}`\n"),
+        _one("a `for` whose range may be empty", "main :: function() int {\n    for index in 0 ..< 3 {\n        return index\n    }\n}\n", "E0501 main.pyco:5 `}`\n"),
+        _one("a deferred block ends nothing", "main :: function() int {\n    defer {\n        return 1\n    }\n}\n", "E0416 main.pyco:3 `return`\nE0501 main.pyco:5 `}`\n"),
+        _one("a `break` in error leaves nothing", "main :: function() int {\n    while true {\n        defer {\n            break\n        }\n    }\n}\n", "E0416 main.pyco:4 `break`\n"),
+        _one("a result in error", "main :: function() missing {\n}\n", "E0315 main.pyco:1 `missing`\n"),
+        _one("one of several results in error", "main :: function() (int, missing) {\n}\n", "E0315 main.pyco:1 `missing`\n"),
+        _one("a statement the parser could not read", "main :: function() int {\n    )\n}\n", "E0121 main.pyco:2 `)`\n"),
+        _one("a `match` may end it", "main :: function() int {\n    value := 1\n    match value {\n        _ => return 1\n    }\n}\n", ""),
+        // W0401.
+        _one("code after a `return`", "main :: function() int {\n    return 1\n    assert(true)\n}\n", "W0401 main.pyco:3 `assert(true)`\n"),
+        _one("once per block", "main :: function() int {\n    return 1\n    assert(true)\n    assert(false)\n}\n", "W0401 main.pyco:3 `assert(true)`\n"),
+        _one("nothing more inside it", "main :: function() int {\n    return 1\n    if true {\n        return 2\n        assert(false)\n    }\n}\n", "W0401 main.pyco:3 `if true {\n        return 2\n        assert(false)\n    }`\n"),
+        _one("after a `continue`", "main :: function() int {\n    for _index in 0 ..< 3 {\n        continue\n        assert(true)\n    }\n    return 1\n}\n", "W0401 main.pyco:4 `assert(true)`\n"),
+        _one("after an `if` whose branches end", "main :: function() int {\n    ready := true\n    if ready {\n        return 1\n    } else {\n        return 2\n    }\n    assert(true)\n}\n", "W0401 main.pyco:8 `assert(true)`\n"),
+        _one("after an endless loop", "main :: function() {\n    while true {\n    }\n    assert(true)\n}\n", "W0401 main.pyco:4 `assert(true)`\n"),
+        _one("`if false` makes nothing unreachable", "main :: function() int {\n    if false {\n        return 1\n    }\n    return 2\n}\n", ""),
+        _one("unreachable code still checked", "main :: function() int {\n    return 1\n    assert(missing)\n}\n", "E0202 main.pyco:3 `missing`\n"),
+        _one("two blocks, each with code that can't run", "main :: function() {\n    for _index in 0 ..< 2 {\n        continue\n        assert(true)\n    }\n    for _other in 0 ..< 2 {\n        continue\n        assert(false)\n    }\n}\n", "W0401 main.pyco:4 `assert(true)`\nW0401 main.pyco:8 `assert(false)`\n"),
+        _one("a deferred block's own flow", "main :: function() {\n    defer {\n        for _index in 0 ..< 2 {\n            continue\n            assert(true)\n        }\n    }\n}\n", "W0401 main.pyco:5 `assert(true)`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void warnings_follow_02_04_05_17(test::context_t *context)
+{
+    // Each warning a body or a module's definitions can have, at its name (02, 04, 05, 05 R5): a local never used
+    // (W0201) or only written (W0202), by `=`, `op=` or `++` alike; a parameter never read (W0501), but a `&mutable`
+    // one only assigned; a label no jump names (W0402); and a private definition nothing reaches from the entry point
+    // or an export (W0203), so one only itself or an unused one uses is unused. A name starting with `_` is exempt. A
+    // module with an error, or a compilation that ended `unsupported`, reports none.
+    const program_case_t PROGRAMS[] = {
+        _one("a local never used", "main :: function() int {\n    unused := 5\n    _kept := 6\n    return 1\n}\n", "W0201 main.pyco:2 `unused`\n"),
+        _one("a local constant never used", "main :: function() int {\n    TILE :: 16\n    return 1\n}\n", "W0201 main.pyco:2 `TILE`\n"),
+        _one("a loop variable never used", "main :: function() int {\n    total := 0\n    for index in 0 ..< 3 {\n        total += 1\n    }\n    return total\n}\n", "W0201 main.pyco:3 `index`\n"),
+        _one("assigned, never read", "main :: function() int {\n    score := 0\n    score = 10\n    return 1\n}\n", "W0202 main.pyco:2 `score`\n"),
+        _one("only ever incremented", "main :: function() int {\n    count := 0\n    count++\n    return 1\n}\n", "W0202 main.pyco:2 `count`\n"),
+        _one("only ever compounded", "main :: function() int {\n    total := 0\n    total += 5\n    return 1\n}\n", "W0202 main.pyco:2 `total`\n"),
+        _one("read after a write", "main :: function() int {\n    total := 0\n    total = total + 1\n    return total\n}\n", ""),
+        _one("passed as `&mutable`", "reset :: function(&mutable value int) {\n    value = 0\n}\n\nmain :: function() int {\n    count := 5\n    reset(&mutable count)\n    return 1\n}\n", ""),
+        _one("a parameter never read", "ignore :: function(value int) int {\n    return 0\n}\n\nmain :: function() int {\n    return ignore(3)\n}\n", "W0501 main.pyco:1 `value`\n"),
+        _one("a `&` parameter never read", "peek :: function(&value int) int {\n    return 0\n}\n\nmain :: function() int {\n    count := 1\n    return peek(count)\n}\n", "W0501 main.pyco:1 `value`\n"),
+        _one("a `&mutable` parameter only assigned", "reset :: function(&mutable value int) {\n    value = 0\n}\n\nmain :: function() int {\n    count := 5\n    reset(&mutable count)\n    return count\n}\n", ""),
+        _one("a parameter starting with `_`", "update :: function(delta int, _frame int) int {\n    return delta * 2\n}\n\nmain :: function() int {\n    return update(1, 7)\n}\n", ""),
+        _one("a label never named", "main :: function() int {\n    total := 0\n    outer: for value in 0 ..< 3 {\n        total += value\n    }\n    return total\n}\n", "W0402 main.pyco:3 `outer`\n"),
+        _one("a label starting with `_`", "main :: function() int {\n    total := 0\n    _outer: for value in 0 ..< 3 {\n        total += value\n    }\n    return total\n}\n", ""),
+        _one("private definitions nothing uses", "LIMIT :: 10\n_SPARE :: 3\n\nhelper :: function() int {\n    return 2\n}\n\nmain :: function() int {\n    return 1\n}\n", "W0203 main.pyco:1 `LIMIT`\nW0203 main.pyco:4 `helper`\n"),
+        _one("used only by an unused one", "LIMIT :: 2\n\nhelper :: function() int {\n    return LIMIT\n}\n\nmain :: function() int {\n    return 1\n}\n", "W0203 main.pyco:1 `LIMIT`\nW0203 main.pyco:3 `helper`\n"),
+        _one("a function only it calls", "count_down :: function(n int) int {\n    return if n == 0 then 0 else count_down(n - 1)\n}\n\nmain :: function() int {\n    return 1\n}\n", "W0203 main.pyco:1 `count_down`\n"),
+        _one("two that call each other",
+             "is_even :: function(n int) bool {\n    return if n == 0 then true else is_odd(n - 1)\n}\n\nis_odd :: function(n int) bool {\n    return if n == 0 then false else is_even(n - 1)\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "W0203 main.pyco:1 `is_even`\nW0203 main.pyco:5 `is_odd`\n"),
+        _one("reached from the entry point", "LIMIT :: 2\n\nhelper :: function() int {\n    return LIMIT\n}\n\nmain :: function() int {\n    return helper()\n}\n", ""),
+        _one("a constant through a constant", "BASE :: 2\nLIMIT :: BASE * 3\n\nmain :: function() int {\n    return LIMIT\n}\n", ""),
+        _one("used by an exported one", "helper :: function() int {\n    return 2\n}\n\nexport api :: function() int {\n    return helper()\n}\n\nmain :: function() int {\n    return 1\n}\n", ""),
+        _one("a constant only an unused constant uses", "BASE :: 2\nLIMIT :: BASE * 3\n\nmain :: function() int {\n    return 1\n}\n", "W0203 main.pyco:1 `BASE`\nW0203 main.pyco:2 `LIMIT`\n"),
+        _one("an exported one", "export helper :: function() int {\n    return 2\n}\n\nmain :: function() int {\n    return 1\n}\n", ""),
+        _one("none in an unsupported compilation", "main :: function() int {\n    unused := 5\n    name := \"x\"\n    return 1\n}\n", ""),
+        _one("none in a module with an error", "main :: function() int {\n    unused := 5\n    return missing\n}\n", "E0202 main.pyco:3 `missing`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void renames_reach_every_use(test::context_t *context)
+{
+    // E0206's and E0207's rename (02 "Names", 05 R11): the declaration and every use, reported once every body is
+    // checked. Machine when the new name is free, which a local, a parameter, a label, a constant and a function show;
+    // manual when it could collide, with a local, the universe or a keyword, or when the compilation ended
+    // `unsupported`, where a use may stand unseen. A name no rename puts in its case gets none.
+    struct rename_t
+    {
+        const char *text;
+        code_t code;
+        const char *fixed;
+    };
+    const rename_t RENAMES[] = {
+        {"main :: function() int {\n    playerHealth := 100\n    return playerHealth\n}\n", code_t::e0207, "machine `rename it `player_health` at every use`\nmain :: function() int {\n    player_health := 100\n    return player_health\n}\n"},
+        // A word ends at a digit as at a lower-case letter (003-05-2's AL4).
+        {"main :: function() int {\n    value2Count := 1\n    return value2Count\n}\n", code_t::e0207, "machine `rename it `value2_count` at every use`\nmain :: function() int {\n    value2_count := 1\n    return value2_count\n}\n"},
+        {"max_health :: 100\n\nmain :: function() int {\n    return max_health\n}\n", code_t::e0206, "machine `rename it `MAX_HEALTH` at every use`\nMAX_HEALTH :: 100\n\nmain :: function() int {\n    return MAX_HEALTH\n}\n"},
+        {"maxHealth :: 100\n\nmain :: function() int {\n    return maxHealth + maxHealth\n}\n", code_t::e0206, "machine `rename it `MAX_HEALTH` at every use`\nMAX_HEALTH :: 100\n\nmain :: function() int {\n    return MAX_HEALTH + MAX_HEALTH\n}\n"},
+        {"doubleIt :: function(value int) int {\n    return value * 2\n}\n\nmain :: function() int {\n    return doubleIt(2)\n}\n", code_t::e0207, "machine `rename it `double_it` at every use`\ndouble_it :: function(value int) int {\n    return value * 2\n}\n\nmain :: function() int {\n    return double_it(2)\n}\n"},
+        {"HTTPServer :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return HTTPServer()\n}\n", code_t::e0207, "machine `rename it `http_server` at every use`\nhttp_server :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return http_server()\n}\n"},
+        {"scaled :: function(Factor int) int {\n    return Factor * 2\n}\n\nmain :: function() int {\n    return scaled(2)\n}\n", code_t::e0207, "machine `rename it `factor` at every use`\nscaled :: function(factor int) int {\n    return factor * 2\n}\n\nmain :: function() int {\n    return scaled(2)\n}\n"},
+        {"main :: function() int {\n    Outer: while true {\n        break Outer\n    }\n    return 1\n}\n", code_t::e0207, "machine `rename it `outer` at every use`\nmain :: function() int {\n    outer: while true {\n        break outer\n    }\n    return 1\n}\n"},
+        {"main :: function() int {\n    player_health := 1\n    playerHealth := 2\n    return player_health + playerHealth\n}\n", code_t::e0207, "manual `rename it `player_health` at every use`\nmain :: function() int {\n    player_health := 1\n    player_health := 2\n    return player_health + player_health\n}\n"},
+        {"Max :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return Max()\n}\n", code_t::e0207, "manual `rename it `max` at every use`\nmax :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return max()\n}\n"},
+        {"For :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return For()\n}\n", code_t::e0207, "manual `rename it `for` at every use`\nfor :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return for()\n}\n"},
+        {"main :: function() int {\n    playerHealth := 100\n    name := \"x\"\n    return playerHealth\n}\n", code_t::e0207, "manual `rename it `player_health` at every use`\nmain :: function() int {\n    player_health := 100\n    name := \"x\"\n    return player_health\n}\n"},
+        {"_1st :: 5\n\nmain :: function() int {\n    return _1st\n}\n", code_t::e0206, ""},
+    };
+    uint32_t rows = 0;
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(RENAMES); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", RENAMES[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        bool right = compiled.checked && diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == RENAMES[index].code && fixed_text(&compiled, 0, &out) &&
+                     same_text(core::view(&out), RENAMES[index].fixed);
+        if (!right)
+        {
+            printf("the fixes of `%s` are:\n%.*s", RENAMES[index].text, static_cast<int>(out.bytes.count), out.bytes.data);
+            lists_as(context, &compiled, "", RENAMES[index].text);
+            test::fail_at(context, __FILE__, __LINE__, RENAMES[index].text);
+        }
+        core::destroy(&out);
+        destroy_program(&compiled);
+        rows++;
+    }
+    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(RENAMES));
+}
+
+void scalar_default_values_are_constants(test::context_t *context)
+{
+    // `T{}` of a scalar type is its default value, `0`, `0.0` or `false`, a constant expression (06, 05's F3), so
+    // E0205's fix `x := T{}` compiles in M3; with a field value it is a struct literal, M4's.
+    const program_file_t files[] = {{"main.pyco", "ZERO :: int8{}\n\nmain :: function() int {\n    count := int{}\n    NOTHING :: float64{}\n    READY :: bool{}\n    if READY {\n        return 1\n    }\n    return count + int(NOTHING) + int(ZERO)\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    PYCO_CHECK(context, lists_as(context, &compiled, "", "defaults") && compiled.model.status == semantic::status_t::compiled);
+    PYCO_CHECK(context, value_is(context, &compiled, "ZERO", "0") && _local_constant_is(context, &compiled, "NOTHING", "0.0") && _local_constant_is(context, &compiled, "READY", "false"));
+    destroy_program(&compiled);
+    const program_case_t PROGRAMS[] = {
+        _one("E0205's fix, applied", "main :: function() int {\n    count := int{}\n    return count\n}\n", ""),
+        _one("a field value", "main :: function() int {\n    count := int{1}\n    return 1\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    const program_file_t field[] = {{"main.pyco", PROGRAMS[1].files[0].text}};
+    compile_program(context->allocator, context->allocator, field, 1, "main", &compiled);
+    PYCO_CHECK(context, compiled.model.status == semantic::status_t::unsupported && same_text(semantic::feature_name(compiled.model.feature), "structs"));
+    destroy_program(&compiled);
 }

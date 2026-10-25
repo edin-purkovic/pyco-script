@@ -40,8 +40,9 @@ namespace pyco
 
         // ---- the model ----------------------------------------------------------------------------------------------
 
-        // More diagnostics than this in one compilation, and the next is E9905 and the rest are dropped (plans/003 01
-        // R2), so hostile input can't make the list grow without end.
+        // More diagnostics than this in one compilation, and the next error is E9905 and the rest are dropped, a
+        // warning past it with no report (plans/003 01 R2, 05 on 003-05-2's AL3), so hostile input can't make the list
+        // grow without end: it never holds more than this and one.
         constexpr uint32_t DIAGNOSTIC_MAXIMUM_COUNT = 10000;
 
         enum class applicability_t : uint32_t
@@ -117,8 +118,8 @@ namespace pyco
 
         // Starts a diagnostic: `code` at `range` with its pattern's placeholders replaced by `arguments`, as many as
         // the pattern has. False when the allocator refuses, with the list as it was; it then remembers that it is
-        // incomplete. Past DIAGNOSTIC_MAXIMUM_COUNT a report is E9905 once, at its range, with no additions, and then
-        // dropped.
+        // incomplete. Past DIAGNOSTIC_MAXIMUM_COUNT a warning is dropped, since a warning never stops a module
+        // compiling; the first error is E9905, at its range, with no additions, and every later report is dropped.
         bool report(list_t *list, code_t code, source::range_t range, core::view_t<const core::string_view_t> arguments);
         bool report(list_t *list, code_t code, source::range_t range);
         bool report(list_t *list, code_t code, source::range_t range, core::string_view_t first);

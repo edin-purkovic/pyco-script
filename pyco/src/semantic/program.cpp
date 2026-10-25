@@ -69,7 +69,7 @@ namespace pyco
         {
             program->modules.allocator = program->allocator;
             program->files.allocator = program->allocator;
-            if (!core::push(&program->modules, {.path = path, .first_file = program->files.count, .file_count = 0}))
+            if (!core::push(&program->modules, {.path = path, .first_file = program->files.count, .file_count = 0, .siblings = 0}))
             {
                 return false;
             }
@@ -98,6 +98,8 @@ namespace pyco
             core::destroy(&program->modules);
             core::destroy(&program->files);
             core::destroy(&program->imports);
+            core::destroy(&program->sibling_directories);
+            core::destroy(&program->sibling_files);
             core::destroy(&program->_paths);
         }
 

@@ -126,13 +126,17 @@ namespace pyco
             return operand;
         }
 
-        // Checks one constant's expression, every constant it names already resolved or erroneous.
+        // Checks one constant's expression, every constant it names already resolved or erroneous, and every use in it
+        // the constant's, even when a body's use started its resolution.
         static void _check_constant(_checker_t *checker, symbol_t constant)
         {
             const symbol_row_t row = _row(checker, constant);
             _context_t context = _context(checker, row.file);
             context.requires_constant = true;
+            symbol_t owner = checker->owner;
+            checker->owner = constant;
             _operand_t operand = _constant_value(checker, context, row.node);
+            checker->owner = owner;
             symbol_row_t &resolved = _row(checker, constant);
             if (resolved.flags & SYMBOL_ERRONEOUS)
             {

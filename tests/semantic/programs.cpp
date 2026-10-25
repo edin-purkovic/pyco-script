@@ -10,21 +10,10 @@ using namespace pyco;
 static bool _list(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths)
 {
     const memory_source_t *memory = static_cast<const memory_source_t *>(user_data);
-    for (uint32_t index = 0; index < memory->count; index++)
+    const uint32_t *first = core::find(&memory->first_in, directory);
+    for (uint32_t file = first ? *first : 0; file != 0; file = memory->next_in.data[file - 1])
     {
-        core::string_view_t path = core::text(memory->files[index].path);
-        uint32_t start = 0;
-        if (directory.length > 0)
-        {
-            if (!core::starts_with(path, directory) || path.length <= directory.length || path.data[directory.length] != '/')
-            {
-                continue;
-            }
-            start = directory.length + 1;
-        }
-        uint32_t slash = 0;
-        bool direct = !core::find(core::slice(path, start, path.length), core::text("/"), &slash);
-        if (direct && core::ends_with(path, core::text(".pyco")) && !core::push(paths, path))
+        if (!core::push(paths, core::text(memory->files[file - 1].path)))
         {
             return false;
         }
@@ -34,16 +23,53 @@ static bool _list(void *user_data, core::string_view_t directory, core::array_t<
 
 static bool _read(void *user_data, core::string_view_t path, core::string_view_t *text)
 {
-    const memory_source_t *memory = static_cast<const memory_source_t *>(user_data);
-    for (uint32_t index = 0; index < memory->count; index++)
+    memory_source_t *memory = static_cast<memory_source_t *>(user_data);
+    const uint32_t *found = core::find(&memory->by_path, path);
+    if (!found)
     {
-        if (core::equal(path, core::text(memory->files[index].path)))
+        return false;
+    }
+    if (memory->reads)
+    {
+        memory->reads[*found]++;
+    }
+    *text = core::text(memory->files[*found].text);
+    return true;
+}
+
+// The source's index: each file by its path, and each `.pyco` file in its directory's chain, in the order given. False
+// when the allocator refuses.
+static bool _index(memory_source_t *memory)
+{
+    if (!core::resize(&memory->next_in, memory->count))
+    {
+        return false;
+    }
+    for (uint32_t index = memory->count; index > 0; index--)
+    {
+        core::string_view_t path = core::text(memory->files[index - 1].path);
+        if (!core::insert(&memory->by_path, path, index - 1))
         {
-            *text = core::text(memory->files[index].text);
-            return true;
+            return false;
+        }
+        if (!core::ends_with(path, core::text(".pyco")))
+        {
+            continue;
+        }
+        uint32_t slash = path.length;
+        while (slash > 0 && path.data[slash - 1] != '/')
+        {
+            slash--;
+        }
+        core::string_view_t directory = core::slice(path, 0, slash > 0 ? slash - 1 : 0);
+        const uint32_t *first = core::find(&memory->first_in, directory);
+        memory->next_in.data[index - 1] = first ? *first : 0;
+        if (!core::insert(&memory->first_in, directory, index))
+        {
+            return false;
         }
     }
-    return false;
+    return true;
 }
 
 // The runner's test host declares one module, `test` (README "The runner's test host"), and a case may add one.
@@ -53,10 +79,10 @@ static bool _is_host_module(void *user_data, core::string_view_t path)
     return core::equal(path, core::text("test")) || (memory->host && core::equal(path, core::text(memory->host)));
 }
 
-void compile_hosted(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled)
+void compile_hosted(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads)
 {
     *compiled = {
-        .memory = {.files = files, .count = count, .host = host},
+        .memory = {.files = files, .count = count, .host = host, .reads = reads, .by_path = {.allocator = allocator}, .first_in = {.allocator = allocator}, .next_in = {.allocator = allocator}},
         .registry = {.allocator = allocator},
         .interner = {.allocator = allocator},
         .diagnostics = {.allocator = allocator},
@@ -66,19 +92,22 @@ void compile_hosted(const allocator_t *allocator, const allocator_t *checker_all
         .checked = false,
     };
     semantic::resolver_source_t source = {.user_data = &compiled->memory, .list = _list, .read = _read, .is_host_module = _is_host_module};
-    compiled->resolved = semantic::resolve(source, core::text("main.pyco"), &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
+    compiled->resolved = _index(&compiled->memory) && semantic::resolve(source, core::text("main.pyco"), &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
     semantic::check_options_t options = {.required_entry = entry ? core::text(entry) : core::string_view_t{}};
     compiled->checked = compiled->resolved && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, options) &&
                         diagnostics::finish(&compiled->diagnostics, &compiled->registry);
 }
 
-void compile_program(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled)
+void compile_program(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads)
 {
-    compile_hosted(allocator, checker_allocator, files, count, entry, nullptr, compiled);
+    compile_hosted(allocator, checker_allocator, files, count, entry, nullptr, compiled, reads);
 }
 
 void destroy_program(compiled_program_t *compiled)
 {
+    core::destroy(&compiled->memory.by_path);
+    core::destroy(&compiled->memory.first_in);
+    core::destroy(&compiled->memory.next_in);
     semantic::destroy(&compiled->model);
     semantic::destroy(&compiled->program);
     diagnostics::destroy(&compiled->diagnostics);
@@ -211,38 +240,61 @@ void run_programs(test::context_t *context, const program_case_t *programs, uint
     PYCO_CHECK_EQUAL(context, rows, count);
 }
 
-// A diagnostic's fixes, each as its kind and message, then its file's text with the fix's edits applied.
+// `file`'s text with the edits of `fix` that fall in it applied, in the order of their places; false when it could not
+// be written. The edits never overlap.
+static bool _apply(const diagnostics::fix_t &fix, const source::file_t &file, core::string_builder_t *out)
+{
+    core::array_t<bool> taken = {.allocator = out->bytes.allocator};
+    bool written = core::resize(&taken, fix.edits.count);
+    uint32_t cursor = 0;
+    while (written)
+    {
+        uint32_t next = UINT32_MAX;
+        for (uint32_t edit = 0; edit < fix.edits.count; edit++)
+        {
+            uint32_t start = fix.edits.data[edit].range.start._value;
+            bool inside = start >= file.base && start <= file.base + file.text.length;
+            if (inside && !core::at(&taken, edit) && (next == UINT32_MAX || start < fix.edits.data[next].range.start._value))
+            {
+                next = edit;
+            }
+        }
+        uint32_t until = next == UINT32_MAX ? file.text.length : fix.edits.data[next].range.start._value - file.base;
+        written = core::append(out, core::slice(file.text, cursor, until));
+        if (next == UINT32_MAX)
+        {
+            break;
+        }
+        written = written && core::append(out, fix.edits.data[next].replacement);
+        cursor = fix.edits.data[next].range.end._value - file.base;
+        core::at(&taken, next) = true;
+    }
+    core::destroy(&taken);
+    return written;
+}
+
+// A diagnostic's fixes, each as its kind and message, then its file's text with the fix's edits applied, and then each
+// other file the fix edits, after a `# path` line.
 bool fixed_text(const compiled_program_t *compiled, uint32_t index, core::string_builder_t *out)
 {
     diagnostics::diagnostic_t shown = diagnostics::diagnostic(&compiled->diagnostics, index);
-    const source::file_t &file = source::file(&compiled->registry, source::position(&compiled->registry, shown.range.start).file);
+    uint32_t own = source::position(&compiled->registry, shown.range.start).file;
     bool written = true;
     for (uint32_t fix_index = 0; fix_index < shown.fixes.count && written; fix_index++)
     {
         const diagnostics::fix_t &fix = shown.fixes.data[fix_index];
         written = core::append(out, fix.applicability == diagnostics::applicability_t::machine ? core::text("machine `") : core::text("manual `")) && core::append(out, fix.message) && core::append(out, core::text("`\n"));
-        // The edits never overlap; apply them in the order of their places.
-        uint32_t cursor = 0;
-        bool taken[4] = {};
-        while (written)
+        written = written && _apply(fix, source::file(&compiled->registry, own), out);
+        for (uint32_t file = 0; file < source::file_count(&compiled->registry) && written; file++)
         {
-            uint32_t next = UINT32_MAX;
-            for (uint32_t edit = 0; edit < fix.edits.count && edit < 4; edit++)
+            const source::file_t &other = source::file(&compiled->registry, file);
+            bool edited = false;
+            for (uint32_t edit = 0; edit < fix.edits.count && !edited; edit++)
             {
-                if (!taken[edit] && (next == UINT32_MAX || fix.edits.data[edit].range.start._value < fix.edits.data[next].range.start._value))
-                {
-                    next = edit;
-                }
+                uint32_t start = fix.edits.data[edit].range.start._value;
+                edited = file != own && start >= other.base && start <= other.base + other.text.length;
             }
-            uint32_t until = next == UINT32_MAX ? file.text.length : fix.edits.data[next].range.start._value - file.base;
-            written = core::append(out, core::slice(file.text, cursor, until));
-            if (next == UINT32_MAX)
-            {
-                break;
-            }
-            written = written && core::append(out, fix.edits.data[next].replacement);
-            cursor = fix.edits.data[next].range.end._value - file.base;
-            taken[next] = true;
+            written = !edited || (core::append(out, core::text("# ")) && core::append(out, other.path) && core::append_byte(out, '\n') && _apply(fix, other, out));
         }
     }
     return written;

@@ -1,6 +1,8 @@
 // semantic/resolver.cpp - the standard resolver (semantic.h, 17 "Modules and files", plans/003 04 R6, 03 R8): a program
 // found from its root file's imports, each module read through the host's source, its files parsed, and the import
 // graph checked. The walk keeps its own queue of files to read, so a long chain of imports costs no native stack (K3).
+// Last, the files beside a directory's file module are listed for E0202's note (05 R11), which the checker reads them
+// for only when it reports one.
 //
 // A path resolves once, whatever imports it, and each import names that resolution, so an answer that changes later is
 // seen by every import of it: a file module whose file a directory module turns out to hold becomes E1704 at each of
@@ -130,6 +132,33 @@ namespace pyco
             return listing;
         }
 
+        // The listed path equal to `path`, or the empty view: a binary search, since a listing is sorted, so finding a
+        // file module's file costs no scan of its directory (003-05-2's AL2 sweep).
+        static core::string_view_t _listed(const _resolver_t *resolver, _listing_t listing, core::string_view_t path)
+        {
+            uint32_t low = 0;
+            uint32_t high = listing.count;
+            while (low < high)
+            {
+                uint32_t middle = low + (high - low) / 2;
+                core::string_view_t at = core::at(&resolver->listed, listing.first + middle);
+                int32_t order = core::compare(at, path);
+                if (order == 0)
+                {
+                    return at;
+                }
+                if (order < 0)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+            return {};
+        }
+
         // Queues `path` to be read as a file of the module `found`; a file read already moves to it instead, which only
         // a directory module does, taking a file a file module read.
         static void _take_file(_resolver_t *resolver, core::string_view_t path, uint32_t found)
@@ -197,17 +226,7 @@ namespace pyco
             {
                 _refuse(resolver);
             }
-            core::string_view_t file_path = core::view(path);
-            _listing_t siblings = _list(resolver, parent);
-            core::string_view_t file = {};
-            for (uint32_t index = 0; index < siblings.count; index++)
-            {
-                core::string_view_t listed = core::at(&resolver->listed, siblings.first + index);
-                if (core::equal(listed, file_path))
-                {
-                    file = listed;
-                }
-            }
+            core::string_view_t file = _listed(resolver, _list(resolver, parent), core::view(path));
             _listing_t files = _list(resolver, directory);
             bool reserved = core::equal(dotted, core::text("math")) || core::equal(dotted, core::text("strings"));
             bool host = resolver->source->is_host_module(resolver->source->user_data, dotted);
@@ -458,6 +477,77 @@ namespace pyco
             }
         }
 
+        // ---- siblings ---------------------------------------------------------------------------------------------
+
+        // For E0202's note (17, 05 R11): beside each module that is one file of a directory, `gfx.mesh`'s
+        // gfx/mesh.pyco, the directory's other files that the program does not read, from the listing the walk made
+        // already. None is read here: the checker reads a directory's files only at the first E0202 in one of its
+        // modules, so a compilation that reports none reads no file it does not import, and a directory is kept once
+        // however many of its files are modules (003-05-2's AL1). The root's directory is no module, so a module there
+        // has none.
+        static void _list_siblings(_resolver_t *resolver)
+        {
+            program_t *program = resolver->program;
+            core::hash_map_t<core::string_view_t, uint32_t> directories = {.allocator = resolver->allocator}; // to its module_t::siblings
+            for (uint32_t module = 1; module < program->modules.count && !resolver->refused; module++)
+            {
+                module_t &described = core::at(&program->modules, module);
+                const syntax::tree_t *own = core::at(&program->files, described.first_file);
+                core::string_view_t own_path = source::file(resolver->registry, own->file).path;
+                core::string_builder_t *expected = &resolver->text;
+                core::clear(expected);
+                for (uint32_t at = 0; at < described.path.length; at++)
+                {
+                    if (!core::append_byte(expected, described.path.data[at] == '.' ? '/' : described.path.data[at]))
+                    {
+                        _refuse(resolver);
+                    }
+                }
+                uint32_t slash = core::view(expected).length;
+                while (slash > 0 && core::view(expected).data[slash - 1] != '/')
+                {
+                    slash--;
+                }
+                // A file module, `a/b.pyco` for `a.b`, of a directory; a directory module holds its directory whole.
+                if (!core::append(expected, core::text(".pyco")) || described.file_count != 1 || slash == 0 || !core::equal(core::view(expected), own_path))
+                {
+                    continue;
+                }
+                core::string_view_t directory = core::slice(own_path, 0, slash - 1);
+                const uint32_t *known = core::find(&directories, directory);
+                if (known)
+                {
+                    described.siblings = *known;
+                    continue;
+                }
+                _listing_t listing = _list(resolver, directory);
+                uint32_t first = program->sibling_files.count;
+                for (uint32_t index = 0; index < listing.count; index++)
+                {
+                    core::string_view_t path = core::at(&resolver->listed, listing.first + index);
+                    if (!core::find(&resolver->by_file, path) && !core::push(&program->sibling_files, path))
+                    {
+                        _refuse(resolver);
+                    }
+                }
+                uint32_t siblings = 0;
+                if (program->sibling_files.count > first)
+                {
+                    if (!core::push(&program->sibling_directories, {.path = _keep(resolver, directory), .first_file = first, .file_count = program->sibling_files.count - first}))
+                    {
+                        _refuse(resolver);
+                    }
+                    siblings = program->sibling_directories.count;
+                }
+                if (!core::insert(&directories, directory, siblings))
+                {
+                    _refuse(resolver);
+                }
+                described.siblings = siblings;
+            }
+            core::destroy(&directories);
+        }
+
         // ---- the import graph ---------------------------------------------------------------------------------------
 
         struct _graph_frame_t
@@ -478,9 +568,16 @@ namespace pyco
             core::array_t<bool> on_stack;
             core::array_t<uint32_t> stack;
             core::array_t<_graph_frame_t> frames;
-            core::array_t<bool> member; // in the component being reported
+            core::array_t<bool> member;      // in the component being reported
+            core::array_t<uint32_t> members; // scratch: its modules in the program's order
             uint32_t visits;
         };
+
+        static bool _module_order(const uint32_t &first, const uint32_t &second, void *user_data)
+        {
+            PYCO_UNUSED(user_data); // a module's index is its place in the program
+            return first < second;
+        }
 
         // Whether the program's import `index` is an edge of the graph, from a module to a script module.
         static bool _is_edge(const program_t *program, uint32_t index)
@@ -512,13 +609,33 @@ namespace pyco
             }
             PYCO_ASSERT(closing != UINT32_MAX, "a component with a cycle has an import into it from each member");
             diagnostics::report(resolver->diagnostics, code_t::e1711, _path_range(program, core::at(&program->imports, closing)));
-            for (uint32_t index = 0; index < program->imports.count; index++)
+            // The members' own imports, each module's a range of the program's, in module order and so in the
+            // program's: the component's imports alone, never every import once per component (003-05-2's AL2 sweep).
+            core::clear(&graph->members);
+            for (uint32_t at = start; at < graph->stack.count; at++)
             {
-                const import_t &import = core::at(&program->imports, index);
-                bool within = _is_edge(program, index) && core::at(&graph->member, import.module) && core::at(&graph->member, core::at(&graph->file_module, import.file));
-                if (within && index != closing)
+                if (!core::push(&graph->members, core::at(&graph->stack, at)))
                 {
-                    diagnostics::label(resolver->diagnostics, _path_range(program, import), core::text("in the cycle"));
+                    _refuse(resolver);
+                    return;
+                }
+            }
+            if (!core::stable_sort(core::view(&graph->members), _module_order, nullptr, resolver->allocator))
+            {
+                _refuse(resolver);
+                return;
+            }
+            for (uint32_t at = 0; at < graph->members.count; at++)
+            {
+                uint32_t module = core::at(&graph->members, at);
+                uint32_t begin_of = core::at(&graph->first_import, module);
+                for (uint32_t index = begin_of; index < begin_of + core::at(&graph->import_count, module); index++)
+                {
+                    const import_t &import = core::at(&program->imports, index);
+                    if (_is_edge(program, index) && core::at(&graph->member, import.module) && index != closing)
+                    {
+                        diagnostics::label(resolver->diagnostics, _path_range(program, import), core::text("in the cycle"));
+                    }
                 }
             }
             for (uint32_t at = start; at < graph->stack.count; at++)
@@ -556,6 +673,7 @@ namespace pyco
                 .stack = {.allocator = allocator},
                 .frames = {.allocator = allocator},
                 .member = {.allocator = allocator},
+                .members = {.allocator = allocator},
                 .visits = 0,
             };
             bool kept = core::resize(&graph.file_module, program->files.count) && core::resize(&graph.first_import, modules) && core::resize(&graph.import_count, modules) && core::resize(&graph.index, modules) &&
@@ -651,6 +769,7 @@ namespace pyco
             core::destroy(&graph.stack);
             core::destroy(&graph.frames);
             core::destroy(&graph.member);
+            core::destroy(&graph.members);
         }
 
         // ---- resolve() ----------------------------------------------------------------------------------------------
@@ -662,7 +781,10 @@ namespace pyco
             program->files.allocator = allocator;
             program->imports.allocator = allocator;
             program->trees.allocator = allocator;
+            program->sibling_directories.allocator = allocator;
+            program->sibling_files.allocator = allocator;
             program->_paths.parent = allocator;
+            program->source = source;
             _resolver_t resolver = {
                 .source = &source,
                 .registry = registry,
@@ -710,6 +832,7 @@ namespace pyco
             {
                 _report_answers(&resolver);
                 _check_graph(&resolver);
+                _list_siblings(&resolver);
             }
             core::destroy(&resolver.found);
             core::destroy(&resolver.reads);

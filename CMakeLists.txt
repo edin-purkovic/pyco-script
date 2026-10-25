@@ -83,6 +83,7 @@ pyco_add_module(semantic
     pyco/src/semantic/universe.cpp
     pyco/src/semantic/declarations.cpp
     pyco/src/semantic/bodies.cpp
+    pyco/src/semantic/uses.cpp
     pyco/src/semantic/constants.cpp
     pyco/src/semantic/expressions.cpp
     pyco/src/semantic/calls.cpp

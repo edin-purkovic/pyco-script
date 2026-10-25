@@ -622,20 +622,20 @@ namespace pyco
         }
 
         // E0511: a variable passed as `&mutable` and, in the same call, as another `&mutable` argument or to a `&`
-        // parameter, at the later of the two, labelled at the other. Passing it by value as well is allowed.
-        static bool _exclusive(_checker_t *checker, const _context_t &context, uint32_t base, symbol_t variable, bool mutable_reference, uint32_t node)
+        // parameter, at the later of the two, labelled at the other. Passing it by value as well is allowed. The call's
+        // earlier references are one map entry, kept by the call's serial, so a nested call's are its own.
+        static bool _exclusive(_checker_t *checker, const _context_t &context, uint32_t serial, symbol_t variable, bool mutable_reference, uint32_t node)
         {
-            for (uint32_t index = base; index < checker->references.count; index++)
+            uint64_t key = (static_cast<uint64_t>(serial) << 32) | variable._value;
+            const _referenced_t *earlier = core::find(&checker->referenced, key);
+            uint32_t other = earlier ? (mutable_reference ? earlier->first : earlier->first_mutable) : 0;
+            if (other != 0)
             {
-                const _reference_t &other = core::at(&checker->references, index);
-                if (other.variable._value == variable._value && (mutable_reference || other.mutable_reference))
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0511, _range(context, node));
-                    diagnostics::label(checker->diagnostics, _range(context, other.node), core::text("passed here too"));
-                    return false;
-                }
+                diagnostics::report(checker->diagnostics, code_t::e0511, _range(context, node));
+                diagnostics::label(checker->diagnostics, _range(context, other), core::text("passed here too"));
+                return false;
             }
-            if (!core::push(&checker->references, {.variable = variable, .mutable_reference = mutable_reference, .node = node}))
+            if (!earlier && !core::insert(&checker->referenced, key, {.first = node, .first_mutable = mutable_reference ? node : 0u}))
             {
                 _refused(checker);
             }
@@ -644,7 +644,7 @@ namespace pyco
 
         // A `&mutable` argument: `&mutable variable` (E0508 without the marker, E0522 for a bare `&`), the variable a
         // local or a `&mutable` parameter of the caller (E0510 for anything else), of the parameter's type exactly.
-        PYCO_NOINLINE static bool _mutable_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument, uint32_t base)
+        PYCO_NOINLINE static bool _mutable_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument, uint32_t serial)
         {
             syntax::node_kind_t kind = _kind(context, argument);
             uint32_t inner = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
@@ -689,7 +689,7 @@ namespace pyco
                 return false;
             }
             _record(context, inner, row.type, {0});
-            return _exclusive(checker, context, base, variable, true, inner);
+            return _exclusive(checker, context, serial, variable, true, inner);
         }
 
         // A call of a script function (05 "Calls", D15): its arguments' count (E0505, labelled at the definition), each
@@ -722,7 +722,7 @@ namespace pyco
                 }
                 return ERROR_OPERAND;
             }
-            uint32_t base = checker->references.count;
+            uint32_t serial = ++checker->calls;
             bool failed = false;
             for (uint32_t index = 0; index < count; index++)
             {
@@ -734,7 +734,7 @@ namespace pyco
                     failed = true; // E0517, the parser's
                     continue;
                 }
-                bool passed = mode == parameter_mode_t::mutable_reference ? _mutable_argument(checker, context, function, index, type, argument, base) : _value_argument(checker, context, function, index, type, argument);
+                bool passed = mode == parameter_mode_t::mutable_reference ? _mutable_argument(checker, context, function, index, type, argument, serial) : _value_argument(checker, context, function, index, type, argument);
                 symbol_t variable = mode == parameter_mode_t::reference && passed ? _writable(checker, context, argument) : symbol_t{0};
                 if (variable._value == 0 && mode == parameter_mode_t::reference && passed && _kind(context, argument) == syntax::node_kind_t::name)
                 {
@@ -745,11 +745,10 @@ namespace pyco
                 }
                 if (variable._value != 0)
                 {
-                    passed = _exclusive(checker, context, base, variable, false, argument);
+                    passed = _exclusive(checker, context, serial, variable, false, argument);
                 }
                 failed = failed || !passed;
             }
-            checker->references.count = base;
             if (failed)
             {
                 return ERROR_OPERAND;
@@ -930,7 +929,7 @@ namespace pyco
         // exports alone (E1715).
         PYCO_NOINLINE static void _module_called(_checker_t *checker, const _context_t &context, uint32_t operand_node, symbol_t symbol)
         {
-            _row(checker, symbol).uses++;
+            _use(checker, symbol);
             _record_symbol(context, operand_node, symbol);
             if (!(_row(checker, symbol).flags & SYMBOL_ERRONEOUS))
             {
@@ -951,7 +950,7 @@ namespace pyco
             symbol_t module = {0};
             if (_is_qualified(checker, context, node, &module))
             {
-                _row(checker, module).uses++;
+                _use(checker, module);
                 _record_symbol(context, operand_node, module);
                 symbol = _export(checker, context, node, module, true);
                 if (symbol._value == 0)
@@ -984,9 +983,9 @@ namespace pyco
                 // The name is what the suffix after it means, never a value of its own.
                 if (found._value != 0 && found._value != symbol._value)
                 {
-                    _row(checker, found).uses++; // the import's own use
+                    _use(checker, found); // the import's own use
                 }
-                _row(checker, symbol).uses++;
+                _use(checker, symbol);
                 _record_symbol(context, callee_node, symbol);
                 value = kind == symbol_kind_t::built_in_type ? _type_postfix(checker, context, node, _row(checker, symbol).type, callee, callee_node, &next)
                                                              : _function_postfix(checker, context, node, symbol, _row(checker, symbol).built_in, callee, callee_node, &next);

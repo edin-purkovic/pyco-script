@@ -5,7 +5,10 @@
 //   declarations.cpp  check(): the module-level pass, its collection of definitions and of each file's imports, names,
 //                     the shadowing ban, qualified names, module-level statements (E0213), signatures and the entry
 //                     point (E2006, E2007)
-//   bodies.cpp        function bodies: their scopes and blocks, locals and local constants, and every statement
+//   bodies.cpp        function bodies: their scopes and blocks, locals and local constants, every statement, and
+//                     their flow: what can never run (W0401) and a function that can reach its end (E0501)
+//   uses.cpp          what needs every use, once every body is checked: the warnings, and the fixes made from
+//                     every use (E0206's and E0207's renames, E1706's for an import under a name of its own)
 //   constants.cpp     constants resolved in dependency order on the resolution's own stack, E0210's cycles, typed
 //                     definitions (E0211), and untyped float constants nothing uses
 //   expressions.cpp   the expression checker: every form a constant or a body holds, typed by 03's rules and folded
@@ -109,13 +112,23 @@ namespace pyco
             uint32_t statement;  // the index of the child being checked
         };
 
-        // A loop a `break` or `continue` may act on: its statement, its label's symbol, and the deferred blocks around
-        // it, so a jump out of a deferred block is seen (E0416).
+        // Where a block first declares a name directly: the statement's index among the block's children, and the
+        // name's node.
+        struct _declaration_t
+        {
+            uint32_t statement;
+            uint32_t name_node;
+        };
+
+        // A loop a `break` or `continue` may act on: its statement, its label's symbol, the deferred blocks around it,
+        // so a jump out of a deferred block is seen (E0416), and whether a `break` leaves it, which an endless loop
+        // needs to end (04 "Unreachable code").
         struct _loop_t
         {
             uint32_t node;
             symbol_t label; // 0 for a loop without one
             uint32_t defers;
+            bool left;
         };
 
         // A function body's scope (05 R1): one map from name to symbol, since the shadowing ban lets at most one
@@ -130,15 +143,63 @@ namespace pyco
             core::array_t<_loop_t> loops;
             uint32_t defers;                                // the deferred blocks around the statement being checked
             core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
+            bool dead;                                      // the statement being checked can never run, which a block's W0401 has said already
+            // E0203's search (05 R1) by lookup: each block's declarations, read at its first failed lookup, by the
+            // block's node and a name, to the first statement declaring the name there (003-05-2's AL2 sweep).
+            core::hash_map_t<uint32_t, bool> indexed;
+            core::hash_map_t<uint64_t, _declaration_t> declarations;
         };
 
-        // A variable a call passes by reference, for E0511: two `&mutable` arguments, or one and a `&` parameter, may
-        // not name the same variable.
-        struct _reference_t
+        // How one call passes one variable by reference, for E0511: two `&mutable` arguments, or one and a `&`
+        // parameter, may not name the same variable. Kept by the call's serial, so each argument asks a map, never the
+        // call's other arguments (003-05-2's AL2 sweep).
+        struct _referenced_t
         {
-            symbol_t variable;
-            bool mutable_reference;
+            uint32_t first;         // the first argument node passing it by reference
+            uint32_t first_mutable; // the first passing it as `&mutable`, 0 for none
+        };
+
+        // A name a parameter of the function whose signature is being checked took, for E0201 between two of its
+        // parameters: an entry of another function's is no clash, so the map is never cleared.
+        struct _parameter_name_t
+        {
+            symbol_t function;
+            symbol_t parameter;
+        };
+
+        // A statement that can never run, W0401's, kept until the warnings are known to be wanted.
+        struct _unreachable_t
+        {
+            uint32_t file;
             uint32_t node;
+        };
+
+        // A use of a module-level definition from another, or from none (0) outside every definition: W0203 follows
+        // these from the roots (05 R5).
+        struct _use_t
+        {
+            symbol_t from;
+            symbol_t to;
+        };
+
+        // A declared name in the wrong case, E0206 or E0207, reported with its rename once every use is known.
+        // `node` records the symbol whose name it is.
+        struct _rename_t
+        {
+            diagnostics::code_t code;
+            uint32_t file;
+            uint32_t node;
+            source::range_t range;
+        };
+
+        // A second qualified import of a module under a name of its own (E1706), whose fix writes the first's name at
+        // each use, so it is reported once every use is known.
+        struct _repetition_t
+        {
+            uint32_t file;
+            uint32_t node;  // the second import
+            uint32_t first; // the first import
+            uint32_t bound; // the second's bound name
         };
 
         struct _checker_t
@@ -163,11 +224,21 @@ namespace pyco
             uint32_t visits;
             core::array_t<_float_detail_t> floats; // per value
             core::array_t<_computation_t> computations;
-            core::string_builder_t text;            // scratch for diagnostics' arguments, notes and fixes
-            _body_t body;                           // the body being checked, reused for each
-            core::array_t<symbol_t> misplaced;      // functions defined in a body (E0212), whose bodies wait their turn
-            core::array_t<_reference_t> references; // the calls being checked, each from its own base
-            type_t no_results;                      // a call that returns nothing, interned once it is needed
+            core::string_builder_t text;           // scratch for diagnostics' arguments, notes and fixes
+            _body_t body;                          // the body being checked, reused for each
+            core::array_t<symbol_t> misplaced;     // functions defined in a body (E0212), whose bodies wait their turn
+            type_t no_results;                     // a call that returns nothing, interned once it is needed
+            symbol_t entry;                        // the required entry point's symbol, if the root module has one
+            symbol_t owner;                        // the definition whose body or value is being checked, or 0
+            core::array_t<_use_t> definition_uses; // between module-level definitions, for W0203
+            core::array_t<_unreachable_t> unreachable;
+            core::array_t<_rename_t> renames;
+            core::array_t<_repetition_t> repetitions;
+            core::array_t<bool> siblings_read;                             // each sibling directory's, once its files are read
+            core::hash_map_t<uint64_t, core::string_view_t> sibling_names; // a directory and a name to the first file defining it
+            core::hash_map_t<core::name_t, _parameter_name_t> parameter_names;
+            uint32_t calls;                                       // the calls checked so far, each one's serial
+            core::hash_map_t<uint64_t, _referenced_t> referenced; // a call's serial and a variable it passes by reference
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -260,9 +331,20 @@ namespace pyco
         void _refused(_checker_t *checker);
         // The scratch text, cleared, for building one argument.
         core::string_builder_t *_scratch(_checker_t *checker);
-        // A declared name's case and `__` (E0206, E0207, E0208), at its node or at a range of its own.
-        void _check_name(_checker_t *checker, const _context_t &context, uint32_t name_node, bool constant);
+        // A declared name's case and `__` (02 "Names"): E0208 at once, and E0206 or E0207 once every use is known,
+        // with the rename of the symbol `node` records (uses.cpp). The name is the node's first token.
+        void _check_name(_checker_t *checker, const _context_t &context, uint32_t node, bool constant);
+        // The same for a name that is no symbol's, a module path's, which no edit of the source can rename: at once,
+        // and with no fix (05 R11).
         void _check_spelling(_checker_t *checker, source::range_t range, bool constant);
+        // A use of `symbol`: a read, and for a module-level definition, a use from the definition being checked.
+        void _use(_checker_t *checker, symbol_t symbol);
+        // What removing an import takes: its lines when it stands on lines of its own, its text otherwise.
+        source::range_t _removal(_checker_t *checker, const _context_t &context, uint32_t node);
+        // An import's forms: its `as` name and its list of names, each 0 when it has none.
+        void _import_forms(const _context_t &context, uint32_t import, uint32_t *alias, uint32_t *names);
+        // The name a qualified import binds: its `as` name, or its path's last.
+        uint32_t _bound_name(const _context_t &context, uint32_t import, uint32_t alias);
         // The first child of a definition that is not an annotation: its name.
         uint32_t _past_annotations(_checker_t *checker, const _context_t &context, uint32_t node);
         // A function's signature, its parameters' symbols recorded at their nodes; `parameters`, `types` and `modes`
@@ -281,6 +363,15 @@ namespace pyco
         // else E0202, with `:=`'s note and fix for a lone target of the assignment whose `=` is `assignment` (0 for
         // any other); once per name of the body.
         void _body_undefined(_checker_t *checker, const _context_t &context, uint32_t name_node, uint32_t assignment);
+        // E0202's note for a name a file beside a directory's file module defines (17, 05 R11), when one does. The
+        // directory's files are read at its first such E0202, once per compilation (003-05-2's AL1).
+        void _sibling_note(_checker_t *checker, const _context_t &context, core::name_t name);
+
+        // ---- uses.cpp -----------------------------------------------------------------------------------------------
+
+        // Once every body is checked: E0206's and E0207's renames and E1706's late fixes, then, unless the compilation
+        // is `unsupported`, every warning (V13's symbol order; `finish` drops a module's when it has an error).
+        void _check_uses(_checker_t *checker);
 
         // ---- universe.cpp -------------------------------------------------------------------------------------------
 

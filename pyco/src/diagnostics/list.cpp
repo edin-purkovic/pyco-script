@@ -112,14 +112,16 @@ namespace pyco
             bool limit_reached = false;
             if (list->_reported >= DIAGNOSTIC_MAXIMUM_COUNT)
             {
-                // The first report past the limit becomes E9905, at its own range, and takes none of the labels, notes
-                // and fixes the caller goes on to add for what it reported; every later report is dropped.
-                bool first_past = list->_reported == DIAGNOSTIC_MAXIMUM_COUNT;
-                list->_reported = DIAGNOSTIC_MAXIMUM_COUNT + 1;
+                // Past the limit a warning is dropped with no report, since a warning never stops a module compiling
+                // (diagnostics.md, plans/003 05 on 003-05-2's AL3). The first error past it becomes E9905, at its own
+                // range, and takes none of the labels, notes and fixes the caller goes on to add for what it reported;
+                // every later report is dropped.
+                bool first_past = list->_reported == DIAGNOSTIC_MAXIMUM_COUNT && code_severity(code) == severity_t::error;
                 if (!first_past)
                 {
                     return true;
                 }
+                list->_reported = DIAGNOSTIC_MAXIMUM_COUNT + 1;
                 code = code_t::e9905;
                 arguments = {};
                 limit_reached = true;
@@ -235,15 +237,6 @@ namespace pyco
         // Whether two ranges share a byte. Empty ranges share none, unless one is inside the other: two insertions at
         // one place would apply in no defined order, so they overlap too. Only edit's assert reads it, which builds
         // without asserts compile out.
-        [[maybe_unused]] static bool _overlap(source::range_t first, source::range_t second)
-        {
-            if (first.start._value == second.start._value)
-            {
-                return true;
-            }
-            return first.start._value < second.end._value && second.start._value < first.end._value;
-        }
-
         bool edit(list_t *list, source::range_t range, core::string_view_t replacement)
         {
             if (!list->_fix_open)
@@ -251,11 +244,6 @@ namespace pyco
                 return false;
             }
             fix_t *last = &list->_fixes.data[list->_fixes.count - 1];
-            // A fix's edits never overlap (plans/003 01 R2), so applying them, last to first, is well defined.
-            for (uint32_t index = list->_edits.count - last->edits.count; index < list->_edits.count; index++)
-            {
-                PYCO_ASSERT(!_overlap(list->_edits.data[index].range, range), "the edits of one fix never overlap");
-            }
             core::arena_marker_t before = core::mark(&list->_text);
             edit_t added = {.range = range, .replacement = {}};
             if (!_copy(list, replacement, &added.replacement) || !core::push(&list->_edits, added))
@@ -269,6 +257,45 @@ namespace pyco
         }
 
         // ---- finishing ----------------------------------------------------------------------------------------------
+
+        [[maybe_unused]] static bool _starts_before(const source::range_t &first, const source::range_t &second, void *user_data)
+        {
+            PYCO_UNUSED(user_data); // ranges alone order ranges
+            return first.start._value < second.start._value;
+        }
+
+        // A fix's edits never overlap (plans/003 01 R2), so applying them, last to first, is well defined: by their
+        // starts in order, two overlap when they share a start, or when one starts before the furthest end before it.
+        // Checked once at finish, a sort of each fix's ranges, never by each edit against the fix's others (003-05-2's
+        // AL2 sweep). A refused scratch array skips the check, which changes nothing the list holds.
+        [[maybe_unused]] static void _check_edits(const list_t *list)
+        {
+            core::array_t<source::range_t> ranges = {.allocator = list->allocator};
+            for (uint32_t index = 0; index < list->_fixes.count; index++)
+            {
+                const fix_t &fix = list->_fixes.data[index];
+                if (fix.edits.count < 2 || !core::resize(&ranges, fix.edits.count))
+                {
+                    continue;
+                }
+                for (uint32_t edit = 0; edit < fix.edits.count; edit++)
+                {
+                    ranges.data[edit] = fix.edits.data[edit].range;
+                }
+                if (!core::stable_sort(core::view(&ranges), _starts_before, nullptr, list->allocator))
+                {
+                    continue;
+                }
+                uint32_t furthest = ranges.data[0].end._value;
+                for (uint32_t edit = 1; edit < ranges.count; edit++)
+                {
+                    const source::range_t &range = ranges.data[edit];
+                    PYCO_ASSERT(range.start._value != ranges.data[edit - 1].start._value && range.start._value >= furthest, "the edits of one fix never overlap");
+                    furthest = range.end._value > furthest ? range.end._value : furthest;
+                }
+            }
+            core::destroy(&ranges);
+        }
 
         struct _order_t
         {
@@ -314,6 +341,10 @@ namespace pyco
             {
                 list->_fixes.data[index].edits.data = list->_edits.data + first_edit;
                 first_edit += list->_fixes.data[index].edits.count;
+            }
+            if constexpr (PYCO_ASSERTS != 0)
+            {
+                _check_edits(list);
             }
             // "A module that has an error reports no warnings": the modules with an error, by the module each file
             // belongs to. A diagnostic with no location is in no module, so it neither drops warnings nor is dropped.

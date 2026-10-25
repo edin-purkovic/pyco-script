@@ -634,6 +634,20 @@ namespace pyco
             *map = {.allocator = map->allocator, .seed = map->seed};
         }
 
+        // Empties the map at the cost of what it held, where `clear` costs its capacity: a map far larger than its
+        // count gives its slots back and grows again as it is used, so a map reused after one large use costs each
+        // later use its own size (plans/003, 003-05-2's AL2 sweep).
+        template <typename K, typename V>
+        void reset(hash_map_t<K, V> *map)
+        {
+            if (map->_capacity > 4 * map->count + 16)
+            {
+                destroy(map);
+                return;
+            }
+            clear(map);
+        }
+
         // Where an iteration stands. `= {}` is the start.
         struct hash_map_cursor_t
         {

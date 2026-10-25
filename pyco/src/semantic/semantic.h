@@ -8,11 +8,12 @@
 // and side arrays per file indexed by node (02 R2), since the tree itself is finished and flat. Stage 04 checks the
 // module level of each module: its imports, its definitions and their names, the shadowing ban, functions'
 // signatures, every constant, folded, and the required entry point. Stage 05 walks every function body (bodies.cpp):
-// its blocks and locals, its statements and its calls, each typed by the same expression checker.
+// its blocks and locals, its statements and its calls, each typed by the same expression checker, and its flow. Once
+// every body is checked, what needs every use follows (uses.cpp): the warnings, and the renames.
 //
-// A construct beyond M3's subset (001/01) ends the compilation `unsupported`, naming the first such feature met
-// (features.inc), and checking goes on past it with the construct in error, so every other diagnostic is still found
-// (04 R5).
+// A construct beyond M3's subset (001/01) ends the compilation `unsupported`, naming the earliest such construct's
+// feature in program order (features.inc, 05 R9), and checking goes on past it with the construct in error, so every
+// other error is still found (04 R5); a compilation that ends so reports no warning.
 
 #include "../syntax/syntax.h"
 
@@ -225,7 +226,8 @@ namespace pyco
             feature_t feature;      // what an unsupported symbol is, or the module an unsupported import names
             uint32_t flags;         // SYMBOL_*
             parameter_mode_t mode;  // a parameter's, as its function's signature has it
-            uint32_t uses;          // how many names resolve to it, so far
+            uint32_t uses;          // how many names read it, so far: as a value, a callee, or a `&mutable` argument
+            uint32_t writes;        // how many targets of `=`, `op=`, `++` and `--` name it, which are not uses (05)
             symbol_t target;        // an imported name's: the definition it names; 0 when its import is in error
             uint32_t target_module; // a module name's: the program's module it reaches
         };
@@ -272,7 +274,7 @@ namespace pyco
         {
             compiled = 0,
             failed,      // errors
-            unsupported, // `feature` names the first construct beyond M3's subset met, at `feature_range`
+            unsupported, // `feature` names the earliest construct beyond M3's subset, at `feature_range`
         };
 
         // ---- the program --------------------------------------------------------------------------------------------
@@ -283,6 +285,7 @@ namespace pyco
             core::string_view_t path; // dotted: "physics.queries"; the root's is its file's, "main"
             uint32_t first_file;
             uint32_t file_count;
+            uint32_t siblings; // a file module's directory with files the program does not read: 1 + its index in sibling_directories; 0 for none
         };
 
         // What an import names, as the resolver found it (17, 20).
@@ -304,26 +307,16 @@ namespace pyco
             uint32_t module; // a script module's, in the program's list
         };
 
-        // What the checker reads: the modules, the root first and the rest in path order, each with its files' trees in
-        // path order, and every file's imports in the files' order and then source order. A program the resolver made
-        // owns its trees, in `trees`; one built by hand points at the caller's, which stay unchanged while the program
-        // and its model are read. A file's place in the program's list is not its registry file, which its tree names.
-        struct program_t
+        // A directory that holds a module of one file, `gfx/` beside `gfx.mesh`, and its other `.pyco` files that the
+        // program does not read, whose definitions E0202's note names (17, 05 R11). The resolver lists them and reads
+        // none; the checker reads them only at the first E0202 in one of the directory's modules, once per compilation
+        // (003-05-2's AL1).
+        struct sibling_directory_t
         {
-            const allocator_t *allocator; // 0 = the heap
-            core::array_t<module_t> modules;
-            core::array_t<const syntax::tree_t *> files;
-            core::array_t<import_t> imports;
-            core::array_t<syntax::tree_t> trees; // the resolver's, which `files` points into
-            core::arena_t _paths;                // the modules' dotted paths, the resolver's
+            core::string_view_t path; // "gfx"
+            uint32_t first_file;      // in the program's sibling_files, in path order
+            uint32_t file_count;
         };
-
-        // Adds a module, which takes the files added after it until the next. False when the allocator refuses.
-        bool add_module(program_t *program, core::string_view_t path, uint32_t *module);
-        bool add_file(program_t *program, const syntax::tree_t *tree);
-        void destroy(program_t *program);
-
-        // ---- the resolver (resolver.cpp) ----------------------------------------------------------------------------
 
         // Where a program's files come from: the host's storage, read through three calls, so Pyco never assumes a file
         // system (17 "Modules and files"). The example runner gives an example's files, and pycoc (M8) a directory.
@@ -342,6 +335,33 @@ namespace pyco
             bool (*is_host_module)(void *user_data, core::string_view_t path);
         };
 
+        // What the checker reads: the modules, the root first and the rest in path order, each with its files' trees in
+        // path order, and every file's imports in the files' order and then source order. A program the resolver made
+        // owns its trees, in `trees`; one built by hand points at the caller's, which stay unchanged while the program
+        // and its model are read. A file's place in the program's list is not its registry file, which its tree names.
+        struct program_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            core::array_t<module_t> modules;
+            core::array_t<const syntax::tree_t *> files;
+            core::array_t<import_t> imports;
+            core::array_t<syntax::tree_t> trees; // the resolver's, which `files` points into
+            // The resolver's source, through which the checker reads sibling files for E0202's note. Its `user_data`
+            // must stay valid until `check` returns, and nothing reads through it after that. A program built by hand
+            // has none, and so no note.
+            resolver_source_t source;
+            core::array_t<sibling_directory_t> sibling_directories; // the resolver's, in the order their first modules come
+            core::array_t<core::string_view_t> sibling_files;       // their files, each directory's in path order
+            core::arena_t _paths;                                   // the modules' dotted paths and the directories', the resolver's
+        };
+
+        // Adds a module, which takes the files added after it until the next. False when the allocator refuses.
+        bool add_module(program_t *program, core::string_view_t path, uint32_t *module);
+        bool add_file(program_t *program, const syntax::tree_t *tree);
+        void destroy(program_t *program);
+
+        // ---- the resolver (resolver.cpp) ----------------------------------------------------------------------------
+
         // Resolves the program whose root module is the file `root` ("main.pyco") by 17's standard rules:
         // - `a.b` is the file `a/b.pyco`, or else every `.pyco` file directly in `a/b/`; both is E1703, neither E1702;
         // - a file that a directory module the program imports holds is not a module of its own as well (E1704);
@@ -350,7 +370,10 @@ namespace pyco
         // - an import cycle is E1711, once per strongly connected component of the import graph.
         // Each file read is added to `registry` and parsed into the program's trees, with its diagnostics into
         // `diagnostics`. Every file's module in the registry is then its module's index in the program, so diagnostics'
-        // rules about a module go by the program's modules. False when an allocator refuses, or the root can't be read.
+        // rules about a module go by the program's modules. Last, beside each module that is one file of a directory,
+        // the directory's other files are listed, not read, into the program's sibling directories. `resolve` keeps
+        // `source` in the program for the checker, which reads them only for E0202's note, so `source.user_data` must
+        // stay valid until `check` returns. False when an allocator refuses, or the root can't be read.
         bool resolve(const resolver_source_t &source, core::string_view_t root, source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, program_t *program);
 
         // ---- the model ----------------------------------------------------------------------------------------------
@@ -378,8 +401,9 @@ namespace pyco
             core::string_view_t required_entry; // empty: none
         };
 
-        // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. False
-        // when an allocator refuses, with the model incomplete.
+        // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. It reads
+        // through the program's source only for E0202's note, and never after it returns. False when an allocator
+        // refuses, with the model incomplete.
         bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options = {});
         void destroy(model_t *model);
 

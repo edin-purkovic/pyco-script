@@ -718,6 +718,39 @@ void hash_map_capacity_edges(test::context_t *context)
     core::destroy(&tracking);
 }
 
+void hash_map_reset_costs_what_it_held(test::context_t *context)
+{
+    // reset empties a map at the cost of what it held, not of its capacity (plans/003, 003-05-2's AL2 sweep): one far
+    // larger than its count gives its slots back, one near its count keeps them, and either is an empty map that works.
+    core::tracking_allocator_t tracking = {.parent = context->allocator};
+    core::hash_map_t<uint32_t, uint32_t> map = {.allocator = core::allocator_of(&tracking)};
+    for (uint32_t key = 0; key < 10000; key++)
+    {
+        PYCO_REQUIRE(context, core::insert(&map, key, key + 1));
+    }
+    for (uint32_t key = 2; key < 10000; key++)
+    {
+        PYCO_REQUIRE(context, core::remove(&map, key));
+    }
+    PYCO_CHECK(context, map.count == 2 && map._capacity > 4 * map.count + 16);
+    core::reset(&map);
+    PYCO_CHECK(context, map.count == 0 && map._capacity == 0 && core::live_count(&tracking) == 0);
+    PYCO_CHECK(context, core::insert(&map, 7u, 8u) && core::find(&map, 7u) && *core::find(&map, 7u) == 8u && !core::find(&map, 0u));
+    core::destroy(&map);
+    // Full to its first capacity's load limit, it keeps its slots and forgets its keys.
+    for (uint32_t key = 0; key < core::hash_map_load_limit(core::HASH_MAP_FIRST_CAPACITY); key++)
+    {
+        PYCO_REQUIRE(context, core::insert(&map, key, key));
+    }
+    uint32_t capacity = map._capacity;
+    core::reset(&map);
+    PYCO_CHECK(context, map.count == 0 && map._capacity == capacity && !core::find(&map, 0u));
+    PYCO_CHECK(context, core::insert(&map, 3u, 4u) && core::find(&map, 3u) && *core::find(&map, 3u) == 4u);
+    core::destroy(&map);
+    PYCO_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
+    core::destroy(&tracking);
+}
+
 // ---- the pool -------------------------------------------------------------------------------------------------------
 
 struct _thing_handle_t

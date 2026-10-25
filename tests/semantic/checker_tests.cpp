@@ -78,13 +78,45 @@ static bool _is(core::string_view_t text, const char *expected)
     return core::equal(text, core::text(expected));
 }
 
-// Each diagnostic as `E0201 2 \`name\``: its code, its line, and the text it covers, in the final order.
-static bool _listing(const _checked_t *checked, core::string_builder_t *out)
+// The errors among the diagnostics, in the final order. These cases check module-level fragments, which register no
+// entry point and export nothing, so every definition in them is unused (W0203); the warnings are body_tests.cpp's
+// and module_tests.cpp's to show.
+static uint32_t _errors(const _checked_t *checked)
+{
+    uint32_t errors = 0;
+    for (uint32_t index = 0; index < diagnostics::count(&checked->diagnostics); index++)
+    {
+        errors += diagnostics::diagnostic(&checked->diagnostics, index).severity == diagnostics::severity_t::error;
+    }
+    return errors;
+}
+
+static diagnostics::diagnostic_t _error(const _checked_t *checked, uint32_t wanted)
+{
+    for (uint32_t index = 0; index < diagnostics::count(&checked->diagnostics); index++)
+    {
+        diagnostics::diagnostic_t shown = diagnostics::diagnostic(&checked->diagnostics, index);
+        if (shown.severity == diagnostics::severity_t::error && wanted-- == 0)
+        {
+            return shown;
+        }
+    }
+    PYCO_ASSERT(false, "an error the program has");
+    return {};
+}
+
+// Each error, or with `warnings` each diagnostic, as `E0201 2 \`name\``: its code, its line, and the text it covers,
+// in the final order.
+static bool _listing(const _checked_t *checked, core::string_builder_t *out, bool warnings = false)
 {
     bool written = true;
     for (uint32_t index = 0; index < diagnostics::count(&checked->diagnostics) && written; index++)
     {
         diagnostics::diagnostic_t shown = diagnostics::diagnostic(&checked->diagnostics, index);
+        if (!warnings && shown.severity != diagnostics::severity_t::error)
+        {
+            continue;
+        }
         source::position_t position = source::position(&checked->registry, shown.range.start);
         written = core::append(out, diagnostics::code_text(shown.code)) && core::append_byte(out, ' ') && core::append_unsigned(out, position.line) && core::append(out, core::text(" `")) &&
                   core::append(out, source::text(&checked->registry, shown.range)) && core::append(out, core::text("`\n"));
@@ -247,7 +279,7 @@ void constants_fold_to_03s_values(test::context_t *context)
         const _folding_t &folding = FOLDINGS[index];
         _checked_t checked = {};
         _check(context, folding.source, &checked);
-        bool clean = checked.checked && diagnostics::count(&checked.diagnostics) == 0 && checked.model.status == semantic::status_t::compiled;
+        bool clean = checked.checked && _errors(&checked) == 0 && checked.model.status == semantic::status_t::compiled;
         if (!clean)
         {
             _lists(context, &checked, "", folding.source);
@@ -299,7 +331,7 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"LIMIT :: 1\nLIMIT :: 2", "E0201 2 `LIMIT`\n"},
     {"area :: function(max int) {\n}", "E0201 1 `max`\n"},
     {"area :: function(side int, side int) {\n}", "E0201 1 `side`\n"},
-    {"LIMIT :: 1\narea :: function(LIMIT int) {\n}", "E0207 2 `LIMIT`\nE0201 2 `LIMIT`\n"},
+    {"LIMIT :: 1\narea :: function(LIMIT int) {\n}", "E0201 2 `LIMIT`\nE0207 2 `LIMIT`\n"}, // E0207 waits for every use
     {"area :: function(Side int) {\n}", "E0207 1 `Side`\n"},
     {"X :: UNDEFINED + UNDEFINED * 2", "E0202 1 `UNDEFINED`\n"},
     {"X :: assert(true)", "E0209 1 `assert(true)`\n"},
@@ -386,14 +418,14 @@ void module_level_diagnostics_stand_where_they_must(test::context_t *context)
     PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(DIAGNOSES));
 }
 
-// The first diagnostic's fixes, each as `machine: <the source with its edits applied>`, one a line.
+// The first error's fixes, each as `machine: <the source with its edits applied>`, one a line.
 static bool _fixed(const _checked_t *checked, core::string_builder_t *out)
 {
-    if (diagnostics::count(&checked->diagnostics) == 0)
+    if (_errors(checked) == 0)
     {
         return false;
     }
-    diagnostics::diagnostic_t shown = diagnostics::diagnostic(&checked->diagnostics, 0);
+    diagnostics::diagnostic_t shown = _error(checked, 0);
     const source::file_t &file = source::file(&checked->registry, 0);
     bool written = true;
     for (uint32_t fix_index = 0; fix_index < shown.fixes.count && written; fix_index++)
@@ -578,7 +610,7 @@ void untyped_floats_are_computed_in_each_type(test::context_t *context)
         _checked_t checked = {};
         _check(context, row.source, &checked);
         core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-        bool reported = checked.checked && diagnostics::count(&checked.diagnostics) != 0;
+        bool reported = checked.checked && _errors(&checked) != 0;
         bool same = checked.checked && _lists(context, &checked, row.listing, row.source) && (reported ? _fixed(&checked, &out) && _is(core::view(&out), row.details) : row.details[0] == '\0');
         if (!same)
         {
@@ -725,12 +757,12 @@ void definitions_are_order_independent_across_files(test::context_t *context)
     PYCO_CHECK(context, _constant_is(context, &checked, "TOTAL", "untyped integer 42", "a.pyco"));
     PYCO_CHECK(context, _fixed(&checked, &out) && _is(core::view(&out), "label: `SHARED` declared here first\n"));
     core::destroy(&out);
-    if (diagnostics::count(&checked.diagnostics) == 0)
+    if (_errors(&checked) == 0)
     {
         _destroy(&checked);
         return;
     }
-    diagnostics::diagnostic_t shown = diagnostics::diagnostic(&checked.diagnostics, 0);
+    diagnostics::diagnostic_t shown = _error(&checked, 0);
     uint32_t file = 0;
     PYCO_CHECK(context, source::file_of(&checked.registry, shown.range.start, &file) && file == 1);
     PYCO_CHECK(context, shown.labels.count == 1 && source::file_of(&checked.registry, shown.labels.data[0].range.start, &file) && file == 0);
@@ -742,9 +774,9 @@ void definitions_are_order_independent_across_files(test::context_t *context)
     };
     _check_files(context->allocator, context->allocator, cycle, PYCO_COUNT_OF(cycle), &checked);
     PYCO_CHECK(context, checked.checked && _lists(context, &checked, "E0210 1 `LATER`\n", "a.pyco, b.pyco"));
-    if (diagnostics::count(&checked.diagnostics) != 0)
+    if (_errors(&checked) != 0)
     {
-        shown = diagnostics::diagnostic(&checked.diagnostics, 0);
+        shown = _error(&checked, 0);
         PYCO_CHECK(context, source::file_of(&checked.registry, shown.range.start, &file) && file == 0);
     }
     _destroy(&checked);
@@ -755,9 +787,9 @@ void signatures_resolve_with_their_modes(test::context_t *context)
     // A function's type is its signature, interned: each parameter's type and mode, then its result, none, one or
     // several (05). Two functions with one signature have one type.
     _checked_t checked = {};
-    _check(context, "swap :: function(&mutable first int, &mutable second int) {\n}\nsum :: function(&left int, right float64) (int, float64) {\n}\ntrade :: function(&mutable a int, &mutable b int) {\n}\none :: function() int8 {\n}\nhalf :: function(value) int {\n}\n", &checked);
+    _check(context, "swap :: function(&mutable first int, &mutable second int) {\n}\nsum :: function(&left int, right float64) (int, float64) {\n    return left, right\n}\ntrade :: function(&mutable a int, &mutable b int) {\n}\none :: function() int8 {\n    return 1\n}\nhalf :: function(value) int {\n    return 0\n}\n", &checked);
     PYCO_REQUIRE(context, checked.checked);
-    PYCO_CHECK(context, _lists(context, &checked, "E0513 9 `value`\n", "signatures"));
+    PYCO_CHECK(context, _lists(context, &checked, "E0513 11 `value`\n", "signatures"));
     const char *const EXPECTED[][2] = {
         {"swap", "function(&mutable int, &mutable int)"},
         {"sum", "function(&int, float64) (int, float64)"},
@@ -795,17 +827,17 @@ void the_dump_shows_the_model(test::context_t *context)
     // Every symbol a program declares, then each node with what the checker learned of it: its symbol, its type where
     // it is used, its value and its resolution (K6).
     _checked_t checked = {};
-    _check(context, "HALF :: LIMIT / 2.0\nLIMIT :: 21\nSMALL :: uint8(LIMIT) + 1\ntwice :: function(value int) int {\n}\n", &checked);
+    _check(context, "HALF :: LIMIT / 2.0\nLIMIT :: 21\nSMALL :: uint8(LIMIT) + 1\ntwice :: function(value int) int {\n    return value\n}\n", &checked);
     PYCO_REQUIRE(context, checked.checked);
     PYCO_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
   #54 constant HALF main.pyco 1:1-1:5 : untyped float = 10.5 | 10.5
   #55 constant LIMIT main.pyco 2:1-2:6 : untyped integer = 21 used 2
   #56 constant SMALL main.pyco 3:1-3:6 : uint8 = 22
   #57 function twice main.pyco 4:1-4:6 : function(int) int
-  #58 parameter value main.pyco 4:19-4:24 : int
+  #58 parameter value main.pyco 4:19-4:24 : int used 1
 module main
 file main.pyco
-(module 1:1-6:1
+(module 1:1-7:1
   (definition 1:1-1:20
     (name HALF 1:1-1:5 -> #54 HALF)
     (product 1:9-1:20 : untyped float = 10.5 | 10.5
@@ -822,7 +854,7 @@ file main.pyco
         (arguments 3:15-3:22 ~ conversion
           (name LIMIT 3:16-3:21 -> #55 LIMIT : untyped integer = 21)))
       + (integer 1 3:25-3:26 : uint8 = 1)))
-  (function 4:1-5:2
+  (function 4:1-6:2
     (name twice 4:1-4:6 -> #57 twice)
     (parameters 4:18-4:29
       (parameter 4:19-4:28 -> #58 value
@@ -830,7 +862,9 @@ file main.pyco
         (name int 4:25-4:28 -> #2 int : int)))
     (results 4:30-4:33
       (name int 4:30-4:33 -> #2 int : int))
-    (block 4:34-5:2)))
+    (block 4:34-6:2
+      (return 5:5-5:17
+        (name value 5:12-5:17 -> #58 value : int)))))
 status compiled
 )dump"));
     _destroy(&checked);
@@ -899,15 +933,15 @@ void long_chains_resolve_on_their_own_stack(test::context_t *context)
         PYCO_CHECK(context, checked.checked);
         if (form < 2)
         {
-            PYCO_CHECK(context, diagnostics::count(&checked.diagnostics) == 0);
+            PYCO_CHECK(context, _errors(&checked) == 0);
             PYCO_CHECK(context, _constant_is(context, &checked, "C0", "untyped integer 10000", "the chain"));
         }
         else
         {
-            PYCO_CHECK(context, diagnostics::count(&checked.diagnostics) == 1);
-            if (diagnostics::count(&checked.diagnostics) == 1)
+            PYCO_CHECK(context, _errors(&checked) == 1);
+            if (_errors(&checked) == 1)
             {
-                diagnostics::diagnostic_t shown = diagnostics::diagnostic(&checked.diagnostics, 0);
+                diagnostics::diagnostic_t shown = _error(&checked, 0);
                 PYCO_CHECK(context, shown.code == diagnostics::code_t::e0210 && shown.labels.count == COUNT - 1 && _is(source::text(&checked.registry, shown.range), "C0"));
             }
         }
@@ -928,7 +962,7 @@ void checking_is_deterministic(test::context_t *context)
         _checked_t checked = {};
         _check(context, source, &checked);
         core::string_builder_t *out = run == 0 ? &first : &second;
-        PYCO_CHECK(context, checked.checked && semantic::dump(&checked.model, &checked.program, &checked.registry, &checked.interner, out) && _listing(&checked, out));
+        PYCO_CHECK(context, checked.checked && semantic::dump(&checked.model, &checked.program, &checked.registry, &checked.interner, out) && _listing(&checked, out, true));
         _destroy(&checked);
     }
     PYCO_CHECK(context, first.bytes.count > 0 && core::equal(core::view(&first), core::view(&second)));

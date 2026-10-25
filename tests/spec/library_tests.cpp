@@ -5,6 +5,8 @@
 
 #include "cases.h"
 
+#include "differential/differential.h"
+
 #include <stdio.h>
 
 using namespace pyco;
@@ -304,11 +306,48 @@ static bool _example_host(void *user_data, core::string_view_t path)
     return core::equal(path, core::text("test"));
 }
 
+// 07's R11: the IR generated into bytecode, to the same bytes twice and to the same code without debug info, and, when
+// the interpreter ran its entry, that entry run by the evaluator to the interpreter's outcome. A program with a
+// function left unbuilt is not generated: E9908 is an error, and codegen runs only on a compilation with none. A limit
+// codegen meets is a diagnostic, and a refusal the fuzz's to skip; a difference, or codegen's structural check failing,
+// is unsound.
+static bool _bytecode_alike(test::context_t *context, const source::registry_t *registry, const ir::program_t *built, bool runs, const interpreter::outcome_t *expected, const interpreter::limits_t &limits, const char *stage, const char **what)
+{
+    for (uint32_t function = 0; function < built->functions.count; function++)
+    {
+        if (!built->functions.data[function].built)
+        {
+            return true;
+        }
+    }
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    differential::compared_t compared = differential::compared_t::alike;
+    if (runs)
+    {
+        compared = differential::run_alike(context->allocator, built, registry, static_cast<uint32_t>(built->entry), limits, expected, &out);
+    }
+    else
+    {
+        bytecode::program_t program = {};
+        compared = differential::generates_alike(context->allocator, built, registry, &program, &out);
+        bytecode::destroy(&program);
+    }
+    bool sound = compared != differential::compared_t::different;
+    if (!sound)
+    {
+        printf("the %s bytecode: %.*s\n", stage, static_cast<int>(out.bytes.count), out.bytes.data);
+        *what = "bytecode codegen faulted on, or that ran unlike the IR";
+    }
+    core::destroy(&out.bytes);
+    return sound;
+}
+
 // A compiled program's IR (plans/003 06 R11): built, every function verified, dumped, checked against bytecode's
 // capabilities, and its entry run under a small budget, which must end as the IR says, not refused or at a function
 // left unbuilt; then optimized in place, the verifier after each pass, and run again under that budget, which must end
-// alike after as many steps and at the same depth (V5), using no capability the built IR does not (R8). False with
-// `what` saying why.
+// alike after as many steps and at the same depth (V5), using no capability the built IR does not (R8). As built and
+// as optimized, it is generated into bytecode and run there alike (07 R11, _bytecode_alike). False with `what` saying
+// why.
 static bool _built_and_run(test::context_t *context, const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, const core::interner_t *interner, ir::program_t *built, const char **what)
 {
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
@@ -345,6 +384,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "built IR the interpreter could not run";
     }
+    sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", what);
     // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5).
     core::clear(&out.bytes);
     bool optimizing = sound;
@@ -369,6 +409,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "optimized IR that ran unlike the built IR";
     }
+    sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", what);
     interpreter::destroy(&optimized);
     interpreter::destroy(&unoptimized);
     PYCO_UNUSED(program);
@@ -379,10 +420,11 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
 void checker_survives_mutated_examples(test::context_t *context)
 {
     // K7: an example of docs/language with one of its files mutated (_mutate), resolved and checked whole, `main`
-    // required, as the suite compiles every example. Each must end in a model that dumps, with no crash, no hang and
-    // no assert, and whose errors are accounted for (spec::errors_accounted_for). One that compiles is carried through
-    // the IR (R11): built, verified, dumped, run, optimized with the verifier after each pass, and run again alike
-    // (_built_and_run). Its long run goes on `sanitize`.
+    // required, as the suite compiles every example. Each must end in a model that dumps, with no crash, no hang and no
+    // assert, and whose errors are accounted for (spec::errors_accounted_for). One that compiles is carried through the
+    // IR (R11): built, verified, dumped, run, optimized with the verifier after each pass, and run again alike, and, as
+    // built and as optimized, generated into bytecode and run there alike (07 R11, _built_and_run). Its long run goes
+    // on `sanitize`.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     test::random_t random = {.state = test::seed(context)};
@@ -390,7 +432,7 @@ void checker_survives_mutated_examples(test::context_t *context)
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
     bool accounted = true;
-    uint32_t carried = 0; // compiled, and carried through the IR
+    uint32_t carried = 0; // compiled, and carried through the IR and bytecode
     for (uint32_t step = 0; step < count && sound && accounted; step++)
     {
         const spec::example_t &example = specification.examples.data[test::below(&random, specification.examples.count)];
@@ -407,7 +449,7 @@ void checker_survives_mutated_examples(test::context_t *context)
         diagnostics::list_t list = {.allocator = context->allocator};
         semantic::program_t program = {.allocator = context->allocator};
         semantic::model_t model = {.allocator = context->allocator};
-        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
         core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
                 semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
@@ -429,7 +471,7 @@ void checker_survives_mutated_examples(test::context_t *context)
         core::destroy(&interner);
         source::destroy(&registry);
     }
-    printf("pyco-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR\n", count, carried);
+    printf("pyco-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR and bytecode\n", count, carried);
     PYCO_CHECK(context, sound && accounted);
     core::destroy(&mutated);
     spec::destroy(&specification);
@@ -548,7 +590,8 @@ void ir_survives_mutated_programs(test::context_t *context)
     // R11: an example that runs (one with a value or a trap tag, so it compiles), its main.pyco's literals and
     // operators respelled (_mutate_values), so most still compile and run some other way: into a trap, a loop that
     // spends its budget, a branch the original never took. Each that compiles is built, verified, dumped, run,
-    // optimized and run again (_built_and_run), as the checker's fuzz carries its own. Its long run goes on `sanitize`.
+    // optimized and run again, and generated into bytecode and run there as built and as optimized (_built_and_run), as
+    // the checker's fuzz carries its own. Its long run goes on `sanitize`.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     core::array_t<uint32_t> running = {.allocator = context->allocator};
@@ -581,7 +624,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         diagnostics::list_t list = {.allocator = context->allocator};
         semantic::program_t program = {.allocator = context->allocator};
         semantic::model_t model = {.allocator = context->allocator};
-        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
                 semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
         bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
@@ -600,7 +643,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         core::destroy(&interner);
         source::destroy(&registry);
     }
-    printf("pyco-spec-tests: the IR's fuzz: %u mutated programs, %u of them compiled and carried through the IR\n", count, carried);
+    printf("pyco-spec-tests: the IR's fuzz: %u mutated programs, %u of them compiled and carried through the IR and bytecode\n", count, carried);
     PYCO_CHECK(context, sound && carried > 0);
     core::destroy(&mutated);
     core::destroy(&running);

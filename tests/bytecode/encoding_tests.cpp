@@ -1,9 +1,10 @@
 // tests/bytecode/encoding_tests.cpp - the instruction encoding (plans/003 07 R3): every opcode's words, round trip and
-// layout, and the words decoding refuses.
+// layout, the words decoding refuses, and the registers each format reads and writes.
 
 #include "cases.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco;
 using bytecode::format_t;
@@ -224,4 +225,79 @@ void decoding_refuses_what_is_no_instruction(test::context_t *context)
     uint32_t count = bytecode::encode({.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4}, words);
     PYCO_CHECK(context, count == 2 && !bytecode::decode(words, 1, 0, &read, &length) && !bytecode::decode(words, 2, 2, &read, &length));
     PYCO_CHECK(context, bytecode::decode(words, 2, 0, &read, &length) && read.opcode == opcode_t::jump && read.word == 4 && length == 2);
+}
+
+struct _roles_t
+{
+    instruction_t instruction;
+    const char *reads; // the registers in order, as digits
+    const char *writes;
+    int32_t clobber;
+};
+
+static bool _roles_are(const bytecode::registers_t &registers, const _roles_t &expected)
+{
+    bool same = registers.read_count == strlen(expected.reads) && registers.write_count == strlen(expected.writes) && registers.clobber == expected.clobber;
+    for (uint32_t index = 0; index < registers.read_count && same; index++)
+    {
+        same = registers.reads[index] == static_cast<uint8_t>(expected.reads[index] - '0');
+    }
+    for (uint32_t index = 0; index < registers.write_count && same; index++)
+    {
+        same = registers.writes[index] == static_cast<uint8_t>(expected.writes[index] - '0');
+    }
+    return same;
+}
+
+void each_format_names_the_registers_it_reads_and_writes(test::context_t *context)
+{
+    // R1: the per-operand rules codegen's structural check and stage 08's verifier read. One instruction of each
+    // format, its registers each its own; then every opcode reads and writes as many registers as its format's does. A
+    // trap's `a` is its kind, a type's `b` its type, and a short immediate's `b` and `c` its bits: no register among
+    // them.
+    const _roles_t ROLES[] = {
+        {{.opcode = opcode_t::add_int32, .a = 1, .b = 2, .c = 3, .d = 0, .word = 0}, "23", "1", -1},
+        {{.opcode = opcode_t::shift_left_int32, .a = 1, .b = 2, .c = 3, .d = 0, .word = 0}, "23", "1", -1},
+        {{.opcode = opcode_t::clamp_signed, .a = 1, .b = 2, .c = 3, .d = 4, .word = 0}, "234", "1", -1},
+        {{.opcode = opcode_t::move, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "2", "1", -1},
+        {{.opcode = opcode_t::add_immediate_int32, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5}, "2", "1", -1},
+        {{.opcode = opcode_t::load_immediate, .a = 1, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 5}, "", "1", -1},
+        {{.opcode = opcode_t::load_constant, .a = 1, .b = static_cast<uint8_t>(bytecode::type_t::int64), .c = 0, .d = 0, .word = 0}, "", "1", -1},
+        {{.opcode = opcode_t::branch_less_signed, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "12", "", -1},
+        {{.opcode = opcode_t::branch_unless_less_float64, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "12", "", -1},
+        {{.opcode = opcode_t::branch_equal_signed_short, .a = 1, .b = 7, .c = 8, .d = 0, .word = 0}, "1", "", -1},
+        {{.opcode = opcode_t::branch_true, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
+        {{.opcode = opcode_t::branch_false, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
+        {{.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
+        {{.opcode = opcode_t::jump_table, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
+        {{.opcode = opcode_t::call, .a = 4, .b = 2, .c = 3, .d = 0, .word = 0}, "45", "456", 4},
+        {{.opcode = opcode_t::return_values, .a = 2, .b = 3, .c = 0, .d = 0, .word = 0}, "234", "", -1},
+        {{.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
+        {{.opcode = opcode_t::trap, .a = 3, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
+    };
+    bytecode::registers_t registers = {};
+    uint32_t reads[32] = {};
+    uint32_t writes[32] = {};
+    bool seen[32] = {};
+    for (const _roles_t &roles : ROLES)
+    {
+        bytecode::registers_of(roles.instruction, &registers);
+        PYCO_CHECK(context, _roles_are(registers, roles));
+        uint32_t format = static_cast<uint32_t>(bytecode::opcode_info(roles.instruction.opcode).format);
+        seen[format] = true;
+        reads[format] = registers.read_count;
+        writes[format] = registers.write_count;
+    }
+    for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
+    {
+        opcode_t opcode = static_cast<opcode_t>(index);
+        format_t format = bytecode::opcode_info(opcode).format;
+        if (format == format_t::extended || format == format_t::call || format == format_t::return_values)
+        {
+            continue;
+        }
+        bytecode::registers_of(_sample(opcode), &registers);
+        uint32_t at = static_cast<uint32_t>(format);
+        PYCO_CHECK(context, seen[at] && registers.read_count == reads[at] && registers.write_count == writes[at] && registers.clobber == -1);
+    }
 }

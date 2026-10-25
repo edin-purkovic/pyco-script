@@ -4,8 +4,8 @@
 // format writes the sections as they are (D18).
 //
 // The sections, in this order: the functions' records; the signatures' types, a byte each; the constant pools, 64-bit
-// slots; the code, 32-bit words; the jump tables' directory and the tables; the names' bytes; the functions by name,
-// for `find`; and the debug entries, empty without debug info.
+// slots; the code, 32-bit words; the jump tables' directory and the tables; the names' bytes; the callable functions
+// by name, for `find`; and the debug entries, empty without debug info.
 
 #include "bytecode.h"
 
@@ -129,9 +129,10 @@ namespace pyco
         bool find(const program_t *program, core::string_view_t name, uint32_t *index)
         {
             const uint32_t *by_name = _section<uint32_t>(program, _section_t::name_index);
+            uint32_t count = _header(program)->sections[static_cast<uint32_t>(_section_t::name_index)].size / sizeof(uint32_t);
             uint32_t low = 0;
-            uint32_t high = _header(program)->function_count;
-            // The first name not below `name`: of equal names, the first given.
+            uint32_t high = count;
+            // The first name not below `name`, among the callable functions, whose names are unique.
             while (low < high)
             {
                 uint32_t middle = low + (high - low) / 2;
@@ -144,7 +145,7 @@ namespace pyco
                     high = middle;
                 }
             }
-            if (low == _header(program)->function_count || _compare_names(function(program, by_name[low]).name, name) != 0)
+            if (low == count || _compare_names(function(program, by_name[low]).name, name) != 0)
             {
                 return false;
             }
@@ -203,7 +204,7 @@ namespace pyco
             return &builder->functions.data[builder->functions.count - 1];
         }
 
-        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const type_t> results, uint32_t write_back_count)
+        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const type_t> results, uint32_t write_back_count, bool callable)
         {
             PYCO_ASSERT(!builder->_open, "a function ended before the next begins");
             PYCO_ASSERT(write_back_count <= results.count, "the write-backs are results");
@@ -243,11 +244,13 @@ namespace pyco
             {
                 kept = core::push(&builder->types, static_cast<uint8_t>(results.data[index]));
             }
-            if (!kept || !core::push(&builder->functions, record))
+            uint32_t index = builder->functions.count;
+            if (!kept || !core::push(&builder->functions, record) || (callable && !core::push(&builder->callable, index)))
             {
                 // What was pushed for it is left past the record's counts, which no other record covers.
                 builder->names.count = record.name_first;
                 builder->types.count = record.types_first;
+                builder->functions.count = index;
                 return built_t::refused;
             }
             core::clear(&builder->_pool);
@@ -266,7 +269,7 @@ namespace pyco
             _function_record_t *record = _open(builder);
             uint32_t words[2] = {};
             uint32_t count = encode(instruction, words);
-            if (!function_fits(static_cast<uint64_t>(record->code_count) + count))
+            if (!function_fits(static_cast<uint64_t>(record->code_count) + count) || record->code_count + count > function_words_maximum(builder))
             {
                 return built_t::limited;
             }
@@ -402,6 +405,18 @@ namespace pyco
             }
         }
 
+        uint32_t function_words_maximum(const builder_t *builder)
+        {
+            uint32_t maximum = builder->function_words_maximum;
+            return maximum == 0 || maximum > FUNCTION_WORDS_MAXIMUM ? FUNCTION_WORDS_MAXIMUM : maximum;
+        }
+
+        uint64_t program_bytes_maximum(const builder_t *builder)
+        {
+            uint64_t maximum = builder->program_bytes_maximum;
+            return maximum == 0 || maximum > PROGRAM_BYTES_MAXIMUM ? PROGRAM_BYTES_MAXIMUM : maximum;
+        }
+
         built_t finish(const builder_t *builder, program_t *program)
         {
             PYCO_ASSERT(!builder->_open, "every function ended");
@@ -415,11 +430,11 @@ namespace pyco
                 static_cast<uint64_t>(builder->table_directory.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->tables.count) * sizeof(uint32_t),
                 builder->names.count,
-                static_cast<uint64_t>(count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->callable.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->entries.count) * sizeof(uint32_t),
             };
             block_layout_t layout = {};
-            if (!lay_out_block(sizes, &layout))
+            if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
             {
                 return built_t::limited;
             }
@@ -428,14 +443,20 @@ namespace pyco
             {
                 header.sections[section] = {.offset = layout.offsets[section], .size = layout.sizes[section]};
             }
+            // The callable functions by name, which a host finds them by: a root module's names are unique (E0201).
+            uint32_t callable = builder->callable.count;
             core::array_t<uint32_t> by_name = {.allocator = builder->allocator};
-            bool kept = core::resize(&by_name, count);
-            for (uint32_t index = 0; index < count && kept; index++)
+            bool kept = core::resize(&by_name, callable);
+            for (uint32_t index = 0; index < callable && kept; index++)
             {
-                by_name.data[index] = index;
+                by_name.data[index] = builder->callable.data[index];
             }
             _sorting_t sorting = {.builder = builder};
-            kept = kept && core::stable_sort<uint32_t>({.data = by_name.data, .count = count}, _name_less, &sorting, builder->allocator);
+            kept = kept && core::stable_sort<uint32_t>({.data = by_name.data, .count = callable}, _name_less, &sorting, builder->allocator);
+            for (uint32_t index = 1; index < callable && kept; index++)
+            {
+                PYCO_ASSERT(_compare_names(_name_of(builder, by_name.data[index - 1]), _name_of(builder, by_name.data[index])) < 0, "a callable function's name is unique");
+            }
             uint8_t *block = kept ? static_cast<uint8_t *>(core::allocate(builder->allocator, layout.size, 8)) : nullptr;
             if (block)
             {
@@ -467,6 +488,7 @@ namespace pyco
             core::destroy(&builder->tables);
             core::destroy(&builder->names);
             core::destroy(&builder->entries);
+            core::destroy(&builder->callable);
             core::destroy(&builder->_pool);
             builder->_open = false;
         }

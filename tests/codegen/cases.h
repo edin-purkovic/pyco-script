@@ -1,0 +1,47 @@
+#pragma once
+// tests/codegen/cases.h - the cases of pyco-codegen-tests that live outside run_tests.cpp, by the file that holds them.
+
+#include "test/test.h"
+
+#include <pyco/src/codegen/codegen.h>
+
+// codegen/differential_tests.cpp: programs run on bytecode and on the IR, at O0 and optimized, alike, and the rule.
+void every_family_runs_alike_on_bytecode(pyco::test::context_t *context);
+void a_branch_with_both_edges_to_one_block_runs_alike(pyco::test::context_t *context);
+void a_bytecode_run_is_alike_only_whole(pyco::test::context_t *context);
+
+// codegen/golden_tests.cpp: the disassembly of each program at O0 and optimized, and the names a host finds.
+void codegen_emits_the_goldens(pyco::test::context_t *context);
+void a_host_finds_only_the_root_modules_functions(pyco::test::context_t *context);
+
+// codegen/selection_tests.cpp: the lookup against the table's sampled rows, and `add`'s and `subtract`'s immediates.
+void selection_is_the_sampled_row(pyco::test::context_t *context);
+void immediates_are_taken_on_the_sides_r2_allows(pyco::test::context_t *context);
+
+// codegen/limit_tests.cpp: the limits codegen meets, each at its number.
+void e9909_is_met_at_its_number(pyco::test::context_t *context);
+void e9910_is_met_at_its_number(pyco::test::context_t *context);
+void a_return_needs_no_register_past_its_values(pyco::test::context_t *context);
+void e9912_and_e9913_are_met_at_small_maxima(pyco::test::context_t *context);
+void a_function_left_unbuilt_is_never_generated(pyco::test::context_t *context);
+void codegen_stack_at_the_nesting_limit(pyco::test::context_t *context);
+
+// codegen/allocation_tests.cpp: coalescing, values live through loops, and hoisting.
+void coalescing_leaves_the_moves_a_shape_needs(pyco::test::context_t *context);
+void values_live_through_loops_keep_their_registers(pyco::test::context_t *context);
+void constants_are_hoisted_unless_that_passes_r254(pyco::test::context_t *context);
+void a_hoisted_constant_lives_to_its_loops_end(pyco::test::context_t *context);
+
+// codegen/refusal_tests.cpp: a refusal at every allocation of codegen.
+void a_refusal_anywhere_in_codegen_ends_clean(pyco::test::context_t *context);
+
+// codegen/scale_tests.cpp: long inputs, each generated in time linear in it.
+void generating_a_straight_run_scales_linearly(pyco::test::context_t *context);
+void generating_an_else_if_chain_scales_linearly(pyco::test::context_t *context);
+void generating_a_loop_of_breaks_scales_linearly(pyco::test::context_t *context);
+void generating_loops_with_values_live_scales_linearly(pyco::test::context_t *context);
+void generating_loops_carrying_one_value_scales_linearly(pyco::test::context_t *context);
+void generating_loops_past_the_registers_scales_linearly(pyco::test::context_t *context);
+
+// codegen/check_tests.cpp: R5's structural check against wrong code.
+void the_check_finds_wrong_code(pyco::test::context_t *context);

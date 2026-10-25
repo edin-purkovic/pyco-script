@@ -350,6 +350,70 @@ namespace pyco
             return 2;
         }
 
+        void registers_of(const instruction_t &instruction, registers_t *registers)
+        {
+            registers->read_count = 0;
+            registers->write_count = 0;
+            registers->clobber = -1;
+            switch (opcode_info(instruction.opcode).format)
+            {
+            case format_t::abcd:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                registers->reads[registers->read_count++] = instruction.d;
+                break;
+            case format_t::abc:
+            case format_t::abc_count:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                break;
+            case format_t::ab:
+            case format_t::ab_immediate:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::a_type_immediate:
+            case format_t::a_type_constant:
+                registers->writes[registers->write_count++] = instruction.a;
+                break;
+            case format_t::branch_registers:
+            case format_t::branch_registers_unless:
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::branch_short:
+            case format_t::branch_bool:
+            case format_t::branch_bool_unless:
+            case format_t::switch_table:
+                registers->reads[registers->read_count++] = instruction.a;
+                break;
+            case format_t::call:
+                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                {
+                    registers->reads[registers->read_count++] = static_cast<uint8_t>(instruction.a + slot);
+                }
+                for (uint32_t slot = 0; slot < instruction.c; slot++)
+                {
+                    registers->writes[registers->write_count++] = static_cast<uint8_t>(instruction.a + slot);
+                }
+                registers->clobber = instruction.a;
+                break;
+            case format_t::return_values:
+                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                {
+                    registers->reads[registers->read_count++] = static_cast<uint8_t>(instruction.a + slot);
+                }
+                break;
+            case format_t::jump:
+            case format_t::step:
+            case format_t::trap:
+            case format_t::extended:
+                break;
+            }
+        }
+
         bool decode(const uint32_t *code, uint32_t count, uint32_t at, instruction_t *instruction, uint32_t *words)
         {
             if (at >= count)

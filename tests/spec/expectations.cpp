@@ -5,6 +5,8 @@
 
 #include "spec.h"
 
+#include "differential/differential.h"
+
 namespace pyco
 {
     namespace spec
@@ -200,6 +202,24 @@ namespace pyco
             return core::equal(path, core::text("test"));
         }
 
+        // 07's R10: the program's IR generated into bytecode, twice to the same bytes (R8) and once without debug info
+        // to the same code (R7), and its entry run by the evaluator, ending as the IR interpreter's run on that IR did.
+        // A difference, a limit met (no compiled example meets one), or codegen's own fault, is `internal`'s text.
+        // False when an allocator refused.
+        static bool _run_bytecode(compiled_t *compiled, const interpreter::outcome_t *expected, const char *prefix)
+        {
+            interpreter::limits_t limits = {.recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET};
+            core::string_builder_t difference = {.bytes = {.allocator = compiled->allocator}};
+            differential::compared_t compared = differential::run_alike(compiled->allocator, &compiled->ir, &compiled->registry, static_cast<uint32_t>(compiled->ir.entry), limits, expected, &difference);
+            bool kept = compared != differential::compared_t::refused;
+            if (compared == differential::compared_t::different || compared == differential::compared_t::limited)
+            {
+                kept = core::append(&compiled->internal, core::text(prefix)) && core::append(&compiled->internal, core::view(&difference));
+            }
+            core::destroy(&difference.bytes);
+            return kept;
+        }
+
         // V5, as R10 amends V16: the program run at O0 is checked against bytecode's capabilities, optimized in place,
         // the verifier after each pass, and run again, and the two runs must end alike, after as many steps and at the
         // same depth, with the optimized program using no capability the built one does not (R8). Anything else is
@@ -247,7 +267,7 @@ namespace pyco
             bool kept = interpreter::same(&compiled->outcome, &compiled->optimized, &difference) ||
                         (core::append(&compiled->internal, core::text("the optimized run differs from O0's: ")) && core::append(&compiled->internal, core::view(&difference)));
             core::destroy(&difference.bytes);
-            return kept;
+            return kept && compiled->internal.bytes.count == 0 ? _run_bytecode(compiled, &compiled->optimized, "the optimized program's bytecode: ") : kept;
         }
 
         // The compiled program's IR, each function verified, then its entry run under the runner's limits, at O0 and
@@ -282,7 +302,11 @@ namespace pyco
                 return core::append(&compiled->internal, core::text("the run reached a function that was not built"));
             }
             compiled->ran = true;
-            return _run_optimized(compiled);
+            if (!_run_bytecode(compiled, &compiled->outcome, "the program's bytecode at O0: "))
+            {
+                return false;
+            }
+            return compiled->internal.bytes.count > 0 || _run_optimized(compiled);
         }
 
         bool compile(const specification_t *specification, uint32_t example, compiled_t *compiled)
@@ -296,7 +320,7 @@ namespace pyco
             compiled->example_files = {.allocator = allocator};
             compiled->reported = {.allocator = allocator};
             compiled->unsupported = {};
-            compiled->ir = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
+            compiled->ir = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
             compiled->ran = false;
             compiled->outcome = {.allocator = allocator};
             compiled->optimized = {.allocator = allocator};

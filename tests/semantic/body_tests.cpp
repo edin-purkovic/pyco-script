@@ -649,6 +649,12 @@ void flow_follows_04s_and_05s_rules(test::context_t *context)
         _one("a result in error", "main :: function() missing {\n}\n", "E0315 main.pyco:1 `missing`\n"),
         _one("one of several results in error", "main :: function() (int, missing) {\n}\n", "E0315 main.pyco:1 `missing`\n"),
         _one("a statement the parser could not read", "main :: function() int {\n    )\n}\n", "E0121 main.pyco:2 `)`\n"),
+        // A declaration whose value the parser could not read keeps its names, declared in error (07-1's audit): one
+        // mistake, one report, whether the names are used later or not.
+        _one("a name kept from a value that could not be read", "main :: function() int {\n    first := 1 * )\n    return first\n}\n", "E0121 main.pyco:2 `)`\n"),
+        _one("names kept from a value that could not be read", "main :: function() int {\n    first, second := 1 * )\n    return first + second\n}\n", "E0121 main.pyco:2 `)`\n"),
+        _one("a name kept and never used", "main :: function() {\n    first := 1 * )\n}\n", "E0121 main.pyco:2 `)`\n"),
+        _one("a guard of two values keeps its name", "main :: function() int {\n    value := 1, 2 else {\n        return 0\n    }\n    return value\n}\n", "E0121 main.pyco:2 `else`\n"),
         _one("a `match` may end it", "main :: function() int {\n    value := 1\n    match value {\n        _ => return 1\n    }\n}\n", ""),
         // W0401.
         _one("code after a `return`", "main :: function() int {\n    return 1\n    assert(true)\n}\n", "W0401 main.pyco:3 `assert(true)`\n"),

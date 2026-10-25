@@ -133,9 +133,12 @@ void a_program_reads_as_it_was_built(test::context_t *context)
     PYCO_CHECK(context, again.size == program.size && memcmp(again.block, program.block, program.size) == 0);
     bytecode::destroy(&again);
     bytecode::destroy(&program);
-    // A constant is interned by its bits in its function's pool, and a name given twice finds the first.
+    // A constant is interned by its bits in its function's pool. Of two functions of one name, `find` gives the one a
+    // host can call, though it is the second: a function no host can call is never found, whatever its name (AQ8).
     bytecode::builder_t builder = {.allocator = context->allocator,
                                    .debug = false,
+                                   .function_words_maximum = 0,
+                                   .program_bytes_maximum = 0,
                                    .functions = {.allocator = context->allocator},
                                    .types = {.allocator = context->allocator},
                                    .constants = {.allocator = context->allocator},
@@ -144,6 +147,7 @@ void a_program_reads_as_it_was_built(test::context_t *context)
                                    .tables = {.allocator = context->allocator},
                                    .names = {.allocator = context->allocator},
                                    .entries = {.allocator = context->allocator},
+                                   .callable = {.allocator = context->allocator},
                                    ._pool = {.allocator = context->allocator},
                                    ._open = false};
     uint32_t first = 0;
@@ -151,14 +155,14 @@ void a_program_reads_as_it_was_built(test::context_t *context)
     uint32_t third = 0;
     for (uint32_t index = 0; index < 2; index++)
     {
-        PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("same"), {}, {}, {}, 0) == bytecode::built_t::kept);
+        PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("same"), {}, {}, {}, 0, index == 1) == bytecode::built_t::kept);
         PYCO_CHECK(context, bytecode::add_constant(&builder, 7, &first) && bytecode::add_constant(&builder, 9, &second) && bytecode::add_constant(&builder, 7, &third));
         PYCO_CHECK(context, first == 0 && second == 1 && third == 0);
         PYCO_CHECK(context, bytecode::emit(&builder, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept);
         PYCO_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept);
     }
     PYCO_REQUIRE(context, bytecode::finish(&builder, &program) == bytecode::built_t::kept);
-    PYCO_CHECK(context, bytecode::find(&program, core::text("same"), &found) && found == 0 && bytecode::function(&program, 1).constants.count == 2);
+    PYCO_CHECK(context, bytecode::find(&program, core::text("same"), &found) && found == 1 && bytecode::function(&program, 0).constants.count == 2);
     bytecode::destroy(&program);
     bytecode::destroy(&builder);
 }
@@ -194,11 +198,13 @@ void debug_info_changes_no_code(test::context_t *context)
 void the_builder_meets_the_encodings_limits(test::context_t *context)
 {
     // R9: a function's parameters and its results, write-backs included, each at most 255, a call's counts' bytes; its
-    // frame at most 256 registers, the 256th the parallel moves' temporary; and its code at most 2^30 words, within a
-    // branch offset's reach both ways. Each is limited one past its number, and kept at it.
+    // frame at most 256 registers, the parallel moves' temporary at most the 256th (R13); and its code at most 2^30
+    // words, within a branch offset's reach both ways. Each is limited one past its number, and kept at it.
     static type_t many[bytecode::PARAMETERS_MAXIMUM + 1] = {};
     bytecode::builder_t builder = {.allocator = context->allocator,
                                    .debug = false,
+                                   .function_words_maximum = 0,
+                                   .program_bytes_maximum = 0,
                                    .functions = {.allocator = context->allocator},
                                    .types = {.allocator = context->allocator},
                                    .constants = {.allocator = context->allocator},
@@ -207,11 +213,12 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
                                    .tables = {.allocator = context->allocator},
                                    .names = {.allocator = context->allocator},
                                    .entries = {.allocator = context->allocator},
+                                   .callable = {.allocator = context->allocator},
                                    ._pool = {.allocator = context->allocator},
                                    ._open = false};
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, 0) == bytecode::built_t::limited);
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0) == bytecode::built_t::limited);
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {many, bytecode::RESULTS_MAXIMUM}, 0) == bytecode::built_t::kept);
+    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, 0, true) == bytecode::built_t::limited);
+    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0, true) == bytecode::built_t::limited);
+    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {many, bytecode::RESULTS_MAXIMUM}, 0, true) == bytecode::built_t::kept);
     PYCO_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM + 1) == bytecode::built_t::limited);
     PYCO_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM) == bytecode::built_t::kept);
     bytecode::destroy(&builder);
@@ -220,6 +227,71 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
     PYCO_CHECK(context, bytecode::target_of(bytecode::FUNCTION_WORDS_MAXIMUM - 2, 2, static_cast<uint32_t>(-static_cast<int32_t>(bytecode::FUNCTION_WORDS_MAXIMUM))) == 0);
     PYCO_CHECK(context, bytecode::target_of(0, 2, bytecode::FUNCTION_WORDS_MAXIMUM - 3) == bytecode::FUNCTION_WORDS_MAXIMUM - 1);
     PYCO_CHECK_EQUAL(context, static_cast<uint32_t>(bytecode::TEMPORARY_REGISTER), bytecode::VALUE_REGISTERS_MAXIMUM);
+}
+
+static bytecode::builder_t _builder(const allocator_t *allocator, uint32_t function_words, uint64_t program_bytes)
+{
+    return {.allocator = allocator,
+            .debug = false,
+            .function_words_maximum = function_words,
+            .program_bytes_maximum = program_bytes,
+            .functions = {.allocator = allocator},
+            .types = {.allocator = allocator},
+            .constants = {.allocator = allocator},
+            .code = {.allocator = allocator},
+            .table_directory = {.allocator = allocator},
+            .tables = {.allocator = allocator},
+            .names = {.allocator = allocator},
+            .entries = {.allocator = allocator},
+            .callable = {.allocator = allocator},
+            ._pool = {.allocator = allocator},
+            ._open = false};
+}
+
+// One function of `steps` one-word steps and a return, finished into `program`: how the builder ended.
+static bytecode::built_t _build_steps(bytecode::builder_t *builder, uint32_t steps, bytecode::program_t *program)
+{
+    bytecode::built_t built = bytecode::begin_function(builder, core::text("steps"), {}, {}, {}, 0, true);
+    for (uint32_t step = 0; step < steps && built == bytecode::built_t::kept; step++)
+    {
+        built = bytecode::emit(builder, {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {});
+    }
+    built = built == bytecode::built_t::kept ? bytecode::emit(builder, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) : built;
+    built = built == bytecode::built_t::kept ? bytecode::end_function(builder, 1) : built;
+    return built == bytecode::built_t::kept ? bytecode::finish(builder, program) : built;
+}
+
+void the_builders_maxima_only_lower_the_encodings(test::context_t *context)
+{
+    // R14: the builder's code-word and block-byte maxima are the encoding's when 0 or larger, and a smaller one limits
+    // a function's code or the block at it, through the same checks as the encoding's: kept at the maximum, limited one
+    // past it, so codegen's tests reach E9912 and E9913 at small numbers.
+    bytecode::builder_t defaults = _builder(context->allocator, 0, 0);
+    bytecode::builder_t larger = _builder(context->allocator, UINT32_MAX, UINT64_MAX);
+    PYCO_CHECK_EQUAL(context, bytecode::function_words_maximum(&defaults), bytecode::FUNCTION_WORDS_MAXIMUM);
+    PYCO_CHECK_EQUAL(context, bytecode::program_bytes_maximum(&defaults), bytecode::PROGRAM_BYTES_MAXIMUM);
+    PYCO_CHECK_EQUAL(context, bytecode::function_words_maximum(&larger), bytecode::FUNCTION_WORDS_MAXIMUM);
+    PYCO_CHECK_EQUAL(context, bytecode::program_bytes_maximum(&larger), bytecode::PROGRAM_BYTES_MAXIMUM);
+    bytecode::destroy(&defaults);
+    bytecode::destroy(&larger);
+    // Four steps and a return are five words: kept at five, limited at four.
+    bytecode::program_t program = {};
+    bytecode::builder_t at = _builder(context->allocator, 5, 0);
+    PYCO_CHECK(context, _build_steps(&at, 4, &program) == bytecode::built_t::kept && bytecode::function(&program, 0).code.count == 5);
+    uint64_t size = program.size;
+    bytecode::destroy(&program);
+    bytecode::destroy(&at);
+    bytecode::builder_t under = _builder(context->allocator, 4, 0);
+    PYCO_CHECK(context, _build_steps(&under, 4, &program) == bytecode::built_t::limited && program.block == nullptr);
+    bytecode::destroy(&under);
+    // The same function's block: kept at its own size, limited a byte under it.
+    bytecode::builder_t fits = _builder(context->allocator, 0, size);
+    PYCO_CHECK(context, _build_steps(&fits, 4, &program) == bytecode::built_t::kept && program.size == size);
+    bytecode::destroy(&program);
+    bytecode::destroy(&fits);
+    bytecode::builder_t small = _builder(context->allocator, 0, size - 1);
+    PYCO_CHECK(context, _build_steps(&small, 4, &program) == bytecode::built_t::limited && program.block == nullptr);
+    bytecode::destroy(&small);
 }
 
 void a_refused_build_leaks_nothing(test::context_t *context)

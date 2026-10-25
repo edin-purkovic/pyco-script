@@ -280,6 +280,12 @@ namespace pyco
             semantic::symbol_t symbol;
             uint32_t file;        // the program's file it is in
             source::range_t name; // its name's range, where E9908 is reported
+            // Whether a host can call it: a module-level function of the root module (20's entry points). Any other
+            // is named in bytecode by its module's dotted path before its own name, the path at `module_path` in the
+            // program's `module_paths`.
+            bool callable;
+            uint32_t module_path_first;
+            uint32_t module_path_length;
             signature_t signature;
             bool built;                        // false until built, and for a function E9908 stopped
             core::array_t<value_row_t> values; // [0] is none
@@ -300,6 +306,7 @@ namespace pyco
             const allocator_t *allocator; // 0 = the heap
             core::array_t<function_t> functions;
             core::array_t<type_t> types;                     // the signatures'
+            core::array_t<char> module_paths;                // every module's dotted path but the root's, once each
             core::hash_map_t<uint32_t, uint32_t> _by_symbol; // a function symbol's id to its index
             int32_t entry;                                   // the model's entry's index, or -1
         };

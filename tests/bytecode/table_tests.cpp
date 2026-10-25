@@ -9,8 +9,7 @@
 //   types, are the IR row's.
 
 #include "cases.h"
-
-#include <pyco/src/ir/ir.h>
+#include "pairs.h"
 
 #include <stdio.h>
 
@@ -18,95 +17,6 @@ using namespace pyco;
 using bytecode::format_t;
 using bytecode::type_class_t;
 using bytecode::type_t;
-
-static const uint32_t SAMPLES = 48; // the edges, at most 28, and the random ones
-static const uint32_t RANDOM_SAMPLES = 8;
-
-static uint32_t _width(type_t type)
-{
-    switch (type)
-    {
-    case type_t::int8:
-    case type_t::uint8:
-        return 8;
-    case type_t::int16:
-    case type_t::uint16:
-        return 16;
-    case type_t::int32:
-    case type_t::uint32:
-        return 32;
-    default:
-        return 64;
-    }
-}
-
-static uint64_t _canonical(type_t type, uint64_t bits)
-{
-    if (type == type_t::boolean)
-    {
-        return bits & 1;
-    }
-    if (type == type_t::float32)
-    {
-        return bits & UINT32_MAX;
-    }
-    uint32_t width = _width(type);
-    if (!bytecode::is_integer(type) || width == 64)
-    {
-        return bits;
-    }
-    uint64_t mask = (1ull << width) - 1;
-    uint64_t low = bits & mask;
-    return bytecode::is_signed(type) && (low >> (width - 1)) != 0 ? (low | ~mask) : low;
-}
-
-// A type's samples, canonical: its edges, the shift counts about its width, values about every narrower type's range
-// and an integer's about a float's, then random bits.
-static uint32_t _samples(type_t type, test::random_t *random, uint64_t *samples)
-{
-    uint32_t count = 0;
-    if (type == type_t::boolean)
-    {
-        samples[count++] = 0;
-        samples[count++] = 1;
-        return count;
-    }
-    if (bytecode::is_float(type))
-    {
-        const double values[] = {0.0, -0.0, 1.0, -1.0, 0.5, -1.5, 127.5, 128.0, -129.0, 255.5, 256.0, 32768.0, 65536.0, 2147483648.0, -2147483649.0, 4294967296.0, 9.3e18, 1.9e19, -9.3e18, 1e30, 3.5e38, 1e300,
-                                 __builtin_inf(), -__builtin_inf(), __builtin_nan("")};
-        for (double value : values)
-        {
-            samples[count++] = type == type_t::float32 ? core::bits_of(static_cast<float>(value)) : core::bits_of(value);
-        }
-        // NaNs other than the canonical one, which a register holds after `bit_cast` from an integer: one with a
-        // payload, a signaling one and a negative one. A NaN's bit_cast to an integer gives the canonical NaN's bits
-        // (03), so with them no seed can find such a bit_cast free.
-        const uint64_t nans32[] = {0x7FC00001, 0x7F800001, 0xFFC00000};
-        const uint64_t nans64[] = {0x7FF8000000000001, 0x7FF0000000000001, 0xFFF8000000000000};
-        for (uint32_t index = 0; index < 3; index++)
-        {
-            samples[count++] = type == type_t::float32 ? nans32[index] : nans64[index];
-        }
-    }
-    else
-    {
-        uint64_t width = _width(type);
-        bool is_signed = bytecode::is_signed(type);
-        uint64_t maximum = is_signed ? (width == 64 ? INT64_MAX : (1ull << (width - 1)) - 1) : (width == 64 ? UINT64_MAX : (1ull << width) - 1);
-        uint64_t minimum = is_signed ? ~maximum : 0;
-        const uint64_t values[] = {0, 1, 2, 3, ~0ull, ~1ull, maximum, maximum - 1, minimum, minimum + 1, width - 1, width, width + 1, 127, 128, 255, 256, 32767, 32768, 65535, 65536, 2147483647, 2147483648ull, 4294967295ull};
-        for (uint64_t value : values)
-        {
-            samples[count++] = _canonical(type, value);
-        }
-    }
-    for (uint32_t index = 0; index < RANDOM_SAMPLES; index++)
-    {
-        samples[count++] = _canonical(type, test::next(random));
-    }
-    return count;
-}
 
 // The concrete types of a class, in order.
 static uint32_t _types_of(type_class_t type_class, type_t *types)
@@ -161,7 +71,7 @@ static void _check_row(_trap_check_t *check, bytecode::opcode_t opcode)
     uint64_t second[SAMPLES] = {};
     for (uint32_t type_index = 0; type_index < type_count; type_index++)
     {
-        uint32_t count = _samples(types[type_index], &check->random, first);
+        uint32_t count = sample_values(types[type_index], &check->random, first);
         switch (info.format)
         {
         case format_t::ab:
@@ -187,7 +97,7 @@ static void _check_row(_trap_check_t *check, bytecode::opcode_t opcode)
         case format_t::abc_count:
             for (uint32_t count_index = static_cast<uint32_t>(type_t::int8); count_index <= static_cast<uint32_t>(type_t::uint64); count_index++)
             {
-                uint32_t counts = _samples(static_cast<type_t>(count_index), &check->random, second);
+                uint32_t counts = sample_values(static_cast<type_t>(count_index), &check->random, second);
                 for (uint32_t value = 0; value < count; value++)
                 {
                     for (uint32_t shifted = 0; shifted < counts; shifted++)
@@ -246,212 +156,76 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
 
 // ---- the table against the IR's -------------------------------------------------------------------------------------
 
-static type_t _bytecode_type(ir::type_t type)
-{
-    return static_cast<type_t>(static_cast<uint32_t>(ir::scalar_kind(type)));
-}
-
-static bool _takes(ir::operand_types_t types, ir::type_t type)
-{
-    switch (types)
-    {
-    case ir::operand_types_t::none:
-        return false;
-    case ir::operand_types_t::integers:
-        return ir::is_integer(type);
-    case ir::operand_types_t::signed_integers:
-        return ir::is_signed(type);
-    case ir::operand_types_t::floats:
-        return ir::is_float(type);
-    case ir::operand_types_t::numeric:
-        return ir::is_integer(type) || ir::is_float(type);
-    case ir::operand_types_t::scalars:
-        return ir::is_scalar(type);
-    case ir::operand_types_t::bools:
-        return ir::same(type, ir::TYPE_BOOL);
-    }
-    return false;
-}
-
-// One operation of the IR at its types: its form, its evaluation and kinds, and what its result is.
-struct _pair_t
-{
-    const ir::operation_info_t *operation;
-    ir::opcode_t opcode;
-    type_t operand; // a conversion's source; a shift's value
-    type_t count;   // a shift's count
-    type_t result;  // bool for a comparison
-    bool swapped;   // `>` and `>=`, which bytecode computes as `<` and `<=` swapped
-    core::operation_t bytecode_evaluation;
-};
-
-// Whether a row computes the pair, every sample alike in result bits and in trap.
-static bool _computes(const _pair_t &pair, const bytecode::opcode_info_t &info, test::random_t *random)
-{
-    uint64_t first[SAMPLES] = {};
-    uint64_t second[SAMPLES] = {};
-    uint32_t count = _samples(pair.operand, random, first);
-    uint32_t others = pair.operation->form == ir::form_t::shift ? _samples(pair.count, random, second) : (pair.operation->form == ir::form_t::unary || pair.operation->form == ir::form_t::conversion ? 1 : count);
-    if (pair.operation->form != ir::form_t::shift)
-    {
-        for (uint32_t index = 0; index < count; index++)
-        {
-            second[index] = first[index];
-        }
-    }
-    core::scalar_kind_t kind = core::scalar_kind_t(static_cast<uint32_t>(pair.operation->form == ir::form_t::conversion ? pair.result : pair.operand));
-    core::scalar_kind_t other = core::scalar_kind_t(static_cast<uint32_t>(pair.operation->form == ir::form_t::conversion ? pair.operand : (pair.operation->form == ir::form_t::shift ? pair.count : pair.operand)));
-    uint32_t operand_count = pair.operation->form == ir::form_t::unary || pair.operation->form == ir::form_t::conversion ? 1 : (pair.operation->form == ir::form_t::ternary ? 3 : 2);
-    for (uint32_t left = 0; left < count; left++)
-    {
-        for (uint32_t right = 0; right < others; right++)
-        {
-            const uint64_t operands[3] = {first[left], second[right], second[right]};
-            uint64_t expected = 0;
-            core::scalar_trap_t expected_trap = core::evaluate(pair.operation->evaluation, kind, other, {.data = operands, .count = operand_count}, &expected);
-            const uint64_t swapped[3] = {second[right], first[left], 0};
-            uint64_t found = 0;
-            core::scalar_trap_t found_trap = core::evaluate(info.evaluation, info.kind, info.other, {.data = pair.swapped ? swapped : operands, .count = operand_count}, &found);
-            if (expected_trap != found_trap || (expected_trap == core::scalar_trap_t::none && expected != found))
-            {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-// Whether a conversion's canonical bits are its source's for every sample, so it is no instruction.
-static bool _free(const _pair_t &pair, test::random_t *random)
-{
-    uint64_t samples[SAMPLES] = {};
-    uint32_t count = _samples(pair.operand, random, samples);
-    for (uint32_t index = 0; index < count; index++)
-    {
-        uint64_t result = 0;
-        core::scalar_trap_t trap = core::evaluate(pair.operation->evaluation, core::scalar_kind_t(static_cast<uint32_t>(pair.result)), core::scalar_kind_t(static_cast<uint32_t>(pair.operand)), {.data = samples + index, .count = 1}, &result);
-        if (trap != core::scalar_trap_t::none || result != samples[index])
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool _is_conversion(core::operation_t operation)
-{
-    return operation == core::operation_t::convert || operation == core::operation_t::saturating_convert || operation == core::operation_t::wrapping_convert || operation == core::operation_t::bit_cast;
-}
-
 struct _agreement_t
 {
-    test::random_t random;
     bool chosen[1024];
+    uint32_t traps[256]; // by the IR's opcode, its pairs' rows' trap kinds
     uint32_t pairs;
     uint32_t free;
     bool held;
-    core::string_builder_t *free_pairs; // the operation's free conversions, as `source->target`, for its line
+    bool started;
+    ir::opcode_t opcode;                // the operation whose pairs are being visited
+    core::string_builder_t *free_pairs; // its free conversions, as `source->target`, for its line
 };
 
-// The pair's one row, or that it is free: printed when neither, or when several rows compute it.
-static void _agree(_agreement_t *agreement, const _pair_t &pair, uint32_t *traps)
+// Each conversion's free pairs, derived, on a line of its own for the note and the audit to read.
+static void _print_free_pairs(_agreement_t *agreement)
 {
+    if (agreement->started && agreement->free_pairs->bytes.count > 0)
+    {
+        const ir::operation_info_t &info = ir::operation_info(agreement->opcode);
+        printf("pyco-bytecode-tests: free %.*s:%.*s\n", static_cast<int>(info.name.length), info.name.data, static_cast<int>(agreement->free_pairs->bytes.count), agreement->free_pairs->bytes.data);
+        core::clear(agreement->free_pairs);
+    }
+}
+
+// The pair's one row, or that it is free: printed when neither, or when several rows compute it.
+static void _agree(void *user_data, const ir_pair_t &pair)
+{
+    _agreement_t *agreement = static_cast<_agreement_t *>(user_data);
+    if (!agreement->started || pair.opcode != agreement->opcode)
+    {
+        _print_free_pairs(agreement);
+        agreement->started = true;
+        agreement->opcode = pair.opcode;
+    }
     agreement->pairs++;
-    bool conversion = pair.operation->form == ir::form_t::conversion;
-    if (conversion && _free(pair, &agreement->random))
+    core::string_view_t operand = bytecode::type_name(static_cast<type_t>(static_cast<uint32_t>(ir::scalar_kind(pair.operand))));
+    core::string_view_t result = bytecode::type_name(static_cast<type_t>(static_cast<uint32_t>(ir::scalar_kind(pair.result))));
+    if (pair.free)
     {
         agreement->free++;
         core::string_builder_t *out = agreement->free_pairs;
-        agreement->held = agreement->held && core::append_byte(out, ' ') && core::append(out, bytecode::type_name(pair.operand)) && core::append(out, core::text("->")) && core::append(out, bytecode::type_name(pair.result));
+        agreement->held = agreement->held && core::append_byte(out, ' ') && core::append(out, operand) && core::append(out, core::text("->")) && core::append(out, result);
         return;
     }
-    uint32_t matches = 0;
-    uint32_t found = UINT32_MAX;
-    for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
+    if (pair.rows != 1)
     {
-        const bytecode::opcode_info_t &info = bytecode::opcode_info(static_cast<bytecode::opcode_t>(index));
-        if (!info.evaluated || !_value_form(info.format))
-        {
-            continue;
-        }
-        bool evaluation = conversion ? _is_conversion(info.evaluation) : info.evaluation == pair.bytecode_evaluation;
-        bool result = bytecode::in_class(info.result, pair.result);
-        bool operand = bytecode::in_class(info.operands, pair.operand);
-        if (evaluation && result && operand && _computes(pair, info, &agreement->random))
-        {
-            matches++;
-            found = index;
-        }
-    }
-    if (matches != 1)
-    {
-        printf("%.*s of %.*s to %.*s: %u rows compute it\n", static_cast<int>(pair.operation->name.length), pair.operation->name.data, static_cast<int>(bytecode::type_name(pair.operand).length), bytecode::type_name(pair.operand).data,
-               static_cast<int>(bytecode::type_name(pair.result).length), bytecode::type_name(pair.result).data, matches);
+        printf("%.*s of %.*s to %.*s: %u rows compute it\n", static_cast<int>(pair.operation->name.length), pair.operation->name.data, static_cast<int>(operand.length), operand.data, static_cast<int>(result.length), result.data, pair.rows);
         agreement->held = false;
         return;
     }
-    agreement->chosen[found] = true;
-    *traps |= bytecode::opcode_info(static_cast<bytecode::opcode_t>(found)).traps;
+    agreement->chosen[static_cast<uint32_t>(pair.row)] = true;
+    agreement->traps[static_cast<uint32_t>(pair.opcode)] |= bytecode::opcode_info(pair.row).traps;
 }
 
 void the_table_agrees_with_the_irs(test::context_t *context)
 {
     static _agreement_t agreement = {};
     core::string_builder_t free_pairs = {.bytes = {.allocator = context->allocator}};
-    agreement = {.random = {.state = test::seed(context)}, .chosen = {}, .pairs = 0, .free = 0, .held = true, .free_pairs = &free_pairs};
-    PYCO_REQUIRE(context, bytecode::opcode_count() <= PYCO_COUNT_OF(agreement.chosen));
+    agreement = {.chosen = {}, .traps = {}, .pairs = 0, .free = 0, .held = true, .started = false, .opcode = {}, .free_pairs = &free_pairs};
+    PYCO_REQUIRE(context, bytecode::opcode_count() <= PYCO_COUNT_OF(agreement.chosen) && ir::opcode_count() <= PYCO_COUNT_OF(agreement.traps));
+    test::random_t random = {.state = test::seed(context)};
+    visit_ir_pairs(&random, _agree, &agreement);
+    _print_free_pairs(&agreement);
+    // Each operation's trap kinds, over its types, are its rows'.
     for (uint32_t index = 0; index < ir::opcode_count(); index++)
     {
-        ir::opcode_t opcode = static_cast<ir::opcode_t>(index);
-        const ir::operation_info_t &info = ir::operation_info(opcode);
-        if (!info.evaluated)
+        const ir::operation_info_t &info = ir::operation_info(static_cast<ir::opcode_t>(index));
+        if (info.evaluated && agreement.traps[index] != info.traps)
         {
-            continue;
-        }
-        uint32_t traps = 0;
-        // `>` and `>=` are `<` and `<=` swapped.
-        core::operation_t evaluation = info.evaluation == core::operation_t::greater ? core::operation_t::less : (info.evaluation == core::operation_t::greater_equal ? core::operation_t::less_equal : info.evaluation);
-        bool swapped = evaluation != info.evaluation;
-        for (uint32_t type_index = ir::TYPE_BOOL._value; type_index < ir::TYPE_COUNT; type_index++)
-        {
-            ir::type_t type = {type_index};
-            if (info.form == ir::form_t::conversion)
-            {
-                for (uint32_t from_index = ir::TYPE_BOOL._value; from_index < ir::TYPE_COUNT; from_index++)
-                {
-                    ir::type_t from = {from_index};
-                    if (_takes(info.operand_types, from) && ir::converts(opcode, from, type))
-                    {
-                        _agree(&agreement, {.operation = &info, .opcode = opcode, .operand = _bytecode_type(from), .count = type_t::int64, .result = _bytecode_type(type), .swapped = false, .bytecode_evaluation = evaluation}, &traps);
-                    }
-                }
-                continue;
-            }
-            if (!_takes(info.operand_types, type))
-            {
-                continue;
-            }
-            type_t result = info.form == ir::form_t::comparison ? type_t::boolean : _bytecode_type(type);
-            if (info.form == ir::form_t::shift)
-            {
-                for (uint32_t count_index = static_cast<uint32_t>(type_t::int8); count_index <= static_cast<uint32_t>(type_t::uint64); count_index++)
-                {
-                    _agree(&agreement, {.operation = &info, .opcode = opcode, .operand = _bytecode_type(type), .count = static_cast<type_t>(count_index), .result = result, .swapped = false, .bytecode_evaluation = evaluation}, &traps);
-                }
-                continue;
-            }
-            _agree(&agreement, {.operation = &info, .opcode = opcode, .operand = _bytecode_type(type), .count = type_t::int64, .result = result, .swapped = swapped, .bytecode_evaluation = evaluation}, &traps);
-        }
-        if (traps != info.traps)
-        {
-            printf("%.*s: the IR's row gives traps 0x%x, and its opcodes 0x%x\n", static_cast<int>(info.name.length), info.name.data, info.traps, traps);
+            printf("%.*s: the IR's row gives traps 0x%x, and its opcodes 0x%x\n", static_cast<int>(info.name.length), info.name.data, info.traps, agreement.traps[index]);
             agreement.held = false;
-        }
-        // Each conversion's free pairs, derived, on a line of its own for the note and the audit to read.
-        if (free_pairs.bytes.count > 0)
-        {
-            printf("pyco-bytecode-tests: free %.*s:%.*s\n", static_cast<int>(info.name.length), info.name.data, static_cast<int>(free_pairs.bytes.count), free_pairs.bytes.data);
-            core::clear(&free_pairs);
         }
     }
     // Every value row computes some pair of the IR's.
@@ -509,7 +283,7 @@ void types_and_traps_are_the_irs(test::context_t *context)
     for (uint32_t index = ir::TYPE_BOOL._value; index < ir::TYPE_COUNT; index++)
     {
         ir::type_t type = {index};
-        PYCO_CHECK(context, core::equal(bytecode::type_name(_bytecode_type(type)), ir::type_name(type)));
+        PYCO_CHECK(context, core::equal(bytecode::type_name(static_cast<type_t>(static_cast<uint32_t>(ir::scalar_kind(type)))), ir::type_name(type)));
     }
     // Canonical bits as the IR's constants hold them, and an immediate's extension.
     PYCO_CHECK(context, bytecode::is_canonical(type_t::int8, UINT64_MAX) && !bytecode::is_canonical(type_t::int8, 0xFF) && bytecode::is_canonical(type_t::uint8, 0xFF) && !bytecode::is_canonical(type_t::uint8, UINT64_MAX));

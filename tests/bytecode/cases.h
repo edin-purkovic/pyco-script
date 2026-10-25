@@ -35,15 +35,18 @@ void the_table_agrees_with_the_irs(pyco::test::context_t *context);
 void the_pages_hold_their_rows(pyco::test::context_t *context);
 void types_and_traps_are_the_irs(pyco::test::context_t *context);
 
-// encoding_tests.cpp: every opcode's words, what decoding refuses, and one encoding for each instruction.
+// encoding_tests.cpp: every opcode's words, what decoding refuses, one encoding for each instruction, and each
+// format's registers.
 void every_opcode_encodes_and_decodes(pyco::test::context_t *context);
 void decoding_refuses_what_is_no_instruction(pyco::test::context_t *context);
 void an_instruction_has_one_encoding(pyco::test::context_t *context);
+void each_format_names_the_registers_it_reads_and_writes(pyco::test::context_t *context);
 
 // program_tests.cpp: the builder and the block.
 void a_program_reads_as_it_was_built(pyco::test::context_t *context);
 void debug_info_changes_no_code(pyco::test::context_t *context);
 void the_builder_meets_the_encodings_limits(pyco::test::context_t *context);
+void the_builders_maxima_only_lower_the_encodings(pyco::test::context_t *context);
 void a_refused_build_leaks_nothing(pyco::test::context_t *context);
 void the_block_is_bounded(pyco::test::context_t *context);
 

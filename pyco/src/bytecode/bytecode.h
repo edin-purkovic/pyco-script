@@ -12,8 +12,10 @@
 //   immediate, a branch offset, a constant's, a table's or a function's index, or a fourth register (R3). An opcode of
 //   the extended page is the primary `extended` with its code in `c`, a third register then in the second word.
 // - **A program** is one immutable block (R6) in D18's sections, which the M8 file format writes as they are, shared
-//   across threads (D8): its functions, their signatures' types, constant pools, code, jump tables, names sorted for a
-//   binary search, and the optional debug info that maps an instruction to its source range (R7, D18).
+//   across threads (D8): its functions, their signatures' types, constant pools, code, jump tables, names, the
+//   functions a host can call sorted by name for a binary search, and the optional debug info that maps an instruction
+//   to its source range (R7, D18). Every function has a name, a root module's its own and any other's qualified by its
+//   module's path (`physics.queries.raycast`), but a host finds only the root module's (20's entry points).
 
 #include "../source/source.h"
 
@@ -210,11 +212,12 @@ namespace pyco
 
         // ---- limits -------------------------------------------------------------------------------------------------
 
-        // What the encoding bounds (R9): a register is a byte, and the 256th of a frame is the parallel moves'
-        // temporary; a call's argument and result counts are bytes too, and a branch's offset is 32 bits of words.
+        // What the encoding bounds (R9): a register is a byte, values keep to the first 255, and one register is kept
+        // for the parallel moves' temporary, the one past the highest a function uses, so at most the 256th (R13); a
+        // call's argument and result counts are bytes too, and a branch's offset is 32 bits of words.
         constexpr uint32_t FRAME_REGISTERS_MAXIMUM = 256;
-        constexpr uint32_t VALUE_REGISTERS_MAXIMUM = 255; // E9909's number
-        constexpr uint8_t TEMPORARY_REGISTER = 255;
+        constexpr uint32_t VALUE_REGISTERS_MAXIMUM = 255;     // E9909's number
+        constexpr uint8_t TEMPORARY_REGISTER = 255;           // the highest the temporary can be
         constexpr uint32_t PARAMETERS_MAXIMUM = 255;          // E9910's: parameters
         constexpr uint32_t RESULTS_MAXIMUM = 255;             // E9910's: results, write-backs included
         constexpr uint32_t FUNCTION_WORDS_MAXIMUM = 1u << 30; // E9912's: within an offset's reach both ways
@@ -230,11 +233,26 @@ namespace pyco
         // reports at the program's level (07-2).
         constexpr uint64_t PROGRAM_BYTES_MAXIMUM = UINT32_MAX;
 
+        // The registers an instruction reads, in its operands' order, and those it writes, as its format says (R1),
+        // the per-operand rules stage 08's verifier reads and codegen's structural check holds its notes to. A call
+        // reads its arguments from its window and writes its results there, and every register from its window up is
+        // its callee's (`clobber`); a return reads its values.
+        struct registers_t
+        {
+            uint8_t reads[FRAME_REGISTERS_MAXIMUM];
+            uint32_t read_count;
+            uint8_t writes[FRAME_REGISTERS_MAXIMUM];
+            uint32_t write_count;
+            int32_t clobber; // a call's window, or -1
+        };
+
+        void registers_of(const instruction_t &instruction, registers_t *registers);
+
         // ---- programs (program.cpp) ---------------------------------------------------------------------------------
 
         // The sections of a program's block, in their order: the functions' records, the signatures' types, the
-        // constant pools, the code, the jump tables' directory and the tables, the names, the functions by name, and
-        // the debug entries.
+        // constant pools, the code, the jump tables' directory and the tables, the names, the callable functions by
+        // name, and the debug entries.
         constexpr uint32_t SECTION_COUNT = 9;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
@@ -293,7 +311,8 @@ namespace pyco
         function_t function(const program_t *program, uint32_t index);
         // The jump table at `index` of the function at `function`.
         table_t table(const program_t *program, uint32_t function, uint32_t index);
-        // The function named `name`, by a binary search of the sorted names (V8's handle is its index).
+        // The callable function named `name`, a root module's, by a binary search of their sorted names, each unique
+        // (V8's handle is its index). Another module's function is never found, whatever its name.
         bool find(const program_t *program, core::string_view_t name, uint32_t *index);
         bool has_debug(const program_t *program);
         // The range of the instruction at `offset` of the function at `function`: false without debug info, or when it
@@ -335,11 +354,15 @@ namespace pyco
 
         // A program as it is built: functions one at a time, each begun, its instructions emitted, its constants and
         // tables added, and ended, then the whole laid out by `finish`. Everything is in the order given, so the same
-        // input gives the same bytes (V13), and constants are interned in a map looked up and never iterated.
+        // input gives the same bytes (V13), and constants are interned in a map looked up and never iterated. The two
+        // maxima can only lower the encoding's, a larger value or 0 being the encoding's own (R14), so a test reaches
+        // E9912's and E9913's reports at small numbers through the one check each has here.
         struct builder_t
         {
-            const allocator_t *allocator; // 0 = the heap
-            bool debug;                   // whether the program keeps debug info (R7), which changes no other byte
+            const allocator_t *allocator;    // 0 = the heap
+            bool debug;                      // whether the program keeps debug info (R7), which changes no other byte
+            uint32_t function_words_maximum; // a function's code words, at most FUNCTION_WORDS_MAXIMUM
+            uint64_t program_bytes_maximum;  // the block's bytes, at most PROGRAM_BYTES_MAXIMUM
             core::array_t<_function_record_t> functions;
             core::array_t<uint8_t> types;
             core::array_t<uint64_t> constants;
@@ -348,17 +371,18 @@ namespace pyco
             core::array_t<uint32_t> tables;
             core::array_t<char> names;
             core::array_t<uint32_t> entries;            // the debug entries: offset, start and end for each
+            core::array_t<uint32_t> callable;           // the functions a host can call, by index
             core::hash_map_t<uint64_t, uint32_t> _pool; // the open function's constants, by bits, to their index
             bool _open;
         };
 
-        // Begins a function: its name, as the host finds it, its name's range, for a trap at its entry, and its
-        // signature. Limited past PARAMETERS_MAXIMUM or RESULTS_MAXIMUM.
-        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const type_t> results, uint32_t write_back_count);
+        // Begins a function: its name, its name's range, for a trap at its entry, its signature, and whether a host can
+        // call it, which `find` then finds it by its name. Limited past PARAMETERS_MAXIMUM or RESULTS_MAXIMUM.
+        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const type_t> results, uint32_t write_back_count, bool callable);
         // The open function's next instruction's word offset, where a branch to it points.
         uint32_t here(const builder_t *builder);
         // Appends an instruction, and with debug info its range when it can trap or is a `step` or a `call`. Limited
-        // when the function would pass FUNCTION_WORDS_MAXIMUM.
+        // when the function would pass the builder's code-word maximum.
         built_t emit(builder_t *builder, const instruction_t &instruction, source::range_t range);
         // Sets the second word of the open function's instruction at `at`, a branch's offset once its target is known.
         void patch(builder_t *builder, uint32_t at, uint32_t word);
@@ -369,8 +393,11 @@ namespace pyco
         // Ends the open function with its frame's size. Limited past FRAME_REGISTERS_MAXIMUM.
         built_t end_function(builder_t *builder, uint32_t frame_size);
         // Lays out the program, its block from the builder's allocator. The builder can then be destroyed. Limited when
-        // the block would pass PROGRAM_BYTES_MAXIMUM.
+        // the block would pass the builder's block-byte maximum.
         built_t finish(const builder_t *builder, program_t *program);
+        // The maxima a builder holds to, its fields clamped to the encoding's (R14).
+        uint32_t function_words_maximum(const builder_t *builder);
+        uint64_t program_bytes_maximum(const builder_t *builder);
         void destroy(builder_t *builder);
 
         // ---- the disassembler (disassembler.cpp) --------------------------------------------------------------------

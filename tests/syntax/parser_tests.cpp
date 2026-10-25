@@ -1896,7 +1896,9 @@ void parser_reports_one_error_per_statement(test::context_t *context)
         const char *dump;
     };
     const recovery_t recoveries[] = {
-        // In a block, a statement with an error is an error node, and the next is parsed afresh.
+        // In a block, a statement with an error is an error node, and the next is parsed afresh. One that began
+        // `names :=` stays the declaration of its names, its value the error node (07-1's audit), so the checker
+        // declares them in error.
         {"main :: function() int {\n    x := )\n    y := 2 +\n        3\n    return y\n}", 1, R"dump((module 1:1-6:2
   (function 1:1-6:2
     (name main 1:1-1:5)
@@ -1904,7 +1906,11 @@ void parser_reports_one_error_per_statement(test::context_t *context)
     (results 1:20-1:23
       (name int 1:20-1:23))
     (block 1:24-6:2
-      (error 2:5-2:11)
+      (declaration 2:5-2:11
+        (bindings 2:5-2:6
+          (name x 2:5-2:6))
+        (expressions 2:10-2:11
+          (error 2:10-2:11)))
       (declaration 3:5-4:10
         (bindings 3:5-3:6
           (name y 3:5-3:6))
@@ -1935,7 +1941,11 @@ void parser_reports_one_error_per_statement(test::context_t *context)
     (name main 1:1-1:5)
     (parameters 1:17-1:19)
     (block 1:20-3:2
-      (error 2:5-2:14))))
+      (declaration 2:5-2:14
+        (bindings 2:5-2:6
+          (name x 2:5-2:6))
+        (expressions 2:10-2:14
+          (error 2:10-2:14))))))
 )dump"},
         // A definition whose header is broken still has its body parsed for its own errors (R3, the reading's Q3).
         {"half :: function(value int int) int {\n    return )\n}\nY :: 1", 2, R"dump((module 1:1-4:7
@@ -1950,7 +1960,11 @@ void parser_reports_one_error_per_statement(test::context_t *context)
     (name main 1:1-1:5)
     (parameters 1:17-1:19)
     (block 1:20-4:2
-      (error 2:5-2:13)
+      (declaration 2:5-2:13
+        (bindings 2:5-2:6
+          (name x 2:5-2:6))
+        (expressions 2:10-2:13
+          (error 2:10-2:13)))
       (return 3:5-3:13
         (name x 3:12-3:13)))))
 )dump"},
@@ -1960,12 +1974,29 @@ void parser_reports_one_error_per_statement(test::context_t *context)
     (name main 1:1-1:5)
     (parameters 1:17-1:19)
     (block 1:20-3:2
-      (error 2:5-2:11)
+      (declaration 2:5-2:11
+        (bindings 2:5-2:6
+          (name x 2:5-2:6))
+        (expressions 2:10-2:11
+          (error 2:10-2:11)))
       (declaration 2:14-2:20
         (bindings 2:14-2:15
           (name y 2:14-2:15))
         (expressions 2:19-2:20
           (integer 2 2:19-2:20))))))
+)dump"},
+        // A declaration in error keeps a blank among its names as a blank, which declares nothing.
+        {"main :: function() {\n    _, y := )\n}", 1, R"dump((module 1:1-3:2
+  (function 1:1-3:2
+    (name main 1:1-1:5)
+    (parameters 1:17-1:19)
+    (block 1:20-3:2
+      (declaration 2:5-2:14
+        (bindings 2:5-2:9
+          (blank _ 2:5-2:6)
+          (name y 2:8-2:9))
+        (expressions 2:13-2:14
+          (error 2:13-2:14))))))
 )dump"},
         // An arm whose result is only annotations, E1910's, has no result: E0121 there, and the arm an error node.
         {"X :: match a {\n    _ => @x\n}", 2, R"dump((module 1:1-3:2

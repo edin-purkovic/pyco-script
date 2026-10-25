@@ -542,7 +542,7 @@ void the_verifier_judges_dominance_on_random_graphs(test::context_t *context)
     uint32_t dominated = 0;
     for (uint32_t iteration = 0; iteration < iterations; iteration++)
     {
-        ir::program_t program = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+        ir::program_t program = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
         uint32_t count = 2 + test::below(&random, 40);
         uint32_t defined = test::below(&random, count);
         uint32_t used = test::below(&random, count);

@@ -40,7 +40,29 @@ namespace pyco
             PYCO_UNUSED(registry); // a function's place is its tree's, which names its file
             ir->entry = -1;
             const semantic::type_table_t *types = &model->types;
-            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
+            // Each file's module, and each module's path but the root's in `module_paths`, once: the root is the
+            // program's first module (the resolver's order), whose functions a host can call (20).
+            core::array_t<uint32_t> module_of = {.allocator = ir->allocator};
+            core::array_t<uint32_t> path_first = {.allocator = ir->allocator};
+            bool declared_all = core::resize(&module_of, program->files.count) && core::resize(&path_first, program->modules.count);
+            for (uint32_t file = 0; file < module_of.count && declared_all; file++)
+            {
+                module_of.data[file] = 0;
+            }
+            for (uint32_t module = 0; module < program->modules.count && declared_all; module++)
+            {
+                const semantic::module_t &row = program->modules.data[module];
+                for (uint32_t file = row.first_file; file < row.first_file + row.file_count; file++)
+                {
+                    module_of.data[file] = module;
+                }
+                path_first.data[module] = ir->module_paths.count;
+                for (uint32_t at = 0; module > 0 && at < row.path.length && declared_all; at++)
+                {
+                    declared_all = core::push(&ir->module_paths, row.path.data[at]);
+                }
+            }
+            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && declared_all; symbol++)
             {
                 const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
                 if (row.kind != semantic::symbol_kind_t::function)
@@ -49,10 +71,14 @@ namespace pyco
                 }
                 const allocator_t *allocator = ir->allocator;
                 const syntax::tree_t *tree = core::at(&program->files, row.file);
+                uint32_t module = module_of.data[row.file];
                 function_t function = {
                     .symbol = {symbol},
                     .file = row.file,
                     .name = syntax::range(tree, row.name_node),
+                    .callable = module == 0,
+                    .module_path_first = module < path_first.count ? path_first.data[module] : 0,
+                    .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
                     .signature = {.first_type = ir->types.count},
                     .built = false,
                     .values = {.allocator = allocator},
@@ -101,16 +127,15 @@ namespace pyco
                 function.signature.result_count = declared + write_backs;
                 function.signature.write_back_count = write_backs;
                 uint32_t index = ir->functions.count;
-                if (!kept || !core::push(&ir->functions, function) || !core::insert(&ir->_by_symbol, symbol, index))
-                {
-                    return false;
-                }
-                if (model->entry._value == symbol)
+                declared_all = kept && core::push(&ir->functions, function) && core::insert(&ir->_by_symbol, symbol, index);
+                if (declared_all && model->entry._value == symbol)
                 {
                     ir->entry = static_cast<int32_t>(index);
                 }
             }
-            return true;
+            core::destroy(&module_of);
+            core::destroy(&path_first);
+            return declared_all;
         }
 
         // ---- the builder's state ------------------------------------------------------------------------------------

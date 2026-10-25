@@ -39,7 +39,7 @@ set(forbidden_pattern "^(_ZSt|_ZNSt|_ZNKSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|__gxx_pers
 # The tests' own namespaces, pyco::test, the IR interpreter's pyco::interpreter and the bytecode evaluator's
 # pyco::evaluator, anywhere in a name, needed or defined: the library never holds a test oracle (plans/003 06 R10, 07
 # R10).
-set(tests_pattern "4pyco(4test|11interpreter|9evaluator)[0-9]")
+set(tests_pattern "4pyco(4test|11interpreter|9evaluator|12differential)[0-9]")
 # The sanitizer runtime, allowed only where the sanitizers are built in.
 set(sanitizer_pattern "^(__asan_|__ubsan_|__sanitizer_|__lsan_)")
 

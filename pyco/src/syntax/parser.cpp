@@ -4706,6 +4706,48 @@ namespace pyco
             return 0;
         }
 
+        // A statement skipped for its error that began `names :=` (07-1's audit): the declaration of those names, its
+        // value an error node over the rest, so the checker declares them in error and a later use is no second
+        // report of the one mistake. 0 for any other statement.
+        static uint32_t _declaration_in_error(_parser_t *parser, uint32_t first_token)
+        {
+            uint32_t last_token = _previous(parser);
+            uint32_t assign = first_token;
+            while (true)
+            {
+                token_kind_t bound = kind(parser->tokens[assign]);
+                if ((bound != token_kind_t::identifier && bound != token_kind_t::blank) || assign + 1 > last_token)
+                {
+                    return 0;
+                }
+                token_kind_t after = kind(parser->tokens[assign + 1]);
+                if (after == token_kind_t::colon_equal)
+                {
+                    assign++;
+                    break;
+                }
+                if (after != token_kind_t::comma || assign + 2 > last_token)
+                {
+                    return 0;
+                }
+                assign += 2;
+            }
+            uint32_t mark = _mark(parser);
+            for (uint32_t token = first_token; token < assign; token += 2)
+            {
+                _pend(parser, _node(parser, kind(parser->tokens[token]) == token_kind_t::blank ? node_kind_t::blank : node_kind_t::name, token, token, 0, 0));
+            }
+            if (parser->refused)
+            {
+                return _drop(parser, mark);
+            }
+            uint32_t bindings = _list(parser, node_kind_t::bindings, mark, first_token, assign - 1);
+            uint32_t value_token = assign < last_token ? assign + 1 : assign;
+            _pend(parser, _node(parser, node_kind_t::error, value_token, last_token, 0, 0));
+            uint32_t values = parser->refused ? 0 : _list(parser, node_kind_t::expressions, mark, value_token, last_token);
+            return parser->refused ? 0 : _node(parser, node_kind_t::declaration, first_token, last_token, bindings, values);
+        }
+
         static uint32_t _item(_parser_t *parser, _parse_t parse, bool in_block)
         {
             uint32_t first_token = parser->at;
@@ -4751,7 +4793,8 @@ namespace pyco
             {
                 return 0;
             }
-            uint32_t error = _node(parser, node_kind_t::error, first_token, _previous(parser), 0, 0);
+            uint32_t error = in_block ? _declaration_in_error(parser, first_token) : 0;
+            error = error ? error : _node(parser, node_kind_t::error, first_token, _previous(parser), 0, 0);
             parser->skipping = parser->refused;
             _semicolons(parser, first_token);
             return error;

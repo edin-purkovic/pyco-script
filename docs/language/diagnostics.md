@@ -380,6 +380,10 @@ what the fix does, and which kind it is.
 | E9906 | Interpolations nested more than 16 deep, reported at the 17th `{` | [Interpolation](01-lexical.md#interpolation) |
 | E9907 | A part of the program nested more than 256 levels deep, reported at the first token of the first part at level 257 | [Nesting](grammar.md#nesting) |
 | E9908 | A function whose intermediate form, the compiler's IR, would hold more than 4,096 operands plus 32 for each byte of its source, from its name to its closing `}`, block arguments included, counted as each edge to a join records its construct's written variables. It is reported at the function's name, and the function is not built further. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9909 | A function that needs more than 255 registers at once. Each value live at once takes one, and so does a constant an instruction reads from a register, at that instruction; a call's arguments or results take consecutive registers above every register in use there. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9910 | A function with more than 255 parameters, or more than 255 results with its `&mutable` parameters' write-backs. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9912 | A function whose bytecode would pass 2^30 words, a branch's reach. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9913 | A program whose bytecode would pass 4 GiB. Reported at the entry's name, or at the first function's when there is no entry. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
 2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source
@@ -394,10 +398,21 @@ the square of its size at worst, so a few megabytes of hostile source could ask 
 grows with the function's own size, so hostile input costs at most a constant factor more than written code of its
 size, and written code stays far below it.
 
+E9909 to E9913 are the bytecode's own limits, which its encoding fixes. A register is a byte, so a function's frame
+holds at most 256, one kept for the compiler's own moves. E9909 counts registers as the compiler gives them. Each value
+live at once takes one (locals, and the parts of an expression still to be used), and so does a constant an instruction
+reads from a register, at that instruction: a `for` loop's step among them, which the loop adds from a register. At a
+call, its arguments or results take consecutive registers above every register in use there. So a function needs at
+least as many registers as it has values live at once, and near the limit it can need more, where a call's window must
+sit above values made while earlier ones held lower registers. A constant the compiler would keep in a register of its
+own across a loop is loaded where it is used instead, before E9909 is reported. A call's arguments and results are a
+byte's count too (E9910), a branch reaches 2^30 words either way (E9912), and a program's sections are addressed by 32
+bits (E9913). There is no limit of a function's own on its constants: each is named by a whole word, so the code's size
+bounds them first. Written code stays far below each limit.
+
 A compiler has other limits, each of which will be an `E99xx` error rather than a crash, whatever the input: the
-parameters and results of one function, the locals of one function, the fields of a struct, the cases of an enum, the
-type parameters of a generic, the length of a fixed array and of a string literal. Milestone M3 sets their numbers and
-gives them codes and examples; until then they have no codes.
+fields of a struct, the cases of an enum, the type parameters of a generic, the length of a fixed array and of a string
+literal. Milestone M4, which brings those forms, sets their numbers and gives them codes; until then they have none.
 
 ## Traps
 

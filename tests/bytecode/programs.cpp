@@ -10,6 +10,8 @@ bool build_hand(const allocator_t *allocator, const hand_function_t *functions, 
 {
     bytecode::builder_t builder = {.allocator = allocator,
                                    .debug = debug,
+                                   .function_words_maximum = 0,
+                                   .program_bytes_maximum = 0,
                                    .functions = {.allocator = allocator},
                                    .types = {.allocator = allocator},
                                    .constants = {.allocator = allocator},
@@ -18,13 +20,14 @@ bool build_hand(const allocator_t *allocator, const hand_function_t *functions, 
                                    .tables = {.allocator = allocator},
                                    .names = {.allocator = allocator},
                                    .entries = {.allocator = allocator},
+                                   .callable = {.allocator = allocator},
                                    ._pool = {.allocator = allocator},
                                    ._open = false};
     bool kept = true;
     for (uint32_t index = 0; index < count && kept; index++)
     {
         const hand_function_t &hand = functions[index];
-        kept = bytecode::begin_function(&builder, core::text(hand.name), hand.name_range, hand.parameters, hand.results, hand.write_back_count) == bytecode::built_t::kept;
+        kept = bytecode::begin_function(&builder, core::text(hand.name), hand.name_range, hand.parameters, hand.results, hand.write_back_count, true) == bytecode::built_t::kept;
         for (uint32_t constant = 0; constant < hand.constants.count && kept; constant++)
         {
             uint32_t at = 0;

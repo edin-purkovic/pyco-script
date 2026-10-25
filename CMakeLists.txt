@@ -39,7 +39,7 @@ endif()
 # library is all of them. PYCO_MODULES lists the modules bottom up: a module builds only on those before it
 # (plans/003 V1). bytecode/ is the runtime's, below everything of the compiler's, so it builds on core and source
 # alone and a runtime-only library can hold it without them (plans/003 07).
-set(PYCO_MODULES core source diagnostics bytecode syntax semantic ir)
+set(PYCO_MODULES core source diagnostics bytecode syntax semantic ir codegen)
 
 # pyco_add_module(<module> <sources>): pyco/src/<module>/'s object library, built as the library is.
 function(pyco_add_module module)
@@ -102,6 +102,12 @@ pyco_add_module(ir
     pyco/src/ir/passes.cpp
     pyco/src/ir/capabilities.cpp
     pyco/src/ir/dump.cpp)
+pyco_add_module(codegen
+    pyco/src/codegen/selection.cpp
+    pyco/src/codegen/allocation.cpp
+    pyco/src/codegen/emission.cpp
+    pyco/src/codegen/check.cpp
+    pyco/src/codegen/codegen.cpp)
 
 set(PYCO_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_MODULES)

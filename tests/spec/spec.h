@@ -212,11 +212,14 @@ namespace pyco
             core::array_t<reported_t> reported;
             core::string_view_t unsupported; // the feature, when the compilation ended `unsupported` (02 R1)
             // A compilation that ended `compiled` with no error is built into the IR, each function verified, and its
-            // entry run by the interpreter under the runner's limits (R10).
+            // entry run by the interpreter under the runner's limits (R10); then optimized in place and run again, the
+            // two runs ending alike (V5).
             ir::program_t ir;
             bool ran; // the entry ran, as `outcome` says
             interpreter::outcome_t outcome;
-            core::string_builder_t internal; // why it could not run: the verifier's first violation, or the IR's flaw
+            interpreter::outcome_t optimized; // the optimized run's, which is `outcome` when nothing is `internal`
+            core::string_builder_t internal;  // why it could not run, or ran unlike itself: the verifier's first violation,
+                                              // a pass's, the IR's flaw, or how the optimized run differs
         };
 
         // False when an allocator refused.
@@ -239,7 +242,7 @@ namespace pyco
             untagged,   // a diagnostic within the reach that no tag matches
             unreached,  // a diagnostic beyond the reach that no tag matches exactly (plans/003 04, on 003-04-2's Q1)
             unmet,      // a value or trap tag the run does not meet (R10)
-            internal,   // the IR the compiler built breaks one of its rules, so nothing ran: `internal` says why
+            internal,   // the IR built or optimized breaks one of its rules, or its two runs differ: `internal` says why
         };
 
         struct mismatch_t
@@ -262,8 +265,8 @@ namespace pyco
         // False when an allocator refused.
         bool compare(const specification_t *specification, uint32_t example, core::view_t<const reported_t> reported, bool unsupported, comparison_t *comparison);
         // The run's tags, after `compare`: each value tag met by what the entry returned, in its text form, and each
-        // trap tag by the trap it raised, on the tag's line of the tag's file. A run that broke the IR's rules is one
-        // `internal` mismatch. False when an allocator refused.
+        // trap tag by the trap it raised, on the tag's line of the tag's file, at O0. A run that broke the IR's rules,
+        // or ran unlike itself optimized, is one `internal` mismatch. False when an allocator refused.
         bool compare_run(const specification_t *specification, uint32_t example, const compiled_t *compiled, comparison_t *comparison);
         void destroy(comparison_t *comparison);
 

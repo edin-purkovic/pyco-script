@@ -429,6 +429,104 @@ static void failing_case_prints_the_seed_it_used(test::context_t *context)
     PYCO_CHECK(context, !_contains(capture, "case unseeded used seed"));
 }
 
+// ---- long-input cases -----------------------------------------------------------------------------------------------
+
+static void without_growth_leaves_out_long_input_cases(test::context_t *context)
+{
+    // A reversion table's first pass runs every case but the long-input ones (CLAUDE.md, "Test time goes only where it
+    // can tell something"), and a filter that names only those matches nothing.
+    static const test::case_t nested[] = {{"alpha", _nested_pass}, {"slow", _nested_fail_then_continue, true}, {"alpha_slow", _nested_pass, true}};
+    _capture_t every = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &every), 1);
+    PYCO_CHECK(context, _contains(every, "nested: 3 cases, "));
+    _capture_t without = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &without, "--without-growth"), 0);
+    PYCO_CHECK(context, _contains(without, "nested: 1 cases, 2 checks, 0 failed\n"));
+    _capture_t prefixed = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &prefixed, "--without-growth", "alpha*"), 0);
+    PYCO_CHECK(context, _contains(prefixed, "nested: 1 cases, 2 checks, 0 failed\n"));
+    _capture_t listed = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &listed, "--list", "--without-growth"), 0);
+    PYCO_CHECK_EQUAL(context, static_cast<const char *>(listed.text), "alpha\n");
+    _capture_t named = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &named, "--without-growth", "slow"), 2);
+    PYCO_CHECK(context, _contains(named, "nested: no case matches \"slow\"\n"));
+}
+
+// The sizes a fake measure was asked for, and the times it gives: linear, quadratic in its second phase, or linear with
+// one run of each larger size fifty times slower, as a run that load slowed.
+enum class _fake_t
+{
+    linear,
+    quadratic,
+    slowed,
+};
+
+static uint32_t _measured_sizes[24];
+static uint32_t _measured_count;
+
+static bool _fake_measure(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    PYCO_UNUSED(context);
+    _fake_t fake = *static_cast<const _fake_t *>(user_data);
+    uint32_t run = _measured_count;
+    _measured_sizes[run < 24 ? run : 23] = count;
+    _measured_count++;
+    double linear = static_cast<double>(count) * 1e-6;
+    seconds[0] = linear;
+    seconds[1] = fake == _fake_t::quadratic ? static_cast<double>(count) * static_cast<double>(count) * 1e-8 : linear;
+    if (fake == _fake_t::slowed && run % 6 == 3)
+    {
+        seconds[0] *= 50.0;
+        seconds[1] *= 50.0;
+    }
+    return true;
+}
+
+static _fake_t _fake = _fake_t::linear;
+
+static void _nested_growth(test::context_t *context)
+{
+    const char *const names[2] = {"first", "second"};
+    PYCO_UNUSED(test::grows_linearly(context, names, 2, _fake_measure, &_fake, 80000));
+}
+
+static void growth_fails_at_the_first_size_past_linear(test::context_t *context)
+{
+    // The ladder: a 512th against a 64th, the 64th against an eighth, then the eighth against the whole, each pair run
+    // three times, interleaved, each size's least time compared, the smaller counting as 2 ms at least.
+    static const test::case_t nested[] = {{"growth", _nested_growth, true}};
+    // Linear phases pass, each ratio printed at the whole size.
+    _fake = _fake_t::linear;
+    _capture_t passed = {};
+    _measured_count = 0;
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &passed), 0);
+    const uint32_t order[18] = {156, 1250, 156, 1250, 156, 1250, 1250, 10000, 1250, 10000, 1250, 10000, 10000, 80000, 10000, 80000, 10000, 80000};
+    bool interleaved = _measured_count == 18;
+    for (uint32_t index = 0; index < 18 && interleaved; index++)
+    {
+        interleaved = _measured_sizes[index] == order[index];
+    }
+    PYCO_CHECK(context, interleaved);
+    PYCO_CHECK(context, _contains(passed, "nested: first grew 8.0 times for 8 times the items (0.080 s)\n") && _contains(passed, "nested: second grew 8.0 times for 8 times the items (0.080 s)\n"));
+    // One run of each larger size slowed fifty times decides nothing: the least of three is measured.
+    _fake = _fake_t::slowed;
+    _capture_t slowed = {};
+    _measured_count = 0;
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &slowed), 0);
+    PYCO_CHECK(context, _contains(slowed, "nested: first grew 8.0 times for 8 times the items (0.080 s)\n"));
+    // A quadratic phase passes the 64th, its 512th under the floor, and fails at the eighth, 64 times its 64th's least
+    // time; the whole size is never measured.
+    _fake = _fake_t::quadratic;
+    _capture_t failed = {};
+    _measured_count = 0;
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &failed), 1);
+    PYCO_CHECK(context, _measured_count == 12);
+    PYCO_CHECK(context, _contains(failed, "nested: second grew 64.0 times for 8 times the items (1.000 s)\n"));
+    PYCO_CHECK(context, _contains(failed, "second: 10000 items took 1.000 s, and 1250 took 0.016 s: 64.0 times, not linear"));
+    PYCO_CHECK(context, !_contains(failed, "nested: first grew")); // the linear phase prints only at the whole size
+}
+
 // ---- the table ------------------------------------------------------------------------------------------------------
 
 static const test::case_t CASES[] = {
@@ -451,6 +549,8 @@ static const test::case_t CASES[] = {
     {"seed_and_iterations_reach_the_case", seed_and_iterations_reach_the_case},
     {"seed_and_iterations_need_numbers", seed_and_iterations_need_numbers},
     {"failing_case_prints_the_seed_it_used", failing_case_prints_the_seed_it_used},
+    {"without_growth_leaves_out_long_input_cases", without_growth_leaves_out_long_input_cases},
+    {"growth_fails_at_the_first_size_past_linear", growth_fails_at_the_first_size_past_linear},
 };
 
 // What `--deliberate-failure` runs: one check that fails, so the real process's exit code and report can be checked.

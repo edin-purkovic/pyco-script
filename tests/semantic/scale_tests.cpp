@@ -1,8 +1,9 @@
 // tests/semantic/scale_tests.cpp - long inputs (plans/003 05, 003-05-2's AL1-AL2 and their sweep): each cost the
 // checker, the resolver, the parser or the diagnostics pay once per item of a program, held to growing linearly. Each
-// case compiles its program at a size and at an eighth of it, timing both by processor time in the same build: linear
-// work takes about 8 times as long for 8 times the items, and a scan of the program's items once per item up to 64
-// times, so 24 or more fails, on any machine and in any build. The large size is well under a second on `release`.
+// case compiles its program up test::grows_linearly's ladder, a 512th of its size, a 64th, an eighth and the whole,
+// timing the phase that holds its cost by processor time in the same build: linear work takes about 8 times as long for
+// 8 times the items, and a scan of the program's items once per item up to 64 times, so 24 or more fails, on any
+// machine and in any build, at the first size already past it. The whole size is well under a second on `release`.
 // Each case says which scan it keeps out.
 
 #include "cases.h"
@@ -101,31 +102,35 @@ static bool _run(test::context_t *context, _phase_t phase, write_t write, ends_r
     return kept;
 }
 
-// `large`'s time for `count` items against `small`'s for an eighth as many, which counts as 2 ms at least, so a fast
-// build's small run is no noise. The ratio is printed for the stage to record.
-static void _grows_linearly(test::context_t *context, const char *name, uint32_t count, clock_t small, clock_t large)
+// A case's program and the phase it times, and whether its whole size ended as it must.
+struct _measured_t
 {
-    const clock_t floor = CLOCKS_PER_SEC / 500;
-    clock_t base = small > floor ? small : floor;
-    printf("pyco-semantic-tests: %s grew %.1f times for 8 times the items (%.3f s)\n", name, static_cast<double>(large) / static_cast<double>(base), static_cast<double>(large) / CLOCKS_PER_SEC);
-    if (large >= 24 * base)
-    {
-        printf("%s: %u items took %.3f s, and %u took %.3f s: %.1f times, not linear\n", name, count, static_cast<double>(large) / CLOCKS_PER_SEC, count / 8, static_cast<double>(small) / CLOCKS_PER_SEC,
-               static_cast<double>(large) / static_cast<double>(base));
-        test::fail_at(context, __FILE__, __LINE__, name);
-    }
+    _phase_t phase;
+    write_t write;
+    ends_right_t ends_right;
+    uint32_t count; // the whole size, whose compilation must end right
+    bool right;
+};
+
+static bool _measure(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    _measured_t *measured = static_cast<_measured_t *>(user_data);
+    clock_t ticks = 0;
+    bool right = false;
+    bool kept = _run(context, measured->phase, measured->write, measured->ends_right, count, &ticks, &right);
+    seconds[0] = static_cast<double>(ticks) / CLOCKS_PER_SEC;
+    measured->right = count == measured->count ? right : measured->right;
+    return kept;
 }
 
-// The program of `count` items against the one of an eighth as many, `phase` timed.
+// The program of `count` items up the ladder, `phase` timed, the whole size ending as it must.
 static void _scales_linearly(test::context_t *context, const char *name, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count)
 {
-    clock_t small = 0;
-    clock_t large = 0;
-    bool small_right = false;
-    bool large_right = false;
-    PYCO_REQUIRE(context, _run(context, phase, write, ends_right, count / 8, &small, &small_right) && _run(context, phase, write, ends_right, count, &large, &large_right));
-    PYCO_CHECK(context, large_right);
-    _grows_linearly(context, name, count, small, large);
+    _measured_t measured = {.phase = phase, .write = write, .ends_right = ends_right, .count = count, .right = false};
+    if (test::grows_linearly(context, &name, 1, _measure, &measured, count))
+    {
+        PYCO_CHECK(context, measured.right);
+    }
 }
 
 static bool _first_is(const compiled_program_t *compiled, code_t code, diagnostics::applicability_t applicability, uint32_t edits)
@@ -676,17 +681,23 @@ static bool _render(test::context_t *context, uint32_t count, clock_t *text_tick
     return kept;
 }
 
+// The text form's rendering time, then the JSON form's.
+static bool _measure_rendering(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    PYCO_UNUSED(user_data);
+    clock_t text_ticks = 0;
+    clock_t json_ticks = 0;
+    bool kept = _render(context, count, &text_ticks, &json_ticks);
+    seconds[0] = static_cast<double>(text_ticks) / CLOCKS_PER_SEC;
+    seconds[1] = static_cast<double>(json_ticks) / CLOCKS_PER_SEC;
+    return kept;
+}
+
 void rendering_scales_linearly(test::context_t *context)
 {
     // 10,000 E0202s on one line of about 90 KB, rendered as text and as JSON: each position counts its column from a
     // mark of the line (source::position), and each excerpt shows a window of the line, so each diagnostic costs a
     // bounded size, never its line's length.
-    const uint32_t count = 10000;
-    clock_t small_text = 0;
-    clock_t small_json = 0;
-    clock_t large_text = 0;
-    clock_t large_json = 0;
-    PYCO_REQUIRE(context, _render(context, count / 8, &small_text, &small_json) && _render(context, count, &large_text, &large_json));
-    _grows_linearly(context, "the text form", count, small_text, large_text);
-    _grows_linearly(context, "the JSON form", count, small_json, large_json);
+    const char *const forms[2] = {"the text form", "the JSON form"};
+    PYCO_UNUSED(test::grows_linearly(context, forms, 2, _measure_rendering, nullptr, 10000));
 }

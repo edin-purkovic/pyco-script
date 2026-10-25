@@ -15,8 +15,13 @@
 //
 // The table is written by hand: no static constructors register cases behind the reader's back. On the command line,
 // each argument is a case name, or a prefix ending in `*` (quote it in the shell); with none, every case runs.
-// `--list` prints the names. The exit code is 0 when every case passed, 1 when one failed, and 2 for a usage error,
-// a filter that matches no case included, so a misspelt name never passes.
+// `--list` prints the names. `--without-growth` leaves out the long-input cases, marked `growth` in the table, which a
+// reversion table's first pass skips (CLAUDE.md, "Test time goes only where it can tell something"). The exit code is
+// 0 when every case passed, 1 when one failed, and 2 for a usage error, a filter that matches no case included, so a
+// misspelt name never passes.
+//
+// A long-input case times one phase at growing sizes with `grows_linearly`, and its row is
+// `{"renames_scale_linearly", renames_scale_linearly, true}`.
 //
 // Every case runs under a tracking allocator of its own, `context->allocator`, and a case passes only if, when it
 // returns, it has freed everything it allocated from it and misused nothing: each leak and each misuse (a double or
@@ -68,6 +73,7 @@ namespace pyco
             uint64_t _seed;
             uint32_t _iterations; // 0 = the case's default
             bool _seed_used;
+            const char *_program; // the suite's file name, which begins its lines
         };
 
         // The run's seed, for a case's random_t. A case that asks for it has the seed printed with its failures.
@@ -94,7 +100,27 @@ namespace pyco
         {
             const char *name; // snake_case, unique in its table
             case_function_t run;
+            bool growth; // a long-input case, timing a phase at growing sizes: `--without-growth` leaves it out
         };
+
+        // The processor time, in seconds, each of a case's phases takes on `count` items, each timed alone, into
+        // `seconds`, one for each name the case gives; false when they could not be measured.
+        using measure_function_t = bool (*)(context_t *context, void *user_data, uint32_t count, double *seconds);
+
+        constexpr uint32_t GROWTH_PHASES = 8; // the most phases one measure times
+        constexpr uint32_t GROWTH_RUNS = 3;   // the runs of each size of a comparison, the least of which counts
+
+        // Whether each phase's time grows linearly in its items (V3), measured up a ladder: `count` / 512 against
+        // `count` / 64, `count` / 64 against `count` / 8, then `count` / 8 against `count`, each pair's two sizes run
+        // three times, interleaved, and each size's least time compared, the smaller counting as 2 ms at least, so a
+        // fast build's small run is no noise.
+        // Linear work takes about 8 times as long for 8 times the items, and a walk per item up to 64 times, so 24 or
+        // more fails, on any machine and in any build, at the first size already past it: a cost put back fails in
+        // seconds, not at the suite's time limit. The least of three is measurement, not a retry: a scan per item is
+        // slower in every run, and a run that load slowed decides nothing. On macOS the growth cases ask for the
+        // performance cores. Each phase's ratio at `count` is printed for the stage to record, and a failing one with
+        // both sizes' times. False when the case failed.
+        bool grows_linearly(context_t *context, const char *const *names, uint32_t phase_count, measure_function_t measure, void *user_data, uint32_t count);
 
         struct run_description_t
         {

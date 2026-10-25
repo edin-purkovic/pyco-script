@@ -336,6 +336,66 @@ namespace pyco
         // diagnostic. It needs no recursion. False also when its scratch can't grow, with that said in `message`.
         bool verify(const program_t *program, uint32_t function, core::string_builder_t *message);
 
+        // ---- passes (passes.cpp) ------------------------------------------------------------------------------------
+
+        // M3's passes (R7), in the order `optimize` runs them, each once and each linear in the function's IR. None
+        // changes a result (D6): folding computes what an instruction computes, through the evaluator the VM's handlers
+        // instantiate; CFG simplification removes only edges no execution takes; copy propagation replaces a value with
+        // its equal; and DCE removes only what has no effect and no use. Each keeps every remaining instruction's
+        // range, the regions (R2) and the counts (R5).
+        enum class pass_t : uint32_t
+        {
+            constants = 0, // sparse conditional constant propagation, folding through core's evaluator
+            control_flow,  // CFG simplification by R2's rules
+            copies,        // copy propagation of block parameters
+            dead_code,     // dead code elimination, rooted in every effect the table gives
+        };
+
+        constexpr uint32_t PASS_COUNT = 4;
+
+        core::string_view_t pass_name(pass_t pass); // as a message names it: "constants"
+        // Runs one pass on a built function, which is then compacted and renumbered (R9): its blocks in reverse
+        // postorder from the entry, a block's successors in its edges' order, and its values in that walk, each
+        // constant at its first use. False when an allocator refused, the function then as it was.
+        bool run_pass(program_t *program, uint32_t function, pass_t pass);
+        // Runs R7's passes in order on a built function, verifying it after each (R6). On a violation it appends the
+        // pass's name and the verifier's text to `message` and returns false, which a caller makes an internal error.
+        // False also for a function not built, and when an allocator refused, with that said in `message`.
+        bool optimize(program_t *program, uint32_t function, core::string_builder_t *message);
+
+        // ---- capabilities (capabilities.cpp) ------------------------------------------------------------------------
+
+        // What a target can run (R8, V4), each a bit of the set it declares. M3's are read from the operation table's
+        // trap kinds, the IR's types, the call graph and the regions' recorded exits, so no list of their own can
+        // disagree with what the IR holds.
+        constexpr uint32_t CAPABILITY_INT64 = 1u << 0;     // 64-bit integers: an int64 or a uint64 value
+        constexpr uint32_t CAPABILITY_FLOAT64 = 1u << 1;   // a float64 value
+        constexpr uint32_t CAPABILITY_TRAPS = 1u << 2;     // an operation that may trap with 03's or 04's kinds
+        constexpr uint32_t CAPABILITY_COUNTS = 1u << 3;    // V14's counts: a step, and a call's budget and depth
+        constexpr uint32_t CAPABILITY_RECURSION = 1u << 4; // a call in a cycle of the call graph
+        constexpr uint32_t CAPABILITY_EXITS = 1u << 5;     // an exit R2's merge-block model has no form for
+        constexpr uint32_t CAPABILITY_COUNT = 6;
+        // Bytecode, the one target M3 builds, declares every capability.
+        constexpr uint32_t CAPABILITIES_BYTECODE = (1u << CAPABILITY_COUNT) - 1;
+
+        core::string_view_t capability_name(uint32_t capability); // one CAPABILITY_* bit, as a message names it: "float64"
+
+        // What a program uses, and the first capability a target lacks.
+        struct capabilities_t
+        {
+            uint32_t used;         // every CAPABILITY_* bit the program's built functions use
+            uint32_t lacking;      // the first use the target lacks, in function order: one bit, or 0 for none
+            uint32_t function;     // the function of that use
+            source::range_t range; // where: its instruction's range, or else the function's name
+        };
+
+        // Which capabilities a program's built functions use, and the first use the target `declared` lacks (R8): one
+        // walk of each function's signature, instructions and regions, with recursion from the call graph's strongly
+        // connected components, found without recursion. In M3 it is a result, not a catalogue code, since no target
+        // lacks anything. It is checked on the IR as built, so what it finds never depends on the optimization level,
+        // and the passes only remove what a program uses. False when an allocator refused.
+        bool check_capabilities(const program_t *program, uint32_t declared, capabilities_t *result);
+
         // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
 
         // The program as text, for golden tests (K6): each function's index, name and signature, then a built one's

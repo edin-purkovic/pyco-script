@@ -39,7 +39,7 @@ pyco_add_suite(source)
 pyco_add_suite(diagnostics)
 pyco_add_suite(syntax parser_tests.cpp)
 pyco_add_suite(semantic checker_tests.cpp programs.cpp module_tests.cpp body_tests.cpp scale_tests.cpp)
-pyco_add_suite(ir programs.cpp dump_tests.cpp interpreter_tests.cpp verifier_tests.cpp limit_tests.cpp scale_tests.cpp LIBRARIES pyco-interpreter)
+pyco_add_suite(ir programs.cpp dump_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp scale_tests.cpp LIBRARIES pyco-interpreter)
 pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp LIBRARIES pyco-interpreter)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit

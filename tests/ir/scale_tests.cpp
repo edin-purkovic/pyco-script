@@ -1,7 +1,9 @@
-// tests/ir/scale_tests.cpp - long inputs for the verifier (003-06-1's AM1): each program built once, then
-// `ir::verify` alone timed at a size and at an eighth of it, as the semantic suite's long inputs are. Linear work takes
-// about 8 times as long for 8 times the items, and a walk per item up to 64 times, so 24 or more fails, on any machine
-// and in any build. Each shape is one an earlier dominator computation took quadratic time on.
+// tests/ir/scale_tests.cpp - long inputs for the verifier (003-06-1's AM1) and the passes (R7): each program built at
+// each size of test::grows_linearly's ladder, then `ir::verify` alone, or each pass alone, timed, as the semantic
+// suite's long inputs are, so no phase's time hides another's. Linear work takes about 8 times as long for 8 times the
+// items, and a walk per item up to 64 times, so 24 or more fails, on any machine and in any build, at the first size
+// already past it. The verifier's shapes are those an earlier dominator computation took quadratic time on; the passes'
+// add a chain of `if`s each deciding the next, which folding by repeated rounds would take quadratic time on (R7).
 
 #include "programs.h"
 
@@ -37,11 +39,33 @@ static bool _write_breaks(core::string_builder_t *out, uint32_t count)
     return written && core::append(out, core::text("    }\n    return n\n}\n")) && core::append_byte(out, '\0');
 }
 
-// The program of `count` items built, then its one function verified, timed alone; false when it did not build.
-static bool _verify_time(test::context_t *context, write_t write, uint32_t count, clock_t *ticks)
+// `x := 0`, then `if x == 0 { x = 1 }`, `if x == 1 { x = 2 }` and so on: each join's value is constant only once the
+// branch before it is decided, which SCCP finds in one walk.
+static bool _write_deciding_ifs(core::string_builder_t *out, uint32_t count)
 {
+    bool written = core::append(out, core::text("decide :: function() int {\n    x := 0\n"));
+    for (uint32_t step = 0; step < count && written; step++)
+    {
+        written = core::append(out, core::text("    if x == ")) && core::append_unsigned(out, step) && core::append(out, core::text(" {\n        x = ")) && core::append_unsigned(out, step + 1) &&
+                  core::append(out, core::text("\n    }\n"));
+    }
+    return written && core::append(out, core::text("    return x\n}\n")) && core::append_byte(out, '\0');
+}
+
+// A case's shape, and what it times: the verifier, or each pass in R7's order.
+struct _measured_t
+{
+    write_t write;
+    bool passes;
+};
+
+// The program of `count` items built, then its one function verified, or put through each pass with the verifier after
+// each, untimed, each timed alone; false when it did not build, a pass was refused, or the verifier failed.
+static bool _measure(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    const _measured_t *measured = static_cast<const _measured_t *>(user_data);
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    bool kept = write(&text, count);
+    bool kept = measured->write(&text, count);
     built_program_t built = {};
     const ir_file_t file = {"main.pyco", text.bytes.data};
     if (kept)
@@ -49,42 +73,55 @@ static bool _verify_time(test::context_t *context, write_t write, uint32_t count
         build_program(context->allocator, &file, 1, false, &built);
         kept = built.compiled && built.ir.functions.count == 1 && built.ir.functions.data[0].built;
     }
-    if (kept)
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    for (uint32_t pass = 0; pass < (measured->passes ? ir::PASS_COUNT : 1) && kept; pass++)
     {
-        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         clock_t started = clock();
-        kept = ir::verify(&built.ir, 0, &message);
-        *ticks = clock() - started;
-        core::destroy(&message.bytes);
+        kept = measured->passes ? ir::run_pass(&built.ir, 0, static_cast<ir::pass_t>(pass)) : ir::verify(&built.ir, 0, &message);
+        seconds[pass] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        kept = kept && (!measured->passes || ir::verify(&built.ir, 0, &message));
     }
+    if (message.bytes.count > 0)
+    {
+        printf("the verifier: %.*s\n", static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    core::destroy(&message.bytes);
     destroy(&built);
     core::destroy(&text.bytes);
     return kept;
 }
 
-// `count` items' verification against an eighth as many's, which counts as 2 ms at least, so a fast build's small run
-// is no noise. The ratio is printed for the stage to record.
-static void _verify_scales_linearly(test::context_t *context, const char *name, write_t write, uint32_t count)
-{
-    clock_t small = 0;
-    clock_t large = 0;
-    PYCO_REQUIRE(context, _verify_time(context, write, count / 8, &small) && _verify_time(context, write, count, &large));
-    const clock_t floor = CLOCKS_PER_SEC / 500;
-    clock_t base = small > floor ? small : floor;
-    printf("pyco-ir-tests: verifying %s grew %.1f times for 8 times the items (%.3f s)\n", name, static_cast<double>(large) / static_cast<double>(base), static_cast<double>(large) / CLOCKS_PER_SEC);
-    if (large >= 24 * base)
-    {
-        printf("%s: %u items took %.3f s, and %u took %.3f s: not linear\n", name, count, static_cast<double>(large) / CLOCKS_PER_SEC, count / 8, static_cast<double>(small) / CLOCKS_PER_SEC);
-        test::fail_at(context, __FILE__, __LINE__, name);
-    }
-}
-
 void verifying_an_else_if_chain_scales_linearly(test::context_t *context)
 {
-    _verify_scales_linearly(context, "an else if chain", _write_else_ifs, 80000);
+    const char *const names[1] = {"verifying an else if chain"};
+    _measured_t measured = {.write = _write_else_ifs, .passes = false};
+    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void verifying_a_loop_of_breaks_scales_linearly(test::context_t *context)
 {
-    _verify_scales_linearly(context, "a loop of breaks", _write_breaks, 80000);
+    const char *const names[1] = {"verifying a loop of breaks"};
+    _measured_t measured = {.write = _write_breaks, .passes = false};
+    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+}
+
+void optimizing_an_else_if_chain_scales_linearly(test::context_t *context)
+{
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on an else if chain", "the control_flow pass on an else if chain", "the copies pass on an else if chain", "the dead_code pass on an else if chain"};
+    _measured_t measured = {.write = _write_else_ifs, .passes = true};
+    PYCO_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
+}
+
+void optimizing_a_loop_of_breaks_scales_linearly(test::context_t *context)
+{
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on a loop of breaks", "the control_flow pass on a loop of breaks", "the copies pass on a loop of breaks", "the dead_code pass on a loop of breaks"};
+    _measured_t measured = {.write = _write_breaks, .passes = true};
+    PYCO_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
+}
+
+void optimizing_deciding_ifs_scales_linearly(test::context_t *context)
+{
+    const char *const names[ir::PASS_COUNT] = {"the constants pass on deciding ifs", "the control_flow pass on deciding ifs", "the copies pass on deciding ifs", "the dead_code pass on deciding ifs"};
+    _measured_t measured = {.write = _write_deciding_ifs, .passes = true};
+    PYCO_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }

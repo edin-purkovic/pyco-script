@@ -376,6 +376,14 @@ main :: function() int {
 
 ```pyco
 main :: function() int {
+    zero := 0
+    _ = 7 / zero   # expect trap division_by_zero
+    return 1
+}
+```
+
+```pyco
+main :: function() int {
     count := 7
     return count / 0   # expect error E0306 at "0"
 }
@@ -604,8 +612,8 @@ main :: function() float {
 ```
 
 **An expression that involves a local or a parameter is not a constant expression**, even when an optimizer could
-compute it: it runs, and traps when it runs, at every optimization level. `return 2147483647 + 1` is a compile-time
-error, and the same addition through a local is a run-time trap:
+compute it: it runs, and traps when it runs, at every optimization level, even when its value is discarded.
+`return 2147483647 + 1` is a compile-time error, and the same addition through a local is a run-time trap:
 
 ```pyco
 main :: function() int {

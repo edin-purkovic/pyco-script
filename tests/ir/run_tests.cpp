@@ -1,5 +1,6 @@
 // ir/run_tests.cpp - pyco-ir-tests: the IR (plans/003 06): its builder's goldens, its verifier's rules, the
-// interpreter, and the limits. Each case's table row is here; the cases themselves are in the files cases.h names.
+// interpreter, the passes, capabilities, and the limits. Each case's table row is here; the cases themselves are in the
+// files cases.h names.
 
 #include "cases.h"
 
@@ -12,10 +13,30 @@ static const test::case_t CASES[] = {
     {"the_dump_shows_asserts_and_endless_loops", the_dump_shows_asserts_and_endless_loops},
     {"the_interpreter_runs_what_the_builder_makes", the_interpreter_runs_what_the_builder_makes},
     {"the_limits_count_as_the_source_writes", the_limits_count_as_the_source_writes},
+    {"two_runs_are_alike_only_whole", two_runs_are_alike_only_whole},
     {"the_verifier_finds_each_violation", the_verifier_finds_each_violation},
     {"the_verifier_judges_dominance_on_random_graphs", the_verifier_judges_dominance_on_random_graphs},
-    {"verifying_an_else_if_chain_scales_linearly", verifying_an_else_if_chain_scales_linearly},
-    {"verifying_a_loop_of_breaks_scales_linearly", verifying_a_loop_of_breaks_scales_linearly},
+    {"constant_propagation_folds_through_the_evaluator", constant_propagation_folds_through_the_evaluator},
+    {"constant_propagation_reads_a_shift_count_as_its_own_type", constant_propagation_reads_a_shift_count_as_its_own_type},
+    {"control_flow_simplification_keeps_the_regions", control_flow_simplification_keeps_the_regions},
+    {"control_flow_simplification_resolves_chains_of_replacements", control_flow_simplification_resolves_chains_of_replacements},
+    {"copy_propagation_replaces_parameters", copy_propagation_replaces_parameters},
+    {"copy_propagation_passes_through_a_continue", copy_propagation_passes_through_a_continue},
+    {"copy_propagation_meets_what_a_lowered_parameter_gave", copy_propagation_meets_what_a_lowered_parameter_gave},
+    {"dead_code_elimination_keeps_every_effect", dead_code_elimination_keeps_every_effect},
+    {"the_passes_change_nothing_that_runs", the_passes_change_nothing_that_runs},
+    {"the_optimized_dumps_hold", the_optimized_dumps_hold},
+    {"optimize_verifies_after_each_pass", optimize_verifies_after_each_pass},
+    {"a_refused_pass_leaves_the_function_as_it_was", a_refused_pass_leaves_the_function_as_it_was},
+    {"the_table_traps_as_the_evaluator_does", the_table_traps_as_the_evaluator_does},
+    {"capabilities_are_read_from_the_ir", capabilities_are_read_from_the_ir},
+    {"every_trap_kind_needs_its_capability", every_trap_kind_needs_its_capability},
+    {"a_target_lacking_a_capability_is_told_where", a_target_lacking_a_capability_is_told_where},
+    {"verifying_an_else_if_chain_scales_linearly", verifying_an_else_if_chain_scales_linearly, true},
+    {"verifying_a_loop_of_breaks_scales_linearly", verifying_a_loop_of_breaks_scales_linearly, true},
+    {"optimizing_an_else_if_chain_scales_linearly", optimizing_an_else_if_chain_scales_linearly, true},
+    {"optimizing_a_loop_of_breaks_scales_linearly", optimizing_a_loop_of_breaks_scales_linearly, true},
+    {"optimizing_deciding_ifs_scales_linearly", optimizing_deciding_ifs_scales_linearly, true},
     {"functions_past_e9908_are_not_built", functions_past_e9908_are_not_built},
     {"builder_stack_at_the_nesting_limit", builder_stack_at_the_nesting_limit},
     {"a_function_builds_alone", a_function_builds_alone},

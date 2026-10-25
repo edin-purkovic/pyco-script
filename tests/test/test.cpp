@@ -10,6 +10,10 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
+
 namespace pyco
 {
     namespace test
@@ -181,9 +185,15 @@ namespace pyco
             context->_failure_count += error_count + leak_count;
         }
 
-        // Whether the command line selects a case: every case when it names none, otherwise the cases a filter matches.
-        static bool _selected(const char *name, int32_t argument_count, const char *const *arguments)
+        // Whether the command line selects a case: none marked `growth` under `--without-growth`, and of the rest every
+        // case when it names none, otherwise the cases a filter matches.
+        static bool _selected(const case_t &entry, bool without_growth, int32_t argument_count, const char *const *arguments)
         {
+            if (without_growth && entry.growth)
+            {
+                return false;
+            }
+            const char *name = entry.name;
             bool any_filter = false;
             for (int32_t argument = 1; argument < argument_count; argument++)
             {
@@ -238,6 +248,11 @@ namespace pyco
             }
 
             bool list = false;
+            bool without_growth = false;
+            for (int32_t argument = 1; argument < argument_count; argument++)
+            {
+                without_growth = without_growth || strcmp(arguments[argument], "--without-growth") == 0;
+            }
             uint64_t break_at = 0;
             uint64_t seed = 0;
             bool seeded = false;
@@ -252,6 +267,10 @@ namespace pyco
                         list = true;
                         continue;
                     }
+                    if (strcmp(text, "--without-growth") == 0)
+                    {
+                        continue;
+                    }
                     if (_number_option(text, "--break-at=", 1, UINT64_MAX, &break_at) || _number_option(text, "--iterations=", 1, UINT32_MAX, &iterations))
                     {
                         continue;
@@ -261,14 +280,15 @@ namespace pyco
                         seeded = true;
                         continue;
                     }
-                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --break-at=N, --seed=N, --iterations=N, case names, and prefixes ending in *)", program, text);
+                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --without-growth, --break-at=N, --seed=N, --iterations=N, case names, and prefixes ending in *)", program, text);
                     _write(output, line);
                     return 2;
                 }
+                // A filter that matches only cases `--without-growth` leaves out matches none.
                 bool matched = false;
                 for (uint32_t case_index = 0; case_index < case_count && !matched; case_index++)
                 {
-                    matched = _matches(text, cases[case_index].name);
+                    matched = _matches(text, cases[case_index].name) && !(without_growth && cases[case_index].growth);
                 }
                 if (!matched)
                 {
@@ -282,7 +302,7 @@ namespace pyco
             {
                 for (uint32_t case_index = 0; case_index < case_count; case_index++)
                 {
-                    if (_selected(cases[case_index].name, argument_count, arguments))
+                    if (_selected(cases[case_index], without_growth, argument_count, arguments))
                     {
                         _write(output, cases[case_index].name);
                     }
@@ -300,13 +320,13 @@ namespace pyco
             for (uint32_t case_index = 0; case_index < case_count; case_index++)
             {
                 const case_t &entry = cases[case_index];
-                if (!_selected(entry.name, argument_count, arguments))
+                if (!_selected(entry, without_growth, argument_count, arguments))
                 {
                     continue;
                 }
                 core::tracking_allocator_t tracking = {.break_at = break_at};
                 const allocator_t *tracked = core::allocator_of(&tracking);
-                context_t context = {.allocator = tracked, ._case_name = entry.name, ._output = output, ._seed = seed, ._iterations = static_cast<uint32_t>(iterations)};
+                context_t context = {.allocator = tracked, ._case_name = entry.name, ._output = output, ._seed = seed, ._iterations = static_cast<uint32_t>(iterations), ._program = program};
                 entry.run(&context);
                 _report_memory(&context, &tracking);
                 core::destroy(&tracking);
@@ -343,6 +363,82 @@ namespace pyco
         void fail_at(context_t *context, const char *file, int32_t line, const char *message)
         {
             _check(context, false, file, line, message);
+        }
+
+        // One size's times, each phase's the least of the runs so far.
+        static bool _measure_least(context_t *context, measure_function_t measure, void *user_data, uint32_t count, uint32_t phase_count, double *least, const char *name)
+        {
+            double seconds[GROWTH_PHASES] = {};
+            if (!measure(context, user_data, count, seconds))
+            {
+                char line[_LINE_SIZE];
+                snprintf(line, sizeof(line), "%s: %u items could not be measured", name, count);
+                fail_at(context, __FILE__, __LINE__, line);
+                return false;
+            }
+            for (uint32_t phase = 0; phase < phase_count; phase++)
+            {
+                least[phase] = seconds[phase] < least[phase] ? seconds[phase] : least[phase];
+            }
+            return true;
+        }
+
+        bool grows_linearly(context_t *context, const char *const *names, uint32_t phase_count, measure_function_t measure, void *user_data, uint32_t count)
+        {
+            if (phase_count == 0 || phase_count > GROWTH_PHASES)
+            {
+                fail_at(context, __FILE__, __LINE__, "a growth case times from 1 to GROWTH_PHASES phases");
+                return false;
+            }
+#if defined(__APPLE__)
+            // The performance cores: under load, macOS moves a process between performance and efficiency cores, and a
+            // size timed on each is no comparison (003-06-2's false failure).
+            PYCO_UNUSED(pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0));
+#endif
+            const uint32_t sizes[4] = {count / 512, count / 64, count / 8, count};
+            const double floor = 0.002;
+            char line[_LINE_SIZE];
+            for (uint32_t step = 1; step < PYCO_COUNT_OF(sizes); step++)
+            {
+                // Each size of the pair three times, interleaved, and each time the least: a measurement, not a retry.
+                // A scan per item is about 64 times slower in every run, so its least still fails; a run load slowed
+                // decides nothing.
+                double smaller[GROWTH_PHASES];
+                double larger[GROWTH_PHASES];
+                for (uint32_t phase = 0; phase < GROWTH_PHASES; phase++)
+                {
+                    smaller[phase] = 1e30;
+                    larger[phase] = 1e30;
+                }
+                for (uint32_t run = 0; run < GROWTH_RUNS; run++)
+                {
+                    if (!_measure_least(context, measure, user_data, sizes[step - 1], phase_count, smaller, names[0]) || !_measure_least(context, measure, user_data, sizes[step], phase_count, larger, names[0]))
+                    {
+                        return false;
+                    }
+                }
+                bool linear = true;
+                for (uint32_t phase = 0; phase < phase_count; phase++)
+                {
+                    double ratio = larger[phase] / (smaller[phase] > floor ? smaller[phase] : floor);
+                    if (step + 1 == PYCO_COUNT_OF(sizes) || ratio >= 24.0)
+                    {
+                        snprintf(line, sizeof(line), "%s: %s grew %.1f times for 8 times the items (%.3f s)", context->_program, names[phase], ratio, larger[phase]);
+                        _write(context->_output, line);
+                    }
+                    if (ratio >= 24.0)
+                    {
+                        snprintf(line, sizeof(line), "%s: %u items took %.3f s, and %u took %.3f s: %.1f times, not linear", names[phase], sizes[step], larger[phase], sizes[step - 1], smaller[phase], ratio);
+                        fail_at(context, __FILE__, __LINE__, line);
+                        linear = false;
+                    }
+                }
+                if (!linear)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         uint64_t next(random_t *random)

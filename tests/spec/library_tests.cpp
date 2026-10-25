@@ -304,8 +304,11 @@ static bool _example_host(void *user_data, core::string_view_t path)
     return core::equal(path, core::text("test"));
 }
 
-// A compiled program's IR (plans/003 06 R11): built, every function verified, dumped, and its entry run under a small
-// budget, which must end as the IR says, not refused or at a function left unbuilt. False with `what` saying why.
+// A compiled program's IR (plans/003 06 R11): built, every function verified, dumped, checked against bytecode's
+// capabilities, and its entry run under a small budget, which must end as the IR says, not refused or at a function
+// left unbuilt; then optimized in place, the verifier after each pass, and run again under that budget, which must end
+// alike after as many steps and at the same depth (V5), using no capability the built IR does not (R8). False with
+// `what` saying why.
 static bool _built_and_run(test::context_t *context, const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, const core::interner_t *interner, ir::program_t *built, const char **what)
 {
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
@@ -325,17 +328,49 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "built IR that did not dump";
     }
-    if (sound && built->entry >= 0 && built->functions.data[built->entry].built)
+    // R8: bytecode lacks nothing a program uses, checked on the IR as built.
+    ir::capabilities_t built_uses = {};
+    ir::capabilities_t optimized_uses = {};
+    if (sound && (!ir::check_capabilities(built, ir::CAPABILITIES_BYTECODE, &built_uses) || built_uses.lacking != 0))
     {
-        interpreter::outcome_t outcome = {.allocator = context->allocator};
-        interpreter::ran_t ran = interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, {.recursion_limit = 64, .step_budget = 10000}, &outcome);
-        if (ran != interpreter::ran_t::ran)
-        {
-            sound = false;
-            *what = "built IR the interpreter could not run";
-        }
-        interpreter::destroy(&outcome);
+        sound = false;
+        *what = "built IR whose capabilities bytecode lacks";
     }
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    bool runs = sound && built->entry >= 0 && built->functions.data[built->entry].built;
+    interpreter::outcome_t unoptimized = {.allocator = context->allocator};
+    interpreter::outcome_t optimized = {.allocator = context->allocator};
+    if (runs && interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &unoptimized) != interpreter::ran_t::ran)
+    {
+        sound = false;
+        *what = "built IR the interpreter could not run";
+    }
+    // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5).
+    core::clear(&out.bytes);
+    bool optimizing = sound;
+    for (uint32_t function = 0; function < built->functions.count && sound; function++)
+    {
+        sound = !built->functions.data[function].built || ir::optimize(built, function, &out);
+    }
+    if (optimizing && !sound)
+    {
+        printf("the passes: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
+        *what = "built IR a pass broke";
+    }
+    if (sound && (!ir::check_capabilities(built, ir::CAPABILITIES_BYTECODE, &optimized_uses) || (optimized_uses.used & ~built_uses.used) != 0))
+    {
+        sound = false;
+        *what = "optimized IR using a capability the built IR does not";
+    }
+    core::clear(&out.bytes);
+    if (sound && runs && (interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &optimized) != interpreter::ran_t::ran || !interpreter::same(&unoptimized, &optimized, &out)))
+    {
+        printf("the optimized run: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
+        sound = false;
+        *what = "optimized IR that ran unlike the built IR";
+    }
+    interpreter::destroy(&optimized);
+    interpreter::destroy(&unoptimized);
     PYCO_UNUSED(program);
     core::destroy(&out.bytes);
     return sound;
@@ -346,7 +381,8 @@ void checker_survives_mutated_examples(test::context_t *context)
     // K7: an example of docs/language with one of its files mutated (_mutate), resolved and checked whole, `main`
     // required, as the suite compiles every example. Each must end in a model that dumps, with no crash, no hang and
     // no assert, and whose errors are accounted for (spec::errors_accounted_for). One that compiles is carried through
-    // the IR (R11): built, verified, dumped and run (_built_and_run). Its long run goes on `sanitize`.
+    // the IR (R11): built, verified, dumped, run, optimized with the verifier after each pass, and run again alike
+    // (_built_and_run). Its long run goes on `sanitize`.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     test::random_t random = {.state = test::seed(context)};
@@ -511,8 +547,8 @@ void ir_survives_mutated_programs(test::context_t *context)
 {
     // R11: an example that runs (one with a value or a trap tag, so it compiles), its main.pyco's literals and
     // operators respelled (_mutate_values), so most still compile and run some other way: into a trap, a loop that
-    // spends its budget, a branch the original never took. Each that compiles is built, verified, dumped and run
-    // (_built_and_run), as the checker's fuzz carries its own. Its long run goes on `sanitize`.
+    // spends its budget, a branch the original never took. Each that compiles is built, verified, dumped, run,
+    // optimized and run again (_built_and_run), as the checker's fuzz carries its own. Its long run goes on `sanitize`.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     core::array_t<uint32_t> running = {.allocator = context->allocator};

@@ -1,8 +1,11 @@
 // tests/ir/interpreter_tests.cpp - the builder's IR run by the interpreter (plans/003 06 R4, R5, R10): what each
-// construct computes, where each trap is reported, and the host's two limits as V14 counts them. Each expected outcome
-// is what docs/language says the program does.
+// construct computes, where each trap is reported, and the host's two limits as V14 counts them, each program again
+// optimized (runs_as); and what makes two runs alike. Each expected outcome is what docs/language says the program
+// does.
 
 #include "programs.h"
+
+#include <stdio.h>
 
 using namespace pyco;
 
@@ -94,4 +97,80 @@ void the_limits_count_as_the_source_writes(test::context_t *context)
     const char *continued = "main :: function() int {\n    count := 0\n    for index in 0 ..< 3 {\n        count++\n        continue\n    }\n    return count\n}\n";
     PYCO_CHECK(context, runs_as(context, continued, {.recursion_limit = 1, .step_budget = 4}, "returned 3", "continued iterations"));
     PYCO_CHECK(context, runs_as(context, continued, {.recursion_limit = 1, .step_budget = 3}, "trapped with budget_exhausted at 3:5", "continued iterations past the budget"));
+}
+
+// An outcome as a run leaves it: one int32 result, or a trap at a range, after three steps at depth one.
+static bool _outcome(interpreter::outcome_t *outcome, ir::trap_t trap)
+{
+    outcome->trap = trap;
+    outcome->range = trap == ir::trap_t::none ? source::range_t{} : source::range_t{.start = {5}, .end = {6}};
+    outcome->function = 0;
+    outcome->steps = 3;
+    outcome->deepest = 1;
+    return trap != ir::trap_t::none || (core::push(&outcome->results, uint64_t{1}) && core::push(&outcome->types, ir::TYPE_INT32));
+}
+
+void two_runs_are_alike_only_whole(test::context_t *context)
+{
+    // V5 and R5: two runs are alike only with the same trap at the same range in the same function, or the same results
+    // of the same types, after as many steps and at the same depth; each difference alone makes them unlike, and says
+    // what it is.
+    const uint32_t CHANGES = 10;
+    for (uint32_t change = 0; change < CHANGES; change++)
+    {
+        bool trapped = change >= 7;
+        interpreter::outcome_t first = {.allocator = context->allocator};
+        interpreter::outcome_t second = {.allocator = context->allocator};
+        PYCO_REQUIRE(context, _outcome(&first, trapped ? ir::trap_t::integer_overflow : ir::trap_t::none) && _outcome(&second, trapped ? ir::trap_t::integer_overflow : ir::trap_t::none));
+        switch (change)
+        {
+        case 1:
+            second.steps++;
+            break;
+        case 2:
+            second.deepest++;
+            break;
+        case 3:
+            second.results.data[0] = 2;
+            break;
+        case 4:
+            second.types.data[0] = ir::TYPE_UINT32;
+            break;
+        case 5:
+            PYCO_REQUIRE(context, core::push(&second.results, uint64_t{1}) && core::push(&second.types, ir::TYPE_INT32));
+            break;
+        case 6:
+            second.trap = ir::trap_t::integer_overflow;
+            break;
+        case 8:
+            second.range.end._value++;
+            break;
+        case 9:
+            second.function = 1;
+            break;
+        default:
+            break;
+        }
+        core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+        bool alike = interpreter::same(&first, &second, &difference);
+        bool expected = change == 0 || change == 7;
+        if (alike != expected || (!alike && difference.bytes.count == 0))
+        {
+            printf("change %u: alike %u, %.*s\n", change, alike, static_cast<int>(difference.bytes.count), difference.bytes.data);
+        }
+        PYCO_CHECK(context, alike == expected && (alike || difference.bytes.count > 0));
+        core::destroy(&difference.bytes);
+        interpreter::destroy(&second);
+        interpreter::destroy(&first);
+    }
+    // A trap's start alone differs too.
+    interpreter::outcome_t first = {.allocator = context->allocator};
+    interpreter::outcome_t second = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, _outcome(&first, ir::trap_t::division_by_zero) && _outcome(&second, ir::trap_t::division_by_zero));
+    second.range.start._value--;
+    core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+    PYCO_CHECK(context, !interpreter::same(&first, &second, &difference));
+    core::destroy(&difference.bytes);
+    interpreter::destroy(&second);
+    interpreter::destroy(&first);
 }

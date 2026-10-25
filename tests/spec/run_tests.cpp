@@ -134,7 +134,7 @@ static void _fail_mismatch(test::context_t *context, const spec::specification_t
     if (mismatch.kind == spec::mismatch_kind_t::internal)
     {
         line = specification->fences.data[shown.fence].line;
-        built = core::append(&message, core::text("the IR the compiler built breaks one of its rules, so nothing ran: ")) && core::append(&message, core::view(&compiled->internal));
+        built = core::append(&message, core::text("the IR the compiler built or optimized breaks one of its rules, or runs unlike itself optimized: ")) && core::append(&message, core::view(&compiled->internal));
     }
     else if (mismatch.kind == spec::mismatch_kind_t::unmet)
     {

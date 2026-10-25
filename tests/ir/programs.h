@@ -41,7 +41,15 @@ bool dumps_as(pyco::test::context_t *context, const built_program_t *built, cons
 
 // What `main` does under the runner's limits, or these: `returned 1, 2`, or `trapped with integer_overflow at 4:12`.
 bool run_text(pyco::test::context_t *context, const built_program_t *built, const pyco::interpreter::limits_t &limits, pyco::core::string_builder_t *out);
-// Whether `main` of `text` does `expected`, printed when it does not.
+// R7's passes on every built function, the verifier after each; false with its text in `violation`.
+bool optimize_program(built_program_t *built);
+// One pass on every built function, then the verifier.
+bool run_pass_on(built_program_t *built, pyco::ir::pass_t pass);
+// Whether `main` runs alike at O0 and optimized (V5, R10): run, then optimized in place, then run again, the two
+// outcomes the same after as many steps and at the same depth, bytecode lacking no capability the program uses and the
+// optimized program using none the built one does not (R8). Else what differs is appended to `difference`.
+bool optimizes_alike(pyco::test::context_t *context, built_program_t *built, const pyco::interpreter::limits_t &limits, pyco::core::string_builder_t *difference);
+// Whether `main` of `text` does `expected`, and does it alike optimized, printed when it does not.
 bool runs_as(pyco::test::context_t *context, const char *text, const char *expected, const char *name);
 bool runs_as(pyco::test::context_t *context, const char *text, const pyco::interpreter::limits_t &limits, const char *expected, const char *name);
 // The diagnostics as `E9908 main.pyco 1:1`, one per line.

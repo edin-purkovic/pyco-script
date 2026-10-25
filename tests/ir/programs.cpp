@@ -115,22 +115,17 @@ bool dumps_as(test::context_t *context, const built_program_t *built, const char
     return same;
 }
 
-bool run_text(test::context_t *context, const built_program_t *built, const interpreter::limits_t &limits, core::string_builder_t *out)
+// What a run of `main` did, as `returned 1, 2` or `trapped with integer_overflow at 4:12`.
+static bool _describe(const built_program_t *built, interpreter::ran_t ran, const interpreter::outcome_t *outcome, core::string_builder_t *out)
 {
-    if (!built->built || built->ir.entry < 0)
-    {
-        return core::append(out, core::text("not built: ")) && core::append(out, core::view(&built->violation));
-    }
-    interpreter::outcome_t outcome = {.allocator = context->allocator};
-    interpreter::ran_t ran = interpreter::run(&built->ir, static_cast<uint32_t>(built->ir.entry), {.data = nullptr, .count = 0}, limits, &outcome);
     bool written = ran == interpreter::ran_t::ran;
-    if (written && outcome.trap == ir::trap_t::none)
+    if (written && outcome->trap == ir::trap_t::none)
     {
         written = core::append(out, core::text("returned"));
-        for (uint32_t index = 0; index < outcome.results.count && written; index++)
+        for (uint32_t index = 0; index < outcome->results.count && written; index++)
         {
-            uint64_t bits = outcome.results.data[index];
-            ir::type_t type = outcome.types.data[index];
+            uint64_t bits = outcome->results.data[index];
+            ir::type_t type = outcome->types.data[index];
             written = core::append(out, core::text(index == 0 ? " " : ", "));
             if (ir::same(type, ir::TYPE_BOOL))
             {
@@ -148,16 +143,97 @@ bool run_text(test::context_t *context, const built_program_t *built, const inte
     }
     else if (written)
     {
-        source::position_t position = source::position(&built->registry, outcome.range.start);
-        written = core::append(out, core::text("trapped with ")) && core::append(out, ir::trap_name(outcome.trap)) && core::append(out, core::text(" at ")) && core::append_unsigned(out, position.line) &&
+        source::position_t position = source::position(&built->registry, outcome->range.start);
+        written = core::append(out, core::text("trapped with ")) && core::append(out, ir::trap_name(outcome->trap)) && core::append(out, core::text(" at ")) && core::append_unsigned(out, position.line) &&
                   core::append_byte(out, ':') && core::append_unsigned(out, position.column);
     }
     else
     {
         written = core::append(out, core::text(ran == interpreter::ran_t::refused ? "refused" : "reached an unbuilt function"));
     }
+    return written;
+}
+
+static interpreter::ran_t _run_main(const built_program_t *built, const interpreter::limits_t &limits, interpreter::outcome_t *outcome)
+{
+    return interpreter::run(&built->ir, static_cast<uint32_t>(built->ir.entry), {.data = nullptr, .count = 0}, limits, outcome);
+}
+
+bool run_text(test::context_t *context, const built_program_t *built, const interpreter::limits_t &limits, core::string_builder_t *out)
+{
+    if (!built->built || built->ir.entry < 0)
+    {
+        return core::append(out, core::text("not built: ")) && core::append(out, core::view(&built->violation));
+    }
+    interpreter::outcome_t outcome = {.allocator = context->allocator};
+    interpreter::ran_t ran = _run_main(built, limits, &outcome);
+    bool written = _describe(built, ran, &outcome, out);
     interpreter::destroy(&outcome);
     return written;
+}
+
+bool optimize_program(built_program_t *built)
+{
+    for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
+    {
+        built->built = !built->ir.functions.data[function].built || ir::optimize(&built->ir, function, &built->violation);
+    }
+    return built->built;
+}
+
+bool run_pass_on(built_program_t *built, ir::pass_t pass)
+{
+    for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
+    {
+        if (!built->ir.functions.data[function].built)
+        {
+            continue;
+        }
+        built->built = ir::run_pass(&built->ir, function, pass);
+        if (!built->built)
+        {
+            PYCO_UNUSED(core::append(&built->violation, core::text("the pass could not grow its scratch")));
+        }
+        built->built = built->built && ir::verify(&built->ir, function, &built->violation);
+    }
+    return built->built;
+}
+
+bool optimizes_alike(test::context_t *context, built_program_t *built, const interpreter::limits_t &limits, core::string_builder_t *difference)
+{
+    if (!built->built || built->ir.entry < 0)
+    {
+        PYCO_UNUSED(core::append(difference, core::text("not built: ")) && core::append(difference, core::view(&built->violation)));
+        return false;
+    }
+    // Capabilities are checked on the IR as built, and the passes only remove what a program uses (R8).
+    ir::capabilities_t built_uses = {};
+    ir::capabilities_t optimized_uses = {};
+    if (!ir::check_capabilities(&built->ir, ir::CAPABILITIES_BYTECODE, &built_uses) || built_uses.lacking != 0)
+    {
+        PYCO_UNUSED(core::append(difference, core::text("bytecode lacks a capability the program uses, or the check refused")));
+        return false;
+    }
+    interpreter::outcome_t unoptimized = {.allocator = context->allocator};
+    interpreter::outcome_t optimized = {.allocator = context->allocator};
+    bool alike = _run_main(built, limits, &unoptimized) == interpreter::ran_t::ran;
+    if (alike && !optimize_program(built))
+    {
+        PYCO_UNUSED(core::append(difference, core::text("not optimized: ")) && core::append(difference, core::view(&built->violation)));
+        alike = false;
+    }
+    else if (alike && (!ir::check_capabilities(&built->ir, ir::CAPABILITIES_BYTECODE, &optimized_uses) || (optimized_uses.used & ~built_uses.used) != 0))
+    {
+        PYCO_UNUSED(core::append(difference, core::text("the optimized program uses a capability the built one does not")));
+        alike = false;
+    }
+    else if (alike)
+    {
+        alike = _run_main(built, limits, &optimized) == interpreter::ran_t::ran && interpreter::same(&unoptimized, &optimized, difference);
+    }
+    interpreter::destroy(&optimized);
+    interpreter::destroy(&unoptimized);
+    return alike;
 }
 
 bool runs_as(test::context_t *context, const char *text, const interpreter::limits_t &limits, const char *expected, const char *name)
@@ -165,17 +241,22 @@ bool runs_as(test::context_t *context, const char *text, const interpreter::limi
     built_program_t built = {};
     build_text(context->allocator, text, &built);
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
     bool same = run_text(context, &built, limits, &out) && _same(core::view(&out), expected);
-    if (!same)
+    // V5: the same program optimized runs alike, after as many steps and at the same depth (R10).
+    bool alike = same && optimizes_alike(context, &built, limits, &difference);
+    if (!same || !alike)
     {
         core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
         PYCO_UNUSED(listing(&built, &shown));
-        printf("%s: %.*s\n%.*s", name, static_cast<int>(out.bytes.count), out.bytes.data, static_cast<int>(shown.bytes.count), shown.bytes.data);
+        printf("%s: %.*s%s%.*s\n%.*s", name, static_cast<int>(out.bytes.count), out.bytes.data, same ? "; optimized: " : "", static_cast<int>(difference.bytes.count), difference.bytes.data,
+               static_cast<int>(shown.bytes.count), shown.bytes.data);
         core::destroy(&shown.bytes);
     }
+    core::destroy(&difference.bytes);
     core::destroy(&out.bytes);
     destroy(&built);
-    return same;
+    return same && alike;
 }
 
 bool runs_as(test::context_t *context, const char *text, const char *expected, const char *name)

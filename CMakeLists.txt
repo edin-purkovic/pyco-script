@@ -94,6 +94,8 @@ pyco_add_module(ir
     pyco/src/ir/ir.cpp
     pyco/src/ir/builder.cpp
     pyco/src/ir/verifier.cpp
+    pyco/src/ir/passes.cpp
+    pyco/src/ir/capabilities.cpp
     pyco/src/ir/dump.cpp)
 
 set(PYCO_MODULE_OBJECTS)

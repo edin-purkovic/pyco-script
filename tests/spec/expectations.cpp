@@ -200,8 +200,57 @@ namespace pyco
             return core::equal(path, core::text("test"));
         }
 
-        // The compiled program's IR, each function verified, then its entry run under the runner's limits. A verifier's
-        // violation, or IR the interpreter can't run, is `internal`'s text. False when an allocator refused.
+        // V5, as R10 amends V16: the program run at O0 is checked against bytecode's capabilities, optimized in place,
+        // the verifier after each pass, and run again, and the two runs must end alike, after as many steps and at the
+        // same depth, with the optimized program using no capability the built one does not (R8). Anything else is
+        // `internal`'s text. False when an allocator refused.
+        static bool _run_optimized(compiled_t *compiled)
+        {
+            ir::capabilities_t built = {};
+            ir::capabilities_t optimized = {};
+            if (!ir::check_capabilities(&compiled->ir, ir::CAPABILITIES_BYTECODE, &built))
+            {
+                return false;
+            }
+            if (built.lacking != 0)
+            {
+                return core::append(&compiled->internal, core::text("bytecode lacks a capability the program uses: ")) && core::append(&compiled->internal, ir::capability_name(built.lacking));
+            }
+            for (uint32_t function = 0; function < compiled->ir.functions.count; function++)
+            {
+                if (!ir::optimize(&compiled->ir, function, &compiled->internal))
+                {
+                    return true;
+                }
+            }
+            if (!ir::check_capabilities(&compiled->ir, ir::CAPABILITIES_BYTECODE, &optimized))
+            {
+                return false;
+            }
+            if ((optimized.used & ~built.used) != 0)
+            {
+                return core::append(&compiled->internal, core::text("the optimized program uses a capability the built one does not"));
+            }
+            interpreter::limits_t limits = {.recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET};
+            interpreter::ran_t ran = interpreter::run(&compiled->ir, static_cast<uint32_t>(compiled->ir.entry), {.data = nullptr, .count = 0}, limits, &compiled->optimized);
+            if (ran == interpreter::ran_t::refused)
+            {
+                return false;
+            }
+            if (ran == interpreter::ran_t::unbuilt)
+            {
+                return core::append(&compiled->internal, core::text("the optimized run reached a function that was not built"));
+            }
+            core::string_builder_t difference = {.bytes = {.allocator = compiled->allocator}};
+            bool kept = interpreter::same(&compiled->outcome, &compiled->optimized, &difference) ||
+                        (core::append(&compiled->internal, core::text("the optimized run differs from O0's: ")) && core::append(&compiled->internal, core::view(&difference)));
+            core::destroy(&difference.bytes);
+            return kept;
+        }
+
+        // The compiled program's IR, each function verified, then its entry run under the runner's limits, at O0 and
+        // optimized. A verifier's violation, or IR the interpreter can't run, is `internal`'s text. False when an
+        // allocator refused.
         static bool _run(compiled_t *compiled)
         {
             if (compiled->model.status != semantic::status_t::compiled || diagnostics::has_errors(&compiled->diagnostics))
@@ -230,7 +279,7 @@ namespace pyco
                 return core::append(&compiled->internal, core::text("the run reached a function that was not built"));
             }
             compiled->ran = true;
-            return true;
+            return _run_optimized(compiled);
         }
 
         bool compile(const specification_t *specification, uint32_t example, compiled_t *compiled)
@@ -247,6 +296,7 @@ namespace pyco
             compiled->ir = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
             compiled->ran = false;
             compiled->outcome = {.allocator = allocator};
+            compiled->optimized = {.allocator = allocator};
             compiled->internal = {.bytes = {.allocator = allocator}};
             const example_t &shown = specification->examples.data[example];
             _example_source_t files = {.specification = specification, .example = &shown};
@@ -376,6 +426,7 @@ namespace pyco
         void destroy(compiled_t *compiled)
         {
             core::destroy(&compiled->internal.bytes);
+            interpreter::destroy(&compiled->optimized);
             interpreter::destroy(&compiled->outcome);
             ir::destroy(&compiled->ir);
             core::destroy(&compiled->reported);

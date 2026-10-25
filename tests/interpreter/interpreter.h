@@ -47,5 +47,9 @@ namespace pyco
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter.
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome);
         void destroy(outcome_t *outcome);
+        // Whether two runs of one program ended alike, as V5 compares O0's and the optimized: the same trap at the same
+        // range in the same function, or the same results of the same types, after as many steps and at the same depth
+        // (R5: no pass changes a count). When they did not, the first difference is appended to `difference`.
+        bool same(const outcome_t *first, const outcome_t *second, core::string_builder_t *difference);
     } // namespace interpreter
 } // namespace pyco

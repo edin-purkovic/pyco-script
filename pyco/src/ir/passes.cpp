@@ -1,0 +1,1531 @@
+// ir/passes.cpp - M3's passes (ir.h, plans/003 06 R7), each run once and each linear in the function's IR, and the one
+// rebuild every pass ends in (R9).
+//
+// A pass reads the function and writes what it changes into a rewrite: what each value becomes where it is used, which
+// block parameters and instructions go, which terminators become jumps, which blocks no edge reaches, which block is
+// merged into the end of its predecessor, and which regions are dissolved into their parents. The rebuild then makes
+// the function anew from the rewrite: its blocks in reverse postorder from the entry, a block's successors in its
+// edges' order, and its values in that walk, each constant at its first use. It swaps the new arrays in only when
+// every allocation succeeded, so an allocator's refusal leaves the function as it was (D8).
+//
+// - **Constants:** Wegman and Zadeck's sparse conditional constant propagation. Each value is unknown, a constant or
+//   varying, and each edge executable or not, so a value is lowered at most twice and an edge marked once. An
+//   operation folds through core's evaluator (K2, Found 3) once its operands are constants, and a trapping one only
+//   when the evaluator reports no trap: one that would trap is varying and stays, so it traps when it runs, at its
+//   place (03). Every constant result and parameter becomes its constant, and an instruction whose results all do
+//   goes. Nothing else changes: a branch on a value found constant is then a branch on a constant, for CFG
+//   simplification.
+// - **Control flow:** R2's rules. A branch or `switch` on a constant becomes a jump, and the blocks no edge then
+//   reaches go. A region whose header goes goes with it; a loop whose body's entry goes, and a selection whose header
+//   now jumps, are dissolved into their parents. A block of one incoming edge takes that edge's arguments for its
+//   parameters, and is merged into its predecessor when the predecessor's only edge is that one, both are in one
+//   region, and it is no kept region's header, body entry, continue target or merge. So a loop's body entry, which
+//   holds its step, is never merged (R5), and no block moves from one region to another but by a dissolution.
+// - **Copies:** a block parameter whose every incoming argument is one value, or the parameter itself, is that value.
+//   Each parameter's value is found optimistically, as SCCP finds constants: unknown, one value, or itself, so each is
+//   lowered at most twice. The value then dominates every use of the parameter, given what the verifier checks: SSA
+//   whose every use its definition dominates, and every block reachable.
+// - **Dead code:** marking from the roots, every terminator and every instruction the table gives an effect
+//   (has_effect: every opcode with a trap kind, `step` and `call`), through what each marked instruction uses and each
+//   marked parameter's incoming arguments. What is not marked goes: instructions, and block parameters with their
+//   arguments.
+//
+// Nothing recurses: the worklists, the walks and the resolution of replacements use explicit stacks.
+
+#include "ir.h"
+
+namespace pyco
+{
+    namespace ir
+    {
+        // ---- scratch ------------------------------------------------------------------------------------------------
+
+        template <typename T>
+        static bool _fill(core::array_t<T> *array, uint32_t count, const T &value)
+        {
+            if (!core::resize(array, count))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                array->data[index] = value;
+            }
+            return true;
+        }
+
+        static uint32_t _terminator(const function_t *function, uint32_t block)
+        {
+            const block_t &row = function->blocks.data[block];
+            return row.first_instruction + row.instruction_count - 1;
+        }
+
+        // The function's graph as the passes read it: each edge's terminator, and each block's incoming edges in CSR
+        // form, in the order of their terminators' blocks.
+        struct _graph_t
+        {
+            core::array_t<uint32_t> owner;          // each edge's terminator; UINT32_MAX for an edge no block holds
+            core::array_t<uint32_t> first_incoming; // each block's first in `incoming`, and one entry past the last
+            core::array_t<uint32_t> incoming;       // edges
+        };
+
+        static void _destroy(_graph_t *graph)
+        {
+            core::destroy(&graph->owner);
+            core::destroy(&graph->first_incoming);
+            core::destroy(&graph->incoming);
+        }
+
+        static bool _read_graph(const function_t *function, _graph_t *graph)
+        {
+            uint32_t blocks = function->blocks.count;
+            if (!_fill(&graph->owner, function->edges.count, UINT32_MAX) || !_fill(&graph->first_incoming, blocks + 1, 0u))
+            {
+                return false;
+            }
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                uint32_t terminator = _terminator(function, block);
+                const instruction_t &row = function->instructions.data[terminator];
+                for (uint32_t edge = row.first_edge; edge < row.first_edge + row.edge_count; edge++)
+                {
+                    graph->owner.data[edge] = terminator;
+                    graph->first_incoming.data[function->edges.data[edge].target + 1]++;
+                }
+            }
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                graph->first_incoming.data[block + 1] += graph->first_incoming.data[block];
+            }
+            core::array_t<uint32_t> placed = {.allocator = graph->owner.allocator};
+            bool kept = _fill(&graph->incoming, graph->first_incoming.data[blocks], 0u) && _fill(&placed, blocks, 0u);
+            for (uint32_t block = 0; block < blocks && kept; block++)
+            {
+                const instruction_t &row = function->instructions.data[_terminator(function, block)];
+                for (uint32_t edge = row.first_edge; edge < row.first_edge + row.edge_count; edge++)
+                {
+                    uint32_t target = function->edges.data[edge].target;
+                    graph->incoming.data[graph->first_incoming.data[target] + placed.data[target]++] = edge;
+                }
+            }
+            core::destroy(&placed);
+            return kept;
+        }
+
+        // Where each value is passed as an edge's argument, by the argument's index in the function's arguments, in CSR
+        // form, and each argument's edge.
+        struct _argument_uses_t
+        {
+            core::array_t<uint32_t> first_use; // each value's first in `uses`, and one entry past the last
+            core::array_t<uint32_t> uses;      // arguments
+            core::array_t<uint32_t> edge;      // each argument's edge; UINT32_MAX for one no edge holds
+        };
+
+        static void _destroy(_argument_uses_t *uses)
+        {
+            core::destroy(&uses->first_use);
+            core::destroy(&uses->uses);
+            core::destroy(&uses->edge);
+        }
+
+        static bool _read_argument_uses(const function_t *function, const _graph_t *graph, _argument_uses_t *uses)
+        {
+            uint32_t values = function->values.count;
+            if (!_fill(&uses->first_use, values + 1, 0u) || !_fill(&uses->edge, function->arguments.count, UINT32_MAX))
+            {
+                return false;
+            }
+            for (uint32_t edge = 0; edge < function->edges.count; edge++)
+            {
+                const edge_t &row = function->edges.data[edge];
+                for (uint32_t argument = row.first_argument; graph->owner.data[edge] != UINT32_MAX && argument < row.first_argument + row.argument_count; argument++)
+                {
+                    uses->edge.data[argument] = edge;
+                    uses->first_use.data[function->arguments.data[argument]._value + 1]++;
+                }
+            }
+            for (uint32_t value = 0; value < values; value++)
+            {
+                uses->first_use.data[value + 1] += uses->first_use.data[value];
+            }
+            core::array_t<uint32_t> placed = {.allocator = uses->first_use.allocator};
+            bool kept = _fill(&uses->uses, uses->first_use.data[values], 0u) && _fill(&placed, values, 0u);
+            for (uint32_t argument = 0; argument < function->arguments.count && kept; argument++)
+            {
+                if (uses->edge.data[argument] != UINT32_MAX)
+                {
+                    uint32_t value = function->arguments.data[argument]._value;
+                    uses->uses.data[uses->first_use.data[value] + placed.data[value]++] = argument;
+                }
+            }
+            core::destroy(&placed);
+            return kept;
+        }
+
+        // The parameter an argument is passed to.
+        static uint32_t _parameter_of(const function_t *function, const _argument_uses_t *uses, uint32_t argument)
+        {
+            const edge_t &row = function->edges.data[uses->edge.data[argument]];
+            return function->blocks.data[row.target].first_parameter + (argument - row.first_argument);
+        }
+
+        // ---- the rewrite --------------------------------------------------------------------------------------------
+
+        // What a value becomes where it is used: itself, another value, or a constant of its type.
+        struct _becomes_t
+        {
+            uint32_t value;
+            bool constant;
+            uint64_t bits;
+        };
+
+        struct _rewrite_t
+        {
+            core::array_t<_becomes_t> becomes; // each value's
+            core::array_t<uint8_t> dropped;    // each value: a block parameter that goes, and its arguments with it
+            core::array_t<uint8_t> removed;    // each instruction: it goes
+            core::array_t<uint32_t> taken;     // each instruction: the edge a terminator becomes a jump along, or UINT32_MAX
+            core::array_t<uint8_t> unreached;  // each block: it goes, since no edge reaches it
+            core::array_t<uint32_t> appended;  // each block: the block merged into its end, its terminator gone, or NO_BLOCK
+            core::array_t<uint32_t> into;      // each region: itself when kept, or the kept region it is dissolved into
+        };
+
+        static void _destroy(_rewrite_t *rewrite)
+        {
+            core::destroy(&rewrite->becomes);
+            core::destroy(&rewrite->dropped);
+            core::destroy(&rewrite->removed);
+            core::destroy(&rewrite->taken);
+            core::destroy(&rewrite->unreached);
+            core::destroy(&rewrite->appended);
+            core::destroy(&rewrite->into);
+        }
+
+        // A rewrite that changes nothing.
+        static bool _start_rewrite(const function_t *function, _rewrite_t *rewrite)
+        {
+            bool kept = core::resize(&rewrite->becomes, function->values.count) && _fill(&rewrite->dropped, function->values.count, uint8_t{0}) &&
+                        _fill(&rewrite->removed, function->instructions.count, uint8_t{0}) && _fill(&rewrite->taken, function->instructions.count, UINT32_MAX) &&
+                        _fill(&rewrite->unreached, function->blocks.count, uint8_t{0}) && _fill(&rewrite->appended, function->blocks.count, NO_BLOCK) &&
+                        core::resize(&rewrite->into, function->regions.count);
+            for (uint32_t value = 0; value < function->values.count && kept; value++)
+            {
+                rewrite->becomes.data[value] = {.value = value, .constant = false, .bits = 0};
+            }
+            for (uint32_t region = 0; region < function->regions.count && kept; region++)
+            {
+                rewrite->into.data[region] = region;
+            }
+            return kept;
+        }
+
+        // A terminator's edges after the rewrite: the one it jumps along, or all of them.
+        static uint32_t _edge_count(const _rewrite_t *rewrite, const instruction_t &row, uint32_t terminator)
+        {
+            return rewrite->taken.data[terminator] != UINT32_MAX ? 1 : row.edge_count;
+        }
+
+        static uint32_t _edge_at(const _rewrite_t *rewrite, const instruction_t &row, uint32_t terminator, uint32_t index)
+        {
+            return row.first_edge + (rewrite->taken.data[terminator] != UINT32_MAX ? rewrite->taken.data[terminator] : index);
+        }
+
+        // ---- the rebuild --------------------------------------------------------------------------------------------
+
+        enum class _resolved_t : uint8_t
+        {
+            no = 0,
+            resolving,
+            yes,
+        };
+
+        struct _rebuild_t
+        {
+            const function_t *old;
+            const _rewrite_t *rewrite;
+            function_t made;
+            core::array_t<_becomes_t> resolved; // each old value's end: a value that stands for itself, or a constant
+            core::array_t<uint8_t> state;       // _resolved_t
+            core::array_t<uint32_t> stack;
+            core::array_t<uint8_t> merged;  // each old block: merged into the end of another
+            core::array_t<uint32_t> last;   // each block heading a merge: its last block, whose terminator ends it
+            core::array_t<uint32_t> order;  // the kept blocks that head their merges, in reverse postorder
+            core::array_t<uint32_t> block;  // each old block's new one: its merge's head's, or NO_BLOCK
+            core::array_t<uint32_t> region; // each old region's new one: its own, or the one it is dissolved into
+            core::array_t<uint32_t> value;  // each old parameter's and result's new value; 0 for none
+            core::array_t<uint8_t> visited;
+        };
+
+        static void _destroy(_rebuild_t *rebuild)
+        {
+            core::destroy(&rebuild->resolved);
+            core::destroy(&rebuild->state);
+            core::destroy(&rebuild->stack);
+            core::destroy(&rebuild->merged);
+            core::destroy(&rebuild->last);
+            core::destroy(&rebuild->order);
+            core::destroy(&rebuild->block);
+            core::destroy(&rebuild->region);
+            core::destroy(&rebuild->value);
+            core::destroy(&rebuild->visited);
+        }
+
+        static void _destroy_arrays(function_t *function)
+        {
+            core::destroy(&function->values);
+            core::destroy(&function->blocks);
+            core::destroy(&function->instructions);
+            core::destroy(&function->operands);
+            core::destroy(&function->edges);
+            core::destroy(&function->arguments);
+            core::destroy(&function->regions);
+            core::destroy(&function->_constants);
+        }
+
+        // Each value's end, through what each replacement is replaced by. A pass replaces a value only by one whose
+        // definition dominates it, so no chain returns to where it began; one that did would end at its first repeat.
+        static bool _resolve(_rebuild_t *rebuild)
+        {
+            const function_t *old = rebuild->old;
+            uint32_t values = old->values.count;
+            if (!core::resize(&rebuild->resolved, values) || !_fill(&rebuild->state, values, static_cast<uint8_t>(_resolved_t::no)))
+            {
+                return false;
+            }
+            uint8_t *state = rebuild->state.data;
+            for (uint32_t value = 0; value < values; value++)
+            {
+                core::clear(&rebuild->stack);
+                uint32_t at = value;
+                _becomes_t end = {};
+                while (true)
+                {
+                    if (state[at] == static_cast<uint8_t>(_resolved_t::yes))
+                    {
+                        end = rebuild->resolved.data[at];
+                        break;
+                    }
+                    const _becomes_t &becomes = rebuild->rewrite->becomes.data[at];
+                    if (old->values.data[at].kind == value_kind_t::constant)
+                    {
+                        end = {.value = at, .constant = true, .bits = old->values.data[at].bits};
+                        break;
+                    }
+                    if (becomes.constant)
+                    {
+                        end = {.value = at, .constant = true, .bits = becomes.bits};
+                        break;
+                    }
+                    if (becomes.value == at || state[at] == static_cast<uint8_t>(_resolved_t::resolving))
+                    {
+                        end = {.value = at, .constant = false, .bits = 0};
+                        break;
+                    }
+                    state[at] = static_cast<uint8_t>(_resolved_t::resolving);
+                    if (!core::push(&rebuild->stack, at))
+                    {
+                        return false;
+                    }
+                    at = becomes.value;
+                }
+                rebuild->resolved.data[at] = state[at] == static_cast<uint8_t>(_resolved_t::yes) ? rebuild->resolved.data[at] : end;
+                state[at] = static_cast<uint8_t>(_resolved_t::yes);
+                for (uint32_t index = 0; index < rebuild->stack.count; index++)
+                {
+                    rebuild->resolved.data[rebuild->stack.data[index]] = end;
+                    state[rebuild->stack.data[index]] = static_cast<uint8_t>(_resolved_t::yes);
+                }
+            }
+            return true;
+        }
+
+        // The blocks that head merges, in reverse postorder from the entry: a depth-first walk that takes a
+        // terminator's edges last to first, so a block's successors come in its edges' order.
+        static bool _order(_rebuild_t *rebuild)
+        {
+            const function_t *old = rebuild->old;
+            const _rewrite_t *rewrite = rebuild->rewrite;
+            uint32_t blocks = old->blocks.count;
+            if (!_fill(&rebuild->merged, blocks, uint8_t{0}) || !_fill(&rebuild->last, blocks, NO_BLOCK) || !_fill(&rebuild->visited, blocks, uint8_t{0}) || !_fill(&rebuild->block, blocks, NO_BLOCK))
+            {
+                return false;
+            }
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                if (rewrite->appended.data[block] != NO_BLOCK)
+                {
+                    rebuild->merged.data[rewrite->appended.data[block]] = 1;
+                }
+            }
+            // Each merge's last block, each block walked once, in the one merge it is in.
+            for (uint32_t head = 0; head < blocks; head++)
+            {
+                uint32_t last = head;
+                while (!rebuild->merged.data[head] && rewrite->appended.data[last] != NO_BLOCK)
+                {
+                    last = rewrite->appended.data[last];
+                }
+                rebuild->last.data[head] = rebuild->merged.data[head] ? NO_BLOCK : last;
+            }
+            core::array_t<uint32_t> *postorder = &rebuild->order;
+            core::clear(postorder);
+            core::clear(&rebuild->stack);
+            if (!core::push(&rebuild->stack, 0u) || !core::push(&rebuild->stack, 0u))
+            {
+                return false;
+            }
+            rebuild->visited.data[0] = 1;
+            while (rebuild->stack.count > 0)
+            {
+                uint32_t head = rebuild->stack.data[rebuild->stack.count - 2];
+                uint32_t next = rebuild->stack.data[rebuild->stack.count - 1];
+                uint32_t terminator = _terminator(old, rebuild->last.data[head]);
+                const instruction_t &row = old->instructions.data[terminator];
+                uint32_t count = _edge_count(rewrite, row, terminator);
+                if (next >= count)
+                {
+                    rebuild->stack.count -= 2;
+                    if (!core::push(postorder, head))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                rebuild->stack.data[rebuild->stack.count - 1]++;
+                uint32_t target = old->edges.data[_edge_at(rewrite, row, terminator, count - 1 - next)].target;
+                if (rebuild->visited.data[target] || rebuild->merged.data[target] || rewrite->unreached.data[target])
+                {
+                    continue;
+                }
+                rebuild->visited.data[target] = 1;
+                if (!core::push(&rebuild->stack, target) || !core::push(&rebuild->stack, 0u))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t low = 0, high = postorder->count; low + 1 < high; low++, high--)
+            {
+                uint32_t kept = postorder->data[low];
+                postorder->data[low] = postorder->data[high - 1];
+                postorder->data[high - 1] = kept;
+            }
+            for (uint32_t position = 0; position < postorder->count; position++)
+            {
+                for (uint32_t block = postorder->data[position]; block != NO_BLOCK; block = rewrite->appended.data[block])
+                {
+                    rebuild->block.data[block] = position;
+                }
+            }
+            return true;
+        }
+
+        // Whether an instruction of a merge's block is kept: not removed, and not the terminator of a block another is
+        // merged into.
+        static bool _kept(const _rebuild_t *rebuild, uint32_t block, uint32_t instruction)
+        {
+            return !rebuild->rewrite->removed.data[instruction] && !(rebuild->rewrite->appended.data[block] != NO_BLOCK && instruction == _terminator(rebuild->old, block));
+        }
+
+        static value_t _constant(_rebuild_t *rebuild, type_t type, uint64_t bits)
+        {
+            constant_key_t key = {.bits = bits, .type = type._value};
+            if (const uint32_t *found = core::find(&rebuild->made._constants, key))
+            {
+                return {*found};
+            }
+            uint32_t value = rebuild->made.values.count;
+            if (!core::push(&rebuild->made.values, value_row_t{.kind = value_kind_t::constant, .type = type, .owner = 0, .index = 0, .bits = bits}) || !core::insert(&rebuild->made._constants, key, value))
+            {
+                return {0};
+            }
+            return {value};
+        }
+
+        // An old value as the new function holds it: its end's new value, or its constant, interned at its first use.
+        // 0 when the allocator refused, or for a value whose definition went, which the verifier then reports.
+        static value_t _new_value(_rebuild_t *rebuild, value_t value)
+        {
+            const _becomes_t &end = rebuild->resolved.data[value._value];
+            if (end.constant)
+            {
+                return _constant(rebuild, rebuild->old->values.data[end.value].type, end.bits);
+            }
+            return {rebuild->value.data[end.value]};
+        }
+
+        static bool _new_values(_rebuild_t *rebuild, const value_t *values, uint32_t count, bool number)
+        {
+            for (uint32_t index = 0; index < count; index++)
+            {
+                value_t value = _new_value(rebuild, values[index]);
+                if (value._value == 0 && rebuild->resolved.data[values[index]._value].constant)
+                {
+                    return false;
+                }
+                if (!number && !core::push(&rebuild->made.operands, value))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The arguments an edge passes to its target's kept parameters.
+        static bool _new_arguments(_rebuild_t *rebuild, const edge_t &edge, bool number, uint32_t *count)
+        {
+            const function_t *old = rebuild->old;
+            const block_t &target = old->blocks.data[edge.target];
+            *count = 0;
+            for (uint32_t index = 0; index < edge.argument_count; index++)
+            {
+                if (rebuild->rewrite->dropped.data[target.first_parameter + index])
+                {
+                    continue;
+                }
+                value_t value = _new_value(rebuild, old->arguments.data[edge.first_argument + index]);
+                if (value._value == 0 && rebuild->resolved.data[old->arguments.data[edge.first_argument + index]._value].constant)
+                {
+                    return false;
+                }
+                if (!number && !core::push(&rebuild->made.arguments, value))
+                {
+                    return false;
+                }
+                (*count)++;
+            }
+            return true;
+        }
+
+        // The first walk, in the new order: each kept parameter and result its new value, and each constant at its
+        // first use, so the second walk finds every value its uses name.
+        static bool _number(_rebuild_t *rebuild)
+        {
+            const function_t *old = rebuild->old;
+            const _rewrite_t *rewrite = rebuild->rewrite;
+            if (!_fill(&rebuild->value, old->values.count, 0u) || !core::push(&rebuild->made.values, value_row_t{}))
+            {
+                return false;
+            }
+            uint32_t instructions = 0;
+            for (uint32_t position = 0; position < rebuild->order.count; position++)
+            {
+                uint32_t head = rebuild->order.data[position];
+                const block_t &row = old->blocks.data[head];
+                uint32_t parameters = 0;
+                for (uint32_t index = 0; index < row.parameter_count; index++)
+                {
+                    uint32_t parameter = row.first_parameter + index;
+                    if (rewrite->dropped.data[parameter])
+                    {
+                        continue;
+                    }
+                    rebuild->value.data[parameter] = rebuild->made.values.count;
+                    if (!core::push(&rebuild->made.values, value_row_t{.kind = value_kind_t::parameter, .type = old->values.data[parameter].type, .owner = position, .index = parameters++, .bits = 0}))
+                    {
+                        return false;
+                    }
+                }
+                for (uint32_t block = head; block != NO_BLOCK; block = rewrite->appended.data[block])
+                {
+                    const block_t &held = old->blocks.data[block];
+                    for (uint32_t instruction = held.first_instruction; instruction < held.first_instruction + held.instruction_count; instruction++)
+                    {
+                        if (!_kept(rebuild, block, instruction))
+                        {
+                            continue;
+                        }
+                        const instruction_t &kept = old->instructions.data[instruction];
+                        if (rewrite->taken.data[instruction] == UINT32_MAX && !_new_values(rebuild, old->operands.data + kept.first_operand, kept.operand_count, true))
+                        {
+                            return false;
+                        }
+                        for (uint32_t index = 0; index < kept.result_count; index++)
+                        {
+                            uint32_t result = kept.first_result + index;
+                            rebuild->value.data[result] = rebuild->made.values.count;
+                            if (!core::push(&rebuild->made.values, value_row_t{.kind = value_kind_t::result, .type = old->values.data[result].type, .owner = instructions, .index = index, .bits = 0}))
+                            {
+                                return false;
+                            }
+                        }
+                        uint32_t edges = is_terminator(kept.opcode) ? _edge_count(rewrite, kept, instruction) : 0;
+                        for (uint32_t edge = 0; edge < edges; edge++)
+                        {
+                            uint32_t count = 0;
+                            if (!_new_arguments(rebuild, old->edges.data[_edge_at(rewrite, kept, instruction, edge)], true, &count))
+                            {
+                                return false;
+                            }
+                        }
+                        instructions++;
+                    }
+                }
+            }
+            return true;
+        }
+
+        static uint32_t _new_block(const _rebuild_t *rebuild, uint32_t block)
+        {
+            return block == NO_BLOCK ? NO_BLOCK : rebuild->block.data[block];
+        }
+
+        // The second walk: the blocks, instructions, operands, edges and arguments, then the regions kept.
+        static bool _emit(_rebuild_t *rebuild)
+        {
+            const function_t *old = rebuild->old;
+            const _rewrite_t *rewrite = rebuild->rewrite;
+            function_t *made = &rebuild->made;
+            for (uint32_t position = 0; position < rebuild->order.count; position++)
+            {
+                uint32_t head = rebuild->order.data[position];
+                const block_t &row = old->blocks.data[head];
+                block_t block = {.first_parameter = 0, .parameter_count = 0, .first_instruction = made->instructions.count, .instruction_count = 0, .region = 0, .flags = 0};
+                for (uint32_t index = 0; index < row.parameter_count; index++)
+                {
+                    uint32_t parameter = row.first_parameter + index;
+                    if (!rewrite->dropped.data[parameter])
+                    {
+                        block.first_parameter = block.parameter_count == 0 ? rebuild->value.data[parameter] : block.first_parameter;
+                        block.parameter_count++;
+                    }
+                }
+                uint32_t last = rebuild->last.data[head];
+                block.region = rebuild->region.data[row.region];
+                block.flags = (row.flags & BLOCK_CLEANUP) | (old->blocks.data[last].flags & BLOCK_DISPATCH);
+                for (uint32_t held = head; held != NO_BLOCK; held = rewrite->appended.data[held])
+                {
+                    const block_t &holding = old->blocks.data[held];
+                    for (uint32_t instruction = holding.first_instruction; instruction < holding.first_instruction + holding.instruction_count; instruction++)
+                    {
+                        if (!_kept(rebuild, held, instruction))
+                        {
+                            continue;
+                        }
+                        const instruction_t &kept = old->instructions.data[instruction];
+                        bool folded = rewrite->taken.data[instruction] != UINT32_MAX;
+                        instruction_t emitted = {
+                            .opcode = folded ? opcode_t::jump : kept.opcode,
+                            .block = position,
+                            .first_operand = made->operands.count,
+                            .operand_count = folded ? 0 : kept.operand_count,
+                            .first_result = kept.result_count > 0 ? rebuild->value.data[kept.first_result] : 0,
+                            .result_count = kept.result_count,
+                            .first_edge = made->edges.count,
+                            .edge_count = 0,
+                            .immediate = folded ? 0 : kept.immediate,
+                            .range = kept.range,
+                        };
+                        if (!folded && !_new_values(rebuild, old->operands.data + kept.first_operand, kept.operand_count, false))
+                        {
+                            return false;
+                        }
+                        uint32_t edges = is_terminator(kept.opcode) ? _edge_count(rewrite, kept, instruction) : 0;
+                        for (uint32_t index = 0; index < edges; index++)
+                        {
+                            const edge_t &edge = old->edges.data[_edge_at(rewrite, kept, instruction, index)];
+                            edge_t made_edge = {.target = _new_block(rebuild, edge.target), .first_argument = made->arguments.count, .argument_count = 0};
+                            if (!_new_arguments(rebuild, edge, false, &made_edge.argument_count) || !core::push(&made->edges, made_edge))
+                            {
+                                return false;
+                            }
+                        }
+                        emitted.edge_count = edges;
+                        if (!core::push(&made->instructions, emitted))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                block.instruction_count = made->instructions.count - block.first_instruction;
+                if (!core::push(&made->blocks, block))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t region = 0; region < old->regions.count; region++)
+            {
+                if (rewrite->into.data[region] != region)
+                {
+                    continue;
+                }
+                const region_t &row = old->regions.data[region];
+                region_t kept = {
+                    .kind = row.kind,
+                    .parent = rebuild->region.data[row.parent],
+                    .header = _new_block(rebuild, row.header),
+                    .merge = _new_block(rebuild, row.merge),
+                    .body = _new_block(rebuild, row.body),
+                    .continue_target = _new_block(rebuild, row.continue_target),
+                    .exits = row.exits,
+                };
+                if (!core::push(&made->regions, kept))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The function made anew from the rewrite (R9), then swapped in. False when an allocator refused, the function
+        // then as it was.
+        static bool _rebuild(program_t *program, uint32_t index, const _rewrite_t *rewrite)
+        {
+            const allocator_t *allocator = program->allocator;
+            function_t *function = &program->functions.data[index];
+            _rebuild_t rebuild = {
+                .old = function,
+                .rewrite = rewrite,
+                .made = {
+                    .symbol = function->symbol,
+                    .file = function->file,
+                    .name = function->name,
+                    .signature = function->signature,
+                    .built = function->built,
+                    .values = {.allocator = allocator},
+                    .blocks = {.allocator = allocator},
+                    .instructions = {.allocator = allocator},
+                    .operands = {.allocator = allocator},
+                    .edges = {.allocator = allocator},
+                    .arguments = {.allocator = allocator},
+                    .regions = {.allocator = allocator},
+                    ._constants = {.allocator = allocator},
+                },
+                .resolved = {.allocator = allocator},
+                .state = {.allocator = allocator},
+                .stack = {.allocator = allocator},
+                .merged = {.allocator = allocator},
+                .last = {.allocator = allocator},
+                .order = {.allocator = allocator},
+                .block = {.allocator = allocator},
+                .region = {.allocator = allocator},
+                .value = {.allocator = allocator},
+                .visited = {.allocator = allocator},
+            };
+            // The regions kept, in their order, so each still comes after its parent; a dissolved one's blocks and
+            // children are its kept ancestor's.
+            bool kept = core::resize(&rebuild.region, function->regions.count);
+            uint32_t regions = 0;
+            for (uint32_t region = 0; region < function->regions.count && kept; region++)
+            {
+                rebuild.region.data[region] = rewrite->into.data[region] == region ? regions++ : rebuild.region.data[rewrite->into.data[region]];
+            }
+            kept = kept && _resolve(&rebuild) && _order(&rebuild) && _number(&rebuild) && _emit(&rebuild);
+            if (kept)
+            {
+                _destroy_arrays(function);
+                *function = rebuild.made;
+            }
+            else
+            {
+                _destroy_arrays(&rebuild.made);
+            }
+            _destroy(&rebuild);
+            return kept;
+        }
+
+        // ---- constants ----------------------------------------------------------------------------------------------
+
+        enum class _lattice_t : uint8_t
+        {
+            unknown = 0,
+            constant,
+            varying,
+        };
+
+        struct _constants_t
+        {
+            const function_t *function;
+            _graph_t graph;
+            _argument_uses_t arguments;
+            core::array_t<uint32_t> first_use; // each value's first in `uses`, and one entry past the last
+            core::array_t<uint32_t> uses;      // the instructions it is an operand of
+            core::array_t<uint8_t> state;      // each value's _lattice_t
+            core::array_t<uint64_t> bits;      // a constant's
+            core::array_t<uint8_t> executable_edge;
+            core::array_t<uint8_t> executable_block;
+            core::array_t<uint32_t> blocks; // blocks newly executable
+            core::array_t<uint32_t> values; // values newly lowered
+            bool refused;
+        };
+
+        static void _destroy(_constants_t *pass)
+        {
+            _destroy(&pass->graph);
+            _destroy(&pass->arguments);
+            core::destroy(&pass->first_use);
+            core::destroy(&pass->uses);
+            core::destroy(&pass->state);
+            core::destroy(&pass->bits);
+            core::destroy(&pass->executable_edge);
+            core::destroy(&pass->executable_block);
+            core::destroy(&pass->blocks);
+            core::destroy(&pass->values);
+        }
+
+        static bool _read_operand_uses(_constants_t *pass)
+        {
+            const function_t *function = pass->function;
+            uint32_t values = function->values.count;
+            if (!_fill(&pass->first_use, values + 1, 0u))
+            {
+                return false;
+            }
+            for (uint32_t block = 0; block < function->blocks.count; block++)
+            {
+                const block_t &row = function->blocks.data[block];
+                for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count; instruction++)
+                {
+                    const instruction_t &held = function->instructions.data[instruction];
+                    for (uint32_t operand = held.first_operand; operand < held.first_operand + held.operand_count; operand++)
+                    {
+                        pass->first_use.data[function->operands.data[operand]._value + 1]++;
+                    }
+                }
+            }
+            for (uint32_t value = 0; value < values; value++)
+            {
+                pass->first_use.data[value + 1] += pass->first_use.data[value];
+            }
+            core::array_t<uint32_t> placed = {.allocator = pass->first_use.allocator};
+            bool kept = _fill(&pass->uses, pass->first_use.data[values], 0u) && _fill(&placed, values, 0u);
+            for (uint32_t block = 0; block < function->blocks.count && kept; block++)
+            {
+                const block_t &row = function->blocks.data[block];
+                for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count; instruction++)
+                {
+                    const instruction_t &held = function->instructions.data[instruction];
+                    for (uint32_t operand = held.first_operand; operand < held.first_operand + held.operand_count; operand++)
+                    {
+                        uint32_t value = function->operands.data[operand]._value;
+                        pass->uses.data[pass->first_use.data[value] + placed.data[value]++] = instruction;
+                    }
+                }
+            }
+            core::destroy(&placed);
+            return kept;
+        }
+
+        // Lowers a value to `state` from what it holds, if that is lower: unknown, then a constant, then varying.
+        static void _lower(_constants_t *pass, uint32_t value, _lattice_t state, uint64_t bits)
+        {
+            uint8_t *current = pass->state.data + value;
+            if (state == _lattice_t::unknown || *current == static_cast<uint8_t>(_lattice_t::varying))
+            {
+                return;
+            }
+            if (state == _lattice_t::constant && *current == static_cast<uint8_t>(_lattice_t::constant) && pass->bits.data[value] == bits)
+            {
+                return;
+            }
+            if (state == _lattice_t::constant && *current == static_cast<uint8_t>(_lattice_t::unknown))
+            {
+                *current = static_cast<uint8_t>(_lattice_t::constant);
+                pass->bits.data[value] = bits;
+            }
+            else
+            {
+                *current = static_cast<uint8_t>(_lattice_t::varying);
+            }
+            pass->refused = pass->refused || !core::push(&pass->values, value);
+        }
+
+        static _lattice_t _state(const _constants_t *pass, value_t value)
+        {
+            return static_cast<_lattice_t>(pass->state.data[value._value]);
+        }
+
+        // An edge newly executable: its target's parameters meet its arguments, and its target is executable.
+        static void _mark(_constants_t *pass, uint32_t edge)
+        {
+            if (pass->executable_edge.data[edge])
+            {
+                return;
+            }
+            pass->executable_edge.data[edge] = 1;
+            const function_t *function = pass->function;
+            const edge_t &row = function->edges.data[edge];
+            const block_t &target = function->blocks.data[row.target];
+            for (uint32_t index = 0; index < row.argument_count; index++)
+            {
+                value_t argument = function->arguments.data[row.first_argument + index];
+                _lower(pass, target.first_parameter + index, _state(pass, argument), pass->bits.data[argument._value]);
+            }
+            if (!pass->executable_block.data[row.target])
+            {
+                pass->executable_block.data[row.target] = 1;
+                pass->refused = pass->refused || !core::push(&pass->blocks, row.target);
+            }
+        }
+
+        // An operation's result from its operands' states: varying if any is, unknown if any is, and otherwise what
+        // core's evaluator computes, varying when it reports a trap (03: an operation that would trap runs, and traps).
+        static void _fold(_constants_t *pass, const instruction_t &row)
+        {
+            const function_t *function = pass->function;
+            const operation_info_t &info = operation_info(row.opcode);
+            if (!info.evaluated || row.result_count != 1 || row.operand_count > 3)
+            {
+                for (uint32_t index = 0; index < row.result_count; index++)
+                {
+                    _lower(pass, row.first_result + index, _lattice_t::varying, 0);
+                }
+                return;
+            }
+            const value_t *operands = function->operands.data + row.first_operand;
+            uint64_t bits[3] = {};
+            bool unknown = false;
+            for (uint32_t index = 0; index < row.operand_count; index++)
+            {
+                _lattice_t state = _state(pass, operands[index]);
+                if (state == _lattice_t::varying)
+                {
+                    _lower(pass, row.first_result, _lattice_t::varying, 0);
+                    return;
+                }
+                unknown = unknown || state == _lattice_t::unknown;
+                bits[index] = pass->bits.data[operands[index]._value];
+            }
+            if (unknown)
+            {
+                return;
+            }
+            // The kinds as core's evaluator takes them: a shift's count's own, and a conversion's to and from.
+            type_t first = function->values.data[operands[0]._value].type;
+            core::scalar_kind_t kind = scalar_kind(first);
+            core::scalar_kind_t other = kind;
+            if (info.form == form_t::shift)
+            {
+                other = scalar_kind(function->values.data[operands[1]._value].type);
+            }
+            else if (info.form == form_t::conversion)
+            {
+                kind = scalar_kind(function->values.data[row.first_result].type);
+                other = scalar_kind(first);
+            }
+            uint64_t result = 0;
+            if (core::evaluate(info.evaluation, kind, other, {.data = bits, .count = row.operand_count}, &result) != core::scalar_trap_t::none)
+            {
+                _lower(pass, row.first_result, _lattice_t::varying, 0);
+                return;
+            }
+            _lower(pass, row.first_result, _lattice_t::constant, result);
+        }
+
+        // An instruction of an executable block, again whenever an operand is lowered.
+        static void _visit(_constants_t *pass, uint32_t instruction)
+        {
+            const function_t *function = pass->function;
+            const instruction_t &row = function->instructions.data[instruction];
+            const value_t *operands = function->operands.data + row.first_operand;
+            switch (operation_info(row.opcode).form)
+            {
+            case form_t::jump:
+                _mark(pass, row.first_edge);
+                return;
+            case form_t::branch:
+            {
+                _lattice_t state = _state(pass, operands[0]);
+                if (state == _lattice_t::constant)
+                {
+                    _mark(pass, row.first_edge + (pass->bits.data[operands[0]._value] != 0 ? 0 : 1));
+                }
+                else if (state == _lattice_t::varying)
+                {
+                    _mark(pass, row.first_edge);
+                    _mark(pass, row.first_edge + 1);
+                }
+                return;
+            }
+            case form_t::switch_branch:
+            {
+                _lattice_t state = _state(pass, operands[0]);
+                if (state == _lattice_t::constant)
+                {
+                    // The edge of the first case equal to the selector, or else the last.
+                    uint32_t taken = row.edge_count - 1;
+                    for (uint32_t index = 1; index < row.operand_count && taken == row.edge_count - 1; index++)
+                    {
+                        taken = function->values.data[operands[index]._value].bits == pass->bits.data[operands[0]._value] ? index - 1 : taken;
+                    }
+                    _mark(pass, row.first_edge + taken);
+                }
+                else if (state == _lattice_t::varying)
+                {
+                    for (uint32_t edge = 0; edge < row.edge_count; edge++)
+                    {
+                        _mark(pass, row.first_edge + edge);
+                    }
+                }
+                return;
+            }
+            case form_t::return_values:
+            case form_t::trap:
+            case form_t::step:
+                return;
+            default:
+                _fold(pass, row);
+                return;
+            }
+        }
+
+        static bool _constants(const function_t *function, _rewrite_t *rewrite)
+        {
+            const allocator_t *allocator = rewrite->becomes.allocator;
+            _constants_t pass = {
+                .function = function,
+                .graph = {.owner = {.allocator = allocator}, .first_incoming = {.allocator = allocator}, .incoming = {.allocator = allocator}},
+                .arguments = {.first_use = {.allocator = allocator}, .uses = {.allocator = allocator}, .edge = {.allocator = allocator}},
+                .first_use = {.allocator = allocator},
+                .uses = {.allocator = allocator},
+                .state = {.allocator = allocator},
+                .bits = {.allocator = allocator},
+                .executable_edge = {.allocator = allocator},
+                .executable_block = {.allocator = allocator},
+                .blocks = {.allocator = allocator},
+                .values = {.allocator = allocator},
+                .refused = false,
+            };
+            uint32_t values = function->values.count;
+            bool kept = _read_graph(function, &pass.graph) && _read_argument_uses(function, &pass.graph, &pass.arguments) && _read_operand_uses(&pass) &&
+                        _fill(&pass.state, values, static_cast<uint8_t>(_lattice_t::unknown)) && _fill(&pass.bits, values, uint64_t{0}) &&
+                        _fill(&pass.executable_edge, function->edges.count, uint8_t{0}) && _fill(&pass.executable_block, function->blocks.count, uint8_t{0});
+            for (uint32_t value = 1; value < values && kept; value++)
+            {
+                const value_row_t &row = function->values.data[value];
+                if (row.kind == value_kind_t::constant)
+                {
+                    pass.state.data[value] = static_cast<uint8_t>(_lattice_t::constant);
+                    pass.bits.data[value] = row.bits;
+                }
+            }
+            // The entry runs, with the function's parameters, which any call may pass.
+            if (kept)
+            {
+                const block_t &entry = function->blocks.data[0];
+                for (uint32_t index = 0; index < entry.parameter_count; index++)
+                {
+                    pass.state.data[entry.first_parameter + index] = static_cast<uint8_t>(_lattice_t::varying);
+                }
+                pass.executable_block.data[0] = 1;
+                kept = core::push(&pass.blocks, 0u);
+            }
+            while (kept && !pass.refused && (pass.values.count > 0 || pass.blocks.count > 0))
+            {
+                if (pass.values.count > 0)
+                {
+                    uint32_t value = pass.values.data[--pass.values.count];
+                    for (uint32_t use = pass.first_use.data[value]; use < pass.first_use.data[value + 1]; use++)
+                    {
+                        uint32_t instruction = pass.uses.data[use];
+                        if (pass.executable_block.data[function->instructions.data[instruction].block])
+                        {
+                            _visit(&pass, instruction);
+                        }
+                    }
+                    for (uint32_t use = pass.arguments.first_use.data[value]; use < pass.arguments.first_use.data[value + 1]; use++)
+                    {
+                        uint32_t argument = pass.arguments.uses.data[use];
+                        if (pass.executable_edge.data[pass.arguments.edge.data[argument]])
+                        {
+                            _lower(&pass, _parameter_of(function, &pass.arguments, argument), _state(&pass, value_t{value}), pass.bits.data[value]);
+                        }
+                    }
+                    continue;
+                }
+                const block_t &row = function->blocks.data[pass.blocks.data[--pass.blocks.count]];
+                for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count; instruction++)
+                {
+                    _visit(&pass, instruction);
+                }
+            }
+            kept = kept && !pass.refused;
+            // Every parameter and result found constant becomes its constant, and an instruction whose results all
+            // are goes: its operands are those constants wherever it runs, and the evaluator found it does not trap on
+            // them.
+            for (uint32_t value = 1; value < values && kept; value++)
+            {
+                const value_row_t &row = function->values.data[value];
+                if (row.kind != value_kind_t::constant && pass.state.data[value] == static_cast<uint8_t>(_lattice_t::constant))
+                {
+                    rewrite->becomes.data[value] = {.value = value, .constant = true, .bits = pass.bits.data[value]};
+                }
+            }
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                bool folded = row.result_count > 0;
+                for (uint32_t index = 0; index < row.result_count && folded; index++)
+                {
+                    folded = pass.state.data[row.first_result + index] == static_cast<uint8_t>(_lattice_t::constant);
+                }
+                rewrite->removed.data[instruction] = folded ? 1 : 0;
+            }
+            _destroy(&pass);
+            return kept;
+        }
+
+        // ---- control flow -------------------------------------------------------------------------------------------
+
+        struct _control_flow_t
+        {
+            core::array_t<uint8_t> reached;
+            core::array_t<uint32_t> stack;
+            core::array_t<uint32_t> incoming; // each block's edges from reached blocks after folding
+            core::array_t<uint32_t> single;   // its one such edge, when it has one
+            core::array_t<uint32_t> from;     // and that edge's block
+            core::array_t<uint8_t> special;   // a kept region's header, body entry, continue target or merge
+        };
+
+        static void _destroy(_control_flow_t *pass)
+        {
+            core::destroy(&pass->reached);
+            core::destroy(&pass->stack);
+            core::destroy(&pass->incoming);
+            core::destroy(&pass->single);
+            core::destroy(&pass->from);
+            core::destroy(&pass->special);
+        }
+
+        static bool _is_constant(const function_t *function, value_t value)
+        {
+            return function->values.data[value._value].kind == value_kind_t::constant;
+        }
+
+        static bool _control_flow(const function_t *function, _rewrite_t *rewrite)
+        {
+            const allocator_t *allocator = rewrite->becomes.allocator;
+            _control_flow_t pass = {
+                .reached = {.allocator = allocator},
+                .stack = {.allocator = allocator},
+                .incoming = {.allocator = allocator},
+                .single = {.allocator = allocator},
+                .from = {.allocator = allocator},
+                .special = {.allocator = allocator},
+            };
+            uint32_t blocks = function->blocks.count;
+            // A branch or switch on a constant becomes a jump along the edge it takes.
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                uint32_t terminator = _terminator(function, block);
+                const instruction_t &row = function->instructions.data[terminator];
+                const value_t *operands = function->operands.data + row.first_operand;
+                if (row.opcode == opcode_t::branch && _is_constant(function, operands[0]))
+                {
+                    rewrite->taken.data[terminator] = function->values.data[operands[0]._value].bits != 0 ? 0 : 1;
+                }
+                else if (row.opcode == opcode_t::switch_branch && _is_constant(function, operands[0]))
+                {
+                    uint32_t taken = row.edge_count - 1;
+                    for (uint32_t index = 1; index < row.operand_count && taken == row.edge_count - 1; index++)
+                    {
+                        taken = function->values.data[operands[index]._value].bits == function->values.data[operands[0]._value].bits ? index - 1 : taken;
+                    }
+                    rewrite->taken.data[terminator] = taken;
+                }
+            }
+            // The blocks the entry still reaches; the rest go.
+            bool kept = _fill(&pass.reached, blocks, uint8_t{0}) && core::push(&pass.stack, 0u);
+            if (kept)
+            {
+                pass.reached.data[0] = 1;
+            }
+            while (kept && pass.stack.count > 0)
+            {
+                uint32_t block = pass.stack.data[--pass.stack.count];
+                uint32_t terminator = _terminator(function, block);
+                const instruction_t &row = function->instructions.data[terminator];
+                for (uint32_t index = 0; index < _edge_count(rewrite, row, terminator) && kept; index++)
+                {
+                    uint32_t target = function->edges.data[_edge_at(rewrite, row, terminator, index)].target;
+                    if (!pass.reached.data[target])
+                    {
+                        pass.reached.data[target] = 1;
+                        kept = core::push(&pass.stack, target);
+                    }
+                }
+            }
+            for (uint32_t block = 0; block < blocks && kept; block++)
+            {
+                rewrite->unreached.data[block] = pass.reached.data[block] ? 0 : 1;
+            }
+            // The regions, parents first: one whose header went goes; a loop whose body's entry went, and a selection
+            // whose header now jumps, are dissolved; each into its nearest kept ancestor.
+            for (uint32_t region = 1; region < function->regions.count && kept; region++)
+            {
+                const region_t &row = function->regions.data[region];
+                bool dissolved = !pass.reached.data[row.header];
+                if (row.kind == region_kind_t::loop)
+                {
+                    dissolved = dissolved || !pass.reached.data[row.body];
+                }
+                else if (row.kind == region_kind_t::selection)
+                {
+                    uint32_t terminator = _terminator(function, row.header);
+                    dissolved = dissolved || rewrite->taken.data[terminator] != UINT32_MAX || function->instructions.data[terminator].opcode == opcode_t::jump;
+                }
+                rewrite->into.data[region] = dissolved ? rewrite->into.data[row.parent] : region;
+            }
+            kept = kept && _fill(&pass.incoming, blocks, 0u) && _fill(&pass.single, blocks, UINT32_MAX) && _fill(&pass.from, blocks, NO_BLOCK) && _fill(&pass.special, blocks, uint8_t{0});
+            for (uint32_t block = 0; block < blocks && kept; block++)
+            {
+                if (!pass.reached.data[block])
+                {
+                    continue;
+                }
+                uint32_t terminator = _terminator(function, block);
+                const instruction_t &row = function->instructions.data[terminator];
+                for (uint32_t index = 0; index < _edge_count(rewrite, row, terminator); index++)
+                {
+                    uint32_t edge = _edge_at(rewrite, row, terminator, index);
+                    uint32_t target = function->edges.data[edge].target;
+                    pass.incoming.data[target]++;
+                    pass.single.data[target] = edge;
+                    pass.from.data[target] = block;
+                }
+            }
+            for (uint32_t region = 0; region < function->regions.count && kept; region++)
+            {
+                if (rewrite->into.data[region] != region)
+                {
+                    continue;
+                }
+                const region_t &row = function->regions.data[region];
+                const uint32_t marked[4] = {row.header, row.body, row.continue_target, row.merge};
+                for (uint32_t index = 0; index < 4; index++)
+                {
+                    if (marked[index] != NO_BLOCK)
+                    {
+                        pass.special.data[marked[index]] = 1;
+                    }
+                }
+            }
+            // A block of one incoming edge takes its arguments for its parameters, and is merged into its predecessor
+            // by R2's rule.
+            for (uint32_t block = 1; block < blocks && kept; block++)
+            {
+                if (!pass.reached.data[block] || pass.incoming.data[block] != 1)
+                {
+                    continue;
+                }
+                uint32_t edge = pass.single.data[block];
+                const edge_t &row = function->edges.data[edge];
+                const block_t &target = function->blocks.data[block];
+                for (uint32_t index = 0; index < target.parameter_count; index++)
+                {
+                    uint32_t parameter = target.first_parameter + index;
+                    rewrite->becomes.data[parameter] = {.value = function->arguments.data[row.first_argument + index]._value, .constant = false, .bits = 0};
+                    rewrite->dropped.data[parameter] = 1;
+                }
+                // Merged when the edge is its predecessor's only one, both are in one region, and the block is none of
+                // a kept region's header, body entry, continue target or merge. The entry is no block's successor here,
+                // so no merge is a cycle.
+                uint32_t predecessor = pass.from.data[block];
+                uint32_t terminator = _terminator(function, predecessor);
+                bool alone = _edge_count(rewrite, function->instructions.data[terminator], terminator) == 1;
+                bool together = rewrite->into.data[function->blocks.data[predecessor].region] == rewrite->into.data[target.region];
+                if (alone && together && predecessor != block && !pass.special.data[block])
+                {
+                    rewrite->appended.data[predecessor] = block;
+                }
+            }
+            _destroy(&pass);
+            return kept;
+        }
+
+        // ---- copies -------------------------------------------------------------------------------------------------
+
+        enum class _copy_t : uint8_t
+        {
+            unknown = 0,
+            one,    // every incoming argument so far is `value`, or the parameter itself
+            itself, // it stands for itself
+        };
+
+        struct _copies_t
+        {
+            const function_t *function;
+            _graph_t graph;
+            _argument_uses_t arguments;
+            core::array_t<uint8_t> state; // each value's _copy_t
+            core::array_t<uint32_t> value;
+            core::array_t<uint32_t> values; // parameters newly lowered
+            bool refused;
+        };
+
+        static void _destroy(_copies_t *pass)
+        {
+            _destroy(&pass->graph);
+            _destroy(&pass->arguments);
+            core::destroy(&pass->state);
+            core::destroy(&pass->value);
+            core::destroy(&pass->values);
+        }
+
+        static bool _is_copy_candidate(const function_t *function, uint32_t value)
+        {
+            const value_row_t &row = function->values.data[value];
+            return row.kind == value_kind_t::parameter && row.owner != 0;
+        }
+
+        // What an argument passes, as far as copies go: a parameter's one value, or itself; nothing while unknown.
+        static uint32_t _passed(const _copies_t *pass, uint32_t argument)
+        {
+            if (!_is_copy_candidate(pass->function, argument))
+            {
+                return argument;
+            }
+            switch (static_cast<_copy_t>(pass->state.data[argument]))
+            {
+            case _copy_t::unknown:
+                return 0;
+            case _copy_t::one:
+                return pass->value.data[argument];
+            case _copy_t::itself:
+                return argument;
+            }
+            return argument;
+        }
+
+        // A parameter meets one more value an edge passes it: the first is its one value, and a second, other one makes
+        // it stand for itself. The parameter passed back to itself passes nothing while unknown and its one value
+        // after, so it is never another value.
+        static void _meet(_copies_t *pass, uint32_t parameter, uint32_t passed)
+        {
+            uint8_t *state = pass->state.data + parameter;
+            if (passed == 0 || *state == static_cast<uint8_t>(_copy_t::itself))
+            {
+                return;
+            }
+            if (*state == static_cast<uint8_t>(_copy_t::one) && pass->value.data[parameter] == passed)
+            {
+                return;
+            }
+            if (*state == static_cast<uint8_t>(_copy_t::unknown))
+            {
+                *state = static_cast<uint8_t>(_copy_t::one);
+                pass->value.data[parameter] = passed;
+            }
+            else
+            {
+                *state = static_cast<uint8_t>(_copy_t::itself);
+            }
+            pass->refused = pass->refused || !core::push(&pass->values, parameter);
+        }
+
+        static bool _copies(const function_t *function, _rewrite_t *rewrite)
+        {
+            const allocator_t *allocator = rewrite->becomes.allocator;
+            _copies_t pass = {
+                .function = function,
+                .graph = {.owner = {.allocator = allocator}, .first_incoming = {.allocator = allocator}, .incoming = {.allocator = allocator}},
+                .arguments = {.first_use = {.allocator = allocator}, .uses = {.allocator = allocator}, .edge = {.allocator = allocator}},
+                .state = {.allocator = allocator},
+                .value = {.allocator = allocator},
+                .values = {.allocator = allocator},
+                .refused = false,
+            };
+            uint32_t values = function->values.count;
+            bool kept = _read_graph(function, &pass.graph) && _read_argument_uses(function, &pass.graph, &pass.arguments) && _fill(&pass.state, values, static_cast<uint8_t>(_copy_t::unknown)) &&
+                        _fill(&pass.value, values, 0u);
+            // The entry's parameters are the function's, which stand for themselves; every edge's arguments meet their
+            // parameters once, and then again as what they pass is lowered.
+            for (uint32_t argument = 0; argument < function->arguments.count && kept; argument++)
+            {
+                if (pass.arguments.edge.data[argument] != UINT32_MAX)
+                {
+                    _meet(&pass, _parameter_of(function, &pass.arguments, argument), _passed(&pass, function->arguments.data[argument]._value));
+                }
+            }
+            while (kept && !pass.refused && pass.values.count > 0)
+            {
+                uint32_t value = pass.values.data[--pass.values.count];
+                for (uint32_t use = pass.arguments.first_use.data[value]; use < pass.arguments.first_use.data[value + 1]; use++)
+                {
+                    _meet(&pass, _parameter_of(function, &pass.arguments, pass.arguments.uses.data[use]), _passed(&pass, value));
+                }
+            }
+            kept = kept && !pass.refused;
+            for (uint32_t value = 1; value < values && kept; value++)
+            {
+                if (_is_copy_candidate(function, value) && pass.state.data[value] == static_cast<uint8_t>(_copy_t::one))
+                {
+                    rewrite->becomes.data[value] = {.value = pass.value.data[value], .constant = false, .bits = 0};
+                    rewrite->dropped.data[value] = 1;
+                }
+            }
+            _destroy(&pass);
+            return kept;
+        }
+
+        // ---- dead code ----------------------------------------------------------------------------------------------
+
+        struct _dead_code_t
+        {
+            const function_t *function;
+            _graph_t graph;
+            core::array_t<uint8_t> live_value;
+            core::array_t<uint8_t> live_instruction;
+            core::array_t<uint32_t> values; // values found used
+            bool refused;
+        };
+
+        static void _destroy(_dead_code_t *pass)
+        {
+            _destroy(&pass->graph);
+            core::destroy(&pass->live_value);
+            core::destroy(&pass->live_instruction);
+            core::destroy(&pass->values);
+        }
+
+        // An instruction is live: each value it uses is.
+        static void _live(_dead_code_t *pass, uint32_t instruction)
+        {
+            const function_t *function = pass->function;
+            if (pass->live_instruction.data[instruction])
+            {
+                return;
+            }
+            pass->live_instruction.data[instruction] = 1;
+            const instruction_t &row = function->instructions.data[instruction];
+            for (uint32_t operand = row.first_operand; operand < row.first_operand + row.operand_count; operand++)
+            {
+                pass->refused = pass->refused || !core::push(&pass->values, function->operands.data[operand]._value);
+            }
+        }
+
+        static bool _dead_code(const function_t *function, _rewrite_t *rewrite)
+        {
+            const allocator_t *allocator = rewrite->becomes.allocator;
+            _dead_code_t pass = {
+                .function = function,
+                .graph = {.owner = {.allocator = allocator}, .first_incoming = {.allocator = allocator}, .incoming = {.allocator = allocator}},
+                .live_value = {.allocator = allocator},
+                .live_instruction = {.allocator = allocator},
+                .values = {.allocator = allocator},
+                .refused = false,
+            };
+            bool kept = _read_graph(function, &pass.graph) && _fill(&pass.live_value, function->values.count, uint8_t{0}) && _fill(&pass.live_instruction, function->instructions.count, uint8_t{0});
+            // The roots: every terminator, and every instruction the table gives an effect, whether or not its results
+            // are used. That is every operation that may trap, by its trap kinds, and `step` and `call` (R7).
+            for (uint32_t block = 0; block < function->blocks.count && kept; block++)
+            {
+                const block_t &row = function->blocks.data[block];
+                for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count; instruction++)
+                {
+                    opcode_t opcode = function->instructions.data[instruction].opcode;
+                    if (is_terminator(opcode) || has_effect(opcode))
+                    {
+                        _live(&pass, instruction);
+                    }
+                }
+            }
+            // A used result makes its instruction live; a used parameter makes the argument each edge passes it used.
+            while (kept && !pass.refused && pass.values.count > 0)
+            {
+                uint32_t value = pass.values.data[--pass.values.count];
+                if (pass.live_value.data[value])
+                {
+                    continue;
+                }
+                pass.live_value.data[value] = 1;
+                const value_row_t &row = function->values.data[value];
+                if (row.kind == value_kind_t::result)
+                {
+                    _live(&pass, row.owner);
+                }
+                else if (row.kind == value_kind_t::parameter)
+                {
+                    for (uint32_t incoming = pass.graph.first_incoming.data[row.owner]; incoming < pass.graph.first_incoming.data[row.owner + 1]; incoming++)
+                    {
+                        const edge_t &edge = function->edges.data[pass.graph.incoming.data[incoming]];
+                        pass.refused = pass.refused || !core::push(&pass.values, function->arguments.data[edge.first_argument + row.index]._value);
+                    }
+                }
+            }
+            kept = kept && !pass.refused;
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                rewrite->removed.data[instruction] = pass.live_instruction.data[instruction] ? 0 : 1;
+            }
+            // The entry's parameters are the function's, which its signature keeps.
+            for (uint32_t value = 1; value < function->values.count && kept; value++)
+            {
+                const value_row_t &row = function->values.data[value];
+                rewrite->dropped.data[value] = row.kind == value_kind_t::parameter && row.owner != 0 && !pass.live_value.data[value] ? 1 : 0;
+            }
+            _destroy(&pass);
+            return kept;
+        }
+
+        // ---- running ------------------------------------------------------------------------------------------------
+
+        static const char *const PASS_NAMES[PASS_COUNT] = {"constants", "control_flow", "copies", "dead_code"};
+
+        core::string_view_t pass_name(pass_t pass)
+        {
+            uint32_t index = static_cast<uint32_t>(pass);
+            return core::text(index < PASS_COUNT ? PASS_NAMES[index] : "?");
+        }
+
+        bool run_pass(program_t *program, uint32_t function, pass_t pass)
+        {
+            const allocator_t *allocator = program->allocator;
+            const function_t *read = &program->functions.data[function];
+            _rewrite_t rewrite = {
+                .becomes = {.allocator = allocator},
+                .dropped = {.allocator = allocator},
+                .removed = {.allocator = allocator},
+                .taken = {.allocator = allocator},
+                .unreached = {.allocator = allocator},
+                .appended = {.allocator = allocator},
+                .into = {.allocator = allocator},
+            };
+            bool kept = _start_rewrite(read, &rewrite);
+            switch (pass)
+            {
+            case pass_t::constants:
+                kept = kept && _constants(read, &rewrite);
+                break;
+            case pass_t::control_flow:
+                kept = kept && _control_flow(read, &rewrite);
+                break;
+            case pass_t::copies:
+                kept = kept && _copies(read, &rewrite);
+                break;
+            case pass_t::dead_code:
+                kept = kept && _dead_code(read, &rewrite);
+                break;
+            }
+            kept = kept && _rebuild(program, function, &rewrite);
+            _destroy(&rewrite);
+            return kept;
+        }
+
+        bool optimize(program_t *program, uint32_t function, core::string_builder_t *message)
+        {
+            if (!program->functions.data[function].built)
+            {
+                PYCO_UNUSED(core::append(message, core::text("function ")) && core::append_unsigned(message, function) && core::append(message, core::text(" was not built")));
+                return false;
+            }
+            for (uint32_t index = 0; index < PASS_COUNT; index++)
+            {
+                pass_t pass = static_cast<pass_t>(index);
+                if (!run_pass(program, function, pass))
+                {
+                    PYCO_UNUSED(core::append(message, core::text("the ")) && core::append(message, pass_name(pass)) && core::append(message, core::text(" pass could not grow its scratch")));
+                    return false;
+                }
+                // The verifier after each pass (R6), its text after the pass's name when it fails.
+                uint32_t before = message->bytes.count;
+                PYCO_UNUSED(core::append(message, core::text("after the ")) && core::append(message, pass_name(pass)) && core::append(message, core::text(" pass: ")));
+                if (!verify(program, function, message))
+                {
+                    return false;
+                }
+                message->bytes.count = before;
+            }
+            return true;
+        }
+    } // namespace ir
+} // namespace pyco

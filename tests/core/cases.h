@@ -101,3 +101,7 @@ void exact_integers_fit_types_exactly(pyco::test::context_t *context);
 void exact_integers_round_to_floats(pyco::test::context_t *context);
 void exact_integers_truncate_decimals(pyco::test::context_t *context);
 void exact_integers_match_the_native_128_bit_type(pyco::test::context_t *context);
+
+// core/evaluate_tests.cpp: core's one evaluator of 03's operations on bits (core/evaluate.h).
+void evaluate_runs_each_operation_on_bits(pyco::test::context_t *context);
+void evaluate_reads_each_kind_as_its_c_type(pyco::test::context_t *context);

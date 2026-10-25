@@ -4,6 +4,8 @@
 
 #include "cases.h"
 
+#include <time.h>
+
 struct program_file_t
 {
     const char *path;
@@ -35,6 +37,10 @@ struct compiled_program_t
     pyco::semantic::model_t model;
     bool resolved;
     bool checked;
+    // The processor time each phase took, for the long-input cases that hold one to growing linearly: the resolver's,
+    // its parsing included, and the checker's, `finish` included.
+    clock_t resolve_ticks;
+    clock_t check_ticks;
 };
 
 // A row of a case's table: a program, and what it reports.

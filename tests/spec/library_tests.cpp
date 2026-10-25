@@ -304,11 +304,49 @@ static bool _example_host(void *user_data, core::string_view_t path)
     return core::equal(path, core::text("test"));
 }
 
+// A compiled program's IR (plans/003 06 R11): built, every function verified, dumped, and its entry run under a small
+// budget, which must end as the IR says, not refused or at a function left unbuilt. False with `what` saying why.
+static bool _built_and_run(test::context_t *context, const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, const core::interner_t *interner, ir::program_t *built, const char **what)
+{
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    bool sound = true;
+    for (uint32_t function = 0; function < built->functions.count && sound; function++)
+    {
+        sound = !built->functions.data[function].built || ir::verify(built, function, &out);
+    }
+    if (!sound)
+    {
+        printf("the verifier: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
+        *what = "built IR the verifier refused";
+    }
+    core::clear(&out.bytes);
+    if (sound && !ir::dump(built, model, interner, registry, &out))
+    {
+        sound = false;
+        *what = "built IR that did not dump";
+    }
+    if (sound && built->entry >= 0 && built->functions.data[built->entry].built)
+    {
+        interpreter::outcome_t outcome = {.allocator = context->allocator};
+        interpreter::ran_t ran = interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, {.recursion_limit = 64, .step_budget = 10000}, &outcome);
+        if (ran != interpreter::ran_t::ran)
+        {
+            sound = false;
+            *what = "built IR the interpreter could not run";
+        }
+        interpreter::destroy(&outcome);
+    }
+    PYCO_UNUSED(program);
+    core::destroy(&out.bytes);
+    return sound;
+}
+
 void checker_survives_mutated_examples(test::context_t *context)
 {
     // K7: an example of docs/language with one of its files mutated (_mutate), resolved and checked whole, `main`
     // required, as the suite compiles every example. Each must end in a model that dumps, with no crash, no hang and
-    // no assert, and whose errors are accounted for (spec::errors_accounted_for). Its long run goes on `sanitize`.
+    // no assert, and whose errors are accounted for (spec::errors_accounted_for). One that compiles is carried through
+    // the IR (R11): built, verified, dumped and run (_built_and_run). Its long run goes on `sanitize`.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     test::random_t random = {.state = test::seed(context)};
@@ -316,6 +354,7 @@ void checker_survives_mutated_examples(test::context_t *context)
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
     bool accounted = true;
+    uint32_t carried = 0; // compiled, and carried through the IR
     for (uint32_t step = 0; step < count && sound && accounted; step++)
     {
         const spec::example_t &example = specification.examples.data[test::below(&random, specification.examples.count)];
@@ -332,16 +371,21 @@ void checker_survives_mutated_examples(test::context_t *context)
         diagnostics::list_t list = {.allocator = context->allocator};
         semantic::program_t program = {.allocator = context->allocator};
         semantic::model_t model = {.allocator = context->allocator};
+        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
         core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
-                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")}) && diagnostics::finish(&list, &registry) &&
-                semantic::dump(&model, &program, &registry, &interner, &out);
+                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
+        bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
+        sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
+        const char *what = !sound ? "failed" : "left an error unreported";
         accounted = !sound || spec::errors_accounted_for(&model);
+        sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, &what));
+        carried += compiled ? 1 : 0;
         if (!sound || !accounted)
         {
-            const char *what = !sound ? "failed" : "left an error unreported";
             printf("the checker %s on %.*s, mutated to:\n%.*s\n", what, static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
         }
+        ir::destroy(&built_ir);
         core::destroy(&out);
         semantic::destroy(&model);
         semantic::destroy(&program);
@@ -349,7 +393,180 @@ void checker_survives_mutated_examples(test::context_t *context)
         core::destroy(&interner);
         source::destroy(&registry);
     }
+    printf("pyco-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR\n", count, carried);
     PYCO_CHECK(context, sound && accounted);
     core::destroy(&mutated);
+    spec::destroy(&specification);
+}
+
+// ---- the IR over mutated programs (plans/003 06 R11) ---------------------------------------------------------------
+
+// The other spellings of a token's family, which a mutation may put in its place: so a program that compiled likely
+// still does, and runs another way.
+static const char *const INTEGERS[] = {"0", "1", "2", "3", "7", "8", "31", "32", "63", "100", "127", "128", "255", "256", "32767", "65535", "2147483647", "4294967295"};
+static const char *const ARITHMETIC[] = {"+", "-", "*", "/", "%"};
+static const char *const BITWISE[] = {"&", "|", "^"};
+static const char *const SHIFTS[] = {"<<", ">>"};
+static const char *const COMPARISONS[] = {"==", "!=", "<", "<=", ">", ">="};
+static const char *const LOGIC[] = {"&&", "||"};
+static const char *const TRUTHS[] = {"true", "false"};
+
+struct _family_t
+{
+    const char *const *spellings;
+    uint32_t count;
+};
+
+static bool _family_of(syntax::token_kind_t kind, _family_t *family)
+{
+    switch (kind)
+    {
+    case syntax::token_kind_t::integer:
+        *family = {INTEGERS, PYCO_COUNT_OF(INTEGERS)};
+        return true;
+    case syntax::token_kind_t::plus:
+    case syntax::token_kind_t::minus:
+    case syntax::token_kind_t::star:
+    case syntax::token_kind_t::slash:
+    case syntax::token_kind_t::percent:
+        *family = {ARITHMETIC, PYCO_COUNT_OF(ARITHMETIC)};
+        return true;
+    case syntax::token_kind_t::ampersand:
+    case syntax::token_kind_t::bar:
+    case syntax::token_kind_t::caret:
+        *family = {BITWISE, PYCO_COUNT_OF(BITWISE)};
+        return true;
+    case syntax::token_kind_t::shift_left:
+    case syntax::token_kind_t::shift_right:
+        *family = {SHIFTS, PYCO_COUNT_OF(SHIFTS)};
+        return true;
+    case syntax::token_kind_t::equal_equal:
+    case syntax::token_kind_t::bang_equal:
+    case syntax::token_kind_t::less:
+    case syntax::token_kind_t::less_equal:
+    case syntax::token_kind_t::greater:
+    case syntax::token_kind_t::greater_equal:
+        *family = {COMPARISONS, PYCO_COUNT_OF(COMPARISONS)};
+        return true;
+    case syntax::token_kind_t::and_and:
+    case syntax::token_kind_t::bar_bar:
+        *family = {LOGIC, PYCO_COUNT_OF(LOGIC)};
+        return true;
+    case syntax::token_kind_t::keyword_true:
+    case syntax::token_kind_t::keyword_false:
+        *family = {TRUTHS, PYCO_COUNT_OF(TRUTHS)};
+        return true;
+    default:
+        return false;
+    }
+}
+
+// `original` with one to three of its literals or operators each spelled as another of its family. False when
+// `mutated` can't grow.
+static bool _mutate_values(const allocator_t *allocator, test::random_t *random, core::string_view_t original, core::array_t<char> *mutated)
+{
+    _parsed_t parsed = {};
+    _parse(allocator, original, &parsed);
+    uint32_t base = parsed.parsed ? source::file(&parsed.registry, parsed.file).base : 0;
+    uint32_t candidates = 0;
+    for (uint32_t token = 0; parsed.parsed && token < parsed.tree.tokens.tokens.count; token++)
+    {
+        _family_t family = {};
+        candidates += _family_of(syntax::kind(parsed.tree.tokens.tokens.data[token]), &family) ? 1 : 0;
+    }
+    // Each candidate is replaced with a chance that makes one to three replacements likely.
+    uint32_t chance = candidates > 0 ? (candidates + 1) / 2 : 1;
+    core::clear(mutated);
+    bool built = true;
+    uint32_t copied = 0;
+    for (uint32_t token = 0; parsed.parsed && token < parsed.tree.tokens.tokens.count && built; token++)
+    {
+        const syntax::token_t &row = parsed.tree.tokens.tokens.data[token];
+        _family_t family = {};
+        if (!_family_of(syntax::kind(row), &family) || test::below(random, chance) != 0)
+        {
+            continue;
+        }
+        uint32_t start = row.start._value - base;
+        for (; copied < start && built; copied++)
+        {
+            built = core::push(mutated, original.data[copied]);
+        }
+        core::string_view_t spelling = core::text(family.spellings[test::below(random, family.count)]);
+        for (uint32_t index = 0; index < spelling.length && built; index++)
+        {
+            built = core::push(mutated, spelling.data[index]);
+        }
+        copied = start + row.length;
+    }
+    for (; copied < original.length && built; copied++)
+    {
+        built = core::push(mutated, original.data[copied]);
+    }
+    _destroy(&parsed);
+    return built;
+}
+
+void ir_survives_mutated_programs(test::context_t *context)
+{
+    // R11: an example that runs (one with a value or a trap tag, so it compiles), its main.pyco's literals and
+    // operators respelled (_mutate_values), so most still compile and run some other way: into a trap, a loop that
+    // spends its budget, a branch the original never took. Each that compiles is built, verified, dumped and run
+    // (_built_and_run), as the checker's fuzz carries its own. Its long run goes on `sanitize`.
+    spec::specification_t specification = {};
+    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    core::array_t<uint32_t> running = {.allocator = context->allocator};
+    for (uint32_t example = 0; example < specification.examples.count; example++)
+    {
+        const spec::example_t &shown = specification.examples.data[example];
+        bool runs = false;
+        for (uint32_t tag = 0; tag < shown.tag_count; tag++)
+        {
+            spec::tag_kind_t kind = specification.tags.data[shown.first_tag + tag].kind;
+            runs = runs || kind == spec::tag_kind_t::value || kind == spec::tag_kind_t::trap;
+        }
+        PYCO_REQUIRE(context, !runs || core::push(&running, example));
+    }
+    PYCO_REQUIRE(context, running.count > 50);
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t count = test::iterations(context, 2000);
+    core::array_t<char> mutated = {.allocator = context->allocator};
+    bool sound = true;
+    uint32_t carried = 0;
+    for (uint32_t step = 0; step < count && sound; step++)
+    {
+        const spec::example_t &example = specification.examples.data[running.data[test::below(&random, running.count)]];
+        uint32_t file = example.first_file;
+        bool built = _mutate_values(context->allocator, &random, specification.files.data[file].text, &mutated);
+        _mutated_example_t files = {.specification = &specification, .example = &example, .mutated_file = file, .mutated_text = {.data = mutated.data, .length = mutated.count}};
+        semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
+        source::registry_t registry = {.allocator = context->allocator};
+        core::interner_t interner = {.allocator = context->allocator};
+        diagnostics::list_t list = {.allocator = context->allocator};
+        semantic::program_t program = {.allocator = context->allocator};
+        semantic::model_t model = {.allocator = context->allocator};
+        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+        sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
+                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
+        bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
+        sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry);
+        const char *what = "failed";
+        sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, &what));
+        carried += compiled ? 1 : 0;
+        if (!sound)
+        {
+            printf("the IR %s on %.*s, mutated to:\n%.*s\n", what, static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
+        }
+        ir::destroy(&built_ir);
+        semantic::destroy(&model);
+        semantic::destroy(&program);
+        diagnostics::destroy(&list);
+        core::destroy(&interner);
+        source::destroy(&registry);
+    }
+    printf("pyco-spec-tests: the IR's fuzz: %u mutated programs, %u of them compiled and carried through the IR\n", count, carried);
+    PYCO_CHECK(context, sound && carried > 0);
+    core::destroy(&mutated);
+    core::destroy(&running);
     spec::destroy(&specification);
 }

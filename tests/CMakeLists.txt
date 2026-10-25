@@ -7,30 +7,40 @@ target_include_directories(pyco-test PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-test PUBLIC pyco)
 pyco_configure_target(pyco-test)
 
-# pyco_add_suite(<suite> [more sources]): tests/<suite>/run_tests.cpp, which holds the suite's table and main, and the
-# suite's other source files, named relative to its folder. With the sanitizers on, every suite also gets their
-# options (test/sanitizer_options.cpp) as a source of its own: Apple's linker does not let a definition from an archive
-# member replace the sanitizer runtime's weak default, so in pyco-test it would be ignored.
+# pyco-interpreter: the IR interpreter (plans/003 06 R10), a test oracle the spec and IR suites share, never part of the
+# library: the dependency check refuses its namespace in libpyco.a.
+add_library(pyco-interpreter STATIC interpreter/interpreter.cpp)
+target_include_directories(pyco-interpreter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pyco-interpreter PUBLIC pyco)
+pyco_configure_target(pyco-interpreter)
+
+# pyco_add_suite(<suite> [more sources] [LIBRARIES <libraries>]): tests/<suite>/run_tests.cpp, which holds the
+# suite's table and main, and the suite's other source files, named relative to its folder, linked with the test
+# libraries it names before pyco-test and pyco, so libpyco.a comes once and last. With the sanitizers on, every suite
+# also gets their options (test/sanitizer_options.cpp) as a source of its own: Apple's linker does not let a definition
+# from an archive member replace the sanitizer runtime's weak default, so in pyco-test it would be ignored.
 function(pyco_add_suite suite)
+    cmake_parse_arguments(PARSE_ARGV 1 suite "" "" "LIBRARIES")
     set(target pyco-${suite}-tests)
-    list(TRANSFORM ARGN PREPEND "${suite}/" OUTPUT_VARIABLE sources)
+    list(TRANSFORM suite_UNPARSED_ARGUMENTS PREPEND "${suite}/" OUTPUT_VARIABLE sources)
     add_executable(${target} ${suite}/run_tests.cpp ${sources})
     if(PYCO_SANITIZE AND NOT MSVC)
         target_sources(${target} PRIVATE test/sanitizer_options.cpp)
     endif()
-    target_link_libraries(${target} PRIVATE pyco-test pyco)
+    target_link_libraries(${target} PRIVATE ${suite_LIBRARIES} pyco-test pyco)
     pyco_configure_target(${target})
     add_dependencies(${target} pyco-dependency-check)
     add_test(NAME ${target} COMMAND ${target})
 endfunction()
 
 pyco_add_suite(runner)
-pyco_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp)
+pyco_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp)
 pyco_add_suite(source)
 pyco_add_suite(diagnostics)
 pyco_add_suite(syntax parser_tests.cpp)
 pyco_add_suite(semantic checker_tests.cpp programs.cpp module_tests.cpp body_tests.cpp scale_tests.cpp)
-pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp)
+pyco_add_suite(ir programs.cpp dump_tests.cpp interpreter_tests.cpp verifier_tests.cpp limit_tests.cpp scale_tests.cpp LIBRARIES pyco-interpreter)
+pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp LIBRARIES pyco-interpreter)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit
 # needs no rebuild (R1). The directory's .md files, globbed again at each build, are checked against the README's

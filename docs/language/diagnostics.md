@@ -371,6 +371,7 @@ what the fix does, and which kind it is.
 | E9905 | More than 10,000 diagnostics in one compilation: the next error is reported as E9905, at its own position, and every later diagnostic is dropped. A warning past the limit is dropped without a report, since a warning never stops a module compiling. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9906 | Interpolations nested more than 16 deep, reported at the 17th `{` | [Interpolation](01-lexical.md#interpolation) |
 | E9907 | A part of the program nested more than 256 levels deep, reported at the first token of the first part at level 257 | [Nesting](grammar.md#nesting) |
+| E9908 | A function whose intermediate form, the compiler's IR, would hold more than 4,096 operands plus 32 for each byte of its source, from its name to its closing `}`, block arguments included, counted as each edge to a join records its construct's written variables. It is reported at the function's name, and the function is not built further. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
 2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source
@@ -380,6 +381,11 @@ E9906 and E9907 bound how deeply a program nests, so that no stage of a compiler
 input: E9906 inside a string, E9907 in everything the grammar nests ([grammar.md](grammar.md#nesting) defines the
 levels).
 
+E9908 bounds what one function compiles to. The compiler's intermediate form can grow faster than the source does, as
+the square of its size at worst, so a few megabytes of hostile source could ask for billions of operands. The limit
+grows with the function's own size, so hostile input costs at most a constant factor more than written code of its
+size, and written code stays far below it.
+
 A compiler has other limits, each of which will be an `E99xx` error rather than a crash, whatever the input: the
 parameters and results of one function, the locals of one function, the fields of a struct, the cases of an enum, the
 type parameters of a generic, the length of a fixed array and of a string literal. Milestone M3 sets their numbers and
@@ -388,7 +394,15 @@ gives them codes and examples; until then they have no codes.
 ## Traps
 
 A trap stops the running entry and reports the trap's name, the source position of the operation that trapped, and
-the call stack ([README](README.md#normative-terms)).
+the call stack ([README](README.md#normative-terms)). The position is where the operation is written:
+
+- **an operator's**, its token: in `a + b + c`, the `+` whose addition trapped, and the operator of a compound
+  assignment, `+=`, or of `++` and `--`;
+- **a conversion's, a built-in function's and a call's**, the call, from the name it calls to its closing
+  parenthesis: `int8(x)`, `abs(x)`, `count_down(&mutable exits)`;
+- **an `assert`'s**, its call;
+- **`budget_exhausted` at a loop's iteration**, the loop's keyword, `while` or `for`, after its label when it has one;
+  at a call, as **`stack_overflow`** is, the call.
 
 | Trap | Raised by | Defined in |
 |---|---|---|

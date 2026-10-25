@@ -109,6 +109,20 @@ static core::string_view_t _severity(diagnostics::severity_t severity)
     return core::text(severity == diagnostics::severity_t::error ? "error " : "warning ");
 }
 
+// What the run did: `returned 1, 2`, or `trapped with integer_overflow at main.pyco 4:12`.
+static bool _append_outcome(core::string_builder_t *out, const spec::compiled_t *compiled)
+{
+    const interpreter::outcome_t &outcome = compiled->outcome;
+    if (outcome.trap == ir::trap_t::none)
+    {
+        return core::append(out, core::text("returned ")) && spec::append_results(out, &outcome);
+    }
+    source::position_t position = source::position(&compiled->registry, outcome.range.start);
+    return core::append(out, core::text("trapped with ")) && core::append(out, ir::trap_name(outcome.trap)) && core::append(out, core::text(" at ")) &&
+           core::append(out, source::file(&compiled->registry, position.file).path) && core::append_byte(out, ' ') && core::append_unsigned(out, position.line) && core::append_byte(out, ':') &&
+           core::append_unsigned(out, position.column);
+}
+
 // One mismatch, at the Markdown line of the tag or of the diagnostic's start.
 static void _fail_mismatch(test::context_t *context, const spec::specification_t *specification, uint32_t example, const spec::compiled_t *compiled, const spec::mismatch_t &mismatch)
 {
@@ -117,7 +131,19 @@ static void _fail_mismatch(test::context_t *context, const spec::specification_t
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     uint32_t line = 0;
     bool built = true;
-    if (mismatch.kind == spec::mismatch_kind_t::unreported)
+    if (mismatch.kind == spec::mismatch_kind_t::internal)
+    {
+        line = specification->fences.data[shown.fence].line;
+        built = core::append(&message, core::text("the IR the compiler built breaks one of its rules, so nothing ran: ")) && core::append(&message, core::view(&compiled->internal));
+    }
+    else if (mismatch.kind == spec::mismatch_kind_t::unmet)
+    {
+        const spec::tag_t &tag = specification->tags.data[mismatch.index];
+        line = spec::markdown_line(specification, example, specification->files.data[tag.file].offset + tag.at);
+        built = core::append(&message, core::text(tag.kind == spec::tag_kind_t::value ? "tagged `# expect: " : "tagged `# expect trap ")) && core::append(&message, tag.text) &&
+                core::append(&message, core::text("`, and main ")) && _append_outcome(&message, compiled);
+    }
+    else if (mismatch.kind == spec::mismatch_kind_t::unreported)
     {
         const spec::tag_t &tag = specification->tags.data[mismatch.index];
         line = spec::markdown_line(specification, example, specification->files.data[tag.file].offset + tag.at);
@@ -278,6 +304,7 @@ static const test::case_t CASES[] = {
     {"json_is_the_readmes_example", json_is_the_readmes_example},
     {"parser_survives_mutated_examples", parser_survives_mutated_examples},
     {"checker_survives_mutated_examples", checker_survives_mutated_examples},
+    {"ir_survives_mutated_programs", ir_survives_mutated_programs},
 };
 
 int main(int argument_count, char **arguments)

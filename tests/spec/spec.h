@@ -6,6 +6,8 @@
 
 #include "test/test.h"
 
+#include "interpreter/interpreter.h"
+
 #include <pyco/src/semantic/semantic.h>
 
 namespace pyco
@@ -168,14 +170,19 @@ namespace pyco
             lexer,
             parser,
             checker, // its table, stage 04's, and every code no table holds yet, which stage 05's will
-            run,     // the outcome, trap, emitted and log tags (stage 09)
+            run,     // the outcome and trap tags, which the IR interpreter judges from 06 (R10); emitted and log, M5's
         };
+
+        // The runner's limits on every entry (README "The runner's limits"), the one definition the interpreter and,
+        // from stage 09, the VM run each example under, so both meet `stack_overflow` and `budget_exhausted` alike.
+        constexpr uint32_t RUNNER_RECURSION_LIMIT = 1000;
+        constexpr uint64_t RUNNER_STEP_BUDGET = 1000000;
 
         // Whether `phase`'s table holds `code`. The tables are the reach: each stage that adds a phase adds its table,
         // and a code joins it only once every place it can arise is checked (plans/003 04 K1).
         bool reports(phase_t phase, diagnostics::code_t code);
         phase_t phase_of(diagnostics::code_t code);
-        bool built(phase_t phase); // the lexer, the parser and the checker, from stage 04
+        bool built(phase_t phase); // the lexer, the parser and the checker, from stage 04; a run's, from 06
         // Whether a built phase's table holds `code`: within the reach, it is compared exactly.
         bool reached(diagnostics::code_t code);
 
@@ -204,10 +211,18 @@ namespace pyco
             core::array_t<uint32_t> example_files; // each registry file's, in the specification's `files`
             core::array_t<reported_t> reported;
             core::string_view_t unsupported; // the feature, when the compilation ended `unsupported` (02 R1)
+            // A compilation that ended `compiled` with no error is built into the IR, each function verified, and its
+            // entry run by the interpreter under the runner's limits (R10).
+            ir::program_t ir;
+            bool ran; // the entry ran, as `outcome` says
+            interpreter::outcome_t outcome;
+            core::string_builder_t internal; // why it could not run: the verifier's first violation, or the IR's flaw
         };
 
         // False when an allocator refused.
         bool compile(const specification_t *specification, uint32_t example, compiled_t *compiled);
+        // A run's results in 03's text form, as an `# expect:` line writes them: `1, 2.5, true`.
+        bool append_results(core::string_builder_t *out, const interpreter::outcome_t *outcome);
         void destroy(compiled_t *compiled);
 
         // Whether what a model holds in error is accounted for (V3; 05, on 003-05-1's AK2): a compilation that ended
@@ -223,6 +238,8 @@ namespace pyco
             unreported, // a tag within the reach that no diagnostic matches
             untagged,   // a diagnostic within the reach that no tag matches
             unreached,  // a diagnostic beyond the reach that no tag matches exactly (plans/003 04, on 003-04-2's Q1)
+            unmet,      // a value or trap tag the run does not meet (R10)
+            internal,   // the IR the compiler built breaks one of its rules, so nothing ran: `internal` says why
         };
 
         struct mismatch_t
@@ -244,6 +261,10 @@ namespace pyco
         // since it may stand in what was not checked (04 R5); the syntax phases always finish, so theirs stay exact.
         // False when an allocator refused.
         bool compare(const specification_t *specification, uint32_t example, core::view_t<const reported_t> reported, bool unsupported, comparison_t *comparison);
+        // The run's tags, after `compare`: each value tag met by what the entry returned, in its text form, and each
+        // trap tag by the trap it raised, on the tag's line of the tag's file. A run that broke the IR's rules is one
+        // `internal` mismatch. False when an allocator refused.
+        bool compare_run(const specification_t *specification, uint32_t example, const compiled_t *compiled, comparison_t *comparison);
         void destroy(comparison_t *comparison);
 
         // ---- the manifest (manifest.cpp) ----------------------------------------------------------------------------

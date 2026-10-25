@@ -269,6 +269,7 @@ namespace pyco
             _operand_t operand;
             uint32_t node;
             source::range_t range;
+            uint32_t chain; // a chain's folded prefix's: the chain's node, where its adaptation is recorded; or 0
         };
 
         enum class _operator_t : uint32_t
@@ -323,6 +324,8 @@ namespace pyco
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value);
         void _record_symbol(const _context_t &context, uint32_t node, symbol_t symbol);
         void _record_resolution(const _context_t &context, uint32_t node, resolution_t resolution);
+        // A chain's folded untyped prefix, given its type where the chain's first typed operand meets it.
+        void _record_prefix(_checker_t *checker, const _context_t &context, uint32_t chain, value_t value);
         // The first construct beyond M3's subset decides the status; checking goes on past every one (R5).
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
         // E0202 at a name nothing declares, once per name at the module level and once per name of a body (V3); in a
@@ -446,7 +449,7 @@ namespace pyco
         // a use having given it (AI1); a constant nothing uses takes its default type, which no use gives.
         bool _take_float(_checker_t *checker, value_t value, type_t type, source::range_t use, bool given, uint64_t *bits);
 
-        // 03's typed operations on constant bits, through core/scalars.h. Each gives core's trap, or none.
+        // 03's typed operations on constant bits, through core/evaluate.h. Each gives core's trap, or none.
         core::scalar_trap_t _fold_binary(type_t type, _operator_t operation, uint64_t left, uint64_t right, uint64_t *result);
         core::scalar_trap_t _fold_shift(type_t type, _operator_t operation, uint64_t value, type_t count_type, uint64_t count, uint64_t *result);
         bool _fold_comparison(type_t type, _operator_t operation, uint64_t left, uint64_t right);

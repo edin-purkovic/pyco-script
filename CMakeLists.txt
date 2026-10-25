@@ -38,7 +38,7 @@ endif()
 # Each module is an object library of its own, so the layering check below can read every module's objects, and the
 # library is all of them. PYCO_MODULES lists the modules bottom up: a module builds only on those before it
 # (plans/003 V1).
-set(PYCO_MODULES core source diagnostics syntax semantic)
+set(PYCO_MODULES core source diagnostics syntax semantic ir)
 
 # pyco_add_module(<module> <sources>): pyco/src/<module>/'s object library, built as the library is.
 function(pyco_add_module module)
@@ -58,6 +58,7 @@ pyco_add_module(core
     pyco/src/core/allocator.cpp
     pyco/src/core/arena.cpp
     pyco/src/core/assert.cpp
+    pyco/src/core/evaluate.cpp
     pyco/src/core/heap_allocator.cpp
     pyco/src/core/exact_integer.cpp
     pyco/src/core/numbers.cpp
@@ -89,6 +90,11 @@ pyco_add_module(semantic
     pyco/src/semantic/calls.cpp
     pyco/src/semantic/folding.cpp
     pyco/src/semantic/dump.cpp)
+pyco_add_module(ir
+    pyco/src/ir/ir.cpp
+    pyco/src/ir/builder.cpp
+    pyco/src/ir/verifier.cpp
+    pyco/src/ir/dump.cpp)
 
 set(PYCO_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_MODULES)

@@ -1,0 +1,51 @@
+#pragma once
+// interpreter/interpreter.h - the IR interpreter (plans/003 06 R10): a test oracle, in the tests and never in the
+// library, which the dependency check holds (no pyco::interpreter symbol may be in libpyco.a). It runs a built IR
+// function on scalar arguments, every operation through core's evaluator (core/evaluate.h), the one the constant folder
+// calls, with its frames on a stack of its own, not C's (K3), and the host's two limits as V14 counts them.
+//
+// The spec runner judges every example's run expectations by it, at O0 from 06-1 (V16, amended by R10), and stages 07
+// to 09 are checked against it. It shares nothing with the VM but core's scalar operations.
+
+#include <pyco/src/ir/ir.h>
+
+namespace pyco
+{
+    namespace interpreter
+    {
+        // The host's limits on one entry (05 "Limits the host sets", 20 "Steps and depth"), as V8's execution context
+        // will take them: a call that would nest deeper than `recursion_limit` traps with `stack_overflow` instead of
+        // being made, and the entry traps with `budget_exhausted` when its steps pass `step_budget`. The entry itself
+        // counts one step and one level, as any call of a script function does (R5), and a call that meets both limits
+        // traps with `stack_overflow`, since a call not made is no step.
+        struct limits_t
+        {
+            uint32_t recursion_limit;
+            uint64_t step_budget;
+        };
+
+        // How an entry ended: its results' bits, the write-backs included, or the trap it raised and where.
+        struct outcome_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            ir::trap_t trap;              // none: it returned
+            source::range_t range;        // the trapping instruction's, or the entry's name for a trap at the entry
+            uint32_t function;            // the function the trap is in
+            core::array_t<uint64_t> results;
+            core::array_t<ir::type_t> types;
+            uint64_t steps;
+            uint32_t deepest;
+        };
+
+        enum class ran_t : uint32_t
+        {
+            ran = 0, // it returned or trapped, as `outcome` says
+            refused, // the allocator refused
+            unbuilt, // a function it reached was not built, which no compiled program has
+        };
+
+        // Runs the function at `function` of `program` with `arguments`' bits, one per parameter.
+        ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome);
+        void destroy(outcome_t *outcome);
+    } // namespace interpreter
+} // namespace pyco

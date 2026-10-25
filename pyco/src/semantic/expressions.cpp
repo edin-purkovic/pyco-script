@@ -530,6 +530,10 @@ namespace pyco
             {
                 return ERROR_OPERAND;
             }
+            if (left_untyped && left.chain != 0)
+            {
+                _record_prefix(checker, context, left.chain, left.operand.value);
+            }
             if (right_untyped && _adapt(checker, context, right.node, right.range, &right.operand, left.operand.type) != _adapted_t::adapted)
             {
                 return ERROR_OPERAND;
@@ -600,7 +604,9 @@ namespace pyco
             _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, operand_node).first_token - 1)));
             source::range_t start = _range(context, first);
             source::range_t right_range = _range(context, operand_node);
-            _side_t left_side = {.operand = accumulated, .node = index == 1 ? first : 0, .range = _span(start, _range(context, syntax::child(context.tree, node, index - 1)))};
+            // Operands before this one that are all untyped constants folded into one, which no node holds, so the
+            // chain keeps it for the IR builder when this operand gives it a type.
+            _side_t left_side = {.operand = accumulated, .node = index == 1 ? first : 0, .range = _span(start, _range(context, syntax::child(context.tree, node, index - 1))), .chain = index == 1 ? 0 : node};
             _side_t right_side = {.operand = right, .node = operand_node, .range = right_range};
             source::range_t whole = _span(start, right_range);
             if (operation == _operator_t::logic_and || operation == _operator_t::logic_or)
@@ -696,6 +702,11 @@ namespace pyco
             if (by.negative || by.magnitude.high != 0 || by.magnitude.low >= bit_width(type))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0307, count.range);
+                return ERROR_OPERAND;
+            }
+            // An untyped count takes its default type, `int` (03), which holds any count in range.
+            if (same(count.operand.type, TYPE_UNTYPED_INTEGER) && _adapt(checker, context, count.node, count.range, &count.operand, TYPE_INT32) != _adapted_t::adapted)
+            {
                 return ERROR_OPERAND;
             }
             if (left.operand.value._value == 0)

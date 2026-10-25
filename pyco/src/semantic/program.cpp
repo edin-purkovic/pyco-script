@@ -125,6 +125,12 @@ namespace pyco
             return core::at(&core::at(&model->files, file).resolutions, node);
         }
 
+        value_t prefix_of(const model_t *model, uint32_t file, uint32_t node)
+        {
+            const value_t *found = core::find(&core::at(&model->files, file).prefixes, node);
+            return found ? *found : value_t{0};
+        }
+
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol)
         {
             return core::at(&model->symbols, symbol._value);
@@ -150,6 +156,7 @@ namespace pyco
                 core::destroy(&side.types);
                 core::destroy(&side.values);
                 core::destroy(&side.resolutions);
+                core::destroy(&side.prefixes);
             }
             core::destroy(&model->files);
         }

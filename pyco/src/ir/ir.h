@@ -1,0 +1,347 @@
+#pragma once
+// ir/ir.h - Pyco's SSA IR (plans/003 06): what the checker's resolved model is lowered to, target-independent and
+// typed, before any target's code. It builds on semantic/ (V1) and reads only its model (V2, 05 R8): never a name or a
+// type's spelling (L3).
+//
+// A program is every function of every module, in symbol id order, each called by its index (R1). A function is SSA
+// over block arguments: a block has parameters, and each edge of a terminator passes one value for each parameter of
+// its target, so no phi keeps a predecessor list. Its values (block parameters, instruction results and constants) are
+// one id space, each of one IR type, and an instruction has any number of results, so a call defines one per result.
+// Everything is held in flat arrays per function, indexed and never pointed into (D8).
+//
+// Beside the graph, the builder keeps a tree of structured regions on SPIR-V's merge-block model (R2): the function's,
+// a selection's for each `if` chain, ternary, `&&` or `||` chain and `assert`, and a loop's for each loop. An exit that
+// model has no form for, a `return` from inside a region, a labelled jump past a loop, or an edge of a defer chain, is
+// recorded on each region it leaves. The verifier holds the regions and the graph to each other (R6), and the bytecode
+// target ignores them in M3.
+
+#include "../semantic/semantic.h"
+
+namespace pyco
+{
+    namespace ir
+    {
+        // ---- types --------------------------------------------------------------------------------------------------
+
+        // The IR's own types (R1): in M3, the 11 scalar types, with their signedness, since a trap depends on it. None
+        // of the checker's untyped kinds reaches the IR. M4 adds aggregates and addresses as types of their own.
+        struct type_t
+        {
+            uint32_t _value;
+        };
+
+        inline bool same(type_t first, type_t second)
+        {
+            return first._value == second._value;
+        }
+
+        constexpr type_t TYPE_NONE = {0};
+        constexpr type_t TYPE_BOOL = {1};
+        constexpr type_t TYPE_INT8 = {2};
+        constexpr type_t TYPE_INT16 = {3};
+        constexpr type_t TYPE_INT32 = {4};
+        constexpr type_t TYPE_INT64 = {5};
+        constexpr type_t TYPE_UINT8 = {6};
+        constexpr type_t TYPE_UINT16 = {7};
+        constexpr type_t TYPE_UINT32 = {8};
+        constexpr type_t TYPE_UINT64 = {9};
+        constexpr type_t TYPE_FLOAT32 = {10};
+        constexpr type_t TYPE_FLOAT64 = {11};
+        constexpr uint32_t TYPE_COUNT = 12;
+
+        bool is_scalar(type_t type);     // bool or a number
+        bool is_integer(type_t type);    // int8 to uint64
+        bool is_signed(type_t type);     // the signed integers
+        bool is_float(type_t type);      // float32 and float64
+        uint32_t bit_width(type_t type); // a scalar's bits; bool's 8
+        // A scalar type as core's evaluator reads its bits.
+        core::scalar_kind_t scalar_kind(type_t type);
+        core::string_view_t type_name(type_t type); // as the dump writes it: "int32"
+        // The IR's type of a scalar type of the checker's; TYPE_NONE for any other.
+        type_t type_of(semantic::type_t type);
+
+        // ---- traps --------------------------------------------------------------------------------------------------
+
+        // Every trap an operation may raise in M3 (R3): 03's four, 04's `assertion_failed`, and the limits' two.
+        enum class trap_t : uint32_t
+        {
+            none = 0,
+            integer_overflow,
+            division_by_zero,
+            shift_out_of_range,
+            conversion_out_of_range,
+            assertion_failed,
+            budget_exhausted,
+            stack_overflow,
+        };
+
+        constexpr uint32_t trap_bit(trap_t trap)
+        {
+            return 1u << static_cast<uint32_t>(trap);
+        }
+
+        constexpr uint32_t TRAP_INTEGER_OVERFLOW = trap_bit(trap_t::integer_overflow);
+        constexpr uint32_t TRAP_DIVISION_BY_ZERO = trap_bit(trap_t::division_by_zero);
+        constexpr uint32_t TRAP_SHIFT_OUT_OF_RANGE = trap_bit(trap_t::shift_out_of_range);
+        constexpr uint32_t TRAP_CONVERSION_OUT_OF_RANGE = trap_bit(trap_t::conversion_out_of_range);
+        constexpr uint32_t TRAP_ASSERTION_FAILED = trap_bit(trap_t::assertion_failed);
+        constexpr uint32_t TRAP_BUDGET_EXHAUSTED = trap_bit(trap_t::budget_exhausted);
+        constexpr uint32_t TRAP_STACK_OVERFLOW = trap_bit(trap_t::stack_overflow);
+
+        core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
+        // The trap core's evaluator reports, as the IR names it.
+        trap_t trap_of(core::scalar_trap_t trap);
+
+        // ---- operations (operations.inc) ----------------------------------------------------------------------------
+
+        enum class opcode_t : uint32_t
+        {
+#define PYCO_OPERATION(name, dump_name, form, operand_types, traps, evaluated) name,
+#include "operations.inc"
+#undef PYCO_OPERATION
+        };
+
+        // What an instruction of an operation holds: its value operands, its results, and a terminator's edges.
+        enum class form_t : uint32_t
+        {
+            unary,         // one operand, one result of its type
+            binary,        // two operands of one type, one result of it
+            ternary,       // three operands of one type, one result of it
+            shift,         // a value and a count of any integer type; one result of the value's type
+            comparison,    // two operands of one type; a bool
+            conversion,    // one operand; one result of the type converted to
+            step,          // nothing: a count of V14's
+            call,          // the callee's parameters; its results, write-backs included; the immediate is its index
+            jump,          // one edge
+            branch,        // a bool; an edge for true, then one for false
+            switch_branch, // a selector, then a constant for each edge but the last; the edge of the first equal
+                           // constant, or else the last
+            return_values, // one value for each of the function's results, write-backs included
+            trap,          // nothing; the immediate is its trap_t
+        };
+
+        // What an operation's value operands may be.
+        enum class operand_types_t : uint32_t
+        {
+            none = 0,
+            integers,
+            signed_integers,
+            floats,
+            numeric,
+            scalars,
+            bools,
+        };
+
+        struct operation_info_t
+        {
+            core::string_view_t name; // as the dump writes it
+            form_t form;
+            operand_types_t operand_types;
+            uint32_t traps; // TRAP_* bits
+            bool evaluated; // core's evaluator computes it, as `evaluation`
+            core::operation_t evaluation;
+        };
+
+        const operation_info_t &operation_info(opcode_t opcode);
+        uint32_t opcode_count();
+        bool is_terminator(opcode_t opcode);
+        // Whether an instruction of it has an effect beyond its results, so DCE keeps it whether or not they are used
+        // (R7): every operation that may trap, `step` and `call`.
+        bool has_effect(opcode_t opcode);
+        // Whether a conversion operation converts `from` to `to`, by 03's tables.
+        bool converts(opcode_t opcode, type_t from, type_t to);
+
+        // ---- functions ----------------------------------------------------------------------------------------------
+
+        // A value of a function: an index into its values, 0 for none.
+        struct value_t
+        {
+            uint32_t _value;
+        };
+
+        enum class value_kind_t : uint32_t
+        {
+            none = 0,
+            parameter, // of a block: `owner` is the block, `index` its place
+            result,    // of an instruction: `owner` is the instruction, `index` its place
+            constant,  // `bits` in the type, as core's evaluator holds them; interned, so one per type and bits
+        };
+
+        struct value_row_t
+        {
+            value_kind_t kind;
+            type_t type;
+            uint32_t owner;
+            uint32_t index;
+            uint64_t bits;
+        };
+
+        constexpr uint32_t NO_BLOCK = UINT32_MAX;
+
+        // The entry of a defer chain's deferred block (R4), where only a defer chain's edges go.
+        constexpr uint32_t BLOCK_CLEANUP = 1u << 0;
+        // The end of a defer chain, whose edges go where the chain's exits go.
+        constexpr uint32_t BLOCK_DISPATCH = 1u << 1;
+
+        // A block: its parameters, values from `first_parameter` on, and its instructions, from `first_instruction`
+        // on, the last a terminator. Block 0 is the entry, whose parameters are the function's.
+        struct block_t
+        {
+            uint32_t first_parameter;
+            uint32_t parameter_count;
+            uint32_t first_instruction;
+            uint32_t instruction_count;
+            uint32_t region; // the innermost region it is in
+            uint32_t flags;  // BLOCK_*
+        };
+
+        // An edge of a terminator: its target, and one argument for each of the target's parameters.
+        struct edge_t
+        {
+            uint32_t target;
+            uint32_t first_argument;
+            uint32_t argument_count;
+        };
+
+        // An instruction: its value operands from `first_operand` on in the function's operands, its results, the
+        // values from `first_result` on, and a terminator's edges from `first_edge` on. Its range is where a trap it
+        // raises is reported (R3): an operator's token, a conversion's, a built-in's or a call's postfix, an `assert`
+        // call, or a loop's keyword for its `step`.
+        struct instruction_t
+        {
+            opcode_t opcode;
+            uint32_t block;
+            uint32_t first_operand;
+            uint32_t operand_count;
+            uint32_t first_result;
+            uint32_t result_count;
+            uint32_t first_edge;
+            uint32_t edge_count;
+            uint32_t immediate; // a call's callee, a trap's trap_t; 0 otherwise
+            source::range_t range;
+        };
+
+        enum class region_kind_t : uint32_t
+        {
+            function = 0, // the body: region 0, with the entry as its header and no merge
+            selection,    // an `if` chain, a ternary, an `&&` or `||` chain or an `assert`
+            loop,
+        };
+
+        // The exits a region records, which the merge-block model has no form for (R2), each a capability (R8).
+        constexpr uint32_t REGION_EXIT_RETURN = 1u << 0; // a `return` inside it
+        constexpr uint32_t REGION_EXIT_JUMP = 1u << 1;   // a labelled `break` or `continue` past a loop it is in
+        constexpr uint32_t REGION_EXIT_DEFER = 1u << 2;  // an edge of a defer chain, into its cleanup or out of it
+
+        // A region: its header, which dominates every block in it, and where control leaves it: a selection's merge,
+        // and a loop's merge, its body's entry, whose first instruction is the iteration's step (R5), and its continue
+        // target. A merge is NO_BLOCK when no path reaches it.
+        struct region_t
+        {
+            region_kind_t kind;
+            uint32_t parent; // the function's region is its own parent
+            uint32_t header;
+            uint32_t merge;
+            uint32_t body;
+            uint32_t continue_target;
+            uint32_t exits; // REGION_EXIT_*
+        };
+
+        // A constant's interning key, by type and bits.
+        struct constant_key_t
+        {
+            uint64_t bits;
+            uint32_t type;
+        };
+
+        inline uint64_t hash(const constant_key_t &key, uint64_t seed)
+        {
+            return core::mix64(key.bits ^ core::mix64(static_cast<uint64_t>(key.type) ^ seed));
+        }
+
+        inline bool equal(const constant_key_t &first, const constant_key_t &second)
+        {
+            return first.bits == second.bits && first.type == second.type;
+        }
+
+        // A function's signature in its program's `types`: its parameters' types, then its results', its declared
+        // results first and then a write-back for each `&mutable` parameter, in parameter order (R4: `&mutable` is
+        // copy-in and copy-out). `&` parameters are by value.
+        struct signature_t
+        {
+            uint32_t first_type;
+            uint32_t parameter_count;
+            uint32_t result_count; // the declared results and the write-backs
+            uint32_t write_back_count;
+        };
+
+        struct function_t
+        {
+            semantic::symbol_t symbol;
+            uint32_t file;        // the program's file it is in
+            source::range_t name; // its name's range, where E9908 is reported
+            signature_t signature;
+            bool built;                        // false until built, and for a function E9908 stopped
+            core::array_t<value_row_t> values; // [0] is none
+            core::array_t<block_t> blocks;     // [0] is the entry
+            core::array_t<instruction_t> instructions;
+            core::array_t<value_t> operands;
+            core::array_t<edge_t> edges;
+            core::array_t<value_t> arguments;
+            core::array_t<region_t> regions; // [0] is the function's
+            core::hash_map_t<constant_key_t, uint32_t> _constants;
+        };
+
+        // A program: every function of every module, in symbol id order, each called by its index here (R1). A
+        // function is built by build_function alone, so a compile-time call can build its callee on demand (V15), and a
+        // call needs only its callee's signature.
+        struct program_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            core::array_t<function_t> functions;
+            core::array_t<type_t> types;                     // the signatures'
+            core::hash_map_t<uint32_t, uint32_t> _by_symbol; // a function symbol's id to its index
+            int32_t entry;                                   // the model's entry's index, or -1
+        };
+
+        // ---- building (builder.cpp) ---------------------------------------------------------------------------------
+
+        // A function's IR is at most this many operands, plus this many for each byte of its source from its name to
+        // its closing `}`, block arguments included (Found 9, E9908): counted as R4 constructs it, each edge to a join
+        // passing a value for each slot its construct writes, before the join takes the values its edges agree on.
+        // SSA can be quadratic in the source, and this is linear in it, so hostile input costs at most a constant
+        // factor more than written code of its size, in the IR and in the builder's work alike.
+        constexpr uint32_t FUNCTION_OPERANDS_BASE = 4096;
+        constexpr uint32_t FUNCTION_OPERANDS_PER_BYTE = 32;
+
+        // Lists every function of a compiled model, with its signature, and builds none. False when the allocator
+        // refuses.
+        bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir);
+        // Builds the function at `index` of a declared program from the model (R4), and reports E9908 at its name into
+        // `diagnostics` when its IR would pass the limit, leaving it unbuilt. Its builder recurses over the tree's
+        // nesting alone (R11). False when an allocator refuses.
+        bool build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index);
+        // Declares the program, then builds every function in order.
+        bool build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir);
+        void destroy(program_t *program);
+        // The index of a function symbol's function; false when it has none.
+        bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index);
+
+        // ---- verifying (verifier.cpp) -------------------------------------------------------------------------------
+
+        // Whether a built function keeps the IR's invariants (R6): its structure, SSA dominance, reachability, types,
+        // positions, regions and counts. It is the compiler's check on itself, run after the builder and after every
+        // pass in every build. On a violation it appends the first one's text to `message`, naming the function, the
+        // block, the instruction and the rule, and returns false; a caller makes that an internal error, never a
+        // diagnostic. It needs no recursion. False also when its scratch can't grow, with that said in `message`.
+        bool verify(const program_t *program, uint32_t function, core::string_builder_t *message);
+
+        // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
+
+        // The program as text, for golden tests (K6): each function's index, name and signature, then a built one's
+        // regions and its blocks with their parameters, instructions and edges, each position as `@line:column`. The
+        // format is stable: tests compare it byte for byte. False when `out` can't grow.
+        bool dump(const program_t *program, const semantic::model_t *model, const core::interner_t *interner, const source::registry_t *registry, core::string_builder_t *out);
+        bool dump_function(const program_t *program, const semantic::model_t *model, const core::interner_t *interner, const source::registry_t *registry, uint32_t function, core::string_builder_t *out);
+    } // namespace ir
+} // namespace pyco

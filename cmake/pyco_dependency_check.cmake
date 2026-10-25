@@ -36,6 +36,9 @@ set(allowed
 # _ZNKSt), operator new and delete (_Znw, _Zna, _Zdl, _Zda), exceptions (__cxa_, __gxx_personality, _Unwind_) and RTTI
 # or virtual tables (_ZTI, _ZTS, _ZTV).
 set(forbidden_pattern "^(_ZSt|_ZNSt|_ZNKSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|__gxx_personality|_Unwind_|_ZTI|_ZTS|_ZTV)")
+# The tests' own namespaces, pyco::test and the IR interpreter's pyco::interpreter, anywhere in a name, needed or
+# defined: the library never holds a test oracle (plans/003 06 R10).
+set(tests_pattern "4pyco(4test|11interpreter)[0-9]")
 # The sanitizer runtime, allowed only where the sanitizers are built in.
 set(sanitizer_pattern "^(__asan_|__ubsan_|__sanitizer_|__lsan_)")
 
@@ -65,6 +68,8 @@ foreach(line IN LISTS lines)
     endif()
     if(symbol MATCHES "${forbidden_pattern}")
         list(APPEND violations "${member} ${symbol} (forbidden)")
+    elseif(symbol MATCHES "${tests_pattern}")
+        list(APPEND violations "${member} ${symbol} (a test's, which the library never holds)")
     # `U` is undefined. GNU nm marks a weak undefined symbol `w` or `v` (a weak defined one is `W` or `V`), and a weak
     # reference is still a dependency: counted as defined, it would pass unchecked. MATCHES is case-sensitive.
     elseif(type MATCHES "^[Uwv]$")

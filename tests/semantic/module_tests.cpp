@@ -429,6 +429,40 @@ void the_required_entry_point_is_checked(test::context_t *context)
     run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
+void the_model_names_its_entry(test::context_t *context)
+{
+    // The model's entry (06's Found 1) is the required entry's function when it can be called, and 0 when it is
+    // missing, of another signature, async (M7's, its type the error type) or in error.
+    struct entry_t
+    {
+        const char *text;
+        bool named;
+    };
+    const entry_t ENTRIES[] = {
+        {"main :: function() int {\n    return 1\n}\n", true},
+        {"main :: function() (int, int) {\n    return 1, 2\n}\n", true},
+        {"start :: function() int {\n    return 1\n}\n", false},
+        {"main :: function(count int) int {\n    return count\n}\n", false},
+        {"main :: async function() {\n}\n", false},
+        {"main := 1\n", false},
+    };
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(ENTRIES); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", ENTRIES[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        PYCO_REQUIRE(context, compiled.checked);
+        semantic::symbol_t entry = compiled.model.entry;
+        bool named = entry._value != 0 && semantic::symbol(&compiled.model, entry).kind == semantic::symbol_kind_t::function &&
+                     core::equal(core::text_of(&compiled.interner, semantic::symbol(&compiled.model, entry).name), core::text("main"));
+        if (named != ENTRIES[index].named || (!ENTRIES[index].named && entry._value != 0))
+        {
+            test::fail_at(context, __FILE__, __LINE__, ENTRIES[index].text);
+        }
+        destroy_program(&compiled);
+    }
+}
+
 void the_dump_shows_imports(test::context_t *context)
 {
     // K6 for modules: an import's names are symbols of their file, a module name with the module it reaches and an

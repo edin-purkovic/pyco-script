@@ -1,7 +1,7 @@
 // spec/expectations.cpp - each example compiled as far as the compiler goes and compared with its tags (plans/003 03
 // R3, R7, R8, and 04): the reach, which is the codes the built phases' tables hold; the exact comparison within it, by
-// code, severity and whole range; what lies beyond it, held to the tags it meets; and V16's verdict, with the
-// manifest's entry.
+// code, severity and whole range; what lies beyond it, held to the tags it meets; the run's tags, judged by the IR
+// interpreter from 06 (R10); and V16's verdict, with the manifest's entry.
 
 #include "spec.h"
 
@@ -135,7 +135,7 @@ namespace pyco
 
         bool built(phase_t phase)
         {
-            return phase == phase_t::lexer || phase == phase_t::parser || phase == phase_t::checker;
+            return phase == phase_t::lexer || phase == phase_t::parser || phase == phase_t::checker || phase == phase_t::run;
         }
 
         bool reached(code_t code)
@@ -200,6 +200,39 @@ namespace pyco
             return core::equal(path, core::text("test"));
         }
 
+        // The compiled program's IR, each function verified, then its entry run under the runner's limits. A verifier's
+        // violation, or IR the interpreter can't run, is `internal`'s text. False when an allocator refused.
+        static bool _run(compiled_t *compiled)
+        {
+            if (compiled->model.status != semantic::status_t::compiled || diagnostics::has_errors(&compiled->diagnostics))
+            {
+                return true;
+            }
+            for (uint32_t function = 0; function < compiled->ir.functions.count; function++)
+            {
+                if (!ir::verify(&compiled->ir, function, &compiled->internal))
+                {
+                    return true;
+                }
+            }
+            if (compiled->ir.entry < 0)
+            {
+                return true;
+            }
+            interpreter::limits_t limits = {.recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET};
+            interpreter::ran_t ran = interpreter::run(&compiled->ir, static_cast<uint32_t>(compiled->ir.entry), {.data = nullptr, .count = 0}, limits, &compiled->outcome);
+            if (ran == interpreter::ran_t::refused)
+            {
+                return false;
+            }
+            if (ran == interpreter::ran_t::unbuilt)
+            {
+                return core::append(&compiled->internal, core::text("the run reached a function that was not built"));
+            }
+            compiled->ran = true;
+            return true;
+        }
+
         bool compile(const specification_t *specification, uint32_t example, compiled_t *compiled)
         {
             const allocator_t *allocator = compiled->allocator;
@@ -211,13 +244,23 @@ namespace pyco
             compiled->example_files = {.allocator = allocator};
             compiled->reported = {.allocator = allocator};
             compiled->unsupported = {};
+            compiled->ir = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
+            compiled->ran = false;
+            compiled->outcome = {.allocator = allocator};
+            compiled->internal = {.bytes = {.allocator = allocator}};
             const example_t &shown = specification->examples.data[example];
             _example_source_t files = {.specification = specification, .example = &shown};
             semantic::resolver_source_t source = {.user_data = &files, .list = _list, .read = _read, .is_host_module = _is_host_module};
             // The root's file is main.pyco, the text before the first file marker (README "Programs of several files").
             bool kept = semantic::resolve(source, specification->files.data[shown.first_file].path, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
             kept = kept && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, {.required_entry = core::text("main")});
+            // E9908 is the builder's, reported before the list is finished.
+            if (kept && compiled->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&compiled->diagnostics))
+            {
+                kept = ir::build_program(&compiled->model, &compiled->program, &compiled->registry, &compiled->diagnostics, &compiled->ir);
+            }
             kept = kept && diagnostics::finish(&compiled->diagnostics, &compiled->registry);
+            kept = kept && _run(compiled);
             if (kept && compiled->model.status == semantic::status_t::unsupported)
             {
                 compiled->unsupported = semantic::feature_name(compiled->model.feature);
@@ -294,8 +337,47 @@ namespace pyco
             return clean;
         }
 
+        bool append_results(core::string_builder_t *out, const interpreter::outcome_t *outcome)
+        {
+            bool written = true;
+            for (uint32_t index = 0; index < outcome->results.count && written; index++)
+            {
+                uint64_t bits = outcome->results.data[index];
+                ir::type_t type = outcome->types.data[index];
+                written = index == 0 || core::append(out, core::text(", "));
+                if (!written)
+                {
+                    break;
+                }
+                if (ir::same(type, ir::TYPE_BOOL))
+                {
+                    written = core::append(out, core::text(bits ? "true" : "false"));
+                }
+                else if (ir::same(type, ir::TYPE_FLOAT32))
+                {
+                    written = core::append_float(out, core::float32_of(static_cast<uint32_t>(bits)));
+                }
+                else if (ir::same(type, ir::TYPE_FLOAT64))
+                {
+                    written = core::append_float(out, core::float64_of(bits));
+                }
+                else if (ir::is_signed(type))
+                {
+                    written = core::append_integer(out, static_cast<int64_t>(bits));
+                }
+                else
+                {
+                    written = core::append_unsigned(out, bits);
+                }
+            }
+            return written;
+        }
+
         void destroy(compiled_t *compiled)
         {
+            core::destroy(&compiled->internal.bytes);
+            interpreter::destroy(&compiled->outcome);
+            ir::destroy(&compiled->ir);
             core::destroy(&compiled->reported);
             core::destroy(&compiled->example_files);
             semantic::destroy(&compiled->model);
@@ -346,9 +428,13 @@ namespace pyco
             for (uint32_t tag = 0; tag < shown.tag_count && kept; tag++)
             {
                 const tag_t &expected = specification->tags.data[shown.first_tag + tag];
+                if (expected.kind == tag_kind_t::value || expected.kind == tag_kind_t::trap)
+                {
+                    continue; // the run's (compare_run)
+                }
                 if (!_is_diagnostic(expected.kind))
                 {
-                    _waits_for(comparison, phase_t::run);
+                    _waits_for(comparison, phase_t::run); // the test host's events and log, M5's
                 }
                 else if (!reached(expected.code))
                 {
@@ -369,6 +455,76 @@ namespace pyco
                 }
             }
             core::destroy(&matched);
+            return kept;
+        }
+
+        // The line, from 1, of byte `offset` of a text.
+        static uint32_t _line_in(core::string_view_t text, uint32_t offset)
+        {
+            uint32_t line = 1;
+            for (uint32_t at = 0; at < offset && at < text.length; at++)
+            {
+                line += text.data[at] == '\n' ? 1 : 0;
+            }
+            return line;
+        }
+
+        // Whether the run meets a value or trap tag.
+        static bool _meets(const specification_t *specification, const compiled_t *compiled, const tag_t &expected, bool *met)
+        {
+            const interpreter::outcome_t &outcome = compiled->outcome;
+            if (expected.kind == tag_kind_t::value)
+            {
+                if (outcome.trap != ir::trap_t::none)
+                {
+                    *met = false;
+                    return true;
+                }
+                core::string_builder_t written = {.bytes = {.allocator = compiled->allocator}};
+                bool kept = append_results(&written, &outcome);
+                *met = kept && core::equal(core::view(&written), expected.text);
+                core::destroy(&written.bytes);
+                return kept;
+            }
+            // A trap of the tag's name at an operation on its line (README "Examples").
+            if (outcome.trap == ir::trap_t::none || !core::equal(ir::trap_name(outcome.trap), expected.text))
+            {
+                *met = false;
+                return true;
+            }
+            source::position_t position = source::position(&compiled->registry, outcome.range.start);
+            uint32_t file = position.file < compiled->example_files.count ? compiled->example_files.data[position.file] : UINT32_MAX;
+            *met = file == expected.file && position.line == _line_in(specification->files.data[expected.file].text, expected.at);
+            return true;
+        }
+
+        bool compare_run(const specification_t *specification, uint32_t example, const compiled_t *compiled, comparison_t *comparison)
+        {
+            const example_t &shown = specification->examples.data[example];
+            bool kept = true;
+            if (compiled->internal.bytes.count > 0)
+            {
+                return core::push(&comparison->mismatches, mismatch_t{.kind = mismatch_kind_t::internal, .index = 0});
+            }
+            for (uint32_t tag = 0; tag < shown.tag_count && kept; tag++)
+            {
+                const tag_t &expected = specification->tags.data[shown.first_tag + tag];
+                if (expected.kind != tag_kind_t::value && expected.kind != tag_kind_t::trap)
+                {
+                    continue;
+                }
+                if (!compiled->ran)
+                {
+                    // A compilation that did not end `compiled`: its diagnostics say why, or `unsupported` lists it.
+                    continue;
+                }
+                bool met = false;
+                kept = _meets(specification, compiled, expected, &met);
+                if (kept && !met)
+                {
+                    kept = core::push(&comparison->mismatches, mismatch_t{.kind = mismatch_kind_t::unmet, .index = shown.first_tag + tag});
+                }
+            }
             return kept;
         }
 
@@ -418,6 +574,7 @@ namespace pyco
             bool compiled = compile(specification, example, &judgement->compiled);
             const reported_t *reported = judgement->compiled.reported.data;
             bool compared = compare(specification, example, {.data = reported, .count = judgement->compiled.reported.count}, judgement->compiled.unsupported.length != 0, &judgement->comparison);
+            compared = compared && compiled && compare_run(specification, example, &judgement->compiled, &judgement->comparison);
             judgement->entry = entry_for(manifest, example);
             bool accounted = !compiled || errors_accounted_for(&judgement->compiled.model);
             judgement->verdict = verdict(judgement->read && compiled, accounted, &judgement->comparison, judgement->compiled.unsupported, judgement->entry);

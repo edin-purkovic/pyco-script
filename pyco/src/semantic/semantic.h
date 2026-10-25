@@ -266,6 +266,10 @@ namespace pyco
             core::array_t<type_t> types;     // an expression's type where it is used, after any adaptation (R7)
             core::array_t<value_t> values;   // a constant expression's value, in that type
             core::array_t<resolution_t> resolutions;
+            // A chain's leading untyped constants, two or more, which fold to one untyped value that the chain's first
+            // typed operand then gives its type (03): that value in that type, by the chain's node. No node holds the
+            // folded operands, so the IR builder reads them here (plans/003 06, found while building).
+            core::hash_map_t<uint32_t, value_t> prefixes;
         };
 
         // How a compilation ended. **Unsupported is not a catalogue code** (02 R1): the compiler stopped short of a
@@ -387,6 +391,7 @@ namespace pyco
             core::array_t<constant_t> constants; // [0] is none
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;
+            symbol_t entry;    // the required entry point (20 "Entry points"), 0 when none was asked, found, or can run
             feature_t feature; // when unsupported
             uint32_t feature_file;
             source::range_t feature_range;
@@ -412,6 +417,8 @@ namespace pyco
         type_t type_of(const model_t *model, uint32_t file, uint32_t node);
         value_t value_of(const model_t *model, uint32_t file, uint32_t node);
         resolution_t resolution_of(const model_t *model, uint32_t file, uint32_t node);
+        // A chain node's folded untyped prefix, in the chain's type; 0 when it has none.
+        value_t prefix_of(const model_t *model, uint32_t file, uint32_t node);
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol);
         const constant_t &constant(const model_t *model, value_t value);
 

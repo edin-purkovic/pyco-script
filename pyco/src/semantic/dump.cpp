@@ -180,6 +180,11 @@ namespace pyco
             {
                 written = core::append(out, core::text(" ~ ")) && core::append(out, _resolution_name(resolution));
             }
+            value_t prefix = prefix_of(dump->model, dump->file, node);
+            if (written && prefix._value != 0)
+            {
+                written = core::append(out, core::text(" prefix = ")) && append_constant(out, dump->model, prefix);
+            }
             return written;
         }
 

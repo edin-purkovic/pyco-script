@@ -1,0 +1,516 @@
+// tests/ir/verifier_tests.cpp - the IR's verifier (plans/003 06 R6): it passes what the builder makes, and each rule
+// fails on IR broken in that one way, naming the rule. Each case builds the program afresh, breaks one thing, and
+// holds the first violation's text to the rule's.
+
+#include "programs.h"
+
+#include <stdio.h>
+#include <string.h>
+
+using namespace pyco;
+
+// A function with a selection that returns, and a caller with a loop whose body holds a `defer`, and a `break` and a
+// `continue` through it, so its chain ends in a `switch` of two cases; a call, an `assert` and a trapping conversion.
+static const char PROGRAM[] = "helper :: function(value int) int {\n    if value > 100 {\n        return 0\n    }\n    return value + 1\n}\n\n"
+                              "main :: function() int8 {\n    total := 0\n    while total < 10 {\n        defer { total += 1 }\n        if total > 5 {\n            break\n        }\n        if total == 3 {\n            continue\n        }\n"
+                              "        total = helper(total)\n    }\n    assert(total > 0)\n    return int8(total)\n}\n";
+
+enum class _broken_t : uint32_t
+{
+    terminator,
+    operand,
+    operand_type,
+    arguments,
+    dominance,
+    reachability,
+    exit,
+    return_exit,
+    step_missing,
+    step_elsewhere,
+    constant,
+    trap,
+    call,
+    conversion,
+    range,
+    switch_case,
+    switch_repeated,
+    region_shape,
+    header,
+};
+
+static uint32_t _find(const ir::function_t *function, ir::opcode_t opcode)
+{
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        if (function->instructions.data[index].opcode == opcode)
+        {
+            return index;
+        }
+    }
+    return UINT32_MAX;
+}
+
+static uint32_t _region_of_kind(const ir::function_t *function, ir::region_kind_t kind, uint32_t after)
+{
+    for (uint32_t index = after + 1; index < function->regions.count; index++)
+    {
+        if (function->regions.data[index].kind == kind)
+        {
+            return index;
+        }
+    }
+    return UINT32_MAX;
+}
+
+// Breaks `function` in one way; false when the program lacks what that needs.
+static bool _break(ir::program_t *program, _broken_t broken)
+{
+    ir::function_t *helper = &program->functions.data[0];
+    ir::function_t *main = &program->functions.data[1];
+    switch (broken)
+    {
+    case _broken_t::terminator:
+    {
+        // main's entry ends in a jump; a step there leaves it with no terminator.
+        ir::block_t &entry = main->blocks.data[0];
+        main->instructions.data[entry.first_instruction + entry.instruction_count - 1].opcode = ir::opcode_t::step;
+        return true;
+    }
+    case _broken_t::operand:
+    {
+        uint32_t add = _find(helper, ir::opcode_t::add);
+        if (add == UINT32_MAX)
+        {
+            return false;
+        }
+        helper->operands.data[helper->instructions.data[add].first_operand] = {0};
+        return true;
+    }
+    case _broken_t::operand_type:
+    {
+        uint32_t add = _find(main, ir::opcode_t::add);
+        uint32_t less = _find(main, ir::opcode_t::less);
+        if (add == UINT32_MAX || less == UINT32_MAX)
+        {
+            return false;
+        }
+        main->operands.data[main->instructions.data[add].first_operand] = {main->instructions.data[less].first_result};
+        return true;
+    }
+    case _broken_t::arguments:
+    {
+        for (uint32_t edge = 0; edge < main->edges.count; edge++)
+        {
+            if (main->edges.data[edge].argument_count > 0)
+            {
+                main->edges.data[edge].argument_count--;
+                return true;
+            }
+        }
+        return false;
+    }
+    case _broken_t::dominance:
+    {
+        // helper's add reads its own result.
+        uint32_t add = _find(helper, ir::opcode_t::add);
+        if (add == UINT32_MAX)
+        {
+            return false;
+        }
+        helper->operands.data[helper->instructions.data[add].first_operand] = {helper->instructions.data[add].first_result};
+        return true;
+    }
+    case _broken_t::reachability:
+    {
+        // The assert's branch taken to its trap both ways: the block after it is reached no more.
+        uint32_t trap = _find(main, ir::opcode_t::trap);
+        for (uint32_t instruction = 0; instruction < main->instructions.count && trap != UINT32_MAX; instruction++)
+        {
+            const ir::instruction_t &row = main->instructions.data[instruction];
+            if (row.opcode == ir::opcode_t::branch && main->edges.data[row.first_edge + 1].target == main->instructions.data[trap].block)
+            {
+                main->edges.data[row.first_edge].target = main->instructions.data[trap].block;
+                return true;
+            }
+        }
+        return false;
+    }
+    case _broken_t::exit:
+    {
+        // The `if` in the loop's body, whose `break` enters the defer chain.
+        uint32_t loop = _region_of_kind(main, ir::region_kind_t::loop, 0);
+        uint32_t selection = loop == UINT32_MAX ? UINT32_MAX : _region_of_kind(main, ir::region_kind_t::selection, loop);
+        if (selection == UINT32_MAX || main->regions.data[selection].exits == 0)
+        {
+            return false;
+        }
+        main->regions.data[selection].exits = 0;
+        return true;
+    }
+    case _broken_t::return_exit:
+    {
+        uint32_t selection = _region_of_kind(helper, ir::region_kind_t::selection, 0);
+        if (selection == UINT32_MAX)
+        {
+            return false;
+        }
+        helper->regions.data[selection].exits = 0;
+        return true;
+    }
+    case _broken_t::step_missing:
+    {
+        // The loop's body taken to be another of its blocks, which starts with no step.
+        uint32_t loop = _region_of_kind(main, ir::region_kind_t::loop, 0);
+        for (uint32_t block = 0; block < main->blocks.count && loop != UINT32_MAX; block++)
+        {
+            if (main->blocks.data[block].region == loop && block != main->regions.data[loop].body && block != main->regions.data[loop].header)
+            {
+                main->regions.data[loop].body = block;
+                return true;
+            }
+        }
+        return false;
+    }
+    case _broken_t::step_elsewhere:
+    {
+        // The loop made a selection headed by the entry, so its step stands at no loop body's entry.
+        uint32_t loop = _region_of_kind(main, ir::region_kind_t::loop, 0);
+        if (loop == UINT32_MAX)
+        {
+            return false;
+        }
+        main->regions.data[loop].kind = ir::region_kind_t::selection;
+        main->regions.data[loop].header = 0;
+        return true;
+    }
+    case _broken_t::constant:
+    {
+        for (uint32_t value = 1; value < main->values.count; value++)
+        {
+            ir::value_row_t &row = main->values.data[value];
+            if (row.kind == ir::value_kind_t::constant && ir::same(row.type, ir::TYPE_INT32))
+            {
+                row.bits = 1ull << 40;
+                return true;
+            }
+        }
+        return false;
+    }
+    case _broken_t::trap:
+    {
+        uint32_t trap = _find(main, ir::opcode_t::trap);
+        if (trap == UINT32_MAX)
+        {
+            return false;
+        }
+        main->instructions.data[trap].immediate = static_cast<uint32_t>(ir::trap_t::integer_overflow);
+        return true;
+    }
+    case _broken_t::call:
+    {
+        // main's own signature, of no parameters, in place of helper's one.
+        uint32_t call = _find(main, ir::opcode_t::call);
+        if (call == UINT32_MAX)
+        {
+            return false;
+        }
+        main->instructions.data[call].immediate = 1;
+        return true;
+    }
+    case _broken_t::conversion:
+    {
+        // int32 to int8 may trap, so `convert`, which never does, does not hold it.
+        uint32_t conversion = _find(main, ir::opcode_t::convert_checked);
+        if (conversion == UINT32_MAX)
+        {
+            return false;
+        }
+        main->instructions.data[conversion].opcode = ir::opcode_t::convert;
+        return true;
+    }
+    case _broken_t::range:
+    {
+        uint32_t add = _find(helper, ir::opcode_t::add);
+        if (add == UINT32_MAX)
+        {
+            return false;
+        }
+        helper->instructions.data[add].range = {};
+        return true;
+    }
+    case _broken_t::switch_case:
+    {
+        // A case that is the selector itself, no constant.
+        uint32_t found = _find(main, ir::opcode_t::switch_branch);
+        if (found == UINT32_MAX)
+        {
+            return false;
+        }
+        const ir::instruction_t &row = main->instructions.data[found];
+        main->operands.data[row.first_operand + 1] = main->operands.data[row.first_operand];
+        return true;
+    }
+    case _broken_t::switch_repeated:
+    {
+        // Two cases one constant.
+        uint32_t found = _find(main, ir::opcode_t::switch_branch);
+        if (found == UINT32_MAX || main->instructions.data[found].operand_count < 3)
+        {
+            return false;
+        }
+        const ir::instruction_t &row = main->instructions.data[found];
+        main->operands.data[row.first_operand + 2] = main->operands.data[row.first_operand + 1];
+        return true;
+    }
+    case _broken_t::region_shape:
+    {
+        // A selection headed by a block inside it.
+        uint32_t selection = _region_of_kind(helper, ir::region_kind_t::selection, 0);
+        for (uint32_t block = 0; block < helper->blocks.count && selection != UINT32_MAX; block++)
+        {
+            if (helper->blocks.data[block].region == selection)
+            {
+                helper->regions.data[selection].header = block;
+                return true;
+            }
+        }
+        return false;
+    }
+    case _broken_t::header:
+    {
+        // The assert's trap block put in the loop's `if`, whose header, in the loop's body, does not dominate it.
+        uint32_t loop = _region_of_kind(main, ir::region_kind_t::loop, 0);
+        uint32_t selection = loop == UINT32_MAX ? UINT32_MAX : _region_of_kind(main, ir::region_kind_t::selection, loop);
+        uint32_t trap = _find(main, ir::opcode_t::trap);
+        if (selection == UINT32_MAX || trap == UINT32_MAX)
+        {
+            return false;
+        }
+        main->blocks.data[main->instructions.data[trap].block].region = selection;
+        return true;
+    }
+    }
+    return false;
+}
+
+void the_verifier_finds_each_violation(test::context_t *context)
+{
+    struct row_t
+    {
+        _broken_t broken;
+        const char *rule; // the violation's text names it
+    };
+    const row_t ROWS[] = {
+        {_broken_t::terminator, "a block ends in exactly one terminator, its last instruction"},
+        {_broken_t::operand, "an operand is no value"},
+        {_broken_t::operand_type, "its operands and its result are not of one type its operation takes"},
+        {_broken_t::arguments, "an edge passes another number of arguments than its target has parameters"},
+        {_broken_t::dominance, "an operand's definition does not dominate it"},
+        {_broken_t::reachability, "it is not reachable from the entry"},
+        {_broken_t::exit, "an edge leaves a region that does not record it as an exit"},
+        {_broken_t::return_exit, "a return leaves a region that does not record it"},
+        {_broken_t::step_missing, "a loop body's entry does not start with its step"},
+        {_broken_t::step_elsewhere, "a step stands elsewhere than at a loop body's entry"},
+        {_broken_t::constant, "a constant's bits are not canonical for its type"},
+        {_broken_t::trap, "a trap raises one its operation's row does not hold"},
+        {_broken_t::call, "it passes or takes another number of values than its callee's signature"},
+        {_broken_t::conversion, "it is no conversion its table holds"},
+        {_broken_t::range, "an instruction that may trap has no range"},
+        {_broken_t::switch_case, "a switch's cases are distinct constants of its selector's type"},
+        {_broken_t::switch_repeated, "a switch's cases are distinct constants of its selector's type"},
+        {_broken_t::region_shape, "a region is not shaped as its kind is"},
+        {_broken_t::header, "a region it is in has a header that does not dominate it"},
+    };
+    built_program_t built = {};
+    build_text(context->allocator, PROGRAM, &built);
+    PYCO_REQUIRE(context, built.built && built.ir.functions.count == 2);
+    destroy(&built);
+    for (const row_t &row : ROWS)
+    {
+        build_text(context->allocator, PROGRAM, &built);
+        bool broken = built.built && _break(&built.ir, row.broken);
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bool passed = ir::verify(&built.ir, 0, &message) && ir::verify(&built.ir, 1, &message);
+        uint32_t at = 0;
+        bool named = !passed && core::find(core::view(&message), core::text(row.rule), &at);
+        if (!broken || !named)
+        {
+            printf("rule %u (%s): %s%.*s\n", static_cast<uint32_t>(row.broken), row.rule, broken ? "" : "not broken; ", static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        PYCO_CHECK(context, broken && named);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+// ---- dominance on random graphs ------------------------------------------------------------------------------------
+
+// A function built by hand: `count` blocks, block i jumping to i + 1 or branching to i + 1 and a random block,
+// forward or back, so every block is reached and dominance varies; the last returns. Block `defined` holds an `add`,
+// and block `used` an `add` of its result, after it when the two are one block and `after`.
+static void _random_function(ir::program_t *program, test::random_t *random, uint32_t count, uint32_t defined, uint32_t used, bool after, core::array_t<uint32_t> *successors)
+{
+    const allocator_t *allocator = program->allocator;
+    ir::function_t function = {
+        .symbol = {0},
+        .file = 0,
+        .name = {.start = {1}, .end = {2}},
+        .signature = {.first_type = 0, .parameter_count = 0, .result_count = 0, .write_back_count = 0},
+        .built = true,
+        .values = {.allocator = allocator},
+        .blocks = {.allocator = allocator},
+        .instructions = {.allocator = allocator},
+        .operands = {.allocator = allocator},
+        .edges = {.allocator = allocator},
+        .arguments = {.allocator = allocator},
+        .regions = {.allocator = allocator},
+        ._constants = {.allocator = allocator},
+    };
+    source::range_t range = {.start = {1}, .end = {2}};
+    bool kept = core::push(&function.values, ir::value_row_t{}) && core::push(&function.values, ir::value_row_t{.kind = ir::value_kind_t::constant, .type = ir::TYPE_INT32, .owner = 0, .index = 0, .bits = 1}) &&
+                core::push(&function.values, ir::value_row_t{.kind = ir::value_kind_t::constant, .type = ir::TYPE_BOOL, .owner = 0, .index = 0, .bits = 1}) &&
+                core::push(&function.regions, ir::region_t{.kind = ir::region_kind_t::function, .parent = 0, .header = 0, .merge = ir::NO_BLOCK, .body = ir::NO_BLOCK, .continue_target = ir::NO_BLOCK, .exits = 0});
+    const ir::value_t one = {1};
+    const ir::value_t truth = {2};
+    // The value `defined` gives: its add's result, numbered once its instruction is made.
+    ir::value_t result = {0};
+    // The use's instruction, whose operand is set once the definition's result is known.
+    uint32_t use = UINT32_MAX;
+    core::clear(successors);
+    for (uint32_t block = 0; block < count && kept; block++)
+    {
+        kept = core::push(&function.blocks, ir::block_t{.first_parameter = 0, .parameter_count = 0, .first_instruction = function.instructions.count, .instruction_count = 0, .region = 0, .flags = 0});
+        // The definition and the use, in the order asked when they share the block.
+        for (uint32_t place = 0; place < 2 && kept; place++)
+        {
+            bool defines = block == defined && (place == 0) == (block != used || after);
+            bool uses = block == used && !defines && (block != defined || (place == 0) != after);
+            if (!defines && !uses)
+            {
+                continue;
+            }
+            uint32_t instruction = function.instructions.count;
+            uint32_t first_operand = function.operands.count;
+            kept = core::push(&function.operands, defines ? one : result) && core::push(&function.operands, one);
+            uint32_t first_result = function.values.count;
+            kept = kept && core::push(&function.values, ir::value_row_t{.kind = ir::value_kind_t::result, .type = ir::TYPE_INT32, .owner = instruction, .index = 0, .bits = 0});
+            kept = kept && core::push(&function.instructions, ir::instruction_t{.opcode = ir::opcode_t::add, .block = block, .first_operand = first_operand, .operand_count = 2, .first_result = first_result, .result_count = 1, .first_edge = 0, .edge_count = 0, .immediate = 0, .range = range});
+            if (defines)
+            {
+                result = {first_result};
+            }
+            else
+            {
+                use = instruction;
+            }
+            function.blocks.data[block].instruction_count++;
+        }
+        // The terminator: the last block returns, and every other one goes on to the next, and maybe elsewhere too.
+        uint32_t first_edge = function.edges.count;
+        uint32_t other = test::below(random, count);
+        bool branches = block + 1 < count && test::below(random, 3) != 0;
+        ir::opcode_t opcode = block + 1 == count ? ir::opcode_t::return_values : (branches ? ir::opcode_t::branch : ir::opcode_t::jump);
+        uint32_t first_operand = function.operands.count;
+        if (branches)
+        {
+            kept = kept && core::push(&function.operands, truth);
+        }
+        if (block + 1 < count)
+        {
+            kept = kept && core::push(&function.edges, ir::edge_t{.target = block + 1, .first_argument = 0, .argument_count = 0}) && core::push(successors, block * count + block + 1);
+        }
+        if (branches)
+        {
+            kept = kept && core::push(&function.edges, ir::edge_t{.target = other, .first_argument = 0, .argument_count = 0}) && core::push(successors, block * count + other);
+        }
+        uint32_t edges = function.edges.count - first_edge;
+        kept = kept && core::push(&function.instructions, ir::instruction_t{.opcode = opcode, .block = block, .first_operand = first_operand, .operand_count = branches ? 1u : 0u, .first_result = 0, .result_count = 0, .first_edge = first_edge, .edge_count = edges, .immediate = 0, .range = range});
+        function.blocks.data[block].instruction_count++;
+    }
+    // The use reads the definition's result, whichever came first.
+    if (kept && use != UINT32_MAX)
+    {
+        function.operands.data[function.instructions.data[use].first_operand] = result;
+    }
+    PYCO_UNUSED(kept && core::push(&program->functions, function));
+}
+
+// Whether `defined` dominates `used`: no path from the entry reaches `used` without passing `defined`.
+static bool _dominates_by_search(uint32_t count, uint32_t defined, uint32_t used, const core::array_t<uint32_t> *successors, core::array_t<uint32_t> *stack)
+{
+    if (defined == 0 || defined == used)
+    {
+        return true;
+    }
+    core::array_t<uint8_t> seen = {.allocator = stack->allocator};
+    bool kept = core::resize(&seen, count);
+    for (uint32_t block = 0; block < count && kept; block++)
+    {
+        seen.data[block] = block == defined ? 1 : 0;
+    }
+    core::clear(stack);
+    kept = kept && core::push(stack, 0u);
+    if (kept)
+    {
+        seen.data[0] = 1;
+    }
+    bool reached = false;
+    while (kept && stack->count > 0 && !reached)
+    {
+        uint32_t block = stack->data[--stack->count];
+        reached = block == used;
+        for (uint32_t index = 0; index < successors->count && kept; index++)
+        {
+            uint32_t from = successors->data[index] / count;
+            uint32_t to = successors->data[index] % count;
+            if (from == block && !seen.data[to])
+            {
+                seen.data[to] = 1;
+                kept = core::push(stack, to);
+            }
+        }
+    }
+    core::destroy(&seen);
+    return !reached;
+}
+
+void the_verifier_judges_dominance_on_random_graphs(test::context_t *context)
+{
+    // The verifier's dominators against a search that removes the definition's block (AM1): a use is accepted
+    // exactly when its definition's block dominates its own, or stands before it in one block, on random graphs of
+    // forward and back edges.
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t iterations = test::iterations(context, 2000);
+    core::array_t<uint32_t> successors = {.allocator = context->allocator};
+    core::array_t<uint32_t> stack = {.allocator = context->allocator};
+    uint32_t wrong = 0;
+    uint32_t dominated = 0;
+    for (uint32_t iteration = 0; iteration < iterations; iteration++)
+    {
+        ir::program_t program = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+        uint32_t count = 2 + test::below(&random, 40);
+        uint32_t defined = test::below(&random, count);
+        uint32_t used = test::below(&random, count);
+        bool after = test::below(&random, 2) == 0;
+        _random_function(&program, &random, count, defined, used, after, &successors);
+        PYCO_REQUIRE(context, program.functions.count == 1);
+        bool expected = defined == used ? after : _dominates_by_search(count, defined, used, &successors, &stack);
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bool accepted = ir::verify(&program, 0, &message);
+        if (accepted != expected)
+        {
+            if (wrong++ == 0)
+            {
+                printf("%u blocks, defined in b%u, used in b%u%s: expected %s, verified %s: %.*s\n", count, defined, used, defined == used ? (after ? " after it" : " before it") : "", expected ? "valid" : "invalid", accepted ? "valid" : "invalid",
+                       static_cast<int>(message.bytes.count), message.bytes.data);
+            }
+        }
+        dominated += expected ? 1 : 0;
+        core::destroy(&message.bytes);
+        ir::destroy(&program);
+    }
+    // Both answers come up often enough to be tested.
+    PYCO_CHECK(context, wrong == 0 && dominated > iterations / 8 && dominated < iterations - iterations / 8);
+    core::destroy(&successors);
+    core::destroy(&stack);
+}

@@ -46,7 +46,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
     PYCO_CHECK(context, spec::reached(code_t::e0501) && spec::reached(code_t::w0201) && spec::reached(code_t::w0401) && spec::reached(code_t::w0501) && spec::reached(code_t::w1702));
     PYCO_CHECK(context, spec::phase_of(code_t::e0607) == spec::phase_t::checker && !spec::reached(code_t::e0607) && !spec::reached(code_t::e1801));
-    PYCO_CHECK(context, spec::built(spec::phase_t::lexer) && spec::built(spec::phase_t::parser) && spec::built(spec::phase_t::checker) && !spec::built(spec::phase_t::run));
+    PYCO_CHECK(context, spec::built(spec::phase_t::lexer) && spec::built(spec::phase_t::parser) && spec::built(spec::phase_t::checker) && spec::built(spec::phase_t::run));
 }
 
 void examples_are_resolved_from_main(test::context_t *context)
@@ -181,9 +181,10 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
     spec::comparison_t comparison = {.mismatches = {.allocator = context->allocator}};
     PYCO_REQUIRE(context, spec::compare(&specification, 0, {.data = &longer, .count = 1}, false, &comparison));
     PYCO_CHECK(context, comparison.mismatches.count == 2 && comparison.mismatches.data[0].index == 0 && comparison.mismatches.data[1].index == specification.examples.data[0].first_tag);
-    // A trap waits for a run; an example with nothing to expect and nothing reported waits for nothing.
+    // A trap is the run's to judge (compare_run), so it waits for nothing here; nor does an example with nothing to
+    // expect and nothing reported.
     PYCO_REQUIRE(context, spec::compare(&specification, 1, {.data = nullptr, .count = 0}, false, &comparison));
-    PYCO_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::run);
+    PYCO_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::none);
     PYCO_REQUIRE(context, spec::compare(&specification, 2, {.data = nullptr, .count = 0}, false, &comparison));
     PYCO_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::none);
     // A syntax diagnostic where none is tagged.
@@ -266,7 +267,8 @@ void examples_are_judged_whole(test::context_t *context)
 {
     // judge: an example compiled, compared and given its verdict against the manifest, as
     // every_example_agrees_with_its_tags counts them. An example the reader could not read fails, whatever its
-    // compilation does.
+    // compilation does. A run's value and trap tags are met by what the interpreter's run of `main` does (R10): its
+    // value in its text form, and its trap's name on the tag's line.
     static const char CHAPTER[] = "```pyco\nmain :: function() int {\n    return 1\n}\n\nX :: (1   # expect error E0121 at end\n```\n"
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return 1\n}\n# expect: 1\n```\n"
@@ -277,17 +279,23 @@ void examples_are_judged_whole(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return 1\n}\n# expect error E0201\n```\n"
                                   "\n"
-                                  "```pyco\nmain :: function() int {\n    return 2\n}\n# expect: 2\n```\n";
+                                  "```pyco\nmain :: function() int {\n    return 2\n}\n# expect: 2\n```\n"
+                                  "\n"
+                                  "```pyco\nmain :: function() int {\n    return 2\n}\n# expect: 3\n```\n"
+                                  "\n"
+                                  "```pyco\nmain :: function() int {\n    zero := 0\n    return 7 / zero   # expect trap division_by_zero\n}\n```\n"
+                                  "\n"
+                                  "```pyco\nmain :: function() int {\n    zero := 0   # expect trap division_by_zero\n    return 7 / zero\n}\n```\n";
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_REQUIRE(context, specification.examples.count == 6 && specification.problems.count == 1 && specification.problems.data[0].example == 5);
+    PYCO_REQUIRE(context, specification.examples.count == 9 && specification.problems.count == 1 && specification.problems.data[0].example == 5);
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
     PYCO_REQUIRE(context, spec::append_manifest_line(&text, &specification, 5, core::text("generics")) && core::append_byte(&text, '\n'));
     spec::manifest_t manifest = {.allocator = context->allocator};
     PYCO_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::view(&text)) && manifest.problems.count == 0);
     using verdict_t = spec::verdict_t;
-    static const verdict_t VERDICTS[] = {verdict_t::passed, verdict_t::pending, verdict_t::pending, verdict_t::failed, verdict_t::failed, verdict_t::listed_supported};
-    static const spec::phase_t WAITS_FOR[] = {spec::phase_t::none, spec::phase_t::run, spec::phase_t::checker, spec::phase_t::none, spec::phase_t::none, spec::phase_t::run};
+    static const verdict_t VERDICTS[] = {verdict_t::passed, verdict_t::passed, verdict_t::pending, verdict_t::failed, verdict_t::failed, verdict_t::listed_supported, verdict_t::failed, verdict_t::passed, verdict_t::failed};
+    static const spec::phase_t WAITS_FOR[] = {spec::phase_t::none, spec::phase_t::none, spec::phase_t::checker, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none};
     for (uint32_t example = 0; example < PYCO_COUNT_OF(VERDICTS); example++)
     {
         spec::judgement_t judgement = {};
@@ -298,6 +306,9 @@ void examples_are_judged_whole(test::context_t *context)
         }
         PYCO_CHECK(context, judgement.verdict == VERDICTS[example] && judgement.comparison.waits_for == WAITS_FOR[example]);
         PYCO_CHECK(context, judgement.read == (example != 4) && (judgement.entry != nullptr) == (example == 5));
+        // The wrong value, and the trap a line off, are each one unmet tag.
+        bool unmet = example == 6 || example == 8;
+        PYCO_CHECK(context, !unmet || (judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::unmet));
         spec::destroy(&judgement);
     }
     spec::destroy(&manifest);

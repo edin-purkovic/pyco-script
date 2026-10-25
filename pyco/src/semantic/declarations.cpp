@@ -196,6 +196,14 @@ namespace pyco
             core::at(&context.side->resolutions, node) = resolution;
         }
 
+        void _record_prefix(_checker_t *checker, const _context_t &context, uint32_t chain, value_t value)
+        {
+            if (!core::insert(&context.side->prefixes, chain, value))
+            {
+                _refused(checker);
+            }
+        }
+
         // The status names the earliest construct beyond the subset in program order, whichever pass meets it (05 R9):
         // the program's files are in its order, and a file's constructs by their place.
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range)
@@ -1219,6 +1227,8 @@ namespace pyco
             }
             if (entry)
             {
+                // The model names it for what runs it (06's Found 1), when its signature can be called.
+                checker->model->entry = same(row.type, TYPE_ERROR) ? symbol_t{0} : *found;
                 return;
             }
             diagnostics::report(checker->diagnostics, code_t::e2007, _range(context, row.name_node));
@@ -1573,7 +1583,7 @@ namespace pyco
             {
                 file_model_t &side = core::at(&model->files, file);
                 uint32_t nodes = core::at(&program->files, file)->nodes.count;
-                side = {.symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}};
+                side = {.symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}, .prefixes = {.allocator = model->allocator}};
                 if (!core::resize(&side.symbols, nodes) || !core::resize(&side.types, nodes) || !core::resize(&side.values, nodes) || !core::resize(&side.resolutions, nodes))
                 {
                     return false;

@@ -1,0 +1,48 @@
+#pragma once
+// tests/ir/programs.h - programs in memory for the IR suite's cases (programs.cpp): resolved from main.pyco by the
+// standard resolver, checked with `main` required when asked, built into the IR, every function verified, and run by
+// the interpreter.
+
+#include "cases.h"
+
+#include "interpreter/interpreter.h"
+
+struct ir_file_t
+{
+    const char *path;
+    const char *text;
+};
+
+struct built_program_t
+{
+    const ir_file_t *files; // while it is resolved
+    uint32_t count;
+    pyco::source::registry_t registry;
+    pyco::core::interner_t interner;
+    pyco::diagnostics::list_t diagnostics;
+    pyco::semantic::program_t program;
+    pyco::semantic::model_t model;
+    pyco::ir::program_t ir;
+    bool compiled;                          // checked, with no error
+    bool built;                             // and built, every function verified
+    pyco::core::string_builder_t violation; // the verifier's first, when one failed
+};
+
+// Compiles and builds `files`, `main` the required entry when `entry`. Each step runs only if the one before it held.
+void build_program(const pyco::allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built);
+// One file, main.pyco, with `main` required.
+void build_text(const pyco::allocator_t *allocator, const char *text, built_program_t *built);
+void destroy(built_program_t *built);
+
+// The program's IR dump.
+bool ir_dump(const built_program_t *built, pyco::core::string_builder_t *out);
+// Whether the dump is `expected`, printed when it is not.
+bool dumps_as(pyco::test::context_t *context, const built_program_t *built, const char *expected, const char *name);
+
+// What `main` does under the runner's limits, or these: `returned 1, 2`, or `trapped with integer_overflow at 4:12`.
+bool run_text(pyco::test::context_t *context, const built_program_t *built, const pyco::interpreter::limits_t &limits, pyco::core::string_builder_t *out);
+// Whether `main` of `text` does `expected`, printed when it does not.
+bool runs_as(pyco::test::context_t *context, const char *text, const char *expected, const char *name);
+bool runs_as(pyco::test::context_t *context, const char *text, const pyco::interpreter::limits_t &limits, const char *expected, const char *name);
+// The diagnostics as `E9908 main.pyco 1:1`, one per line.
+bool listing(const built_program_t *built, pyco::core::string_builder_t *out);

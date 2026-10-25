@@ -1,0 +1,86 @@
+// ir/operations.inc - every operation of the IR, defined once (plans/003 06 R3): the builder makes them, and the
+// verifier, the dump, the interpreter, and 06-2's folding, DCE and capabilities read them from here alone.
+//
+//     PYCO_OPERATION(name, dump name, form, operand types, traps, evaluated)
+//
+// The form says what an instruction holds (ir.h's form_t): its operands, its results and, for a terminator, its edges.
+// The operand types are what its value operands may be (operand_types_t), a shift's or a rotation's count aside, which
+// is any integer type. The traps are every trap it may raise, as TRAP_* bits, so **each trapping behavior is an
+// operation of its own** and no pass can turn a checked add into a wrapping one. Evaluated is core's operation that
+// computes it (core/evaluate.h), or `none` for an operation no evaluator runs.
+
+// 03's integer arithmetic, trapping as 03 says. `op=`, `++` and `--` are these too.
+PYCO_OPERATION(add, "add", binary, integers, TRAP_INTEGER_OVERFLOW, add)
+PYCO_OPERATION(subtract, "subtract", binary, integers, TRAP_INTEGER_OVERFLOW, subtract)
+PYCO_OPERATION(multiply, "multiply", binary, integers, TRAP_INTEGER_OVERFLOW, multiply)
+// `divide` overflows only for a signed minimum divided by -1.
+PYCO_OPERATION(divide, "divide", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)
+// `remainder` of a signed minimum by -1 is 0 (03), so it never overflows.
+PYCO_OPERATION(remainder, "remainder", binary, integers, TRAP_DIVISION_BY_ZERO, remainder)
+// `negate` takes a signed integer: E0303 refuses an unsigned one.
+PYCO_OPERATION(negate, "negate", unary, signed_integers, TRAP_INTEGER_OVERFLOW, negate)
+// `absolute` takes a signed integer: an unsigned `abs` is its operand, and builds nothing.
+PYCO_OPERATION(absolute, "absolute", unary, signed_integers, TRAP_INTEGER_OVERFLOW, absolute)
+PYCO_OPERATION(shift_left, "shift_left", shift, integers, TRAP_SHIFT_OUT_OF_RANGE, shift_left)
+PYCO_OPERATION(shift_right, "shift_right", shift, integers, TRAP_SHIFT_OUT_OF_RANGE, shift_right)
+// `T(x)` to an integer type that may not hold every value of x's: an integer narrower or of the other signedness, or
+// any float.
+PYCO_OPERATION(convert_checked, "convert_checked", conversion, numeric, TRAP_CONVERSION_OUT_OF_RANGE, convert)
+
+// Floats' arithmetic, which never traps (03): an overflow is an infinity, and 0 / 0 a NaN.
+PYCO_OPERATION(float_add, "float_add", binary, floats, 0, add)
+PYCO_OPERATION(float_subtract, "float_subtract", binary, floats, 0, subtract)
+PYCO_OPERATION(float_multiply, "float_multiply", binary, floats, 0, multiply)
+PYCO_OPERATION(float_divide, "float_divide", binary, floats, 0, divide)
+PYCO_OPERATION(float_remainder, "float_remainder", binary, floats, 0, remainder)
+PYCO_OPERATION(float_negate, "float_negate", unary, floats, 0, negate)
+PYCO_OPERATION(float_absolute, "float_absolute", unary, floats, 0, absolute)
+
+// The bitwise operators and `!`.
+PYCO_OPERATION(bit_and, "bit_and", binary, integers, 0, bit_and)
+PYCO_OPERATION(bit_or, "bit_or", binary, integers, 0, bit_or)
+PYCO_OPERATION(bit_xor, "bit_xor", binary, integers, 0, bit_xor)
+PYCO_OPERATION(bit_not, "bit_not", unary, integers, 0, bit_not)
+PYCO_OPERATION(logic_not, "not", unary, bools, 0, logic_not)
+
+// Comparisons, giving a bool. `&&` and `||` are control flow (R4), so they have no operation.
+PYCO_OPERATION(equal, "equal", comparison, scalars, 0, equal)
+PYCO_OPERATION(not_equal, "not_equal", comparison, scalars, 0, not_equal)
+PYCO_OPERATION(less, "less", comparison, numeric, 0, less)
+PYCO_OPERATION(less_equal, "less_equal", comparison, numeric, 0, less_equal)
+PYCO_OPERATION(greater, "greater", comparison, numeric, 0, greater)
+PYCO_OPERATION(greater_equal, "greater_equal", comparison, numeric, 0, greater_equal)
+
+// 03's built-in functions, none of which traps but `abs`.
+PYCO_OPERATION(minimum, "minimum", binary, numeric, 0, minimum)
+PYCO_OPERATION(maximum, "maximum", binary, numeric, 0, maximum)
+PYCO_OPERATION(clamp, "clamp", ternary, numeric, 0, clamp)
+PYCO_OPERATION(wrapping_add, "wrapping_add", binary, integers, 0, wrapping_add)
+PYCO_OPERATION(wrapping_subtract, "wrapping_subtract", binary, integers, 0, wrapping_subtract)
+PYCO_OPERATION(wrapping_multiply, "wrapping_multiply", binary, integers, 0, wrapping_multiply)
+PYCO_OPERATION(wrapping_negate, "wrapping_negate", unary, integers, 0, wrapping_negate)
+PYCO_OPERATION(saturating_add, "saturating_add", binary, integers, 0, saturating_add)
+PYCO_OPERATION(saturating_subtract, "saturating_subtract", binary, integers, 0, saturating_subtract)
+PYCO_OPERATION(saturating_multiply, "saturating_multiply", binary, integers, 0, saturating_multiply)
+PYCO_OPERATION(saturating_negate, "saturating_negate", unary, integers, 0, saturating_negate)
+PYCO_OPERATION(rotate_left, "rotate_left", shift, integers, 0, rotate_left)
+PYCO_OPERATION(rotate_right, "rotate_right", shift, integers, 0, rotate_right)
+
+// Conversions that never trap: a value every target holds or rounds to (an integer to a wider one of its signedness or
+// to a float, a float to a float, a bool to a number), and the deliberate conversions, each by its own table (03).
+PYCO_OPERATION(convert, "convert", conversion, scalars, 0, convert)
+PYCO_OPERATION(saturating_convert, "saturating_convert", conversion, numeric, 0, saturating_convert)
+PYCO_OPERATION(wrapping_convert, "wrapping_convert", conversion, integers, 0, wrapping_convert)
+PYCO_OPERATION(bit_cast, "bit_cast", conversion, numeric, 0, bit_cast)
+
+// V14's counts (R5): a step at each loop body's entry, and a call, which counts its own step and depth level. A call
+// meets the depth first, since a call not made is no step (20 "Steps and depth").
+PYCO_OPERATION(step, "step", step, none, TRAP_BUDGET_EXHAUSTED, none)
+PYCO_OPERATION(call, "call", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW, none)
+
+// Terminators, each a block's last instruction.
+PYCO_OPERATION(jump, "jump", jump, none, 0, none)
+PYCO_OPERATION(branch, "branch", branch, bools, 0, none)
+PYCO_OPERATION(switch_branch, "switch", switch_branch, integers, 0, none)
+PYCO_OPERATION(return_values, "return", return_values, none, 0, none)
+PYCO_OPERATION(trap, "trap", trap, none, TRAP_ASSERTION_FAILED, none) // its immediate names its trap

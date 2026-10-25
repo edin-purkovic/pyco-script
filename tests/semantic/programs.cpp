@@ -90,12 +90,18 @@ void compile_hosted(const allocator_t *allocator, const allocator_t *checker_all
         .model = {.allocator = checker_allocator},
         .resolved = false,
         .checked = false,
+        .resolve_ticks = 0,
+        .check_ticks = 0,
     };
     semantic::resolver_source_t source = {.user_data = &compiled->memory, .list = _list, .read = _read, .is_host_module = _is_host_module};
+    clock_t started = clock();
     compiled->resolved = _index(&compiled->memory) && semantic::resolve(source, core::text("main.pyco"), &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
+    compiled->resolve_ticks = clock() - started;
     semantic::check_options_t options = {.required_entry = entry ? core::text(entry) : core::string_view_t{}};
+    started = clock();
     compiled->checked = compiled->resolved && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, options) &&
                         diagnostics::finish(&compiled->diagnostics, &compiled->registry);
+    compiled->check_ticks = clock() - started;
 }
 
 void compile_program(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads)

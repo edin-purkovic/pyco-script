@@ -71,19 +71,27 @@ using write_t = void (*)(_written_t *written, uint32_t count);
 // Whether the compilation of `count` items ended as it must.
 using ends_right_t = bool (*)(const compiled_program_t *compiled, uint32_t count);
 
-// The processor time compiling `count` items takes, and whether it ended as it must; false when writing was refused.
-static bool _run(test::context_t *context, write_t write, ends_right_t ends_right, uint32_t count, clock_t *ticks, bool *right)
+// The phase that holds a case's cost, timed alone, so the rest of a compilation's linear work does not dilute it
+// (003-05-2b's audit): the resolver's, its parsing included, or the checker's, `finish` included.
+enum class _phase_t : uint32_t
+{
+    resolve,
+    check,
+};
+
+// The processor time `phase` takes compiling `count` items, and whether the compilation ended as it must; false when
+// writing was refused.
+static bool _run(test::context_t *context, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count, clock_t *ticks, bool *right)
 {
     _written_t written = _written(context->allocator);
     write(&written, count);
     bool kept = _files(&written);
     compiled_program_t compiled = {};
-    clock_t started = clock();
     if (kept)
     {
         compile_program(context->allocator, context->allocator, written.files.data, written.files.count, "main", &compiled);
     }
-    *ticks = clock() - started;
+    *ticks = phase == _phase_t::resolve ? compiled.resolve_ticks : compiled.check_ticks;
     *right = kept && compiled.checked && ends_right(&compiled, count);
     if (kept)
     {
@@ -108,14 +116,14 @@ static void _grows_linearly(test::context_t *context, const char *name, uint32_t
     }
 }
 
-// The program of `count` items against the one of an eighth as many.
-static void _scales_linearly(test::context_t *context, const char *name, write_t write, ends_right_t ends_right, uint32_t count)
+// The program of `count` items against the one of an eighth as many, `phase` timed.
+static void _scales_linearly(test::context_t *context, const char *name, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count)
 {
     clock_t small = 0;
     clock_t large = 0;
     bool small_right = false;
     bool large_right = false;
-    PYCO_REQUIRE(context, _run(context, write, ends_right, count / 8, &small, &small_right) && _run(context, write, ends_right, count, &large, &large_right));
+    PYCO_REQUIRE(context, _run(context, phase, write, ends_right, count / 8, &small, &small_right) && _run(context, phase, write, ends_right, count, &large, &large_right));
     PYCO_CHECK(context, large_right);
     _grows_linearly(context, name, count, small, large);
 }
@@ -166,7 +174,7 @@ void renames_scale_linearly(test::context_t *context)
 {
     // 200,000 misspelled locals of one body, each used once: each rename finds its places in one index of the recorded
     // nodes and its collisions by lookup, never by a scan of every node and every symbol.
-    _scales_linearly(context, "renames", _write_renames, _renames_end_right, 200000);
+    _scales_linearly(context, "renames", _phase_t::check, _write_renames, _renames_end_right, 200000);
 }
 
 static void _write_repeated_imports(_written_t *written, uint32_t count)
@@ -206,7 +214,7 @@ void repeated_imports_scale_linearly(test::context_t *context)
 {
     // 100,000 second imports of one module, each under a name of its own and used once: each E1706's fix finds its
     // uses in the renames' index, never by a scan of its file's nodes.
-    _scales_linearly(context, "repeated imports", _write_repeated_imports, _repeated_imports_end_right, 100000);
+    _scales_linearly(context, "repeated imports", _phase_t::check, _write_repeated_imports, _repeated_imports_end_right, 100000);
 }
 
 // ---- lists of names (AL2, AL3) --------------------------------------------------------------------------------------
@@ -261,7 +269,7 @@ void unused_names_scale_linearly(test::context_t *context)
     // One import listing 200,000 names on one line, every one unused: whether all are unused is decided once for the
     // import, each name's place in the list is a lookup, and each removal finds its lines without counting columns.
     // Past the limit the warnings are dropped, and the program still compiles (AL3).
-    _scales_linearly(context, "unused names", _write_unused_names, _unused_names_end_right, 200000);
+    _scales_linearly(context, "unused names", _phase_t::check, _write_unused_names, _unused_names_end_right, 200000);
 }
 
 static void _write_repeated_lists(_written_t *written, uint32_t count)
@@ -285,7 +293,7 @@ void repeated_lists_scale_linearly(test::context_t *context)
 {
     // The same list of 100,000 names twice: each name of the second asks whether an earlier import binds it, and
     // whether its own list has it already, by lookup, never by a scan of either list.
-    _scales_linearly(context, "repeated lists", _write_repeated_lists, _repeated_lists_end_right, 100000);
+    _scales_linearly(context, "repeated lists", _phase_t::check, _write_repeated_lists, _repeated_lists_end_right, 100000);
 }
 
 // ---- imports and modules (the AL2 sweep) ----------------------------------------------------------------------------
@@ -319,7 +327,7 @@ void imports_of_many_modules_scale_linearly(test::context_t *context)
 {
     // 200,000 imports of as many modules, none of them found: each import finds an earlier one of its path in its
     // form, and each name it binds an earlier binding, by lookup, never by a scan of the file's imports.
-    _scales_linearly(context, "imports of many modules", _write_many_imports, _many_imports_end_right, 200000);
+    _scales_linearly(context, "imports of many modules", _phase_t::check, _write_many_imports, _many_imports_end_right, 200000);
 }
 
 static void _write_directory(_written_t *written, uint32_t count)
@@ -349,7 +357,7 @@ void a_directory_of_many_files_scales_linearly(test::context_t *context)
 {
     // A directory of 100,000 files, and 100,000 imports of modules beside them that are not there: each path finds its
     // file in the directory's listing by a binary search, never by a scan of the listing.
-    _scales_linearly(context, "a directory of many files", _write_directory, _many_imports_end_right, 100000);
+    _scales_linearly(context, "a directory of many files", _phase_t::resolve, _write_directory, _many_imports_end_right, 100000);
 }
 
 static void _write_cycles(_written_t *written, uint32_t count)
@@ -393,7 +401,7 @@ void import_cycles_scale_linearly(test::context_t *context)
 {
     // 20,000 modules that each import themselves, beside 400,000 imports that find nothing: each cycle's report labels
     // its own members' imports, never every import of the program once per cycle.
-    _scales_linearly(context, "import cycles", _write_cycles, _cycles_end_right, 20000);
+    _scales_linearly(context, "import cycles", _phase_t::resolve, _write_cycles, _cycles_end_right, 20000);
 }
 
 // ---- signatures and calls (the AL2 sweep) ---------------------------------------------------------------------------
@@ -433,7 +441,7 @@ void parameters_scale_linearly(test::context_t *context)
 {
     // A function of 300,000 parameters: each one's name meets the earlier ones' in a map, never in a scan of the
     // parameters before it.
-    _scales_linearly(context, "parameters", _write_parameters, _compiled_full, 300000);
+    _scales_linearly(context, "parameters", _phase_t::check, _write_parameters, _compiled_full, 300000);
 }
 
 static void _write_references(_written_t *written, uint32_t count)
@@ -462,7 +470,7 @@ void references_scale_linearly(test::context_t *context)
 {
     // A call passing 200,000 locals to as many `&` parameters: each reference asks a map kept by the call's serial
     // whether the call passes its variable already (E0511), never the call's other arguments.
-    _scales_linearly(context, "references", _write_references, _compiled_full, 200000);
+    _scales_linearly(context, "references", _phase_t::check, _write_references, _compiled_full, 200000);
 }
 
 // ---- bodies (the AL2 sweep) -----------------------------------------------------------------------------------------
@@ -492,7 +500,7 @@ void undefined_names_scale_linearly(test::context_t *context)
 {
     // A body of 100,000 statements, each using a name nothing declares: E0203's search reads each open block's
     // declarations once, into a map, never the rest of every open block once per undefined name.
-    _scales_linearly(context, "undefined names", _write_undefined_names, _undefined_names_end_right, 100000);
+    _scales_linearly(context, "undefined names", _phase_t::check, _write_undefined_names, _undefined_names_end_right, 100000);
 }
 
 static void _write_large_body(_written_t *written, uint32_t count)
@@ -507,7 +515,7 @@ static void _write_large_body(_written_t *written, uint32_t count)
         _put(written, " := 1\n");
     }
     _put(written, "    return 0\n}\n");
-    for (uint32_t index = 0; index < count / 10; index++)
+    for (uint32_t index = 0; index < count / 2; index++)
     {
         _put(written, "\n_empty");
         _put_number(written, index);
@@ -524,9 +532,11 @@ static bool _compiled_clean(const compiled_program_t *compiled, uint32_t count)
 
 void bodies_after_a_large_one_scale_linearly(test::context_t *context)
 {
-    // A body of 500,000 locals, then 50,000 empty functions: each body's maps are emptied at the cost of what the one
-    // before held (core::reset), never of the capacity the large one left them.
-    _scales_linearly(context, "bodies after a large one", _write_large_body, _compiled_clean, 500000);
+    // A body of 460,000 locals, then 230,000 empty functions: each body's maps are emptied at the cost of what the one
+    // before held (core::reset), never of the capacity the large one left them. 460,000 names fill a map past 2^19
+    // slots' load, so the capacity left is 2^20, and an eighth as many leaves 2^17: clearing at each later body would
+    // cost the checker several times its linear work.
+    _scales_linearly(context, "bodies after a large one", _phase_t::check, _write_large_body, _compiled_clean, 460000);
 }
 
 // ---- long lines (the AL2 sweep) -------------------------------------------------------------------------------------
@@ -557,7 +567,7 @@ void signatures_on_one_line_scale_linearly(test::context_t *context)
     // 100,000 functions on one line, each a second statement there (E0123): whether each body's `{` follows its
     // signature, and each fix's indentation, are found by the lines alone (source::line_of), never by counting the
     // columns before them.
-    _scales_linearly(context, "signatures on one line", _write_signatures_on_one_line, _at_most_full, 100000);
+    _scales_linearly(context, "signatures on one line", _phase_t::resolve, _write_signatures_on_one_line, _at_most_full, 100000);
 }
 
 static void _write_imports_on_one_line(_written_t *written, uint32_t count)
@@ -590,7 +600,7 @@ void imports_on_one_line_scale_linearly(test::context_t *context)
 {
     // 100,000 imports on the first line, and 100,000 more on one line after a definition: where the imports end, and
     // each late one's move to them (E1701), are found by lines and offsets alone, never by counting columns.
-    _scales_linearly(context, "imports on one line", _write_imports_on_one_line, _full, 100000);
+    _scales_linearly(context, "imports on one line", _phase_t::resolve, _write_imports_on_one_line, _full, 100000);
 }
 
 // ---- one fix of many edits (the AL2 sweep) --------------------------------------------------------------------------
@@ -617,7 +627,7 @@ void a_rename_of_many_uses_scales_linearly(test::context_t *context)
 {
     // One misspelled local written 200,000 times: its rename's edits are checked against each other once, by a sort at
     // `finish`, never each against the fix's others, which in a build with asserts is E² of them.
-    _scales_linearly(context, "a rename of many uses", _write_many_uses, _many_uses_end_right, 200000);
+    _scales_linearly(context, "a rename of many uses", _phase_t::check, _write_many_uses, _many_uses_end_right, 200000);
 }
 
 // ---- rendering (AL5) ------------------------------------------------------------------------------------------------

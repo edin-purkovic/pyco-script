@@ -573,6 +573,8 @@ program, so they trap at the same place at every optimization level:
 - **one step is one iteration of a loop body or one call of a script function**, as written: a call the optimizer
   inlines still counts as one, and a loop it unrolls counts each iteration;
 - **depth counts the calls of script functions as written**, inlined ones included;
+- **a call that meets both limits traps with `stack_overflow`**, since a call not made is no step;
+- **the host's call of an entry counts one step and one level**, as any call of a script function does;
 - **an entry that resumes a coroutine** counts both from where its tasks stopped
   ([23](23-coroutines.md#steps-depth-and-events)), with the budget the host passes for that entry.
 

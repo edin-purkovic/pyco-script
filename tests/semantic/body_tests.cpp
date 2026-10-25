@@ -467,6 +467,82 @@ status compiled
     destroy_program(&compiled);
 }
 
+void the_model_holds_every_value_the_ir_builder_reads(test::context_t *context)
+{
+    // Two places where 03's rules give a constant a type that no node held before 06 (plans/003 06, found while
+    // building): a chain's untyped constants folded into one, which its first typed operand then gives its type, kept
+    // by the chain's node, in an arithmetic chain, a bitwise one and a float one computed in its type; and an untyped
+    // shift count, which takes its default type, `int`, at its node, in `<<=` as in `>>`. A lone untyped first operand,
+    // `2 * value`, takes its type at its own node, as before.
+    const program_file_t files[] = {{"main.pyco", "f :: function(small int8, ratio float32) (int8, float32) {\n    value := small\n    value <<= 2\n    return 100 + 20 + value - 3 + (0x30 | 0x0F | (value >> 1)) - (2 * value), 1.5 * 2.0 * ratio\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
+    PYCO_REQUIRE(context, compiled.checked);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    PYCO_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
+    const char *expected = R"dump(symbols
+  #54 function f main.pyco 1:1-1:2 : function(int8, float) (int8, float)
+  #55 parameter small main.pyco 1:15-1:20 : int8 used 1
+  #56 parameter ratio main.pyco 1:27-1:32 : float used 1
+  #57 local value main.pyco 2:5-2:10 : int8 used 3 written 1
+module main
+file main.pyco
+(module 1:1-6:1
+  (function 1:1-5:2
+    (name f 1:1-1:2 -> #54 f)
+    (parameters 1:14-1:41
+      (parameter 1:15-1:25 -> #55 small
+        (name small 1:15-1:20 -> #55 small)
+        (name int8 1:21-1:25 -> #3 int8 : int8))
+      (parameter 1:27-1:40 -> #56 ratio
+        (name ratio 1:27-1:32 -> #56 ratio)
+        (name float32 1:33-1:40 -> #12 float32 : float)))
+    (results 1:42-1:57
+      (name int8 1:43-1:47 -> #3 int8 : int8)
+      (name float32 1:49-1:56 -> #12 float32 : float))
+    (block 1:58-5:2
+      (declaration 2:5-2:19
+        (bindings 2:5-2:10
+          (name value 2:5-2:10 -> #57 value))
+        (expressions 2:14-2:19
+          (name small 2:14-2:19 -> #55 small : int8)))
+      (compound_assignment <<= 3:5-3:16 : int8
+        (name value 3:5-3:10 -> #57 value : int8)
+        (integer 2 3:15-3:16 : int = 2))
+      (return 4:5-4:96
+        (sum 4:12-4:77 : int8 prefix = 120
+          (integer 100 4:12-4:15 : untyped integer = 100)
+          + (integer 20 4:18-4:20 : untyped integer = 20)
+          + (name value 4:23-4:28 -> #57 value : int8)
+          - (integer 3 4:31-4:32 : int8 = 3)
+          + (parenthesized 4:35-4:63 : int8
+            (bit_or 4:36-4:62 : int8 prefix = 63
+              (integer 0x30 4:36-4:40 : untyped integer = 48)
+              | (integer 0x0F 4:43-4:47 : untyped integer = 15)
+              | (parenthesized 4:50-4:62 : int8
+                (shift 4:51-4:61 : int8
+                  (name value 4:51-4:56 -> #57 value : int8)
+                  >> (integer 1 4:60-4:61 : int = 1)))))
+          - (parenthesized 4:66-4:77 : int8
+            (product 4:67-4:76 : int8
+              (integer 2 4:67-4:68 : int8 = 2)
+              * (name value 4:71-4:76 -> #57 value : int8))))
+        (product 4:79-4:96 : float prefix = 3.0
+          (float 1.5 4:79-4:82 : untyped float = 1.5 | 1.5)
+          * (float 2.0 4:85-4:88 : untyped float = 2.0 | 2.0)
+          * (name ratio 4:91-4:96 -> #56 ratio : float))))))
+status compiled
+)dump";
+    bool same = same_text(core::view(&out), expected);
+    if (!same)
+    {
+        printf("the dump is:\n%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
+    }
+    PYCO_CHECK(context, same);
+    core::destroy(&out);
+    destroy_program(&compiled);
+}
+
 // The value a body's local constant `name` folded to, as the dump writes it.
 static bool _local_constant_is(test::context_t *context, const compiled_program_t *compiled, const char *name, const char *expected)
 {

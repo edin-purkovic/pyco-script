@@ -256,3 +256,4 @@ namespace pyco
 #include "core/text.h"
 #include "core/numbers.h"
 #include "core/scalars.h"
+#include "core/evaluate.h"

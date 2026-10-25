@@ -3,6 +3,8 @@ build/
 
 # The two-session workflow (CLAUDE.md): implementor snapshots and the auditor's isolated copies.
 snapshots/
-audit/
+audit/*
+# Except the watchdog both sessions run (CLAUDE.md, "Nothing waits on stuck work").
+!audit/watchdog.sh
 
 .DS_Store

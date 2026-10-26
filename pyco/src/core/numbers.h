@@ -7,8 +7,8 @@
 // One scanning core serves several front ends, which differ on purpose:
 //
 //   front end                        accepts                                      refuses, and why
-//   scan_integer_literal (01)        decimal, 0x, 0b; `_` between digits;         a sign (`-5` is an operator); a leading
-//                                    up to 2^128 - 1                              zero (C would read octal); `0X`, `0B`
+//   scan_integer_literal (01)        decimal, 0x, 0b; `_` between digits;         a sign (`-5` is an operator);
+//                                    up to 2^128 - 1                              leading zero (C's octal); `0X`, `0B`
 //   scan_float_literal (01)          digits on both sides of `.`, `e[+-]digits`,  `.5`, `5.`, `E`, hex floats (01's
 //                                    `_` between digits                           grammar); the decimal stays exact
 //                                                                                 until the literal's type is known

@@ -22,10 +22,11 @@ namespace pyco
         {
             generated = 0,
             refused, // an allocator refused, which is no fault of the input (D8)
-            limited, // a function passes one of the encoding's limits, reported into the diagnostics at its name: E9909,
-                     // E9910, E9912, or E9913 at the entry's name
-            faulted, // the compiler's own fault: a function not built, or the structural check found a violation, its
-                     // text in `message`; a caller makes it an internal error, never a diagnostic
+            limited, // a function passes one of the encoding's limits, reported into the diagnostics at its name:
+                     // E9909, E9910, E9912, or E9913 at the entry's name
+            faulted, // the compiler's own fault: a function not built, the structural check found a violation, or
+                     // the bytecode verifier rejected the program (plans/003 08 R6), its text in `message`; a caller
+                     // makes it an internal error, never a diagnostic
         };
 
         struct options_t

@@ -412,15 +412,8 @@ static void _random_function(ir::program_t *program, test::random_t *random, uin
         .name = {.start = {1}, .end = {2}},
         .signature = {.first_type = 0, .parameter_count = 0, .result_count = 0, .write_back_count = 0},
         .built = true,
-        .values = {.allocator = allocator},
-        .blocks = {.allocator = allocator},
-        .instructions = {.allocator = allocator},
-        .operands = {.allocator = allocator},
-        .edges = {.allocator = allocator},
-        .arguments = {.allocator = allocator},
-        .regions = {.allocator = allocator},
-        ._constants = {.allocator = allocator},
     };
+    ir::_empty_body(&function, allocator);
     source::range_t range = {.start = {1}, .end = {2}};
     bool kept = core::push(&function.values, ir::value_row_t{}) && core::push(&function.values, ir::value_row_t{.kind = ir::value_kind_t::constant, .type = ir::TYPE_INT32, .owner = 0, .index = 0, .bits = 1}) &&
                 core::push(&function.values, ir::value_row_t{.kind = ir::value_kind_t::constant, .type = ir::TYPE_BOOL, .owner = 0, .index = 0, .bits = 1}) &&

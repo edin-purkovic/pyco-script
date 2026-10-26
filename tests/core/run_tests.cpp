@@ -52,8 +52,8 @@ static void unused_marks_a_parameter(test::context_t *context)
 
 // ---- PYCO_ASSERT ----------------------------------------------------------------------------------------------------
 
-// PYCO_TEST_EXPECTS_ASSERTS comes from the build type alone (tests/CMakeLists.txt), not from the PYCO_ASSERTS option, so
-// a preset that turns asserts on in a release build, or off in any other, fails here.
+// PYCO_TEST_EXPECTS_ASSERTS comes from the build type alone (tests/CMakeLists.txt), not from the PYCO_ASSERTS option,
+// so a preset that turns asserts on in a release build, or off in any other, fails here.
 static void assert_setting_matches_the_build(test::context_t *context)
 {
     PYCO_CHECK_EQUAL(context, PYCO_ASSERTS, PYCO_TEST_EXPECTS_ASSERTS);

@@ -1,6 +1,7 @@
-// bytecode/run_tests.cpp - pyco-bytecode-tests: the bytecode (plans/003 07): the opcode table against core's evaluator
-// and the IR's, the encoding, the program and its builder, the disassembler's goldens, and the test-only evaluator on
-// hand-built programs. Each case's table row is here; the cases themselves are in the files cases.h names.
+// bytecode/run_tests.cpp - pyco-bytecode-tests: the bytecode (plans/003 07, 08): the opcode table against core's
+// evaluator and the IR's, the encoding, the program and its builder, the disassembler's goldens, the test-only
+// evaluator on hand-built programs, and the verifier. Each case's table row is here; the cases themselves are in the
+// files cases.h names.
 
 #include "cases.h"
 
@@ -26,6 +27,9 @@ static const test::case_t CASES[] = {
     {"the_evaluator_calls_through_windows", the_evaluator_calls_through_windows},
     {"the_evaluator_counts_as_the_interpreter_does", the_evaluator_counts_as_the_interpreter_does},
     {"the_evaluator_refuses_malformed_code", the_evaluator_refuses_malformed_code},
+    {"the_verifier_accepts_the_base", the_verifier_accepts_the_base},
+    {"each_rule_rejects_what_breaks_it_alone", each_rule_rejects_what_breaks_it_alone},
+    {"a_refusal_anywhere_in_the_verifier_ends_clean", a_refusal_anywhere_in_the_verifier_ends_clean},
 };
 
 int main(int argument_count, char **arguments)

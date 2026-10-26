@@ -270,18 +270,6 @@ namespace pyco
             core::destroy(&rebuild->visited);
         }
 
-        static void _destroy_arrays(function_t *function)
-        {
-            core::destroy(&function->values);
-            core::destroy(&function->blocks);
-            core::destroy(&function->instructions);
-            core::destroy(&function->operands);
-            core::destroy(&function->edges);
-            core::destroy(&function->arguments);
-            core::destroy(&function->regions);
-            core::destroy(&function->_constants);
-        }
-
         // Each value's end, through what each replacement is replaced by. A pass replaces a value only by one whose
         // definition dominates it, so no chain returns to where it began; one that did would end at its first repeat.
         static bool _resolve(_rebuild_t *rebuild)
@@ -666,8 +654,8 @@ namespace pyco
             return true;
         }
 
-        // The function made anew from the rewrite (R9), then swapped in. False when an allocator refused, the function
-        // then as it was.
+        // The function made anew from the rewrite (R9), then swapped in: the old one copied whole, with a body of its
+        // own, so it keeps all that the old one is (AQ10). False when an allocator refused, the function as it was.
         static bool _rebuild(program_t *program, uint32_t index, const _rewrite_t *rewrite)
         {
             const allocator_t *allocator = program->allocator;
@@ -675,21 +663,7 @@ namespace pyco
             _rebuild_t rebuild = {
                 .old = function,
                 .rewrite = rewrite,
-                .made = {
-                    .symbol = function->symbol,
-                    .file = function->file,
-                    .name = function->name,
-                    .signature = function->signature,
-                    .built = function->built,
-                    .values = {.allocator = allocator},
-                    .blocks = {.allocator = allocator},
-                    .instructions = {.allocator = allocator},
-                    .operands = {.allocator = allocator},
-                    .edges = {.allocator = allocator},
-                    .arguments = {.allocator = allocator},
-                    .regions = {.allocator = allocator},
-                    ._constants = {.allocator = allocator},
-                },
+                .made = *function,
                 .resolved = {.allocator = allocator},
                 .state = {.allocator = allocator},
                 .stack = {.allocator = allocator},
@@ -701,6 +675,7 @@ namespace pyco
                 .value = {.allocator = allocator},
                 .visited = {.allocator = allocator},
             };
+            _empty_body(&rebuild.made, allocator);
             // The regions kept, in their order, so each still comes after its parent; a dissolved one's blocks and
             // children are its kept ancestor's.
             bool kept = core::resize(&rebuild.region, function->regions.count);
@@ -712,12 +687,12 @@ namespace pyco
             kept = kept && _resolve(&rebuild) && _order(&rebuild) && _number(&rebuild) && _emit(&rebuild);
             if (kept)
             {
-                _destroy_arrays(function);
+                _destroy_body(function);
                 *function = rebuild.made;
             }
             else
             {
-                _destroy_arrays(&rebuild.made);
+                _destroy_body(&rebuild.made);
             }
             _destroy(&rebuild);
             return kept;

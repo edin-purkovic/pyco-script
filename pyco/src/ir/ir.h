@@ -275,6 +275,8 @@ namespace pyco
             uint32_t write_back_count;
         };
 
+        // A function: what it is, from its symbol to whether it is built, which every pass keeps, and its body, from
+        // `values` on, which building fills and a pass rebuilds.
         struct function_t
         {
             semantic::symbol_t symbol;
@@ -297,6 +299,12 @@ namespace pyco
             core::array_t<region_t> regions; // [0] is the function's
             core::hash_map_t<constant_key_t, uint32_t> _constants;
         };
+
+        // A function's body, listed once (plans/003 08 AQ10): `_empty_body` gives `function` new empty arrays from
+        // `allocator` and leaves the rest of it as it is, so a function made anew from another, copied whole, keeps all
+        // that it is; `_destroy_body` frees them.
+        void _empty_body(function_t *function, const allocator_t *allocator);
+        void _destroy_body(function_t *function);
 
         // A program: every function of every module, in symbol id order, each called by its index here (R1). A
         // function is built by build_function alone, so a compile-time call can build its callee on demand (V15), and a

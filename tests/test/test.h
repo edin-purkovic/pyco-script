@@ -80,9 +80,9 @@ namespace pyco
         uint64_t seed(context_t *context);
         // How many iterations a randomized case runs: `--iterations=N`, or `default_count`.
         uint32_t iterations(const context_t *context, uint32_t default_count);
-        // A failure at `line` of `file`, with `message` in the place of a check's expression: one failed check, reported
-        // as a failing check is. A case gives its own `__FILE__` and `__LINE__` for a message it builds, or the place in
-        // a file it checks, as the spec suite does for the examples of docs/language.
+        // A failure at `line` of `file`, with `message` in the place of a check's expression: one failed check,
+        // reported as a failing check is. A case gives its own `__FILE__` and `__LINE__` for a message it builds, or
+        // the place in a file it checks, as the spec suite does for the examples of docs/language.
         void fail_at(context_t *context, const char *file, int32_t line, const char *message);
 
         // splitmix64: a small generator that is the same everywhere, so a seed names one sequence on every machine.

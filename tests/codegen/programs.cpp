@@ -25,8 +25,10 @@ codegen::generated_t generate_bytecode(test::context_t *context, built_program_t
     return written ? generated : codegen::generated_t::refused;
 }
 
-bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const interpreter::limits_t &limits, core::string_builder_t *difference)
+bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const interpreter::limits_t &limits, core::string_builder_t *difference, bytecode::program_t *kept)
 {
+    bytecode::program_t generated = {};
+    bytecode::program_t *program = kept != nullptr ? kept : &generated;
     if (!built->built || built->ir.entry < 0)
     {
         PYCO_UNUSED(core::append(difference, core::text("not built: ")) && core::append(difference, core::view(&built->violation)));
@@ -39,13 +41,14 @@ bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const
     {
         PYCO_UNUSED(core::append(difference, core::text("the interpreter did not run it")));
     }
-    differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, difference) : differential::compared_t::refused;
+    differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, program, difference) : differential::compared_t::refused;
     if (alike && compared != differential::compared_t::alike)
     {
         PYCO_UNUSED(core::append(difference, core::text(" (compared ")) && core::append_unsigned(difference, static_cast<uint32_t>(compared)) && core::append(difference, core::text(")")));
         alike = false;
     }
     interpreter::destroy(&expected);
+    bytecode::destroy(&generated);
     return alike;
 }
 
@@ -53,6 +56,8 @@ bool runs_alike(test::context_t *context, const char *text, const interpreter::l
 {
     bool alike = true;
     core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+    // AQ10: the program at O0 and optimized names its functions alike.
+    bytecode::program_t programs[2] = {};
     for (uint32_t level = 0; level < 2 && alike; level++)
     {
         built_program_t built = {};
@@ -61,7 +66,7 @@ bool runs_alike(test::context_t *context, const char *text, const interpreter::l
         {
             optimize_program(&built);
         }
-        alike = bytecode_runs_alike(context, &built, limits, &difference);
+        alike = bytecode_runs_alike(context, &built, limits, &difference, &programs[level]) && (level == 0 || differential::named_alike(&programs[0], &programs[1], &difference));
         if (!alike)
         {
             printf("%s, %s: %.*s\n", name, level == 0 ? "at O0" : "optimized", static_cast<int>(difference.bytes.count), difference.bytes.data);
@@ -78,6 +83,8 @@ bool runs_alike(test::context_t *context, const char *text, const interpreter::l
         }
         destroy(&built);
     }
+    bytecode::destroy(&programs[0]);
+    bytecode::destroy(&programs[1]);
     core::destroy(&difference);
     return alike;
 }

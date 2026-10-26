@@ -23,9 +23,12 @@ struct hand_function_t
     pyco::source::range_t name_range;
 };
 
-// Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`.
-// False when an allocator refused, or a limit was passed.
+// Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
+// verifies it (AQ11), its scratch from the heap. False when an allocator refused, a limit was passed, or the verifier
+// rejected it, which is printed with its rule, function and offset.
 bool build_hand(const pyco::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco::bytecode::program_t *program);
+// build_hand() unverified, for a program malformed on purpose, which its case says.
+bool build_unverified(const pyco::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco::bytecode::program_t *program);
 // The program's disassembly is `expected`, printed when it is not.
 bool disassembles_as(pyco::test::context_t *context, const pyco::bytecode::program_t *program, const char *expected, const char *name);
 
@@ -58,3 +61,8 @@ void the_evaluator_runs_each_family(pyco::test::context_t *context);
 void the_evaluator_calls_through_windows(pyco::test::context_t *context);
 void the_evaluator_counts_as_the_interpreter_does(pyco::test::context_t *context);
 void the_evaluator_refuses_malformed_code(pyco::test::context_t *context);
+
+// verifier_tests.cpp: the verifier on a base program, each rule's breakage of it, and a refusal at each allocation.
+void the_verifier_accepts_the_base(pyco::test::context_t *context);
+void each_rule_rejects_what_breaks_it_alone(pyco::test::context_t *context);
+void a_refusal_anywhere_in_the_verifier_ends_clean(pyco::test::context_t *context);

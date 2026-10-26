@@ -91,8 +91,8 @@ namespace pyco
 
         // Lexes one file of `registry` into `tokens`, names into `interner`, and its lexical errors into `diagnostics`:
         // E0101 to E0105, E0107 to E0118, E0120, E9901 and E9906. A `;` is a token: E0106 is the parser's, since in a
-        // C-style `for` header the error is E0411 instead. False when an allocator refuses, with `tokens` incomplete; the
-        // diagnostics list then says it is out of memory too, or the lexer's own allocation failed.
+        // C-style `for` header the error is E0411 instead. False when an allocator refuses, with `tokens` incomplete;
+        // the diagnostics list then says it is out of memory too, or the lexer's own allocation failed.
         bool lex(const source::registry_t *registry, uint32_t file, core::interner_t *interner, diagnostics::list_t *diagnostics, tokens_t *tokens);
         void destroy(tokens_t *tokens);
 

@@ -13,8 +13,8 @@ using namespace pyco;
 // A function of sixteen parameters of four types and one result, declared first, so the signatures' types grow at a
 // parameter of a one-result function, where a refusal absorbed would shift the signature (07-1's D1); a defer chain
 // left by `return`, `break` and `continue`, so it ends in a `switch` of three cases, and by a labelled `break` and
-// `continue` from an inner loop; calls with two results and a `&mutable` write-back; an `else if` chain; an endless loop
-// left by `break` past a `continue`; and an `assert`.
+// `continue` from an inner loop; calls with two results and a `&mutable` write-back; an `else if` chain; an endless
+// loop left by `break` past a `continue`; and an `assert`.
 static const char EVERY_PATH[] = "mixed :: function(a int, b float, c bool, d int64, e int, f float, g bool, h int64, i int, j float, k bool, l int64, m int, n float, o bool, p int64) int {\n"
                                  "    if c && g && k && o {\n        return a + e + i + m + int(d + h + l + p)\n    }\n    return int(b + f + j + n)\n}\n\n"
                                  "pair :: function(value int, &mutable total int) (int, int) {\n    total += value\n    return value * 2, value + 1\n}\n\n"

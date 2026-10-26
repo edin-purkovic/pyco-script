@@ -3,8 +3,8 @@
 //
 // Up to HEAP_MALLOC_ALIGNMENT (pyco_config.h) malloc's own alignment suffices, and builds with asserts on check every
 // block it returns against that. Above it, a block is over-allocated, aligned inside, and the pointer malloc returned
-// is kept in the word just before the aligned block. `free` and `reallocate` know which kind a block is from the alignment
-// they are given, which the allocator contract makes the one it was allocated with.
+// is kept in the word just before the aligned block. `free` and `reallocate` know which kind a block is from the
+// alignment they are given, which the allocator contract makes the one it was allocated with.
 
 #include "../internal.h"
 

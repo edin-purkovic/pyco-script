@@ -81,15 +81,8 @@ namespace pyco
                     .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
                     .signature = {.first_type = ir->types.count},
                     .built = false,
-                    .values = {.allocator = allocator},
-                    .blocks = {.allocator = allocator},
-                    .instructions = {.allocator = allocator},
-                    .operands = {.allocator = allocator},
-                    .edges = {.allocator = allocator},
-                    .arguments = {.allocator = allocator},
-                    .regions = {.allocator = allocator},
-                    ._constants = {.allocator = allocator},
                 };
+                _empty_body(&function, allocator);
                 semantic::type_t signature = row.type;
                 uint32_t parameters = semantic::parameter_count(types, signature);
                 bool kept = true;

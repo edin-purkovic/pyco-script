@@ -377,8 +377,8 @@ namespace pyco
             }
         }
 
-        // `%` takes the sign of the dividend, so `a == (a / b) * b + a % b`; the smallest signed value's remainder by -1
-        // is 0, which fits, and C leaves undefined. On floats, float_remainder.
+        // `%` takes the sign of the dividend, so `a == (a / b) * b + a % b`; the smallest signed value's remainder by
+        // -1 is 0, which fits, and C leaves undefined. On floats, float_remainder.
         template <scalar_type T>
         scalar_trap_t remainder(T dividend, T divisor, T *result)
         {

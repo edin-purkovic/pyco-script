@@ -299,6 +299,35 @@ namespace pyco
                 {
                     generated = generated_t::refused;
                 }
+                else
+                {
+                    // Every program codegen makes is verified (plans/003 08 R6): a rejection is codegen's own fault.
+                    bytecode::rejection_t rejection = {};
+                    bytecode::verified_t verified = bytecode::verify(allocator, program, &rejection);
+                    if (verified == bytecode::verified_t::refused)
+                    {
+                        generated = generated_t::refused;
+                    }
+                    else if (verified == bytecode::verified_t::rejected)
+                    {
+                        core::clear(message);
+                        bool written = core::append(message, core::text("the bytecode verifier rejects "));
+                        if (rejection.function == bytecode::NO_FUNCTION)
+                        {
+                            written = written && core::append(message, core::text("the block"));
+                        }
+                        else
+                        {
+                            written = written && core::append(message, core::text("function ")) && core::append_unsigned(message, rejection.function);
+                        }
+                        if (rejection.offset != bytecode::NO_OFFSET)
+                        {
+                            written = written && core::append(message, core::text(" at offset ")) && core::append_unsigned(message, rejection.offset);
+                        }
+                        PYCO_UNUSED(written && core::append(message, core::text(": ")) && core::append(message, bytecode::rule_text(rejection.rule)));
+                        generated = generated_t::faulted;
+                    }
+                }
             }
             _destroy_moves(allocator, state.moves);
             _destroy_state(&state);

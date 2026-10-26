@@ -113,8 +113,8 @@ namespace pyco
         }
 
         // The anchor GitHub makes of a heading (README "Reading this specification" links them): its title in lower
-        // case, with letters, digits, `_` and `-` kept, each space made `-`, and other ASCII dropped. A byte beyond ASCII
-        // is kept, as GitHub keeps letters beyond ASCII; no heading has one yet.
+        // case, with letters, digits, `_` and `-` kept, each space made `-`, and other ASCII dropped. A byte beyond
+        // ASCII is kept, as GitHub keeps letters beyond ASCII; no heading has one yet.
         static bool _append_anchor(core::string_builder_t *out, core::string_view_t heading)
         {
             uint32_t start = 0;
@@ -161,8 +161,8 @@ namespace pyco
             uint32_t line;
         };
 
-        // The files the README's chapter table lists, in its order: each row of the table under `## Chapters` links one,
-        // `[title](file.md)`, in its second cell.
+        // The files the README's chapter table lists, in its order: each row of the table under `## Chapters` links
+        // one, `[title](file.md)`, in its second cell.
         static bool _chapter_table(core::string_view_t readme, core::array_t<_table_entry_t> *table)
         {
             bool in_fence = false;

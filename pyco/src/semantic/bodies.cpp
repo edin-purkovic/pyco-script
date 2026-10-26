@@ -872,8 +872,8 @@ namespace pyco
             return runs;
         }
 
-        // `if value is .case(names) { }`, and a `while` whose whole condition is one (07), whose pattern's names exist in
-        // the block: M4's. The names are declared in error, so their uses are quiet, and the value is checked.
+        // `if value is .case(names) { }`, and a `while` whose whole condition is one (07), whose pattern's names exist
+        // in the block: M4's. The names are declared in error, so their uses are quiet, and the value is checked.
         PYCO_NOINLINE static bool _pattern_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
         {
             _unsupported(checker, feature_t::match, context.file, _range(context, condition));

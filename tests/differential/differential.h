@@ -33,9 +33,14 @@ namespace pyco
         // function's code the same words (R7). Anything but alike leaves `program` empty.
         compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::program_t *program, core::string_builder_t *difference);
 
-        // generates_alike(), then `entry` run on the program by the evaluator and held to `expected`, the IR
-        // interpreter's run on the same IR under the same limits.
+        // generates_alike(), into `program`, then `entry` run on the program by the evaluator and held to `expected`,
+        // the IR interpreter's run on the same IR under the same limits.
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             core::string_builder_t *difference);
+                             bytecode::program_t *program, core::string_builder_t *difference);
+
+        // Whether one program's bytecode at O0 and optimized names its functions alike (plans/003 08 AQ10): the same
+        // functions by the same names, and each name found by `find` in both or in neither, at one index, since
+        // neither depends on optimizing. Else the first difference is appended to `difference`.
+        bool named_alike(const bytecode::program_t *built, const bytecode::program_t *optimized, core::string_builder_t *difference);
     } // namespace differential
 } // namespace pyco

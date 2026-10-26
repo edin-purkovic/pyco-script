@@ -870,7 +870,12 @@ namespace pyco
                 }
                 PYCO_ASSERT(added == index, "tables in their switches' order");
             }
-            state->frame_size = state->temporary_used ? state->temporary + 1 : (highest == _NONE ? 0 : highest + 1);
+            // A frame holds its parameters and its results, though no instruction uses them, as a function that never
+            // returns uses no result's register (AQ9): every frame holds its call's window.
+            const ir::signature_t &signature = state->function->signature;
+            uint32_t used = state->temporary_used ? state->temporary + 1 : (highest == _NONE ? 0 : highest + 1);
+            uint32_t window = signature.parameter_count > signature.result_count ? signature.parameter_count : signature.result_count;
+            state->frame_size = used > window ? used : window;
             return !state->refused;
         }
     } // namespace codegen

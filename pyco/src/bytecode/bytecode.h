@@ -1,8 +1,8 @@
 #pragma once
-// bytecode/bytecode.h - Pyco's bytecode (plans/003 07): the opcode table, the instruction encoding, and the program
-// that functions run from. It is on the runtime side of the boundary (V1), building on core and source alone, so a
-// runtime-only library holds no IR and no compiler; the compiler's codegen/ only calls the builder here, and stage 08's
-// verifier and stage 09's VM read what it builds.
+// bytecode/bytecode.h - Pyco's bytecode (plans/003 07, 08): the opcode table, the instruction encoding, the program
+// that functions run from, and the verifier, which holds a program to what the VM assumes. It is on the runtime side of
+// the boundary (V1), building on core and source alone, so a runtime-only library holds no IR and no compiler; the
+// compiler's codegen/ only calls the builder and the verifier here, and stage 09's VM runs what the verifier accepts.
 //
 // - **Registers** are 64-bit slots holding canonical bits (R2): a signed integer sign-extended, an unsigned one and a
 //   bool zero-extended, a float32's bits in the low 32 and zeros above, a float64's bits. They carry no tags (D5): each
@@ -133,7 +133,7 @@ namespace pyco
             branch_bool_unless,      // a read, a bool; the second word an offset, taken when it is false
             jump,                    // the second word an offset
             switch_table,            // a read, the selector; the second word a jump table's index
-            call,                    // a the window's first register; b arguments, c results; the second word a function
+            call,                    // a the window's start; b arguments, c results; the second word a function
             return_values,           // b registers from a
             step,                    // nothing
             trap,                    // a the trap_t raised
@@ -267,7 +267,9 @@ namespace pyco
         // multiple of 8, worked out in 64 bits. False when a section or the block would pass PROGRAM_BYTES_MAXIMUM.
         bool lay_out_block(const uint64_t (&sizes)[SECTION_COUNT], block_layout_t *layout);
 
-        // A program: one block from `allocator`, immutable once built, read through the functions below.
+        // A program: one block from `allocator`, immutable once built, read through the functions below. They read the
+        // block in place and check nothing, so they are for a program the builder made or `verify` accepted (plans/003
+        // 08 R5): a block from anywhere else is verified before anything reads it.
         struct program_t
         {
             const allocator_t *allocator; // 0 = the heap
@@ -322,8 +324,8 @@ namespace pyco
 
         // ---- building (program.cpp) ---------------------------------------------------------------------------------
 
-        // What building a part of a program gave: it is kept, the allocator refused, which is no fault of the input (D8),
-        // or it passes one of the limits above, which the caller reports as its E99xx at the function's name.
+        // What building a part of a program gave: it is kept, the allocator refused, which is no fault of the input
+        // (D8), or it passes one of the limits above, which the caller reports as its E99xx at the function's name.
         enum class built_t : uint8_t
         {
             kept = 0,
@@ -399,6 +401,47 @@ namespace pyco
         uint32_t function_words_maximum(const builder_t *builder);
         uint64_t program_bytes_maximum(const builder_t *builder);
         void destroy(builder_t *builder);
+
+        // ---- the verifier (verifier.cpp) ----------------------------------------------------------------------------
+
+        // The verifier's rules (rules.inc), in the order it checks them.
+        enum class rule_t : uint16_t
+        {
+#define PYCO_RULE(name, description) name,
+#include "rules.inc"
+#undef PYCO_RULE
+        };
+
+        constexpr uint32_t NO_FUNCTION = UINT32_MAX;
+        constexpr uint32_t NO_OFFSET = UINT32_MAX;
+
+        // Why a program is rejected (V3): the first rule it breaks in the order `verify` checks them, which rules.inc's
+        // header gives (AQ13), its function, NO_FUNCTION for the block's own rules, and its instruction's word offset
+        // there, NO_OFFSET for a record's and frame_exact.
+        struct rejection_t
+        {
+            rule_t rule;
+            uint32_t function;
+            uint32_t offset;
+        };
+
+        // What verifying gave: accepted, rejected with a rejection, or refused by the allocator, which is never a
+        // rejection (06-2's owed item).
+        enum class verified_t : uint8_t
+        {
+            accepted = 0,
+            rejected,
+            refused,
+        };
+
+        // Whether the VM can run `program` with no check but those plans/003 08 R1 leaves it: an accepted program
+        // reads and writes only its own frames, code, pools and tables, every loop counts a step, and it is the one
+        // form the builder makes of its functions (R5, R12, R16). `allocator` is the verifier's scratch, freed before
+        // it returns; a rejection is in `rejection`.
+        verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection);
+        uint32_t rule_count();
+        core::string_view_t rule_name(rule_t rule); // as rules.inc names it: "record_frame"
+        core::string_view_t rule_text(rule_t rule); // what a program it rejects does
 
         // ---- the disassembler (disassembler.cpp) --------------------------------------------------------------------
 

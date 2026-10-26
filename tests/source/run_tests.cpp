@@ -244,8 +244,8 @@ static void registry_refusal_changes_nothing(test::context_t *context)
 static void sources_stay_below_two_to_the_31(test::context_t *context)
 {
     // E9904's limit with real bytes: one MiB of zeros, registered again and again (the registry keeps views, so this
-    // takes one MiB), with each file counting one byte more for its end. 2047 files of 2^20 bytes and one of 2^20 - 2049
-    // total exactly 2^31 - 1, which fits; any one byte more is refused.
+    // takes one MiB), with each file counting one byte more for its end. 2047 files of 2^20 bytes and one of 2^20 -
+    // 2049 total exactly 2^31 - 1, which fits; any one byte more is refused.
     const uint32_t size = 1u << 20;
     char *zeros = static_cast<char *>(core::allocate(context->allocator, size, 1));
     PYCO_REQUIRE(context, zeros != nullptr);

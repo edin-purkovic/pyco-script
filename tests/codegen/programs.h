@@ -19,9 +19,10 @@ pyco::codegen::generated_t generate_bytecode(pyco::test::context_t *context, bui
 // Whether `main` ends alike on the bytecode the IR generates, by the evaluator, and on the IR, by the interpreter, by
 // differential::run_alike: generated twice to the same bytes on allocators whose fresh bytes differ, and without debug
 // info to the same code (R7, R8), then run and held by differential::same's rule. Else what differs is appended to
-// `difference`.
-bool bytecode_runs_alike(pyco::test::context_t *context, built_program_t *built, const pyco::interpreter::limits_t &limits, pyco::core::string_builder_t *difference);
-// Whether `text`'s `main` ends alike on bytecode and on the IR, at O0 and optimized, under `limits`; printed when not.
+// `difference`. The bytecode is kept in `kept`, when given, which the caller destroys.
+bool bytecode_runs_alike(pyco::test::context_t *context, built_program_t *built, const pyco::interpreter::limits_t &limits, pyco::core::string_builder_t *difference, pyco::bytecode::program_t *kept = nullptr);
+// Whether `text`'s `main` ends alike on bytecode and on the IR, at O0 and optimized, and its bytecode at both names its
+// functions alike (differential::named_alike), under `limits`; printed when not.
 bool runs_alike(pyco::test::context_t *context, const char *text, const pyco::interpreter::limits_t &limits, const char *name);
 bool runs_alike(pyco::test::context_t *context, const char *text, const char *name);
 // The bytecode's disassembly, of `text` at O0 or optimized, is `expected`; printed when it is not.

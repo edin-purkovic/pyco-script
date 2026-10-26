@@ -185,14 +185,13 @@ namespace pyco
         }
 
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             core::string_builder_t *difference)
+                             bytecode::program_t *program, core::string_builder_t *difference)
         {
-            bytecode::program_t program = {};
-            compared_t compared = generates_alike(allocator, ir, registry, &program, difference);
+            compared_t compared = generates_alike(allocator, ir, registry, program, difference);
             if (compared == compared_t::alike)
             {
                 evaluator::outcome_t outcome = {.allocator = allocator};
-                evaluator::ran_t ran = evaluator::run(&program, entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome);
+                evaluator::ran_t ran = evaluator::run(program, entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome);
                 if (ran == evaluator::ran_t::refused)
                 {
                     compared = compared_t::refused;
@@ -208,8 +207,32 @@ namespace pyco
                 }
                 evaluator::destroy(&outcome);
             }
-            bytecode::destroy(&program);
             return compared;
+        }
+
+        bool named_alike(const bytecode::program_t *built, const bytecode::program_t *optimized, core::string_builder_t *difference)
+        {
+            uint32_t count = bytecode::function_count(built);
+            if (bytecode::function_count(optimized) != count)
+            {
+                PYCO_UNUSED(core::append(difference, core::text("the optimized program has another number of functions")));
+                return false;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                core::string_view_t name = bytecode::function(built, index).name;
+                uint32_t found_built = UINT32_MAX;
+                uint32_t found_optimized = UINT32_MAX;
+                bool in_built = bytecode::find(built, name, &found_built);
+                bool in_optimized = bytecode::find(optimized, name, &found_optimized);
+                if (!core::equal(bytecode::function(optimized, index).name, name) || in_built != in_optimized || found_built != found_optimized)
+                {
+                    PYCO_UNUSED(core::append(difference, core::text("function ")) && core::append_unsigned(difference, index) && core::append(difference, core::text(", `")) && core::append(difference, name) &&
+                                core::append(difference, core::text("` at O0, is named or found otherwise optimized")));
+                    return false;
+                }
+            }
+            return true;
         }
     } // namespace differential
 } // namespace pyco

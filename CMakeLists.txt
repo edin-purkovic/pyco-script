@@ -76,7 +76,8 @@ pyco_add_module(diagnostics
 pyco_add_module(bytecode
     pyco/src/bytecode/opcodes.cpp
     pyco/src/bytecode/program.cpp
-    pyco/src/bytecode/disassembler.cpp)
+    pyco/src/bytecode/disassembler.cpp
+    pyco/src/bytecode/verifier.cpp)
 pyco_add_module(syntax
     pyco/src/syntax/lexer.cpp
     pyco/src/syntax/tree.cpp
@@ -168,6 +169,42 @@ else()
     # MSVC has no nm; the check is done by hand there with dumpbin (docs/claude/verification.md).
     message(STATUS "pyco: no nm, so the dependency check is not built; run it by hand")
     add_custom_target(pyco-dependency-check)
+endif()
+
+# ---- the column check -----------------------------------------------------------------------------------------------
+# Every whole-line comment of the sources holds to 120 characters, its indentation counted
+# (cmake/pyco_column_check.cmake, plans/003 08-1b), so the rule docs/claude/verification.md gives is the build's to
+# keep, not the eye's. It reads the repository's own files, so it runs only when Pyco is the top-level project; it
+# reruns whenever one of them changes, and leaves a stamp only when it passes, as the dependency check does. The
+# library depends on it, and every target on the library, so a long comment fails the build of any target.
+if(PYCO_MAIN_PROJECT)
+    file(GLOB_RECURSE PYCO_COLUMN_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES false RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/pyco/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/pyco/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/pyco/*.inc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.inc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/pyco/*CMakeLists.txt" "${CMAKE_CURRENT_SOURCE_DIR}/tests/*CMakeLists.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*CMakeLists.txt")
+    list(APPEND PYCO_COLUMN_FILES CMakeLists.txt)
+    list(SORT PYCO_COLUMN_FILES)
+    set(PYCO_COLUMN_LIST "${CMAKE_CURRENT_BINARY_DIR}/pyco_column_files.txt")
+    list(JOIN PYCO_COLUMN_FILES "\n" PYCO_COLUMN_TEXT)
+    file(WRITE "${PYCO_COLUMN_LIST}" "${PYCO_COLUMN_TEXT}\n")
+    set(PYCO_COLUMN_DEPENDS)
+    foreach(path IN LISTS PYCO_COLUMN_FILES)
+        list(APPEND PYCO_COLUMN_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${path}")
+    endforeach()
+    set(PYCO_COLUMN_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_column_check.stamp")
+    add_custom_command(
+        OUTPUT "${PYCO_COLUMN_STAMP}"
+        COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}" "-DFILES=${PYCO_COLUMN_LIST}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_column_check.cmake"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${PYCO_COLUMN_STAMP}"
+        DEPENDS ${PYCO_COLUMN_DEPENDS} "${PYCO_COLUMN_LIST}"
+        COMMENT "Checking that every comment line of the sources holds to 120 characters"
+        VERBATIM)
+    add_custom_target(pyco-column-check ALL DEPENDS "${PYCO_COLUMN_STAMP}")
+    add_dependencies(pyco pyco-column-check)
 endif()
 
 # ---- tests ----------------------------------------------------------------------------------------------------------

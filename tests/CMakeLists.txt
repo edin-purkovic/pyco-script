@@ -53,7 +53,7 @@ pyco_add_suite(source)
 pyco_add_suite(diagnostics)
 pyco_add_suite(syntax parser_tests.cpp)
 pyco_add_suite(semantic checker_tests.cpp programs.cpp module_tests.cpp body_tests.cpp scale_tests.cpp)
-pyco_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp LIBRARIES pyco-evaluator)
+pyco_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp LIBRARIES pyco-evaluator)
 pyco_add_suite(ir programs.cpp dump_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp scale_tests.cpp LIBRARIES pyco-interpreter)
 pyco_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
 pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
@@ -169,9 +169,9 @@ if(PYCO_LLDB)
     set_tests_properties(pyco-break-at-traps PROPERTIES TIMEOUT 120)
 endif()
 
-# The sanitizers' options as every suite sets them (test/sanitizer_options.cpp): help=1 makes each runtime print every option
-# with its current value, and abort_on_error must read false, so a finding exits with status 1 rather than calling
-# abort(), which on macOS would write a crash report. The description between the name and the value has no `C`.
+# The sanitizers' options as every suite sets them (test/sanitizer_options.cpp): help=1 makes each runtime print every
+# option with its current value, and abort_on_error must read false, so a finding exits with status 1 rather than
+# calling abort(), which on macOS would write a crash report. The description between the name and the value has no `C`.
 if(PYCO_SANITIZE AND NOT MSVC)
     foreach(sanitizer IN ITEMS ASAN UBSAN)
         add_test(NAME pyco-sanitizer-options-${sanitizer}

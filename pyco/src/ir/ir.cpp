@@ -187,7 +187,19 @@ namespace pyco
 
         // ---- programs -----------------------------------------------------------------------------------------------
 
-        static void _destroy(function_t *function)
+        void _empty_body(function_t *function, const allocator_t *allocator)
+        {
+            function->values = {.allocator = allocator};
+            function->blocks = {.allocator = allocator};
+            function->instructions = {.allocator = allocator};
+            function->operands = {.allocator = allocator};
+            function->edges = {.allocator = allocator};
+            function->arguments = {.allocator = allocator};
+            function->regions = {.allocator = allocator};
+            function->_constants = {.allocator = allocator};
+        }
+
+        void _destroy_body(function_t *function)
         {
             core::destroy(&function->values);
             core::destroy(&function->blocks);
@@ -203,7 +215,7 @@ namespace pyco
         {
             for (uint32_t index = 0; index < program->functions.count; index++)
             {
-                _destroy(&program->functions.data[index]);
+                _destroy_body(&program->functions.data[index]);
             }
             core::destroy(&program->functions);
             core::destroy(&program->types);

@@ -273,7 +273,7 @@ namespace pyco
                     uint64_t second = middle;
                     for (uint64_t out = left; out < right; out++)
                     {
-                        // From the second run only when it is strictly less: that is what keeps equal elements in order.
+                        // From the second run only when strictly less: that is what keeps equal elements in order.
                         bool take_second = second < right && (first >= middle || less(from[second], from[first], user_data));
                         to[out] = take_second ? from[second++] : from[first++];
                     }
@@ -305,8 +305,8 @@ namespace pyco
 
         // A key's hash and equality, as the hash map finds them: by overload, at instantiation. These cover every
         // integer type, enums and pointers. A key type of the compiler's own declares `hash(const K &, uint64_t)` and
-        // `equal(const K &, const K &)` beside itself, in its own namespace, where argument-dependent lookup finds them.
-        // Integers go through one template rather than overloads named after the fixed-width types, which would
+        // `equal(const K &, const K &)` beside itself, in its own namespace, where argument-dependent lookup finds
+        // them. Integers go through one template rather than overloads named after the fixed-width types, which would
         // miss some of the platform's integer types and make others ambiguous (size_t is a third type on macOS).
         template <typename K>
         uint64_t hash(const K &key, uint64_t seed)

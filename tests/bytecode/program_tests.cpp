@@ -58,7 +58,8 @@ static const instruction_t SWAP[] = {
     {.opcode = opcode_t::return_values, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0},
 };
 static const uint64_t MAIN_CONSTANTS[] = {21, 0xFFFFFFFFFFFFFFFFull};
-static const int32_t MAIN_TABLE[] = {0, 2, 4};
+// From the switch's end, at word 7: the load at 7, the return at 9 and the call at 3; the default, the step at 0.
+static const int32_t MAIN_TABLE[] = {0, 2, -4};
 
 static const hand_function_t FUNCTIONS[] = {
     {.name = "twice", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TWICE, PYCO_COUNT_OF(TWICE)}, .name_range = {{1}, {6}}},
@@ -117,7 +118,7 @@ void a_program_reads_as_it_was_built(test::context_t *context)
         PYCO_CHECK(context, held);
     }
     bytecode::table_t table = bytecode::table(&program, 1, 0);
-    PYCO_CHECK(context, table.low == 5 && table.count == 3 && table.default_offset == -7 && table.offsets[0] == 0 && table.offsets[1] == 2 && table.offsets[2] == 4);
+    PYCO_CHECK(context, table.low == 5 && table.count == 3 && table.default_offset == -7 && table.offsets[0] == 0 && table.offsets[1] == 2 && table.offsets[2] == -4);
     // Names by a binary search of the sorted ones; a missing name and a prefix are no function's.
     uint32_t found = UINT32_MAX;
     PYCO_CHECK(context, bytecode::find(&program, core::text("main"), &found) && found == 1);
@@ -297,7 +298,8 @@ void the_builders_maxima_only_lower_the_encodings(test::context_t *context)
 void a_refused_build_leaks_nothing(test::context_t *context)
 {
     // D8: refused at each of its allocations in turn, building the three functions with debug info ends false with
-    // nothing leaked, and once nothing is refused it is built whole, as without the sweep.
+    // nothing leaked, and once nothing is refused it is built whole, as without the sweep. build_hand verifies with its
+    // scratch from the heap, so the sweep counts the builder's allocations alone (AQ11).
     bytecode::program_t whole = {};
     PYCO_REQUIRE(context, build_hand(context->allocator, FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), true, &whole));
     bool clean = true;

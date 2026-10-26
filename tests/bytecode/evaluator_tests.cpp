@@ -318,9 +318,9 @@ void the_evaluator_counts_as_the_interpreter_does(test::context_t *context)
 
 void the_evaluator_refuses_malformed_code(test::context_t *context)
 {
-    // What stage 08's verifier will refuse before a program runs, the evaluator refuses where it meets it: a register
-    // past the frame, a branch past the code, a constant or a table the function lacks, a call or a return of another
-    // count than the signature's, and a word no row has.
+    // What stage 08's verifier rejects before a program runs, the evaluator refuses where it meets it: a register past
+    // the frame, a branch past the code, a constant or a table the function lacks, a call or a return of another count
+    // than the signature's, and a word no row has. Each is malformed on purpose, so built unverified (AQ11).
     static const type_t INT32[] = {type_t::int32};
     static const instruction_t PAST_FRAME[] = {_op(opcode_t::add_int32, 1, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
     static const instruction_t PAST_CODE[] = {_word(opcode_t::jump, 0, 0, 100)};
@@ -337,7 +337,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
         {.name = "wrong_return", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WRONG_RETURN, 1}, .name_range = {}},
     };
     bytecode::program_t program = {};
-    PYCO_REQUIRE(context, build_hand(context->allocator, functions, PYCO_COUNT_OF(functions), false, &program));
+    PYCO_REQUIRE(context, build_unverified(context->allocator, functions, PYCO_COUNT_OF(functions), false, &program));
     const uint64_t one[] = {1};
     for (uint32_t index = 0; index < PYCO_COUNT_OF(functions); index++)
     {

@@ -1,6 +1,6 @@
-// core/exact_integer.cpp - the exact integers of constant expressions (scalars.h): a sign and a 128-bit magnitude, every
-// value below 2^128 in magnitude (V11). Built on uint128_t and multiply_128 alone, so no target needs a compiler's
-// 128-bit type. Speed is not a concern: a compilation folds few constants, so division is a plain long division.
+// core/exact_integer.cpp - the exact integers of constant expressions (scalars.h): a sign and a 128-bit magnitude,
+// every value below 2^128 in magnitude (V11). Built on uint128_t and multiply_128 alone, so no target needs a
+// compiler's 128-bit type. Speed is no concern: a compilation folds few constants, so division is plain long division.
 
 #include "../internal.h"
 

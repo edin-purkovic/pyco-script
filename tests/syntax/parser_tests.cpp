@@ -1148,7 +1148,7 @@ static const _golden_t GOLDENS[] = {
             (return 3:5-3:17
               (name total 3:12-3:17))))))))
 )dump"},
-    // A statement at the module level and a function in a body keep their nodes for E0213 and E0212, the checker's (R16, R17).
+    // A module-level statement and a function in a body keep their nodes for E0213 and E0212, the checker's (R16, R17).
     {"counter := 0", R"dump((module 1:1-1:13
   (declaration 1:1-1:13
     (bindings 1:1-1:8
@@ -1274,7 +1274,7 @@ void parser_tree_reads_through_its_layout(test::context_t *context)
 void parser_reads_line_endings_as_01_says(test::context_t *context)
 {
     // Inside brackets a line ending is whitespace, after a token that can't end a line too; after one that can, it ends
-    // the definition (01 rules 1 and 2). What R8 reads only on one line, a literal's `{` and `[N]T`, is read there only.
+    // the definition (01 rules 1, 2). What R8 reads only on one line, a literal's `{` and `[N]T`, is read there only.
     struct case_t
     {
         const char *source;
@@ -2276,9 +2276,9 @@ static size_t _stack_used(test::context_t *context, const char *source, uint32_t
 void parser_stack_at_the_nesting_limit(test::context_t *context)
 {
     // The parser's deepest inputs, each at the limit: brackets, calls, prefixes, types, statements, and the worst a
-    // level can take, every tier of 03's order before the next bracket. The most any of them used is printed, for the stage to
-    // record (R4), and bounded by 512 KiB, a secondary thread's default stack on macOS, in every build, sanitizers
-    // included: a parse must fit the stack a host gives a thread without asking for more.
+    // level can take, every tier of 03's order before the next bracket. The most any of them used is printed, for the
+    // stage to record (R4), and bounded by 512 KiB, a secondary thread's default stack on macOS, in every build,
+    // sanitizers included: a parse must fit the stack a host gives a thread without asking for more.
     static char text[16384];
     struct shape_t
     {

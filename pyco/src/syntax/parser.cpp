@@ -29,8 +29,8 @@ namespace pyco
             uint32_t first_token;
         };
 
-        // What may follow an expression where it stands, so a ternary without `else` knows where it ends (_ternary_ends):
-        // a token of one of these kinds, besides a line_end and an interpolation's end.
+        // What may follow an expression where it stands, so a ternary without `else` knows where it ends
+        // (_ternary_ends): a token of one of these kinds, besides a line_end and an interpolation's end.
         constexpr uint32_t ENDS_COMMA = 1u << 0;
         constexpr uint32_t ENDS_PARENTHESIS = 1u << 1; // `)`
         constexpr uint32_t ENDS_BRACKET = 1u << 2;     // `]`
@@ -841,8 +841,8 @@ namespace pyco
 
         static uint32_t _comparison(_parser_t *parser);
 
-        // `and`, `or` or `not` as an operator (E0313), with the plain replacement as its fix. This and the other reports
-        // of a diagnostic are kept out of line, so their locals take no room in the descent's frames (R4).
+        // `and`, `or` or `not` as an operator (E0313), with the plain replacement as its fix. This and the other
+        // reports of a diagnostic are kept out of line, so their locals take no room in the descent's frames (R4).
         PYCO_NOINLINE static void _word(_parser_t *parser, uint32_t token, core::string_view_t replacement)
         {
             diagnostics::report(parser->diagnostics, code_t::e0313, range(parser->tokens[token]), _text(parser, token));
@@ -863,7 +863,7 @@ namespace pyco
             }
         }
 
-        // An operand of `&&` and `||`: a comparison, or `not` and one. E0313 reads `not` as `!` over everything up to the
+        // An operand of `&&` and `||`: a comparison, or `not` and one. E0313 reads `not` as `!` over all up to the
         // next `and` or `or`, as the languages with the word do, and its fix writes the parentheses that needs (R14).
         static uint32_t _logic_operand(_parser_t *parser)
         {
@@ -1037,8 +1037,8 @@ namespace pyco
             return chain;
         }
 
-        // Where `&&` and `||` first meet in `chain`: E0313 when the operator there is a word, E0312 when it is a symbol,
-        // with the parentheses around each `&&` group as its fix.
+        // Where `&&` and `||` first meet in `chain`: E0313 when the operator there is a word, E0312 when it is a
+        // symbol, with the parentheses around each `&&` group as its fix.
         PYCO_NOINLINE static void _meeting(_parser_t *parser, uint32_t chain, uint32_t meeting)
         {
             core::array_t<_insertion_t> parentheses = {.allocator = parser->tree->allocator};
@@ -1125,9 +1125,9 @@ namespace pyco
             return holds;
         }
 
-        // Comparisons in a row (E0311), waiting from `mark`: reported at the second operator, with a fix that joins them
-        // with `&&` (machine unless a middle operand would then run twice), and read as an error node, since the fix's
-        // tree would hold its middle operands twice.
+        // Comparisons in a row (E0311), waiting from `mark`: reported at the second operator, with a fix that joins
+        // them with `&&` (machine unless a middle operand would then run twice), and read as an error node, since the
+        // fix's tree would hold its middle operands twice.
         PYCO_NOINLINE static uint32_t _chained_comparison(_parser_t *parser, uint32_t mark)
         {
             uint32_t count = parser->pending.count - mark;
@@ -1388,8 +1388,8 @@ namespace pyco
 
         static uint32_t _postfix(_parser_t *parser);
 
-        // `++` or `--` before its operand (E0414), whose fix puts it after. Where a value is used it reads as the operand
-        // alone; a statement that begins with one reads it as its increment (_statement).
+        // `++` or `--` before its operand (E0414), whose fix puts it after. Where a value is used it reads as the
+        // operand alone; a statement that begins with one reads it as its increment (_statement).
         PYCO_NOINLINE static void _prefix_written(_parser_t *parser, uint32_t token, uint32_t operand)
         {
             source::range_t spanned = range(parser->tree, operand);
@@ -1399,8 +1399,8 @@ namespace pyco
             diagnostics::edit(parser->diagnostics, {.start = spanned.end, .end = spanned.end}, _text(parser, token));
         }
 
-        // `-`, `!`, `~`, `await` and `try` before an operand, which is one level below (R11). `not` here, where no `and`
-        // or `or` can follow it inside its operand, is E0313 read as `!`, and `++` and `--` are E0414.
+        // `-`, `!`, `~`, `await` and `try` before an operand, which is one level below (R11). `not` here, where no
+        // `and` or `or` can follow it inside its operand, is E0313 read as `!`, and `++` and `--` are E0414.
         static uint32_t _unary(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
@@ -1721,7 +1721,7 @@ namespace pyco
             _advance(parser);
         }
 
-        // Whether the `{` at the current token, in a header, begins a struct literal after all, which E0612 reports: one
+        // Whether the `{` at the current token, in a header, begins a struct literal after all (E0612): one
         // that names a field, or `{}` with the body's `{` after it on its line. A block never begins with `.name =`.
         static bool _literal_in_header(const _parser_t *parser)
         {
@@ -2016,8 +2016,8 @@ namespace pyco
             diagnostics::report(parser->diagnostics, code_t::e0516, _span(parser, first_token, _previous(parser)));
         }
 
-        // Whether the `[` at `open`, after a parameter's name, begins the parameter's type rather than type arguments of
-        // a type the name would then be: `[]T`, a map type `[K: V]`, or `[N]` with a type after it, `[4]int`. Type
+        // Whether the `[` at `open`, after a parameter's name, begins the parameter's type rather than type arguments
+        // of a type the name would then be: `[]T`, a map type `[K: V]`, or `[N]` with a type after it, `[4]int`. Type
         // arguments are never empty, hold no `:` of their own, and end the entry.
         static bool _bracket_begins_type(const _parser_t *parser, uint32_t open)
         {
@@ -3481,8 +3481,8 @@ namespace pyco
             uint32_t ahead = 1;
             if (_kind_ahead(parser, ahead) == token_kind_t::left_bracket)
             {
-                // Type parameters hold names, `,`, and their constraints' `:`, `+` and `.`, and no bracket: a scan ends at
-                // the next head's `[` at the latest, so a skip that asks at every line stays linear.
+                // Type parameters hold names, `,`, and their constraints' `:`, `+` and `.`, and no bracket: a scan ends
+                // at the next head's `[` at the latest, so a skip that asks at every line stays linear.
                 ahead++;
                 token_kind_t inside = _kind_ahead(parser, ahead);
                 while (inside == token_kind_t::identifier || inside == token_kind_t::comma || inside == token_kind_t::colon || inside == token_kind_t::plus || inside == token_kind_t::dot)
@@ -3647,9 +3647,9 @@ namespace pyco
             return true;
         }
 
-        // A block (02): `{`, its statements, and `}`. Its line endings are significant whatever brackets hold it (01 rule
-        // 1), no header's rule reaches into it, and its `}` ends its last statement (01 rule 4). A statement with an
-        // error becomes an error node of its own (R3).
+        // A block (02): `{`, its statements, and `}`. Its line endings are significant whatever brackets hold it (01
+        // rule 1), no header's rule reaches into it, and its `}` ends its last statement (01 rule 4). A statement with
+        // an error becomes an error node of its own (R3).
         static uint32_t _block(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
@@ -3745,8 +3745,8 @@ namespace pyco
         }
 
         // A statement that begins with an expression (grammar.md "Ambiguities"), told by what follows its expressions:
-        // `:=` a declaration, whose expressions must be names and blanks, `=` or a compound operator an assignment, `++`
-        // or `--` an increment, and the end of the statement an expression statement. Its parts are one level below.
+        // `:=` a declaration, whose expressions must be names and blanks, `=` or a compound operator an assignment,
+        // `++` or `--` an increment, and the end of the statement an expression statement. Its parts are a level below.
         static uint32_t _simple_statement(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
@@ -4463,8 +4463,8 @@ namespace pyco
 
         // ---- items and recovery (R3) --------------------------------------------------------------------------------
 
-        // Whether a token can begin a statement, so that one standing where a statement has just ended is E0123 (01 rule
-        // 5) rather than E0121.
+        // Whether a token can begin a statement, so that one standing where a statement has just ended is E0123 (01
+        // rule 5) rather than E0121.
         static bool _begins_statement(token_kind_t kind)
         {
             switch (kind)
@@ -4505,8 +4505,8 @@ namespace pyco
             _line_break_edit(parser, _gap(parser, parser->at - 1, parser->at), statement);
         }
 
-        // `;` (E0106), read as the line ending it stands for. Its fix removes it, or, where a statement follows it on its
-        // line, puts a line break in its place.
+        // `;` (E0106), read as the line ending it stands for. Its fix removes it, or, where a statement follows it on
+        // its line, puts a line break in its place.
         PYCO_NOINLINE static void _semicolon(_parser_t *parser, uint32_t statement)
         {
             uint32_t token = parser->at;
@@ -4665,9 +4665,9 @@ namespace pyco
         // One item, made by `parse`: a statement, a match arm or the module's, with recovery. One that holds an error
         // becomes one error node over its tokens, skipped to its end (R3), and what it built is dropped. `in_block`
         // says a block's `}` may end it.
-        // Where the body of a definition whose header is broken begins, so that its statements' errors are each reported
-        // (R3, the reading's Q3): a `{` on the line of the error, outside the brackets opened since, that ends its line
-        // or closes at once. 0 when there is none.
+        // Where the body of a definition whose header is broken begins, so that its statements' errors are each
+        // reported (R3, the reading's Q3): a `{` on the line of the error, outside the brackets opened since, that ends
+        // its line or closes at once. 0 when there is none.
         static uint32_t _header_body(const _parser_t *parser)
         {
             uint32_t depth = 0;

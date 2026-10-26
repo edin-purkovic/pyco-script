@@ -63,6 +63,10 @@ void every_family_runs_alike_on_bytecode(test::context_t *context)
     const char *endless = "main :: function() int {\n    count := 0\n    while count >= 0 {\n        count++\n    }\n    return count\n}\n";
     PYCO_CHECK(context, runs_as(context, recursion, limits, "trapped with stack_overflow at 5:12", "recursion past its limit") && runs_alike(context, recursion, limits, "recursion past its limit"));
     PYCO_CHECK(context, runs_as(context, endless, limits, "trapped with budget_exhausted at 3:5", "the step budget spent") && runs_alike(context, endless, limits, "the step budget spent"));
+    // A function with a result that never returns still has a frame for it, so its call is no malformed program
+    // (AQ9): both runs spend the budget in its loop.
+    const char *spinning = "spin :: function() int {\n    while {\n    }\n}\n\nmain :: function() int {\n    return spin()\n}\n";
+    PYCO_CHECK(context, runs_as(context, spinning, limits, "trapped with budget_exhausted at 2:5", "a call that never returns") && runs_alike(context, spinning, limits, "a call that never returns"));
 }
 
 // A branch whose two edges go to one block: the IR's rules allow it, though no M3 source makes one, so its body is

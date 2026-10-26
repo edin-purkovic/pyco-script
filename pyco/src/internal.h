@@ -194,10 +194,10 @@ namespace pyco
 #define PYCO_NOINLINE __attribute__((noinline))
 #endif
 
-// ---- the 128-bit product ---------------------------------------------------------------------------------------------
+// ---- the 128-bit product --------------------------------------------------------------------------------------------
 // The hash and the float conversions need the full product of two 64-bit integers. A compiler's 128-bit type is used
-// only where the target multiplies 64 by 64 bits in hardware; elsewhere (32-bit x86 and ARM, wasm32) the type would be a
-// call into a compiler helper such as __multi3, which the dependency check refuses, so the product is built from four
+// only where the target multiplies 64 by 64 bits in hardware; elsewhere (32-bit x86 and ARM, wasm32) the type would be
+// a call into a compiler helper such as __multi3, which the dependency check refuses, so the product is built from four
 // 32-bit ones there.
 #if defined(__SIZEOF_INT128__) && UINTPTR_MAX == UINT64_MAX
 #define PYCO_NATIVE_MULTIPLY_128 1

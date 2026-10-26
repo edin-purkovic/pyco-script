@@ -130,7 +130,7 @@ namespace pyco
             }
         }
 
-        // Whether a node's operands after the first show the token before them: the chains, and every part of a ternary.
+        // Whether a node's operands after the first show the token before them: chains, and every part of a ternary.
         static bool _shows_operators(node_kind_t kind)
         {
             switch (kind)

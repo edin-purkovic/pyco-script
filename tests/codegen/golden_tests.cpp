@@ -488,51 +488,60 @@ void a_host_finds_only_the_root_modules_functions(test::context_t *context)
     // AQ8, after 20's entry points: a host finds a module-level function of the root module by its name, and no other.
     // The root, `alpha` and `physics.queries` each have a private `helper`, so `find("helper")` gives the root's; the
     // libraries' functions, exported or not, are found neither by their names nor by their qualified ones, which the
-    // disassembly shows them under.
+    // disassembly shows them under. AQ10: at O0 and optimized alike, since a pass keeps all that a function is.
     static const ir_file_t FILES[] = {
         {"main.pyco", "import alpha\nimport physics.queries\n\nhelper :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return helper() + alpha.twice() + queries.raycast()\n}\n"},
         {"alpha.pyco", "helper :: function() int {\n    return 2\n}\n\nexport twice :: function() int {\n    return helper() * 2\n}\n"},
         {"physics/queries.pyco", "helper :: function() int {\n    return 3\n}\n\nexport raycast :: function() int {\n    return helper() * 3\n}\n"},
     };
-    built_program_t built = {};
-    build_program(context->allocator, FILES, PYCO_COUNT_OF(FILES), true, &built);
-    PYCO_REQUIRE(context, built.built);
-    core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
-    PYCO_CHECK(context, bytecode_runs_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &difference));
-    bytecode::program_t program = {};
-    PYCO_REQUIRE(context, generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &difference) == codegen::generated_t::generated);
-    uint32_t found = UINT32_MAX;
-    PYCO_CHECK(context, bytecode::find(&program, core::text("helper"), &found) && built.ir.functions.data[found].callable && core::equal(bytecode::function(&program, found).name, core::text("helper")));
-    PYCO_CHECK(context, bytecode::find(&program, core::text("main"), &found) && static_cast<int32_t>(found) == built.ir.entry);
-    static const char *const HIDDEN[] = {"twice", "raycast", "alpha.twice", "alpha.helper", "physics.queries.raycast", "physics.queries.helper"};
-    for (const char *hidden : HIDDEN)
+    for (uint32_t level = 0; level < 2; level++)
     {
-        PYCO_CHECK(context, !bytecode::find(&program, core::text(hidden), &found));
-    }
-    // Every library function has its qualified name, and the disassembly writes it.
-    core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, bytecode::disassemble(&program, nullptr, &shown));
-    core::string_builder_t written = {.bytes = {.allocator = context->allocator}};
-    static const char *const QUALIFIED[] = {"alpha.helper", "alpha.twice", "physics.queries.helper", "physics.queries.raycast"};
-    for (const char *qualified : QUALIFIED)
-    {
-        bool named = false;
-        for (uint32_t index = 0; index < bytecode::function_count(&program) && !named; index++)
+        const char *at = level == 0 ? "at O0" : "optimized";
+        built_program_t built = {};
+        build_program(context->allocator, FILES, PYCO_COUNT_OF(FILES), true, &built);
+        PYCO_REQUIRE(context, built.built && (level == 0 || optimize_program(&built)));
+        core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+        PYCO_CHECK(context, bytecode_runs_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &difference));
+        bytecode::program_t program = {};
+        PYCO_REQUIRE(context, generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &difference) == codegen::generated_t::generated);
+        uint32_t found = UINT32_MAX;
+        bool helper = bytecode::find(&program, core::text("helper"), &found) && built.ir.functions.data[found].callable && core::equal(bytecode::function(&program, found).name, core::text("helper"));
+        bool main = bytecode::find(&program, core::text("main"), &found) && static_cast<int32_t>(found) == built.ir.entry;
+        if (!helper || !main)
         {
-            named = core::equal(bytecode::function(&program, index).name, core::text(qualified));
+            printf("%s: `helper` %s, `main` %s\n", at, helper ? "found" : "not found", main ? "found" : "not found");
         }
-        core::clear(&written);
-        PYCO_REQUIRE(context, core::append(&written, core::text(" ")) && core::append(&written, core::text(qualified)) && core::append(&written, core::text(" (")));
-        if (!named || !_contains(core::view(&shown), core::view(&written)))
+        PYCO_CHECK(context, helper && main);
+        static const char *const HIDDEN[] = {"twice", "raycast", "alpha.twice", "alpha.helper", "physics.queries.raycast", "physics.queries.helper"};
+        for (const char *hidden : HIDDEN)
         {
-            printf("`%s` is no function's name in the disassembly:\n%.*s", qualified, static_cast<int>(shown.bytes.count), shown.bytes.data);
-            named = false;
+            PYCO_CHECK(context, !bytecode::find(&program, core::text(hidden), &found));
         }
-        PYCO_CHECK(context, named);
+        // Every library function has its qualified name, and the disassembly writes it.
+        core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
+        PYCO_REQUIRE(context, bytecode::disassemble(&program, nullptr, &shown));
+        core::string_builder_t written = {.bytes = {.allocator = context->allocator}};
+        static const char *const QUALIFIED[] = {"alpha.helper", "alpha.twice", "physics.queries.helper", "physics.queries.raycast"};
+        for (const char *qualified : QUALIFIED)
+        {
+            bool named = false;
+            for (uint32_t index = 0; index < bytecode::function_count(&program) && !named; index++)
+            {
+                named = core::equal(bytecode::function(&program, index).name, core::text(qualified));
+            }
+            core::clear(&written);
+            PYCO_REQUIRE(context, core::append(&written, core::text(" ")) && core::append(&written, core::text(qualified)) && core::append(&written, core::text(" (")));
+            if (!named || !_contains(core::view(&shown), core::view(&written)))
+            {
+                printf("%s: `%s` is no function's name in the disassembly:\n%.*s", at, qualified, static_cast<int>(shown.bytes.count), shown.bytes.data);
+                named = false;
+            }
+            PYCO_CHECK(context, named);
+        }
+        core::destroy(&written.bytes);
+        core::destroy(&shown.bytes);
+        bytecode::destroy(&program);
+        core::destroy(&difference.bytes);
+        destroy(&built);
     }
-    core::destroy(&written.bytes);
-    core::destroy(&shown.bytes);
-    bytecode::destroy(&program);
-    core::destroy(&difference.bytes);
-    destroy(&built);
 }

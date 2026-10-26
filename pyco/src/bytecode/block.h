@@ -1,0 +1,72 @@
+#pragma once
+// bytecode/block.h - a program's block as it lies in memory (plans/003 07 R6, 08 R11): the header and the sections in
+// their order, which program.cpp builds and reads in place and verifier.cpp checks, and M8's loader will share. It is
+// the bytecode module's own: no other module includes it.
+
+#include "bytecode.h"
+
+#include <stddef.h>
+
+namespace pyco
+{
+    namespace bytecode
+    {
+        constexpr uint32_t _MAGIC = 0x42435950; // "PYCB"
+        constexpr uint32_t _VERSION = 1;
+        constexpr uint32_t _HAS_DEBUG = 1u << 0;
+
+        enum class _section_t : uint32_t
+        {
+            functions = 0,
+            types,
+            constants,
+            code,
+            table_directory,
+            tables,
+            names,
+            name_index,
+            debug,
+        };
+
+        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::debug) + 1, "a section for each of the block's parts");
+
+        struct _extent_t
+        {
+            uint32_t offset; // bytes from the block's start
+            uint32_t size;   // bytes
+        };
+
+        struct _header_t
+        {
+            uint32_t magic;
+            uint32_t version;
+            uint32_t flags;
+            uint32_t function_count;
+            _extent_t sections[SECTION_COUNT];
+        };
+
+        // What is read in place, as the builder writes it: a record and a debug entry as 32-bit words with no padding,
+        // a type a byte, so a change to one of them, or to source::range_t, fails the build, not a loaded file.
+        static_assert(sizeof(_function_record_t) == 17 * sizeof(uint32_t) && alignof(_function_record_t) == alignof(uint32_t), "a function's record is 17 words, read in place");
+        static_assert(sizeof(debug_entry_t) == 12 && alignof(debug_entry_t) <= 8 && offsetof(debug_entry_t, offset) == 0 && offsetof(debug_entry_t, range) == 4, "a debug entry is its offset and range, three words");
+        static_assert(sizeof(source::range_t) == 8 && offsetof(source::range_t, start) == 0 && offsetof(source::range_t, end) == 4, "a range is its start and end, two words");
+        static_assert(sizeof(type_t) == 1, "a type is a byte");
+        static_assert(sizeof(_extent_t) == 8 && alignof(_header_t) <= 8, "the header is words, read in place at the block's start, which is aligned to 8");
+
+        // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.
+        inline int32_t _compare_names(core::string_view_t first, core::string_view_t second)
+        {
+            uint32_t length = first.length < second.length ? first.length : second.length;
+            for (uint32_t index = 0; index < length; index++)
+            {
+                uint8_t left = static_cast<uint8_t>(first.data[index]);
+                uint8_t right = static_cast<uint8_t>(second.data[index]);
+                if (left != right)
+                {
+                    return left < right ? -1 : 1;
+                }
+            }
+            return first.length == second.length ? 0 : (first.length < second.length ? -1 : 1);
+        }
+    } // namespace bytecode
+} // namespace pyco

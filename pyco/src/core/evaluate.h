@@ -1,9 +1,10 @@
 #pragma once
-// core/evaluate.h - 03's operations on scalar values held as bits (plans/003 06, Found 3): the one place a value's bits
-// become a C type, an operation of core/scalars.h runs on it, and its result becomes bits again. The checker's constant
-// folder, the IR's folding and the tests' IR interpreter all call `evaluate`, so a value folded at compile time is what
-// the same operation gives when it runs (V11). The VM's handlers call scalars.h's templates themselves, on registers
-// already of their types. internal.h includes this file after scalars.h; include internal.h, not this.
+// core/evaluate.h - 03's operations on scalar values held as bits (plans/003 06, Found 3), named at run time: a value's
+// bits become a C type by scalars.h's from_bits, an operation of core/scalars.h runs on it, and its result becomes bits
+// again by to_bits. The checker's constant folder, the IR's folding and the tests' IR interpreter all call `evaluate`,
+// so a value folded at compile time is what the same operation gives when it runs (V11). The VM's handlers call
+// scalars.h's templates themselves, each knowing its operation and types at compile time (plans/003 09 R1), through the
+// same from_bits and to_bits. internal.h includes this file after scalars.h; include internal.h, not this.
 //
 // A value's bits: an integer's two's complement sign-extended to 64 bits, a float's IEEE bits, a bool's 0 or 1.
 

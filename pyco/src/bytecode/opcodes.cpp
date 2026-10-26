@@ -29,11 +29,6 @@ namespace pyco
             return type != type_t::boolean && type != type_t::float32 && type != type_t::float64;
         }
 
-        bool is_signed(type_t type)
-        {
-            return type == type_t::int8 || type == type_t::int16 || type == type_t::int32 || type == type_t::int64;
-        }
-
         bool is_float(type_t type)
         {
             return type == type_t::float32 || type == type_t::float64;
@@ -111,7 +106,7 @@ namespace pyco
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow"};
+        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory"};
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -140,44 +135,13 @@ namespace pyco
 
         // ---- the table ----------------------------------------------------------------------------------------------
 
-        // The table's evaluation and kind columns name one of core's operations and kinds, or `none`, which is none.
-        namespace _evaluations
-        {
-            using enum core::operation_t;
-            constexpr core::operation_t none = static_cast<core::operation_t>(UINT32_MAX);
-        } // namespace _evaluations
-
-        namespace _kinds
-        {
-            using enum core::scalar_kind_t;
-            constexpr core::scalar_kind_t none = static_cast<core::scalar_kind_t>(UINT32_MAX);
-        } // namespace _kinds
-
-        static constexpr page_t PAGES[] = {
-#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) page_t::page,
-#include "opcodes.inc"
-#undef PYCO_OPCODE
-        };
-
         static constexpr format_t FORMATS[] = {
 #define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) format_t::format,
 #include "opcodes.inc"
 #undef PYCO_OPCODE
         };
 
-        constexpr uint32_t OPCODE_COUNT = PYCO_COUNT_OF(PAGES);
-
-        // A row's code: how many rows of its page come before it.
-        static constexpr uint8_t _code(opcode_t opcode)
-        {
-            uint32_t index = static_cast<uint32_t>(opcode);
-            uint32_t code = 0;
-            for (uint32_t earlier = 0; earlier < index; earlier++)
-            {
-                code += PAGES[earlier] == PAGES[index] ? 1 : 0;
-            }
-            return static_cast<uint8_t>(code);
-        }
+        constexpr uint32_t OPCODE_COUNT = PYCO_COUNT_OF(_PAGES);
 
         // Each page's codes to their rows, and how many each page holds.
         struct _pages_t
@@ -207,14 +171,14 @@ namespace pyco
             pages.extended_fits = true;
             for (uint32_t index = 0; index < OPCODE_COUNT; index++)
             {
-                uint32_t page = static_cast<uint32_t>(PAGES[index]);
+                uint32_t page = static_cast<uint32_t>(_PAGES[index]);
                 if (pages.counts[page] >= 256)
                 {
                     pages.fits = false;
                     continue;
                 }
                 pages.rows[page][pages.counts[page]++] = static_cast<uint16_t>(index);
-                pages.extended_fits = pages.extended_fits && (PAGES[index] == page_t::primary || _extended_format(FORMATS[index]));
+                pages.extended_fits = pages.extended_fits && (_PAGES[index] == page_t::primary || _extended_format(FORMATS[index]));
             }
             return pages;
         }
@@ -222,11 +186,11 @@ namespace pyco
         static constexpr _pages_t LAYOUT = _layout();
         static_assert(LAYOUT.fits, "each page holds at most 256 opcodes (R3)");
         static_assert(LAYOUT.extended_fits, "an extended opcode is of a format the extended encoding has: ab, abc or abc_count");
-        static_assert(PAGES[static_cast<uint32_t>(opcode_t::extended)] == page_t::primary, "`extended` is a primary opcode");
+        static_assert(_PAGES[static_cast<uint32_t>(opcode_t::extended)] == page_t::primary, "`extended` is a primary opcode");
 
         static const opcode_info_t OPCODES[] = {
-#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics)                                                                                                          \
-    {core::text(#name), format_t::format, page_t::page, _code(opcode_t::name), type_class_t::result, type_class_t::operands, traps, _evaluations::evaluation != _evaluations::none, _evaluations::evaluation, \
+#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics)                                                                                                            \
+    {core::text(#name), format_t::format, page_t::page, code_of(opcode_t::name), type_class_t::result, type_class_t::operands, traps, _evaluations::evaluation != _evaluations::none, _evaluations::evaluation, \
      _kinds::kind, _kinds::other, core::text(semantics)},
 #include "opcodes.inc"
 #undef PYCO_OPCODE
@@ -261,60 +225,6 @@ namespace pyco
         }
 
         // ---- instructions -------------------------------------------------------------------------------------------
-
-        // What an instruction's words hold, by its format and page, in this one place: which of the bytes `a`, `b` and
-        // `c` are fields, how many words it takes, and which bits of the second word a field holds. Every other bit is
-        // zero, which decoding requires, so an instruction has one encoding and a stray bit is refused, not ignored.
-        struct _fields_t
-        {
-            bool a;
-            bool b;
-            bool c;           // an extended row's `c` byte is its code, which is no field of the row's
-            uint32_t words;   // 1, or 2 with a second word
-            uint32_t second;  // the second word's bits a field holds
-            bool second_is_c; // the second word's low byte is `c`: an extended row's third register
-            bool second_is_d; // the second word's low byte is `d`: abcd's fourth register
-        };
-
-        static _fields_t _fields(format_t format, page_t page)
-        {
-            switch (format)
-            {
-            case format_t::abc:
-            case format_t::abc_count:
-                if (page == page_t::extended)
-                {
-                    return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFF, .second_is_c = true, .second_is_d = false};
-                }
-                return {.a = true, .b = true, .c = true, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
-            case format_t::abcd:
-                return {.a = true, .b = true, .c = true, .words = 2, .second = 0xFF, .second_is_c = false, .second_is_d = true};
-            case format_t::ab:
-            case format_t::return_values:
-                return {.a = true, .b = true, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
-            case format_t::ab_immediate:
-            case format_t::a_type_immediate:
-            case format_t::a_type_constant:
-            case format_t::branch_registers:
-            case format_t::branch_registers_unless:
-                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
-            case format_t::branch_short:
-            case format_t::call:
-                return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
-            case format_t::branch_bool:
-            case format_t::branch_bool_unless:
-            case format_t::switch_table:
-                return {.a = true, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
-            case format_t::jump:
-                return {.a = false, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
-            case format_t::trap:
-                return {.a = true, .b = false, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
-            case format_t::step:
-            case format_t::extended:
-                return {.a = false, .b = false, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
-            }
-            return {};
-        }
 
         static _fields_t _fields_of(opcode_t opcode)
         {
@@ -463,15 +373,6 @@ namespace pyco
                 return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(bits)));
             }
             return bits;
-        }
-
-        uint64_t extend(type_t type, uint32_t word)
-        {
-            if (is_signed(type))
-            {
-                return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(word)));
-            }
-            return word;
         }
     } // namespace bytecode
 } // namespace pyco

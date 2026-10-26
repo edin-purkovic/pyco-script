@@ -34,6 +34,12 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_ASSERTS": "ON", "PYCO_SANITIZE": "ON" }
     },
     {
+      "name": "debug-switch",
+      "inherits": "base",
+      "displayName": "Debug with the VM dispatched by a switch: D8's fallback for a compiler without computed goto",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_ASSERTS": "ON", "PYCO_VM_SWITCH_DISPATCH": "ON" }
+    },
+    {
       "name": "gcc",
       "inherits": "base",
       "displayName": "gcc: Debug built with g++-15 (unverified: gcc is not installed here, see docs/claude/verification.md)",
@@ -45,6 +51,7 @@
     { "name": "dev", "configurePreset": "dev", "jobs": 4 },
     { "name": "release", "configurePreset": "release", "jobs": 4 },
     { "name": "sanitize", "configurePreset": "sanitize", "jobs": 4 },
+    { "name": "debug-switch", "configurePreset": "debug-switch", "jobs": 4 },
     { "name": "gcc", "configurePreset": "gcc", "jobs": 4 }
   ],
   "testPresets": [
@@ -52,6 +59,7 @@
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } },
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } },
     { "name": "sanitize", "configurePreset": "sanitize", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } },
+    { "name": "debug-switch", "configurePreset": "debug-switch", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } },
     { "name": "gcc", "configurePreset": "gcc", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } }
   ]
 }

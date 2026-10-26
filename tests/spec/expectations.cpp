@@ -206,7 +206,7 @@ namespace pyco
         // to the same code (R7), and its entry run by the evaluator, ending as the IR interpreter's run on that IR did.
         // A difference, a limit met (no compiled example meets one), or codegen's own fault, is `internal`'s text. The
         // bytecode is `program`, which the caller destroys. False when an allocator refused.
-        static bool _run_bytecode(compiled_t *compiled, const interpreter::outcome_t *expected, const char *prefix, bytecode::program_t *program)
+        static bool _run_bytecode(compiled_t *compiled, const interpreter::outcome_t *expected, const char *prefix, bytecode::verified_program_t *program)
         {
             interpreter::limits_t limits = {.recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET};
             core::string_builder_t difference = {.bytes = {.allocator = compiled->allocator}};
@@ -272,10 +272,10 @@ namespace pyco
                 return kept;
             }
             // AQ10: the optimized program's bytecode names its functions as O0's does.
-            bytecode::program_t program = {};
+            bytecode::verified_program_t program = {};
             kept = _run_bytecode(compiled, &compiled->optimized, "the optimized program's bytecode: ", &program);
             core::string_builder_t named = {.bytes = {.allocator = compiled->allocator}};
-            if (kept && compiled->internal.bytes.count == 0 && !differential::named_alike(&compiled->bytecode, &program, &named))
+            if (kept && compiled->internal.bytes.count == 0 && !differential::named_alike(bytecode::program(&compiled->bytecode), bytecode::program(&program), &named))
             {
                 kept = core::append(&compiled->internal, core::text("the optimized program's bytecode: ")) && core::append(&compiled->internal, core::view(&named));
             }

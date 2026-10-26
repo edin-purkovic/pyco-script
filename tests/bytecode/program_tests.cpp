@@ -186,8 +186,9 @@ void debug_info_changes_no_code(test::context_t *context)
         PYCO_CHECK(context, second.entries.count == 0 && second.name_range.start._value == 0);
     }
     // `main`: its step at 0, its call at 3, and nothing else of its can trap; `twice`'s checked add at 0. A step and a
-    // call have their entries by their trap kinds, the budget's and the depth's (R7).
-    PYCO_CHECK(context, bytecode::opcode_info(opcode_t::step).traps == bytecode::TRAP_BUDGET_EXHAUSTED && bytecode::opcode_info(opcode_t::call).traps == (bytecode::TRAP_BUDGET_EXHAUSTED | bytecode::TRAP_STACK_OVERFLOW));
+    // call have their entries by their trap kinds, the budget's, and the depth's and the room's (R7, 09 R2).
+    PYCO_CHECK(context, bytecode::opcode_info(opcode_t::step).traps == bytecode::TRAP_BUDGET_EXHAUSTED &&
+                            bytecode::opcode_info(opcode_t::call).traps == (bytecode::TRAP_BUDGET_EXHAUSTED | bytecode::TRAP_STACK_OVERFLOW | bytecode::TRAP_OUT_OF_MEMORY));
     source::range_t range = {};
     PYCO_CHECK(context, bytecode::function(&with, 1).entries.count == 2 && bytecode::debug_range(&with, 1, 0, &range) && range.start._value == 10);
     PYCO_CHECK(context, bytecode::debug_range(&with, 1, 3, &range) && range.start._value == 12 && !bytecode::debug_range(&with, 1, 1, &range));

@@ -31,4 +31,14 @@ namespace pyco
     // chunk of exactly its own size.
     constexpr size_t ARENA_FIRST_CHUNK_SIZE = 64 * 1024;
     constexpr size_t ARENA_LARGEST_CHUNK_SIZE = 16 * 1024 * 1024;
+
+    // ---- the VM -------------------------------------------------------------------------------------------------
+
+    // An execution context's recursion limit when its options give none: how deeply script calls may nest, the host's
+    // call of an entry counting one level.
+    constexpr uint32_t VM_RECURSION_LIMIT = 1024;
+    // An execution context's first register stack, in registers, when its options give none. It grows by doubling,
+    // never past what the recursion limit lets frames of 256 registers fill, so a host that wants no allocation in a
+    // run gives a first capacity that large.
+    constexpr uint32_t VM_REGISTER_CAPACITY = 4096;
 } // namespace pyco

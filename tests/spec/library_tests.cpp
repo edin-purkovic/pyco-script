@@ -312,7 +312,7 @@ static bool _example_host(void *user_data, core::string_view_t path)
 // codegen meets is a diagnostic, and a refusal the fuzz's to skip; a difference, or codegen's structural check failing,
 // is unsound. The bytecode is `program`, which the caller destroys.
 static bool _bytecode_alike(test::context_t *context, const source::registry_t *registry, const ir::program_t *built, bool runs, const interpreter::outcome_t *expected, const interpreter::limits_t &limits, const char *stage,
-                            bytecode::program_t *program, const char **what)
+                            bytecode::verified_program_t *program, const char **what)
 {
     for (uint32_t function = 0; function < built->functions.count; function++)
     {
@@ -383,8 +383,8 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "built IR the interpreter could not run";
     }
-    bytecode::program_t built_bytecode = {};
-    bytecode::program_t optimized_bytecode = {};
+    bytecode::verified_program_t built_bytecode = {};
+    bytecode::verified_program_t optimized_bytecode = {};
     sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &built_bytecode, what);
     // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5).
     core::clear(&out.bytes);
@@ -413,7 +413,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &optimized_bytecode, what);
     core::clear(&out.bytes);
     // A program not generated at both levels (a function left unbuilt, a limit met, a refusal) has no two to compare.
-    if (sound && built_bytecode.block != nullptr && optimized_bytecode.block != nullptr && !differential::named_alike(&built_bytecode, &optimized_bytecode, &out))
+    if (sound && bytecode::program(&built_bytecode)->block != nullptr && bytecode::program(&optimized_bytecode)->block != nullptr && !differential::named_alike(bytecode::program(&built_bytecode), bytecode::program(&optimized_bytecode), &out))
     {
         printf("the optimized bytecode: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
         sound = false;

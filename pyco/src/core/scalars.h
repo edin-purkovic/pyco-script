@@ -203,6 +203,51 @@ namespace pyco
             return value;
         }
 
+        // A value as a register holds its bits (evaluate.h), and the value of such bits: an integer's sign-extended or
+        // zero-extended by its type, a float's IEEE bits, a bool's 0 or 1, which reads any bits but 0 as true. The
+        // evaluator and the VM's handlers both read and write values through these, so the two hold bits alike.
+        template <scalar_type T>
+        T from_bits(uint64_t bits)
+        {
+            if constexpr (__is_same(T, float32_t))
+            {
+                return float32_of(static_cast<uint32_t>(bits));
+            }
+            else if constexpr (__is_same(T, float64_t))
+            {
+                return float64_of(bits);
+            }
+            else if constexpr (__is_same(T, bool))
+            {
+                return bits != 0;
+            }
+            else
+            {
+                return static_cast<T>(bits);
+            }
+        }
+
+        template <scalar_type T>
+        uint64_t to_bits(T value)
+        {
+            if constexpr (__is_same(T, float32_t) || __is_same(T, float64_t))
+            {
+                return bits_of(value);
+            }
+            else if constexpr (__is_same(T, bool))
+            {
+                return value ? 1 : 0;
+            }
+            else if constexpr (scalar_traits_t<T>::is_signed)
+            {
+                return static_cast<uint64_t>(static_cast<int64_t>(value));
+            }
+            else
+            {
+                return static_cast<uint64_t>(value);
+            }
+        }
+
         // The truncated remainder of floats, C's fmod: exact, with the sign of the dividend; `x % 0.0` and `inf % y`
         // are NaN, and `x % inf` is `x` for a finite `x` (03 "Floats"). The library has no libm, so it is Pyco's own.
         float32_t float_remainder(float32_t dividend, float32_t divisor);

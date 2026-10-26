@@ -35,51 +35,7 @@ namespace pyco
             return true;
         }
 
-        // ---- bits and C types ---------------------------------------------------------------------------------------
-
-        template <typename T>
-        static T _from_bits(uint64_t bits)
-        {
-            if constexpr (__is_same(T, float32_t))
-            {
-                return float32_of(static_cast<uint32_t>(bits));
-            }
-            else if constexpr (__is_same(T, float64_t))
-            {
-                return float64_of(bits);
-            }
-            else if constexpr (__is_same(T, bool))
-            {
-                return bits != 0;
-            }
-            else
-            {
-                return static_cast<T>(bits);
-            }
-        }
-
-        template <typename T>
-        static uint64_t _to_bits(T value)
-        {
-            if constexpr (__is_same(T, float32_t) || __is_same(T, float64_t))
-            {
-                return bits_of(value);
-            }
-            else if constexpr (__is_same(T, bool))
-            {
-                return value ? 1 : 0;
-            }
-            else if constexpr (scalar_traits_t<T>::is_signed)
-            {
-                return static_cast<uint64_t>(static_cast<int64_t>(value));
-            }
-            else
-            {
-                return static_cast<uint64_t>(value);
-            }
-        }
-
-        // Runs F<T>::run for the C type of a scalar kind: the one place a kind becomes a C type.
+        // Runs F<T>::run for the C type of a scalar kind: the one place a kind named at run time becomes a C type.
         template <template <typename> typename F, typename R, typename... A>
         static R _by_kind(scalar_kind_t kind, R otherwise, A... arguments)
         {
@@ -172,8 +128,8 @@ namespace pyco
                 }
                 else
                 {
-                    T left = _from_bits<T>(left_bits);
-                    T right = _from_bits<T>(right_bits);
+                    T left = from_bits<T>(left_bits);
+                    T right = from_bits<T>(right_bits);
                     T value = 0;
                     scalar_trap_t trap = scalar_trap_t::none;
                     switch (operation)
@@ -215,7 +171,7 @@ namespace pyco
                     }
                     if (trap == scalar_trap_t::none)
                     {
-                        *result = _to_bits(value);
+                        *result = to_bits(value);
                     }
                     return trap;
                 }
@@ -229,21 +185,21 @@ namespace pyco
             switch (count_kind)
             {
             case scalar_kind_t::int8:
-                return operation == operation_t::shift_left ? shift_left(value, _from_bits<int8_t>(count_bits), result) : shift_right(value, _from_bits<int8_t>(count_bits), result);
+                return operation == operation_t::shift_left ? shift_left(value, from_bits<int8_t>(count_bits), result) : shift_right(value, from_bits<int8_t>(count_bits), result);
             case scalar_kind_t::int16:
-                return operation == operation_t::shift_left ? shift_left(value, _from_bits<int16_t>(count_bits), result) : shift_right(value, _from_bits<int16_t>(count_bits), result);
+                return operation == operation_t::shift_left ? shift_left(value, from_bits<int16_t>(count_bits), result) : shift_right(value, from_bits<int16_t>(count_bits), result);
             case scalar_kind_t::int32:
-                return operation == operation_t::shift_left ? shift_left(value, _from_bits<int32_t>(count_bits), result) : shift_right(value, _from_bits<int32_t>(count_bits), result);
+                return operation == operation_t::shift_left ? shift_left(value, from_bits<int32_t>(count_bits), result) : shift_right(value, from_bits<int32_t>(count_bits), result);
             case scalar_kind_t::int64:
-                return operation == operation_t::shift_left ? shift_left(value, _from_bits<int64_t>(count_bits), result) : shift_right(value, _from_bits<int64_t>(count_bits), result);
+                return operation == operation_t::shift_left ? shift_left(value, from_bits<int64_t>(count_bits), result) : shift_right(value, from_bits<int64_t>(count_bits), result);
             case scalar_kind_t::uint8:
-                return operation == operation_t::shift_left ? shift_left(value, _from_bits<uint8_t>(count_bits), result) : shift_right(value, _from_bits<uint8_t>(count_bits), result);
+                return operation == operation_t::shift_left ? shift_left(value, from_bits<uint8_t>(count_bits), result) : shift_right(value, from_bits<uint8_t>(count_bits), result);
             case scalar_kind_t::uint16:
-                return operation == operation_t::shift_left ? shift_left(value, _from_bits<uint16_t>(count_bits), result) : shift_right(value, _from_bits<uint16_t>(count_bits), result);
+                return operation == operation_t::shift_left ? shift_left(value, from_bits<uint16_t>(count_bits), result) : shift_right(value, from_bits<uint16_t>(count_bits), result);
             case scalar_kind_t::uint32:
-                return operation == operation_t::shift_left ? shift_left(value, _from_bits<uint32_t>(count_bits), result) : shift_right(value, _from_bits<uint32_t>(count_bits), result);
+                return operation == operation_t::shift_left ? shift_left(value, from_bits<uint32_t>(count_bits), result) : shift_right(value, from_bits<uint32_t>(count_bits), result);
             case scalar_kind_t::uint64:
-                return operation == operation_t::shift_left ? shift_left(value, _from_bits<uint64_t>(count_bits), result) : shift_right(value, _from_bits<uint64_t>(count_bits), result);
+                return operation == operation_t::shift_left ? shift_left(value, from_bits<uint64_t>(count_bits), result) : shift_right(value, from_bits<uint64_t>(count_bits), result);
             case scalar_kind_t::boolean:
             case scalar_kind_t::float32:
             case scalar_kind_t::float64:
@@ -261,10 +217,10 @@ namespace pyco
                 if constexpr (scalar_traits_t<T>::is_integer)
                 {
                     T shifted = 0;
-                    scalar_trap_t trap = _shift(operation, _from_bits<T>(value_bits), count_kind, count_bits, &shifted);
+                    scalar_trap_t trap = _shift(operation, from_bits<T>(value_bits), count_kind, count_bits, &shifted);
                     if (trap == scalar_trap_t::none)
                     {
-                        *result = _to_bits(shifted);
+                        *result = to_bits(shifted);
                     }
                     return trap;
                 }
@@ -286,8 +242,8 @@ namespace pyco
         {
             static scalar_trap_t run(operation_t operation, uint64_t left_bits, uint64_t right_bits, uint64_t *result)
             {
-                T left = _from_bits<T>(left_bits);
-                T right = _from_bits<T>(right_bits);
+                T left = from_bits<T>(left_bits);
+                T right = from_bits<T>(right_bits);
                 bool holds = false;
                 switch (operation)
                 {
@@ -331,13 +287,13 @@ namespace pyco
                 }
                 else
                 {
-                    T value = _from_bits<T>(value_bits);
+                    T value = from_bits<T>(value_bits);
                     if (operation == operation_t::bit_not)
                     {
                         if constexpr (scalar_traits_t<T>::is_integer)
                         {
                             using unsigned_t = typename scalar_traits_t<T>::unsigned_t;
-                            *result = _to_bits(static_cast<T>(static_cast<unsigned_t>(~static_cast<unsigned_t>(value))));
+                            *result = to_bits(static_cast<T>(static_cast<unsigned_t>(~static_cast<unsigned_t>(value))));
                         }
                         else
                         {
@@ -352,7 +308,7 @@ namespace pyco
                         scalar_trap_t trap = negate(value, &negated);
                         if (trap == scalar_trap_t::none)
                         {
-                            *result = _to_bits(negated);
+                            *result = to_bits(negated);
                         }
                         return trap;
                     }
@@ -383,19 +339,19 @@ namespace pyco
                 }
                 else
                 {
-                    T first = _from_bits<T>(operands.data[0]);
+                    T first = from_bits<T>(operands.data[0]);
                     T value = 0;
                     scalar_trap_t trap = scalar_trap_t::none;
                     switch (operation)
                     {
                     case operation_t::minimum:
-                        value = minimum(first, _from_bits<T>(operands.data[1]));
+                        value = minimum(first, from_bits<T>(operands.data[1]));
                         break;
                     case operation_t::maximum:
-                        value = maximum(first, _from_bits<T>(operands.data[1]));
+                        value = maximum(first, from_bits<T>(operands.data[1]));
                         break;
                     case operation_t::clamp:
-                        value = clamp(first, _from_bits<T>(operands.data[1]), _from_bits<T>(operands.data[2]));
+                        value = clamp(first, from_bits<T>(operands.data[1]), from_bits<T>(operands.data[2]));
                         break;
                     case operation_t::absolute:
                         trap = absolute(first, &value);
@@ -413,7 +369,7 @@ namespace pyco
                     }
                     if (trap == scalar_trap_t::none)
                     {
-                        *result = _to_bits(value);
+                        *result = to_bits(value);
                     }
                     return trap;
                 }
@@ -425,19 +381,19 @@ namespace pyco
                 switch (operation)
                 {
                 case operation_t::wrapping_add:
-                    return wrapping_add(first, _from_bits<T>(operands.data[1]));
+                    return wrapping_add(first, from_bits<T>(operands.data[1]));
                 case operation_t::wrapping_subtract:
-                    return wrapping_subtract(first, _from_bits<T>(operands.data[1]));
+                    return wrapping_subtract(first, from_bits<T>(operands.data[1]));
                 case operation_t::wrapping_multiply:
-                    return wrapping_multiply(first, _from_bits<T>(operands.data[1]));
+                    return wrapping_multiply(first, from_bits<T>(operands.data[1]));
                 case operation_t::wrapping_negate:
                     return wrapping_negate(first);
                 case operation_t::saturating_add:
-                    return saturating_add(first, _from_bits<T>(operands.data[1]));
+                    return saturating_add(first, from_bits<T>(operands.data[1]));
                 case operation_t::saturating_subtract:
-                    return saturating_subtract(first, _from_bits<T>(operands.data[1]));
+                    return saturating_subtract(first, from_bits<T>(operands.data[1]));
                 case operation_t::saturating_multiply:
-                    return saturating_multiply(first, _from_bits<T>(operands.data[1]));
+                    return saturating_multiply(first, from_bits<T>(operands.data[1]));
                 case operation_t::saturating_negate:
                     return saturating_negate(first);
                 case operation_t::rotate_left:
@@ -479,17 +435,17 @@ namespace pyco
                         else
                         {
                             To converted = 0;
-                            scalar_trap_t trap = core::convert(_from_bits<From>(value), &converted);
+                            scalar_trap_t trap = core::convert(from_bits<From>(value), &converted);
                             if (trap == scalar_trap_t::none)
                             {
-                                *result = _to_bits(converted);
+                                *result = to_bits(converted);
                             }
                             return trap;
                         }
                     case operation_t::saturating_convert:
                         if constexpr ((scalar_traits_t<To>::is_integer && !__is_same(From, bool)) || (__is_same(To, float32_t) && __is_same(From, float64_t)))
                         {
-                            *result = _to_bits(core::saturating_convert<To>(_from_bits<From>(value)));
+                            *result = to_bits(core::saturating_convert<To>(from_bits<From>(value)));
                         }
                         else
                         {
@@ -499,7 +455,7 @@ namespace pyco
                     case operation_t::wrapping_convert:
                         if constexpr (scalar_traits_t<To>::is_integer && scalar_traits_t<From>::is_integer)
                         {
-                            *result = _to_bits(core::wrapping_convert<To>(_from_bits<From>(value)));
+                            *result = to_bits(core::wrapping_convert<To>(from_bits<From>(value)));
                         }
                         else
                         {
@@ -509,7 +465,7 @@ namespace pyco
                     case operation_t::bit_cast:
                         if constexpr (sizeof(To) == sizeof(From) && !__is_same(To, bool) && !__is_same(From, bool))
                         {
-                            *result = _to_bits(core::bit_cast<To>(_from_bits<From>(value)));
+                            *result = to_bits(core::bit_cast<To>(from_bits<From>(value)));
                         }
                         else
                         {

@@ -1,0 +1,40 @@
+#pragma once
+// tests/vm/cases.h - the cases of pyco-vm-tests that live outside run_tests.cpp, by the file that holds them, and the
+// programs they share (programs.cpp): hand-built ones, as the bytecode suite builds them, and ones compiled from text
+// and generated, as the codegen suite generates them.
+
+#include "../bytecode/cases.h"
+#include "../ir/programs.h"
+#include "differential/differential.h"
+
+#include <pyco/src/vm/vm.h>
+
+// build_unverified() of the bytecode suite's, then verified into `program`, its scratch from the heap; false when an
+// allocator refused, a limit was passed, or the verifier rejected it, which is printed with its rule and place.
+bool verify_hand(const pyco::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco::bytecode::verified_program_t *program);
+// `text`, its one file main.pyco with `main` required, built into the IR, optimized when asked, and generated into
+// `program`, with debug info when asked; false, printed, when any step did not hold. The caller destroys both.
+bool generate_text(pyco::test::context_t *context, const char *text, bool optimized, bool debug, built_program_t *built, pyco::bytecode::verified_program_t *program);
+// The callable function named `name`; UINT32_MAX when there is none.
+uint32_t function_named(const pyco::bytecode::verified_program_t *program, const char *name);
+// Whether `function` of `program` runs on the VM as the trusting evaluator runs it, under `limits`
+// (differential::vm_alike: as a host runs it, and moving the stacks at every call); printed when not.
+bool vm_runs_alike(pyco::test::context_t *context, const pyco::bytecode::verified_program_t *program, uint32_t function, pyco::core::view_t<const uint64_t> arguments, const pyco::evaluator::limits_t &limits, const char *name);
+
+// row_tests.cpp: the VM's dispatch against the table, and every row of it held to the evaluator on samples.
+void the_vms_codes_are_the_tables(pyco::test::context_t *context);
+void every_row_runs_as_the_evaluator_runs_it(pyco::test::context_t *context);
+
+// limit_tests.cpp: calls, the host's limits and the interrupt, traps as values, the stacks' growth and refusals.
+void calls_and_limits_run_as_the_evaluator_runs_them(pyco::test::context_t *context);
+void a_zero_budget_is_no_budget(pyco::test::context_t *context);
+void an_interrupt_stops_the_next_step_or_call(pyco::test::context_t *context);
+void a_trap_keeps_its_call_stack(pyco::test::context_t *context);
+void the_stacks_grow_to_the_limit_and_no_further(pyco::test::context_t *context);
+void a_refused_frame_traps_out_of_memory(pyco::test::context_t *context);
+void a_refusal_anywhere_in_the_vm_ends_clean(pyco::test::context_t *context);
+void debug_builds_poison_a_new_frame(pyco::test::context_t *context);
+
+// stack_tests.cpp: the C++ stack a run takes, constant in the script's depth, and fib(30)'s time, printed.
+void the_cpp_stack_is_constant_in_the_depth(pyco::test::context_t *context);
+void fib_30_is_timed(pyco::test::context_t *context);

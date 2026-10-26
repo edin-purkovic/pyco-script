@@ -1654,5 +1654,27 @@ namespace pyco
             }
             return held ? verified_t::accepted : verified_t::rejected;
         }
+
+        verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified)
+        {
+            *verified = {};
+            verified_t outcome = verify(allocator, static_cast<const program_t *>(program), rejection);
+            if (outcome == verified_t::accepted)
+            {
+                verified->_program = *program;
+                *program = {};
+            }
+            return outcome;
+        }
+
+        const program_t *program(const verified_program_t *verified)
+        {
+            return &verified->_program;
+        }
+
+        void destroy(verified_program_t *verified)
+        {
+            destroy(&verified->_program);
+        }
     } // namespace bytecode
 } // namespace pyco

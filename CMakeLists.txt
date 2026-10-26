@@ -24,6 +24,7 @@ endif()
 option(PYCO_BUILD_TESTS "Build Pyco's test suites" ${PYCO_MAIN_PROJECT})
 option(PYCO_ASSERTS "Compile PYCO_ASSERT's checks in (they always type-check)" ${PYCO_ASSERTS_DEFAULT})
 option(PYCO_SANITIZE "Build with the address and undefined-behavior sanitizers, at -O1 (the sanitize preset)" OFF)
+option(PYCO_VM_SWITCH_DISPATCH "Dispatch the VM by a switch, not computed goto (the debug-switch preset; always on MSVC)" OFF)
 set(PYCO_CONFIG_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/pyco/config" CACHE PATH
     "The directory holding pyco_config.h: point it at a copy of your own to change Pyco's constants")
 
@@ -37,9 +38,9 @@ endif()
 # ---- pyco: the library ----------------------------------------------------------------------------------------------
 # Each module is an object library of its own, so the layering check below can read every module's objects, and the
 # library is all of them. PYCO_MODULES lists the modules bottom up: a module builds only on those before it
-# (plans/003 V1). bytecode/ is the runtime's, below everything of the compiler's, so it builds on core and source
-# alone and a runtime-only library can hold it without them (plans/003 07).
-set(PYCO_MODULES core source diagnostics bytecode syntax semantic ir codegen)
+# (plans/003 V1). bytecode/ and vm/ are the runtime's, below everything of the compiler's, so they build on core and
+# source alone and a runtime-only library can hold them without them (plans/003 07, 09).
+set(PYCO_MODULES core source diagnostics bytecode vm syntax semantic ir codegen)
 
 # pyco_add_module(<module> <sources>): pyco/src/<module>/'s object library, built as the library is.
 function(pyco_add_module module)
@@ -78,6 +79,17 @@ pyco_add_module(bytecode
     pyco/src/bytecode/program.cpp
     pyco/src/bytecode/disassembler.cpp
     pyco/src/bytecode/verifier.cpp)
+pyco_add_module(vm
+    pyco/src/vm/vm.cpp)
+# The VM dispatches by computed goto, labels as values being a GNU extension that clang and gcc have and MSVC lacks;
+# the switch is D8's fallback, which MSVC always builds and the debug-switch preset builds here (plans/003 09 R1).
+# vm.cpp marks each use of the extension with `__extension__`, so it builds under -Wpedantic as every file does, with
+# no flag of its own.
+if(PYCO_VM_SWITCH_DISPATCH OR MSVC)
+    target_compile_definitions(pyco-vm PRIVATE PYCO_VM_SWITCH_DISPATCH=1)
+else()
+    target_compile_definitions(pyco-vm PRIVATE PYCO_VM_SWITCH_DISPATCH=0)
+endif()
 pyco_add_module(syntax
     pyco/src/syntax/lexer.cpp
     pyco/src/syntax/tree.cpp

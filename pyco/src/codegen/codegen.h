@@ -37,10 +37,10 @@ namespace pyco
         };
 
         // Generates every function of `ir`, each built, into `program`, in the IR's order, so an IR call's callee index
-        // is the bytecode call's. Its scratch, and the program's block, come from `allocator`. Diagnostics go into
-        // `diagnostics`, and a fault's text is appended to `message`. On anything but `generated`, `program` holds
-        // nothing.
-        generated_t generate(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, bytecode::program_t *program, core::string_builder_t *message,
+        // is the bytecode call's, and verifies it once, so `program` is the proof the VM runs (plans/003 09 R6). Its
+        // scratch, and the program's block, come from `allocator`. Diagnostics go into `diagnostics`, and a fault's
+        // text is appended to `message`. On anything but `generated`, `program` holds nothing.
+        generated_t generate(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, bytecode::verified_program_t *program, core::string_builder_t *message,
                              const options_t &options = {});
 
         // The bytecode type of an IR scalar type.

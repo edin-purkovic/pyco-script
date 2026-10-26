@@ -59,6 +59,97 @@ namespace pyco
             return true;
         }
 
+        static bool _vm_trap(core::string_builder_t *out, uint32_t trap, source::range_t range, uint32_t function, uint32_t offset)
+        {
+            return _trap(out, trap, range, function) && core::append(out, core::text(" offset ")) && core::append_unsigned(out, offset);
+        }
+
+        bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference)
+        {
+            bool trapped = ran == vm::ran_t::trapped;
+            bool alike = trapped == (bytecode->trap != bytecode::trap_t::none);
+            if (alike && trapped)
+            {
+                alike = context->trap == bytecode->trap && context->trap_function == bytecode->function && context->trap_offset == bytecode->offset && context->trap_range.start._value == bytecode->range.start._value &&
+                        context->trap_range.end._value == bytecode->range.end._value;
+            }
+            if (!alike)
+            {
+                bytecode::trap_t vm_trap = trapped ? context->trap : bytecode::trap_t::none;
+                PYCO_UNUSED(core::append(difference, core::text("the evaluator's run ends ")) && _vm_trap(difference, static_cast<uint32_t>(bytecode->trap), bytecode->range, bytecode->function, bytecode->offset) &&
+                            core::append(difference, core::text(", the VM's ")) && _vm_trap(difference, static_cast<uint32_t>(vm_trap), context->trap_range, context->trap_function, context->trap_offset));
+                return false;
+            }
+            if (!trapped)
+            {
+                for (uint32_t index = 0; alike && index < bytecode->results.count; index++)
+                {
+                    alike = bytecode->results.data[index] == results[index];
+                }
+                if (!alike)
+                {
+                    PYCO_UNUSED(core::append(difference, core::text("the results differ: the evaluator's")));
+                    for (uint32_t index = 0; index < bytecode->results.count; index++)
+                    {
+                        PYCO_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, bytecode->results.data[index]));
+                    }
+                    PYCO_UNUSED(core::append(difference, core::text(", the VM's")));
+                    for (uint32_t index = 0; index < bytecode->results.count; index++)
+                    {
+                        PYCO_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, results[index]));
+                    }
+                    return false;
+                }
+            }
+            if (bytecode->steps != context->steps || bytecode->deepest != context->deepest)
+            {
+                PYCO_UNUSED(core::append(difference, core::text("the counts differ: the evaluator's ")) && core::append_unsigned(difference, bytecode->steps) && core::append(difference, core::text(" steps at depth ")) &&
+                            core::append_unsigned(difference, bytecode->deepest) && core::append(difference, core::text(", the VM's ")) && core::append_unsigned(difference, context->steps) &&
+                            core::append(difference, core::text(" at ")) && core::append_unsigned(difference, context->deepest));
+                return false;
+            }
+            return true;
+        }
+
+        compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
+                            core::string_builder_t *difference)
+        {
+            if (limits.recursion_limit == 0 || limits.step_budget == 0)
+            {
+                PYCO_UNUSED(core::append(difference, core::text("a limit of 0, which the VM reads as its default")));
+                return compared_t::different;
+            }
+            compared_t compared = compared_t::alike;
+            core::array_t<uint64_t> results = {.allocator = allocator};
+            if (!core::resize(&results, expected->results.count + 1))
+            {
+                return compared_t::refused;
+            }
+            for (uint32_t mode = 0; mode < 2 && compared == compared_t::alike; mode++)
+            {
+                vm::context_t context = {};
+                vm::options_t options = {.allocator = allocator, .recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .register_capacity = 0, .relocate_at_every_call = mode == 1};
+                if (!vm::create(options, &context))
+                {
+                    compared = compared_t::refused;
+                    break;
+                }
+                vm::ran_t ran = vm::run(&context, program, entry, arguments, results.data);
+                if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory)
+                {
+                    compared = compared_t::refused;
+                }
+                else if (!same(expected, ran, &context, results.data, difference))
+                {
+                    PYCO_UNUSED(core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                    compared = compared_t::different;
+                }
+                vm::destroy(&context);
+            }
+            core::destroy(&results);
+            return compared;
+        }
+
         static compared_t _generated(codegen::generated_t generated, core::string_builder_t *difference)
         {
             switch (generated)
@@ -127,7 +218,7 @@ namespace pyco
             return one->size == other->size && memcmp(one->block, other->block, one->size) == 0;
         }
 
-        compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::program_t *program, core::string_builder_t *difference)
+        compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::verified_program_t *program, core::string_builder_t *difference)
         {
             // Codegen's diagnostics are its limits', which `limited` says.
             diagnostics::list_t diagnostics = {.allocator = allocator};
@@ -135,15 +226,15 @@ namespace pyco
             _filling_t second_fill = {.parent = allocator, .seed = 0x3C, .complement = true, .count = 0, .view = {}};
             first_fill.view = {.allocate = _filling_allocate, .reallocate = _filling_reallocate, .free = _filling_free, .user_data = &first_fill};
             second_fill.view = {.allocate = _filling_allocate, .reallocate = _filling_reallocate, .free = _filling_free, .user_data = &second_fill};
-            bytecode::program_t first = {};
-            bytecode::program_t second = {};
-            bytecode::program_t plain = {};
+            bytecode::verified_program_t first = {};
+            bytecode::verified_program_t second = {};
+            bytecode::verified_program_t plain = {};
             compared_t compared = _generated(codegen::generate(&first_fill.view, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
             if (compared == compared_t::alike)
             {
                 compared = _generated(codegen::generate(&second_fill.view, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
             }
-            if (compared == compared_t::alike && !_same_block(&first, &second))
+            if (compared == compared_t::alike && !_same_block(bytecode::program(&first), bytecode::program(&second)))
             {
                 PYCO_UNUSED(core::append(difference, core::text("the same IR generated twice gives different bytes")));
                 compared = compared_t::different;
@@ -153,7 +244,7 @@ namespace pyco
             {
                 compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
             }
-            if (compared == compared_t::alike && !_same_block(program, &first))
+            if (compared == compared_t::alike && !_same_block(bytecode::program(program), bytecode::program(&first)))
             {
                 PYCO_UNUSED(core::append(difference, core::text("the same IR generated on another allocator gives different bytes")));
                 compared = compared_t::different;
@@ -162,10 +253,10 @@ namespace pyco
             {
                 compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, &plain, difference, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
             }
-            for (uint32_t function = 0; compared == compared_t::alike && function < bytecode::function_count(program); function++)
+            for (uint32_t function = 0; compared == compared_t::alike && function < bytecode::function_count(bytecode::program(program)); function++)
             {
-                bytecode::function_t with = bytecode::function(program, function);
-                bytecode::function_t without = bytecode::function(&plain, function);
+                bytecode::function_t with = bytecode::function(bytecode::program(program), function);
+                bytecode::function_t without = bytecode::function(bytecode::program(&plain), function);
                 if (with.code.count != without.code.count || memcmp(with.code.data, without.code.data, with.code.count * sizeof(uint32_t)) != 0 || with.frame_size != without.frame_size)
                 {
                     PYCO_UNUSED(core::append(difference, core::text("debug info changes function ")) && core::append_unsigned(difference, function) && core::append(difference, core::text("'s code")));
@@ -185,25 +276,31 @@ namespace pyco
         }
 
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::program_t *program, core::string_builder_t *difference)
+                             bytecode::verified_program_t *program, core::string_builder_t *difference)
         {
             compared_t compared = generates_alike(allocator, ir, registry, program, difference);
             if (compared == compared_t::alike)
             {
                 evaluator::outcome_t outcome = {.allocator = allocator};
-                evaluator::ran_t ran = evaluator::run(program, entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome);
+                // A verified program, so the evaluator trusts it (09 R8): an assumption broken is the verifier's gap.
+                evaluator::ran_t ran = evaluator::run(bytecode::program(program), entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting);
                 if (ran == evaluator::ran_t::refused)
                 {
                     compared = compared_t::refused;
                 }
-                else if (ran == evaluator::ran_t::malformed)
+                else if (ran != evaluator::ran_t::ran)
                 {
-                    PYCO_UNUSED(core::append(difference, core::text("the evaluator found malformed bytecode")));
+                    core::string_view_t broken = evaluator::assumption_name(outcome.broken);
+                    PYCO_UNUSED(core::append(difference, core::text("the evaluator found a gap of the verifier's: ")) && core::append(difference, broken));
                     compared = compared_t::different;
                 }
                 else if (!same(expected, &outcome, difference))
                 {
                     compared = compared_t::different;
+                }
+                else
+                {
+                    compared = vm_alike(allocator, program, entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, difference);
                 }
                 evaluator::destroy(&outcome);
             }

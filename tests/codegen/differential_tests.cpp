@@ -138,7 +138,8 @@ static bool _build_shared(ir::function_t *function, const _shared_t &shared)
 void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
 {
     // Whichever stub the landing gives an edge, each is held by the verifier, generated alike with the structural
-    // check, and run on bytecode against the IR with `c` false and true, so each edge's code runs.
+    // check, and run on bytecode against the IR with `c` false and true, so each edge's code runs, and on the VM
+    // against the evaluator.
     static const _shared_t SHARED[] = {
         {"both edges passing the same argument", 1, {2, 0}, {2, 0}, {3, 3}},
         // One edge's argument is the block's register and the other's a move, through a stub.
@@ -160,7 +161,7 @@ void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
         PYCO_REQUIRE(context, index < built.ir.functions.count && _build_shared(&built.ir.functions.data[index], shared));
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         bool alike = ir::verify(&built.ir, index, &message) == ir::verified_t::held;
-        bytecode::program_t program = {};
+        bytecode::verified_program_t program = {};
         alike = alike && differential::generates_alike(context->allocator, &built.ir, &built.registry, &program, &message) == differential::compared_t::alike;
         for (uint32_t truth = 0; truth < 2 && alike; truth++)
         {
@@ -168,8 +169,10 @@ void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
             interpreter::outcome_t expected = {.allocator = context->allocator};
             evaluator::outcome_t outcome = {.allocator = context->allocator};
             alike = interpreter::run(&built.ir, index, {.data = arguments, .count = 3}, limits, &expected) == interpreter::ran_t::ran &&
-                    evaluator::run(&program, index, {.data = arguments, .count = 3}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome) == evaluator::ran_t::ran &&
-                    differential::same(&expected, &outcome, &message) && expected.results.count == 1 && static_cast<int32_t>(expected.results.data[0]) == shared.results[truth];
+                    evaluator::run(bytecode::program(&program), index, {.data = arguments, .count = 3}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome) == evaluator::ran_t::ran &&
+                    differential::same(&expected, &outcome, &message) && expected.results.count == 1 && static_cast<int32_t>(expected.results.data[0]) == shared.results[truth] &&
+                    differential::vm_alike(context->allocator, &program, index, {.data = arguments, .count = 3}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, &message) ==
+                        differential::compared_t::alike;
             interpreter::destroy(&expected);
             evaluator::destroy(&outcome);
         }

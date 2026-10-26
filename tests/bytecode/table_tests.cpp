@@ -276,11 +276,19 @@ void the_pages_hold_their_rows(test::context_t *context)
 void types_and_traps_are_the_irs(test::context_t *context)
 {
     // The traps by name and in order, and the types in core's order with their spellings (03).
-    PYCO_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::stack_overflow) + 1);
+    PYCO_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::out_of_memory) + 1);
     for (uint32_t index = 0; index < bytecode::TRAP_COUNT; index++)
     {
         PYCO_CHECK(context, core::equal(bytecode::trap_name(static_cast<bytecode::trap_t>(index)), ir::trap_name(static_cast<ir::trap_t>(index))));
         PYCO_CHECK_EQUAL(context, bytecode::trap_bit(static_cast<bytecode::trap_t>(index)), ir::trap_bit(static_cast<ir::trap_t>(index)));
+    }
+    // The operations that raise a trap no evaluator computes, which codegen lowers each to the row of its name, raise
+    // the same kinds in both tables (G3): a step the budget's, a call the depth's and the room's too, `trap` assert's.
+    const ir::opcode_t controls[] = {ir::opcode_t::step, ir::opcode_t::call, ir::opcode_t::trap};
+    const bytecode::opcode_t rows[] = {bytecode::opcode_t::step, bytecode::opcode_t::call, bytecode::opcode_t::trap};
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(controls); index++)
+    {
+        PYCO_CHECK_EQUAL(context, bytecode::opcode_info(rows[index]).traps, ir::operation_info(controls[index]).traps);
     }
     for (uint32_t index = ir::TYPE_BOOL._value; index < ir::TYPE_COUNT; index++)
     {

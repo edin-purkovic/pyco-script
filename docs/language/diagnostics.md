@@ -425,7 +425,7 @@ the call stack ([README](README.md#normative-terms)). The position is where the 
   parenthesis: `int8(x)`, `abs(x)`, `count_down(&mutable exits)`;
 - **an `assert`'s**, its call;
 - **`budget_exhausted` at a loop's iteration**, the loop's keyword, `while` or `for`, after its label when it has one;
-  at a call, as **`stack_overflow`** is, the call.
+  at a call, as **`stack_overflow`** and a call's **`out_of_memory`** are, the call.
 
 | Trap | Raised by | Defined in |
 |---|---|---|
@@ -446,7 +446,7 @@ the call stack ([README](README.md#normative-terms)). The position is where the 
 | `task_gone` | An `await` of a task that was cancelled, or whose results an earlier `await` took; a `race()` with such a task, or whose tasks all became gone while it waited | [Awaiting a task](23-coroutines.md#awaiting-a-task), [race](23-coroutines.md#race) |
 | `stack_overflow` | A call deeper than the host's recursion limit | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 | `budget_exhausted` | An entry that runs out of the step budget the host gave it | [Limits the host sets](05-functions.md#limits-the-host-sets) |
-| `out_of_memory` | A value that needs memory the host's allocator does not give | [Limits the host sets](05-functions.md#limits-the-host-sets) |
+| `out_of_memory` | A value, or a call's frame, that needs memory the host's allocator does not give | [Limits the host sets](05-functions.md#limits-the-host-sets) |
 
 `stack_overflow`, `budget_exhausted` and `out_of_memory` depend on the host's configuration, and a host function may
 trap with a host trap of its own, named `module.name` ([Host traps](20-the-host.md#host-traps)); those are the only

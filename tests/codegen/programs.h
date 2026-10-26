@@ -14,13 +14,13 @@
 // Generates the built program's IR into `program`, under `options`; a fault's text goes to `message`. Codegen's
 // diagnostics go to a list of their own, the program's being finished once its IR is built, and are appended to
 // `listed`, when given, as ir/programs.h's listing() writes them.
-pyco::codegen::generated_t generate_bytecode(pyco::test::context_t *context, built_program_t *built, const pyco::codegen::options_t &options, pyco::bytecode::program_t *program, pyco::core::string_builder_t *message,
+pyco::codegen::generated_t generate_bytecode(pyco::test::context_t *context, built_program_t *built, const pyco::codegen::options_t &options, pyco::bytecode::verified_program_t *program, pyco::core::string_builder_t *message,
                                              pyco::core::string_builder_t *listed = nullptr);
 // Whether `main` ends alike on the bytecode the IR generates, by the evaluator, and on the IR, by the interpreter, by
 // differential::run_alike: generated twice to the same bytes on allocators whose fresh bytes differ, and without debug
 // info to the same code (R7, R8), then run and held by differential::same's rule. Else what differs is appended to
 // `difference`. The bytecode is kept in `kept`, when given, which the caller destroys.
-bool bytecode_runs_alike(pyco::test::context_t *context, built_program_t *built, const pyco::interpreter::limits_t &limits, pyco::core::string_builder_t *difference, pyco::bytecode::program_t *kept = nullptr);
+bool bytecode_runs_alike(pyco::test::context_t *context, built_program_t *built, const pyco::interpreter::limits_t &limits, pyco::core::string_builder_t *difference, pyco::bytecode::verified_program_t *kept = nullptr);
 // Whether `text`'s `main` ends alike on bytecode and on the IR, at O0 and optimized, and its bytecode at both names its
 // functions alike (differential::named_alike), under `limits`; printed when not.
 bool runs_alike(pyco::test::context_t *context, const char *text, const pyco::interpreter::limits_t &limits, const char *name);

@@ -1,0 +1,110 @@
+#pragma once
+// vm/vm.h - the VM (plans/003 09): runs a function of a program `bytecode::verify` accepted, and nothing else, since
+// its entry takes only the proof a verified program is (R6). It is on the runtime's side of the boundary (V1, D18's
+// runtime-only library), on core, source/ and bytecode/ alone.
+//
+// It assumes 08's R1 list and nothing more, each handler citing the item it relies on where a check would have been
+// (vm.cpp). What it still checks is what R1 leaves it: at a call, the depth, the step and the room for the callee's
+// frame, the room growing the register stack (R2); at a `step`, the budget; each operation's own traps; and an
+// interrupt another thread sent (R9). The host's arguments are the API's to check at the boundary (V8), and debug
+// builds assert them.
+//
+// Registers are 64-bit slots of canonical bits with no tags (07 R1), in one stack of the context's, a frame a window of
+// it from its base: a call's window is the callee's base (07 R2, R13), and no register of a callee's frame is zeroed
+// (R3). A call pushes a frame record on the context's own array, so the C++ stack a run uses does not grow with the
+// script's depth (K3). A trap is a value the context holds, with the frame records as they stood, until its next
+// entry, and nothing is allocated at the trap (R5).
+
+#include <pyco/src/bytecode/bytecode.h>
+
+namespace pyco
+{
+    namespace vm
+    {
+        // What a build with asserts writes into a new frame past its arguments (R3), where no register is zeroed: no
+        // type narrower than 64 bits has these bits canonical, so a read the verifier let through fails a handler's
+        // assert at once, and a 64-bit one gives a value the differential runs tell from the evaluator's.
+        constexpr uint64_t POISON = 0xA5A5A5A5A5A5A5A5ull;
+
+        // The deepest recursion a context allows, so the registers of its deepest frames, at most 256 a frame, are
+        // counted in 32 bits (R2). A larger limit is this one.
+        constexpr uint32_t RECURSION_LIMIT_MAXIMUM = UINT32_MAX / 256 - 1;
+
+        // An execution context's settings, each zero meaning its default (R2, R9).
+        struct options_t
+        {
+            const allocator_t *allocator; // 0 = the heap
+            uint32_t recursion_limit;     // 0 = VM_RECURSION_LIMIT; the host's call of an entry counts one level
+            uint64_t step_budget;         // 0 = no budget: steps are counted, and only an interrupt stops a run
+            // The register stack's first registers, 0 = VM_REGISTER_CAPACITY, at most what the limit lets a run use:
+            // (recursion_limit + 1) * 256. The frame records' first capacity is one for each 256 of them, at least one
+            // and at most the limit, so a host that wants no allocation during a run gives all the limit lets it use.
+            uint32_t register_capacity;
+            bool relocate_at_every_call; // a test mode (R2): every call moves both stacks to new blocks
+        };
+
+        // A frame of the call stack: its function, its registers' base in the register stack, the call instruction in
+        // its caller's code that made it, null for the host's call, and its function's constant pool.
+        struct frame_t
+        {
+            uint32_t function;
+            uint32_t base;
+            const uint32_t *call;
+            const uint64_t *constants;
+        };
+
+        // One thread's execution context (D8): its stacks and limits, and its last entry's report, which stays until
+        // the next. The one field another thread may write is `_interrupted`, through interrupt().
+        struct context_t
+        {
+            const allocator_t *allocator;
+            uint32_t recursion_limit;
+            uint64_t step_budget;
+            bool relocate_at_every_call;
+            uint64_t *registers;
+            uint32_t register_capacity;
+            frame_t *frames;
+            uint32_t frame_capacity;
+            uint32_t frame_count; // after a trap, the frames as they stood, the entry's first and the trapping one's last
+            uint32_t _interrupted;
+            // The last entry's report: its program, its trap, `none` when it returned, the trapping instruction's
+            // function and word offset and its debug range (for a trap at the entry, the function's name range, the
+            // offset 0), and the steps it took and the deepest it nested.
+            const bytecode::verified_program_t *program;
+            bytecode::trap_t trap;
+            uint32_t trap_function;
+            uint32_t trap_offset;
+            source::range_t trap_range;
+            uint64_t steps;
+            uint32_t deepest;
+        };
+
+        // A context with its first stacks; false when the allocator refused them, the context then holding nothing.
+        bool create(const options_t &options, context_t *context);
+        void destroy(context_t *context);
+        // Stops the running entry, or the next, at its next `step` or call, or at the next entry's own step, which
+        // traps with budget_exhausted there (R9). The one function another thread may call on a context; the trap
+        // consumes the interrupt.
+        void interrupt(context_t *context);
+
+        enum class ran_t : uint32_t
+        {
+            returned = 0, // `results` holds the function's results, its write-backs after them
+            trapped,      // the context's report says where, with the call stack in its frames
+        };
+
+        // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, each canonical for
+        // its parameter's type, and writes its results' bits to `results`, which holds as many as the function's
+        // results. The entry counts one level, then one step, as a call does. An allocation refused in the run, the
+        // register stack's or the frame records' growth, traps with out_of_memory at the call that needed it, or at the
+        // entry.
+        ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results);
+
+        // The word offset in its caller's code of the call that made the frame at `frame` of the last entry's, which a
+        // trap leaves standing: NO_OFFSET for the entry's.
+        uint32_t call_offset(const context_t *context, uint32_t frame);
+
+        // The dispatch the VM was built with, for a suite's log (R1).
+        core::string_view_t dispatch_name();
+    } // namespace vm
+} // namespace pyco

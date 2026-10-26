@@ -39,6 +39,8 @@ namespace pyco
         static_assert(DEFAULT_ALIGNMENT >= alignof(void *) && DEFAULT_ALIGNMENT <= MAXIMUM_ALIGNMENT, "DEFAULT_ALIGNMENT must fit a pointer and MAXIMUM_ALIGNMENT");
         static_assert(is_power_of_two(HEAP_MALLOC_ALIGNMENT) && HEAP_MALLOC_ALIGNMENT >= alignof(void *) && HEAP_MALLOC_ALIGNMENT <= MAXIMUM_ALIGNMENT, "HEAP_MALLOC_ALIGNMENT must be a power of two from a pointer's alignment to MAXIMUM_ALIGNMENT");
         static_assert(ARENA_FIRST_CHUNK_SIZE >= 1024 && ARENA_FIRST_CHUNK_SIZE <= ARENA_LARGEST_CHUNK_SIZE, "an arena's chunk sizes must grow from at least 1 KiB");
+        static_assert(VM_RECURSION_LIMIT >= 1 && VM_RECURSION_LIMIT <= UINT32_MAX / 256 - 1, "the VM's recursion limit must allow the entry, and its frames' registers must be countable");
+        static_assert(VM_REGISTER_CAPACITY >= 1, "the VM's first register stack must hold a register");
 
         // ---- allocation (core/allocator.cpp) ------------------------------------------------------------------------
 

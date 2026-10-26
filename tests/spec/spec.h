@@ -218,10 +218,10 @@ namespace pyco
             ir::program_t ir;
             bool ran; // the entry ran, as `outcome` says
             interpreter::outcome_t outcome;
-            interpreter::outcome_t optimized; // the optimized run's, which is `outcome` when nothing is `internal`
-            bytecode::program_t bytecode;     // the entry's program's at O0, which the optimized one names alike (AQ10)
-            core::string_builder_t internal;  // why it could not run, or ran unlike itself: the verifier's first violation,
-                                              // a pass's, the IR's flaw, or how the optimized run differs
+            interpreter::outcome_t optimized;      // the optimized run's, which is `outcome` when nothing is `internal`
+            bytecode::verified_program_t bytecode; // the entry's program's at O0, which the optimized one names alike (AQ10)
+            core::string_builder_t internal;       // why it could not run, or ran unlike itself: the verifier's first violation,
+                                                   // a pass's, the IR's flaw, or how the optimized run differs
         };
 
         // False when an allocator refused.

@@ -237,10 +237,11 @@ namespace pyco
             return _function_result_t::kept;
         }
 
-        generated_t generate(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, bytecode::program_t *program, core::string_builder_t *message,
+        generated_t generate(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, bytecode::verified_program_t *program, core::string_builder_t *message,
                              const options_t &options)
         {
-            *program = {.allocator = allocator, .block = nullptr, .size = 0};
+            *program = {};
+            bytecode::program_t built = {.allocator = allocator, .block = nullptr, .size = 0};
             // Every function built, or the program is no compiled one: the pipeline runs codegen only on a compilation
             // with no error, and E9908 is one.
             for (uint32_t index = 0; index < ir->functions.count; index++)
@@ -287,7 +288,7 @@ namespace pyco
             }
             if (generated == generated_t::generated)
             {
-                bytecode::built_t finished = bytecode::finish(&builder, program);
+                bytecode::built_t finished = bytecode::finish(&builder, &built);
                 if (finished == bytecode::built_t::limited)
                 {
                     // At the entry's name, the function the host runs, or the first function's (R14).
@@ -301,9 +302,10 @@ namespace pyco
                 }
                 else
                 {
-                    // Every program codegen makes is verified (plans/003 08 R6): a rejection is codegen's own fault.
+                    // Every program codegen makes is verified (plans/003 08 R6), once, into the proof the VM takes (09
+                    // R6): a rejection is codegen's own fault.
                     bytecode::rejection_t rejection = {};
-                    bytecode::verified_t verified = bytecode::verify(allocator, program, &rejection);
+                    bytecode::verified_t verified = bytecode::verify(allocator, &built, &rejection, program);
                     if (verified == bytecode::verified_t::refused)
                     {
                         generated = generated_t::refused;
@@ -339,8 +341,9 @@ namespace pyco
             if (generated != generated_t::generated)
             {
                 bytecode::destroy(program);
-                *program = {.allocator = allocator, .block = nullptr, .size = 0};
+                *program = {};
             }
+            bytecode::destroy(&built);
             return generated;
         }
     } // namespace codegen

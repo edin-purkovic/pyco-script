@@ -42,7 +42,7 @@ void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
     const codegen::options_t options = {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0};
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     diagnostics::list_t whole_list = {.allocator = context->allocator};
-    bytecode::program_t whole = {};
+    bytecode::verified_program_t whole = {};
     PYCO_REQUIRE(context, codegen::generate(context->allocator, &built.ir, &built.registry, &whole_list, &whole, &message, options) == codegen::generated_t::generated);
     diagnostics::destroy(&whole_list);
     bool clean = true;
@@ -52,18 +52,18 @@ void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
         const allocator_t *allocator = core::allocator_of(&tracking);
         diagnostics::list_t list = {.allocator = allocator};
-        bytecode::program_t program = {};
+        bytecode::verified_program_t program = {};
         core::clear(&message);
         codegen::generated_t generated = codegen::generate(allocator, &built.ir, &built.registry, &list, &program, &message, options);
         bool reached = tracking.fail_at <= core::allocation_count(&tracking);
         tracking.fail_at = 0;
         if (reached)
         {
-            clean = generated == codegen::generated_t::refused && program.block == nullptr && program.size == 0 && diagnostics::count(&list) == 0;
+            clean = generated == codegen::generated_t::refused && bytecode::program(&program)->block == nullptr && bytecode::program(&program)->size == 0 && diagnostics::count(&list) == 0;
         }
         else
         {
-            clean = generated == codegen::generated_t::generated && _same_block(&program, &whole);
+            clean = generated == codegen::generated_t::generated && _same_block(bytecode::program(&program), bytecode::program(&whole));
         }
         if (!clean)
         {

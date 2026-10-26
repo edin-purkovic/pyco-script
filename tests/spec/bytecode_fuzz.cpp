@@ -26,7 +26,7 @@ struct _corpus_block_t
 {
     uint32_t example;
     bool optimized;
-    bytecode::program_t program; // as the builder made it, never mutated
+    bytecode::verified_program_t program; // as codegen made and verified it, never mutated
 };
 
 enum class _mutation_t : uint32_t
@@ -598,7 +598,7 @@ static void _print_census(const core::array_t<_corpus_block_t> *blocks)
     uint64_t entries = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
     {
-        const bytecode::program_t *program = &blocks->data[index].program;
+        const bytecode::program_t *program = bytecode::program(&blocks->data[index].program);
         for (uint32_t function = 0; function < bytecode::function_count(program); function++)
         {
             bytecode::function_t chosen = bytecode::function(program, function);
@@ -629,13 +629,13 @@ static bool _gather(test::context_t *context, const spec::specification_t *speci
     {
         spec::compiled_t compiled = {.allocator = context->allocator};
         kept = spec::compile(specification, example, &compiled);
-        if (kept && compiled.bytecode.block != nullptr && compiled.internal.bytes.count == 0)
+        if (kept && bytecode::program(&compiled.bytecode)->block != nullptr && compiled.internal.bytes.count == 0)
         {
             kept = core::push(blocks, _corpus_block_t{.example = example, .optimized = false, .program = compiled.bytecode});
             compiled.bytecode = {};
             diagnostics::list_t list = {.allocator = context->allocator};
             core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-            bytecode::program_t optimized = {};
+            bytecode::verified_program_t optimized = {};
             if (kept && codegen::generate(context->allocator, &compiled.ir, &compiled.registry, &list, &optimized, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}) == codegen::generated_t::generated)
             {
                 kept = core::push(blocks, _corpus_block_t{.example = example, .optimized = true, .program = optimized});
@@ -688,9 +688,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         const _corpus_block_t &chosen = blocks.data[test::below(&random, blocks.count)];
         // A copy of exactly the block's size, so a read past it is ASan's to see.
         _copy_t copy = {};
-        PYCO_REQUIRE(context, _copy(chosen.program.block, chosen.program.size, 0, &copy));
+        const bytecode::program_t *original = bytecode::program(&chosen.program);
+        PYCO_REQUIRE(context, _copy(original->block, original->size, 0, &copy));
         _change_t change = {};
-        PYCO_REQUIRE(context, _mutate_copy(&chosen.program, &copy, &random, &change));
+        PYCO_REQUIRE(context, _mutate_copy(original, &copy, &random, &change));
         const bytecode::program_t &mutant = copy.program;
         bytecode::rejection_t rejection = {};
         bytecode::verified_t verified = bytecode::verify(nullptr, &mutant, &rejection);

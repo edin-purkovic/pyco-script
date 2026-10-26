@@ -1,0 +1,1189 @@
+// vm/vm.cpp - the VM (vm.h). Every handler is generated from its row of the opcode table (bytecode/opcodes.inc, V6):
+// the row's format picks one of the templates below, and its columns, the page, the types and core's evaluation, are
+// the template's arguments, so no handler is listed by hand beside the table (plans/003 09 R1). One function, _execute,
+// holds them all, dispatched by computed goto with the table's labels, or, built with PYCO_VM_SWITCH_DISPATCH, by a
+// switch on the row's code (D8's fallback for a compiler without labels as values).
+//
+// Each template cites the items of 08's R1 list it relies on where a check would have been (R4): the VM checks only the
+// depth, the budget and the room at a call, the budget at a step, each operation's own traps and an interrupt. Debug
+// builds assert what a handler can see locally (_check), and fill each new frame past its arguments with poison (R3).
+//
+// Computed goto is a GNU extension, which -Wpedantic reports. Each use is marked where it is written with
+// `__extension__`, the language's own marker for a deliberate extension (R1 as amended): a label's address, and each
+// `goto *` inside an `__extension__ ({ ... })` statement expression. So clang and gcc build this file under the same
+// -Wpedantic as every other, with no flag, pragma or cast, and MSVC, which has no labels as values, builds the switch.
+
+#include "vm.h"
+
+#include <string.h>
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+#if !defined(PYCO_VM_SWITCH_DISPATCH)
+#error "PYCO_VM_SWITCH_DISPATCH must be defined to 0 or 1 by the build (CMakeLists.txt)"
+#endif
+
+namespace pyco
+{
+    namespace vm
+    {
+        using bytecode::format_t;
+        using bytecode::opcode_t;
+        using bytecode::page_t;
+        using bytecode::type_class_t;
+        namespace _evaluations = bytecode::_evaluations;
+        namespace _kinds = bytecode::_kinds;
+
+        // ---- the operations, by the row's columns -------------------------------------------------------------------
+        // Each mirrors core's evaluator (core/evaluate.cpp) case for case, at compile time: the row's kind is the C
+        // type its operands are read as, through core::from_bits, and its result is written back through core::to_bits.
+
+        template <core::scalar_kind_t K>
+        struct _type_of_t;
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::boolean>
+        {
+            using type = bool;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::int8>
+        {
+            using type = int8_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::int16>
+        {
+            using type = int16_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::int32>
+        {
+            using type = int32_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::int64>
+        {
+            using type = int64_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::uint8>
+        {
+            using type = uint8_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::uint16>
+        {
+            using type = uint16_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::uint32>
+        {
+            using type = uint32_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::uint64>
+        {
+            using type = uint64_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::float32>
+        {
+            using type = float32_t;
+        };
+
+        template <>
+        struct _type_of_t<core::scalar_kind_t::float64>
+        {
+            using type = float64_t;
+        };
+
+        template <core::scalar_kind_t K>
+        using _type_of = typename _type_of_t<K>::type;
+
+        constexpr bool _is_comparison(core::operation_t operation)
+        {
+            using enum core::operation_t;
+            return operation == equal || operation == not_equal || operation == less || operation == less_equal || operation == greater || operation == greater_equal;
+        }
+
+        constexpr bool _is_conversion(core::operation_t operation)
+        {
+            using enum core::operation_t;
+            return operation == convert || operation == saturating_convert || operation == wrapping_convert || operation == bit_cast;
+        }
+
+        template <core::operation_t E, typename T>
+        static inline bool _holds(T first, T second)
+        {
+            using enum core::operation_t;
+            if constexpr (E == equal)
+            {
+                return first == second;
+            }
+            else if constexpr (E == not_equal)
+            {
+                return first != second;
+            }
+            else if constexpr (E == less)
+            {
+                return first < second;
+            }
+            else if constexpr (E == less_equal)
+            {
+                return first <= second;
+            }
+            else if constexpr (E == greater)
+            {
+                return first > second;
+            }
+            else
+            {
+                static_assert(E == greater_equal, "a comparison");
+                return first >= second;
+            }
+        }
+
+        // An operator or function of two values of one type that never traps; `&`, `|` and `^` through the unsigned
+        // type, as the evaluator computes them.
+        template <core::operation_t E, typename T>
+        static inline T _total(T first, T second)
+        {
+            using enum core::operation_t;
+            if constexpr (E == bit_and || E == bit_or || E == bit_xor)
+            {
+                using unsigned_t = typename core::scalar_traits_t<T>::unsigned_t;
+                unsigned_t left = static_cast<unsigned_t>(first);
+                unsigned_t right = static_cast<unsigned_t>(second);
+                if constexpr (E == bit_and)
+                {
+                    return static_cast<T>(static_cast<unsigned_t>(left & right));
+                }
+                else if constexpr (E == bit_or)
+                {
+                    return static_cast<T>(static_cast<unsigned_t>(left | right));
+                }
+                else
+                {
+                    return static_cast<T>(static_cast<unsigned_t>(left ^ right));
+                }
+            }
+            else if constexpr (E == minimum)
+            {
+                return core::minimum(first, second);
+            }
+            else if constexpr (E == maximum)
+            {
+                return core::maximum(first, second);
+            }
+            else if constexpr (E == wrapping_add)
+            {
+                return core::wrapping_add(first, second);
+            }
+            else if constexpr (E == wrapping_subtract)
+            {
+                return core::wrapping_subtract(first, second);
+            }
+            else if constexpr (E == wrapping_multiply)
+            {
+                return core::wrapping_multiply(first, second);
+            }
+            else if constexpr (E == saturating_add)
+            {
+                return core::saturating_add(first, second);
+            }
+            else if constexpr (E == saturating_subtract)
+            {
+                return core::saturating_subtract(first, second);
+            }
+            else
+            {
+                static_assert(E == saturating_multiply, "an operation of two values that never traps");
+                return core::saturating_multiply(first, second);
+            }
+        }
+
+        // `a = b op c` of the row's kind: a comparison's bool, a checked operator's result or trap, or a total one's.
+        template <core::operation_t E, core::scalar_kind_t K>
+        static inline core::scalar_trap_t _binary(uint64_t first_bits, uint64_t second_bits, uint64_t *result)
+        {
+            using enum core::operation_t;
+            using T = _type_of<K>;
+            T first = core::from_bits<T>(first_bits);
+            T second = core::from_bits<T>(second_bits);
+            if constexpr (_is_comparison(E))
+            {
+                *result = _holds<E>(first, second) ? 1 : 0;
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (E == add || E == subtract || E == multiply || E == divide || E == remainder)
+            {
+                T value = 0;
+                core::scalar_trap_t trap = core::scalar_trap_t::none;
+                if constexpr (E == add)
+                {
+                    trap = core::add(first, second, &value);
+                }
+                else if constexpr (E == subtract)
+                {
+                    trap = core::subtract(first, second, &value);
+                }
+                else if constexpr (E == multiply)
+                {
+                    trap = core::multiply(first, second, &value);
+                }
+                else if constexpr (E == divide)
+                {
+                    trap = core::divide(first, second, &value);
+                }
+                else
+                {
+                    trap = core::remainder(first, second, &value);
+                }
+                if (trap == core::scalar_trap_t::none)
+                {
+                    *result = core::to_bits(value);
+                }
+                return trap;
+            }
+            else
+            {
+                *result = core::to_bits(_total<E>(first, second));
+                return core::scalar_trap_t::none;
+            }
+        }
+
+        // A shift or a rotation of the row's kind by a count of `other`'s, as the evaluator reads it: a shift's count
+        // as that C type, and a rotation's signed count by its sign-extended bits, so -1 rotates the other way by one.
+        template <core::operation_t E, core::scalar_kind_t K, core::scalar_kind_t O>
+        static inline core::scalar_trap_t _count(uint64_t value_bits, uint64_t count_bits, uint64_t *result)
+        {
+            using enum core::operation_t;
+            using T = _type_of<K>;
+            using C = _type_of<O>;
+            T value = core::from_bits<T>(value_bits);
+            if constexpr (E == shift_left || E == shift_right)
+            {
+                T shifted = 0;
+                core::scalar_trap_t trap = E == shift_left ? core::shift_left(value, core::from_bits<C>(count_bits), &shifted) : core::shift_right(value, core::from_bits<C>(count_bits), &shifted);
+                if (trap == core::scalar_trap_t::none)
+                {
+                    *result = core::to_bits(shifted);
+                }
+                return trap;
+            }
+            else
+            {
+                static_assert(E == rotate_left || E == rotate_right, "a shift or a rotation");
+                if constexpr (core::scalar_traits_t<C>::is_signed)
+                {
+                    int64_t count = static_cast<int64_t>(count_bits);
+                    *result = core::to_bits(E == rotate_left ? core::rotate_left(value, count) : core::rotate_right(value, count));
+                }
+                else
+                {
+                    *result = core::to_bits(E == rotate_left ? core::rotate_left(value, count_bits) : core::rotate_right(value, count_bits));
+                }
+                return core::scalar_trap_t::none;
+            }
+        }
+
+        // `a = op(b)`: a unary operator or function of the row's kind, or a conversion to it from `other`'s.
+        template <core::operation_t E, core::scalar_kind_t K, core::scalar_kind_t O>
+        static inline core::scalar_trap_t _unary(uint64_t bits, uint64_t *result)
+        {
+            using enum core::operation_t;
+            if constexpr (E == logic_not)
+            {
+                *result = bits != 0 ? 0 : 1;
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (_is_conversion(E))
+            {
+                using To = _type_of<K>;
+                using From = _type_of<O>;
+                From value = core::from_bits<From>(bits);
+                if constexpr (E == convert)
+                {
+                    if constexpr (__is_same(To, bool))
+                    {
+                        static_assert(__is_same(From, bool), "only a bool converts to bool");
+                        *result = bits;
+                        return core::scalar_trap_t::none;
+                    }
+                    else
+                    {
+                        To converted = 0;
+                        core::scalar_trap_t trap = core::convert(value, &converted);
+                        if (trap == core::scalar_trap_t::none)
+                        {
+                            *result = core::to_bits(converted);
+                        }
+                        return trap;
+                    }
+                }
+                else if constexpr (E == saturating_convert)
+                {
+                    *result = core::to_bits(core::saturating_convert<To>(value));
+                    return core::scalar_trap_t::none;
+                }
+                else if constexpr (E == wrapping_convert)
+                {
+                    *result = core::to_bits(core::wrapping_convert<To>(value));
+                    return core::scalar_trap_t::none;
+                }
+                else
+                {
+                    *result = core::to_bits(core::bit_cast<To>(value));
+                    return core::scalar_trap_t::none;
+                }
+            }
+            else
+            {
+                using T = _type_of<K>;
+                T value = core::from_bits<T>(bits);
+                if constexpr (E == bit_not)
+                {
+                    using unsigned_t = typename core::scalar_traits_t<T>::unsigned_t;
+                    *result = core::to_bits(static_cast<T>(static_cast<unsigned_t>(~static_cast<unsigned_t>(value))));
+                    return core::scalar_trap_t::none;
+                }
+                else if constexpr (E == negate || E == absolute)
+                {
+                    T computed = 0;
+                    core::scalar_trap_t trap = E == negate ? core::negate(value, &computed) : core::absolute(value, &computed);
+                    if (trap == core::scalar_trap_t::none)
+                    {
+                        *result = core::to_bits(computed);
+                    }
+                    return trap;
+                }
+                else if constexpr (E == wrapping_negate)
+                {
+                    *result = core::to_bits(core::wrapping_negate(value));
+                    return core::scalar_trap_t::none;
+                }
+                else
+                {
+                    static_assert(E == saturating_negate, "a unary operator or function");
+                    *result = core::to_bits(core::saturating_negate(value));
+                    return core::scalar_trap_t::none;
+                }
+            }
+        }
+
+        // ---- the handlers' templates, by format ---------------------------------------------------------------------
+
+        // A class of one type, as the type: the class's concrete types are type_t's, one place on.
+        constexpr bytecode::type_t _type_of_class(type_class_t type_class)
+        {
+            return static_cast<bytecode::type_t>(static_cast<uint32_t>(type_class) - 1);
+        }
+
+        constexpr bool _is_concrete(type_class_t type_class)
+        {
+            return type_class != type_class_t::none && static_cast<uint32_t>(type_class) <= static_cast<uint32_t>(type_class_t::float64);
+        }
+
+        template <format_t F, page_t P>
+        constexpr uint32_t _WORDS = bytecode::_fields(F, P).words;
+
+        // A register field of the first word, `a` or `b`, and `c`: the first word's top byte, or an extended row's
+        // second word's low byte, whose other bits are zero (08 R1's 2).
+        static inline uint8_t _a(uint32_t word)
+        {
+            return static_cast<uint8_t>(word >> 8);
+        }
+
+        static inline uint8_t _b(uint32_t word)
+        {
+            return static_cast<uint8_t>(word >> 16);
+        }
+
+        template <format_t F, page_t P>
+        static inline uint8_t _c(uint32_t word, const uint32_t *pc)
+        {
+            return bytecode::_fields(F, P).second_is_c ? static_cast<uint8_t>(pc[1]) : static_cast<uint8_t>(word >> 24);
+        }
+
+        // A jump's target: its offset counts words from the instruction's end (bytecode::target_of), and lands on an
+        // instruction's first word of the same function (08 R1's 4).
+        static inline const uint32_t *_target(const uint32_t *pc, uint32_t words, uint32_t offset)
+        {
+            return pc + words + static_cast<int32_t>(offset);
+        }
+
+        // A value-writing instruction: abc, abc_count, abcd, ab, ab_immediate and the two loads, `move` among the ab
+        // rows. It writes `a` and gives none, or gives the operation's trap. It relies on:
+        // - R1's 2: the instruction decodes, so its code is the row's and every bit no field holds is zero;
+        // - R1's 5: every register it names is inside its frame, which holds 256 at most;
+        // - R1's 6: a load's type is a type, and a constant's index is inside the function's pool;
+        // - R1's 7: an immediate, and a pool's constant, are canonical for the type they load as;
+        // - R1's 9: every register it reads was written on every path to it, its bits canonical for the row's type,
+        //   so `from_bits` reads the value the register holds and no read sees another frame's bits.
+        template <format_t F, page_t P, type_class_t R, core::operation_t E, core::scalar_kind_t K, core::scalar_kind_t O>
+        static inline core::scalar_trap_t _value(uint32_t word, const uint32_t *pc, uint64_t *registers, const uint64_t *constants)
+        {
+            uint64_t *written = &registers[_a(word)];
+            if constexpr (F == format_t::a_type_immediate)
+            {
+                *written = bytecode::extend(static_cast<bytecode::type_t>(_b(word)), pc[1]);
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (F == format_t::a_type_constant)
+            {
+                *written = constants[pc[1]];
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (E == _evaluations::none)
+            {
+                static_assert(F == format_t::ab, "`move`: the one value row no evaluation computes");
+                *written = registers[_b(word)];
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (F == format_t::abcd)
+            {
+                static_assert(E == core::operation_t::clamp, "abcd's one operation");
+                using T = _type_of<K>;
+                T clamped = core::clamp(core::from_bits<T>(registers[_b(word)]), core::from_bits<T>(registers[_c<F, P>(word, pc)]), core::from_bits<T>(registers[static_cast<uint8_t>(pc[1])]));
+                *written = core::to_bits(clamped);
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (F == format_t::abc_count)
+            {
+                return _count<E, K, O>(registers[_b(word)], registers[_c<F, P>(word, pc)], written);
+            }
+            else if constexpr (F == format_t::abc)
+            {
+                return _binary<E, K>(registers[_b(word)], registers[_c<F, P>(word, pc)], written);
+            }
+            else if constexpr (F == format_t::ab_immediate)
+            {
+                // The row's one concrete type extends its immediate, as the evaluator does.
+                return _binary<E, K>(registers[_b(word)], bytecode::extend(_type_of_class(R), pc[1]), written);
+            }
+            else
+            {
+                static_assert(F == format_t::ab, "a value-writing format");
+                return _unary<E, K, O>(registers[_b(word)], written);
+            }
+        }
+
+        // A branch: the comparison of `a` with `b` or with the short immediate, or `a`'s bool, and the next instruction
+        // or the target. It relies on R1's 2, 5 and 9 as _value does, and on R1's 4: its target is an instruction's
+        // first word in its function. The short immediate is the 16 bits of `b` and `c`, sign-extended for a row of
+        // signed operands and zero-extended for the rest, as bytecode::short_immediate extends it.
+        template <format_t F, type_class_t S, core::operation_t E, core::scalar_kind_t K>
+        static inline const uint32_t *_branch(uint32_t word, const uint32_t *pc, const uint64_t *registers)
+        {
+            bool holds = false;
+            if constexpr (F == format_t::branch_bool || F == format_t::branch_bool_unless)
+            {
+                holds = registers[_a(word)] != 0;
+            }
+            else if constexpr (F == format_t::branch_short)
+            {
+                using T = _type_of<K>;
+                uint16_t bits = static_cast<uint16_t>(word >> 16);
+                uint64_t immediate = S == type_class_t::signed_integer ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(bits))) : bits;
+                holds = _holds<E>(core::from_bits<T>(registers[_a(word)]), core::from_bits<T>(immediate));
+            }
+            else
+            {
+                static_assert(F == format_t::branch_registers || F == format_t::branch_registers_unless, "a branch format");
+                using T = _type_of<K>;
+                holds = _holds<E>(core::from_bits<T>(registers[_a(word)]), core::from_bits<T>(registers[_b(word)]));
+            }
+            constexpr bool UNLESS = F == format_t::branch_registers_unless || F == format_t::branch_bool_unless;
+            constexpr uint32_t WORDS = _WORDS<F, page_t::primary>;
+            return holds != UNLESS ? _target(pc, WORDS, pc[1]) : pc + WORDS;
+        }
+
+        // ---- debug builds' net --------------------------------------------------------------------------------------
+
+        // What a handler can see of its function, kept only when asserts are on: its code, frame, pool, tables and
+        // results, which the asserts below hold an instruction to.
+        struct _net_t
+        {
+            const bytecode::program_t *program;
+            const uint32_t *code;
+            uint32_t code_count;
+            uint32_t frame_size;
+            const uint64_t *constants;
+            uint32_t constant_count;
+            uint32_t table_count;
+            uint32_t result_count;
+        };
+
+        static void _watch(_net_t *net, const bytecode::program_t *program, uint32_t index)
+        {
+            if constexpr (PYCO_ASSERTS != 0)
+            {
+                bytecode::function_t function = bytecode::function(program, index);
+                *net = {.program = program,
+                        .code = function.code.data,
+                        .code_count = function.code.count,
+                        .frame_size = function.frame_size,
+                        .constants = function.constants.data,
+                        .constant_count = function.constants.count,
+                        .table_count = function.table_count,
+                        .result_count = function.results.count};
+            }
+        }
+
+        // A canonical read of a row of one concrete type (R1's 9); a class's reads are any of its types', which bits
+        // alone do not tell.
+        template <type_class_t S>
+        static void _check_read(uint64_t bits)
+        {
+            if constexpr (_is_concrete(S))
+            {
+                PYCO_ASSERT(bytecode::is_canonical(_type_of_class(S), bits), "a register read canonical for its row's type (08 R1's 9)");
+            }
+            else
+            {
+                PYCO_UNUSED(bits);
+            }
+        }
+
+        // R1's items an instruction's own words and its function show, asserted in debug builds; nothing in release.
+        template <format_t F, page_t P, type_class_t S>
+        static void _check(const _net_t &net, const uint32_t *pc, const uint64_t *registers)
+        {
+            if constexpr (PYCO_ASSERTS != 0)
+            {
+                constexpr bytecode::_fields_t FIELDS = bytecode::_fields(F, P);
+                PYCO_ASSERT(pc >= net.code && static_cast<uint64_t>(pc - net.code) + FIELDS.words <= net.code_count, "an instruction inside its function's code (08 R1's 3)");
+                uint32_t word = pc[0];
+                uint32_t frame = net.frame_size;
+                uint32_t a = _a(word);
+                uint32_t b = _b(word);
+                uint32_t c = _c<F, P>(word, pc);
+                if constexpr (F == format_t::abc || F == format_t::abc_count)
+                {
+                    PYCO_ASSERT(a < frame && b < frame && c < frame, "registers inside the frame (08 R1's 5)");
+                    _check_read<S>(registers[b]);
+                    if constexpr (F == format_t::abc)
+                    {
+                        _check_read<S>(registers[c]);
+                    }
+                }
+                else if constexpr (F == format_t::abcd)
+                {
+                    uint32_t d = static_cast<uint8_t>(pc[1]);
+                    PYCO_ASSERT(a < frame && b < frame && c < frame && d < frame, "registers inside the frame (08 R1's 5)");
+                    _check_read<S>(registers[b]);
+                    _check_read<S>(registers[c]);
+                    _check_read<S>(registers[d]);
+                }
+                else if constexpr (F == format_t::ab || F == format_t::ab_immediate)
+                {
+                    PYCO_ASSERT(a < frame && b < frame, "registers inside the frame (08 R1's 5)");
+                    _check_read<S>(registers[b]);
+                }
+                else if constexpr (F == format_t::a_type_immediate || F == format_t::a_type_constant)
+                {
+                    PYCO_ASSERT(a < frame && b < bytecode::TYPE_COUNT, "a register inside the frame and a type (08 R1's 5, 6)");
+                    bool known = F == format_t::a_type_immediate || pc[1] < net.constant_count;
+                    PYCO_ASSERT(known, "a constant of the function's pool (08 R1's 6)");
+                    if (known)
+                    {
+                        bytecode::type_t type = static_cast<bytecode::type_t>(b);
+                        uint64_t bits = F == format_t::a_type_immediate ? bytecode::extend(type, pc[1]) : net.constants[pc[1]];
+                        PYCO_ASSERT(bytecode::is_canonical(type, bits), "a load canonical for its type (08 R1's 7)");
+                    }
+                }
+                else if constexpr (F == format_t::branch_registers || F == format_t::branch_registers_unless)
+                {
+                    PYCO_ASSERT(a < frame && b < frame, "registers inside the frame (08 R1's 5)");
+                    _check_read<S>(registers[a]);
+                    _check_read<S>(registers[b]);
+                }
+                else if constexpr (F == format_t::branch_short || F == format_t::branch_bool || F == format_t::branch_bool_unless || F == format_t::switch_table)
+                {
+                    PYCO_ASSERT(a < frame, "a register inside the frame (08 R1's 5)");
+                    _check_read<S>(registers[a]);
+                    PYCO_ASSERT(F != format_t::switch_table || pc[1] < net.table_count, "a table of the function's (08 R1's 6)");
+                }
+                else if constexpr (F == format_t::call)
+                {
+                    PYCO_ASSERT(a + (b > c ? b : c) <= frame, "a call's window inside the frame (08 R1's 5)");
+                    bool known = pc[1] < bytecode::function_count(net.program);
+                    PYCO_ASSERT(known, "a call's callee (08 R1's 8)");
+                    if (known)
+                    {
+                        bytecode::function_t callee = bytecode::function(net.program, pc[1]);
+                        PYCO_ASSERT(callee.parameters.count == b && callee.results.count == c, "a call's counts its callee's (08 R1's 8)");
+                        for (uint32_t slot = 0; slot < b && slot < callee.parameters.count; slot++)
+                        {
+                            PYCO_ASSERT(bytecode::is_canonical(callee.parameters.data[slot], registers[a + slot]), "an argument canonical for its parameter (08 R1's 9)");
+                        }
+                    }
+                }
+                else if constexpr (F == format_t::return_values)
+                {
+                    PYCO_ASSERT(a + b <= frame && b == net.result_count, "a return's values inside the frame, as many as its results (08 R1's 5, 8)");
+                }
+                else
+                {
+                    PYCO_UNUSED(frame);
+                    PYCO_UNUSED(a);
+                    PYCO_UNUSED(b);
+                    PYCO_UNUSED(c);
+                    PYCO_UNUSED(registers);
+                }
+            }
+            else
+            {
+                PYCO_UNUSED(net);
+                PYCO_UNUSED(pc);
+                PYCO_UNUSED(registers);
+            }
+        }
+
+        static void _poison(uint64_t *registers, uint32_t from, uint32_t to)
+        {
+            if constexpr (PYCO_ASSERTS != 0)
+            {
+                for (uint32_t index = from; index < to; index++)
+                {
+                    registers[index] = POISON;
+                }
+            }
+            else
+            {
+                PYCO_UNUSED(registers);
+                PYCO_UNUSED(from);
+                PYCO_UNUSED(to);
+            }
+        }
+
+        // ---- the stacks ---------------------------------------------------------------------------------------------
+
+        // The registers a run under `limit` can use: its deepest frame's base is at most 255 a level above the entry's,
+        // and a frame is 256 at most, so (limit + 1) * 256 holds them (R2).
+        static uint32_t _register_bound(uint32_t limit)
+        {
+            return (limit + 1) * bytecode::FRAME_REGISTERS_MAXIMUM;
+        }
+
+        // The registers from the stack's start to `needed`, the first `used` of them kept: a call's, its window and
+        // arguments included. Doubling, bounded by the limit's registers, which the depth, checked first, keeps
+        // `needed` within; in the test mode a new block at every call, so a pointer kept across it is freed memory.
+        // False when the allocator refused, the stack unchanged.
+        static bool _hold_registers(context_t *context, uint64_t needed, uint32_t used)
+        {
+            uint32_t capacity = context->register_capacity;
+            if (needed <= capacity && !context->relocate_at_every_call)
+            {
+                return true;
+            }
+            uint64_t bound = _register_bound(context->recursion_limit);
+            uint64_t grown = capacity;
+            while (grown < needed)
+            {
+                grown *= 2;
+            }
+            grown = grown > bound ? bound : grown;
+            PYCO_ASSERT(needed <= grown, "the depth, checked first, bounds the registers (09 R2)");
+            if (grown > SIZE_MAX / sizeof(uint64_t))
+            {
+                return false;
+            }
+            size_t old_bytes = size_t(capacity) * sizeof(uint64_t);
+            size_t new_bytes = size_t(grown) * sizeof(uint64_t);
+            uint64_t *moved = nullptr;
+            if (context->relocate_at_every_call)
+            {
+                moved = static_cast<uint64_t *>(core::allocate(context->allocator, new_bytes, alignof(uint64_t)));
+                if (moved != nullptr)
+                {
+                    memcpy(moved, context->registers, size_t(used) * sizeof(uint64_t));
+                    core::free(context->allocator, context->registers, old_bytes, alignof(uint64_t));
+                }
+            }
+            else
+            {
+                moved = static_cast<uint64_t *>(core::reallocate(context->allocator, context->registers, old_bytes, new_bytes, alignof(uint64_t)));
+            }
+            if (moved == nullptr)
+            {
+                return false;
+            }
+            context->registers = moved;
+            context->register_capacity = static_cast<uint32_t>(grown);
+            return true;
+        }
+
+        // Room for one more frame record, doubling up to the limit, which the depth, checked first, keeps the count
+        // within; in the test mode a new block at every call. False when the allocator refused, the records unchanged.
+        static bool _hold_frames(context_t *context)
+        {
+            uint32_t capacity = context->frame_capacity;
+            if (context->frame_count < capacity && !context->relocate_at_every_call)
+            {
+                return true;
+            }
+            uint64_t grown = context->frame_count < capacity ? capacity : uint64_t(capacity) * 2;
+            grown = grown > context->recursion_limit ? context->recursion_limit : grown;
+            PYCO_ASSERT(context->frame_count < grown, "the depth, checked first, bounds the frames (09 R2)");
+            if (grown > SIZE_MAX / sizeof(frame_t))
+            {
+                return false;
+            }
+            size_t old_bytes = size_t(capacity) * sizeof(frame_t);
+            size_t new_bytes = size_t(grown) * sizeof(frame_t);
+            frame_t *moved = nullptr;
+            if (context->relocate_at_every_call)
+            {
+                moved = static_cast<frame_t *>(core::allocate(context->allocator, new_bytes, alignof(frame_t)));
+                if (moved != nullptr)
+                {
+                    memcpy(moved, context->frames, size_t(context->frame_count) * sizeof(frame_t));
+                    core::free(context->allocator, context->frames, old_bytes, alignof(frame_t));
+                }
+            }
+            else
+            {
+                moved = static_cast<frame_t *>(core::reallocate(context->allocator, context->frames, old_bytes, new_bytes, alignof(frame_t)));
+            }
+            if (moved == nullptr)
+            {
+                return false;
+            }
+            context->frames = moved;
+            context->frame_capacity = static_cast<uint32_t>(grown);
+            return true;
+        }
+
+        // ---- the interrupt (R9) -------------------------------------------------------------------------------------
+
+        // Read relaxed at every `step` and call: it needs no order with anything else the run does, only to be seen.
+        // MSVC's branch is written from the reading and not yet built (docs/claude/verification.md).
+        static inline bool _interrupted(const context_t *context)
+        {
+#if defined(_MSC_VER)
+            return *reinterpret_cast<const volatile long *>(&context->_interrupted) != 0;
+#else
+            return __atomic_load_n(&context->_interrupted, __ATOMIC_RELAXED) != 0;
+#endif
+        }
+
+        static void _set_interrupt(context_t *context, uint32_t value)
+        {
+#if defined(_MSC_VER)
+            _InterlockedExchange(reinterpret_cast<volatile long *>(&context->_interrupted), static_cast<long>(value));
+#else
+            __atomic_store_n(&context->_interrupted, value, __ATOMIC_RELAXED);
+#endif
+        }
+
+        void interrupt(context_t *context)
+        {
+            _set_interrupt(context, 1);
+        }
+
+        // ---- dispatch -----------------------------------------------------------------------------------------------
+
+        // Each row's place in the switch: its code, past the primary page's 256 for an extended row.
+        constexpr uint32_t _case(opcode_t opcode)
+        {
+            return (bytecode::_PAGES[static_cast<uint32_t>(opcode)] == page_t::extended ? 256u : 0u) + bytecode::code_of(opcode);
+        }
+
+        constexpr uint32_t _rows(page_t page)
+        {
+            uint32_t count = 0;
+            for (page_t row : bytecode::_PAGES)
+            {
+                count += row == page ? 1 : 0;
+            }
+            return count;
+        }
+
+#if PYCO_VM_SWITCH_DISPATCH
+#define PYCO_VM_HANDLER(name) case _case(opcode_t::name):
+#define PYCO_VM_NEXT() goto _dispatch
+#define PYCO_VM_EXTENDED()     \
+    code = 256 + (word >> 24); \
+    goto _redispatch
+#else
+// Each label's address and each `goto *` marked as the extension it is (D8: no flag or pragma), the goto inside a
+// statement expression, which `__extension__` marks too: jumping out of one is the extension's own use.
+#define PYCO_VM_HANDLER(name) _handler_##name:
+#define PYCO_VM_NEXT() \
+    word = *pc;        \
+    __extension__({ goto *_PRIMARY[word & 0xFF]; })
+#define PYCO_VM_EXTENDED() __extension__({ goto *_EXTENDED[word >> 24]; })
+#define PYCO_VM_ENTRY_primary(name) __extension__ &&_handler_##name,
+#define PYCO_VM_ENTRY_extended(name)
+#define PYCO_VM_EXTENDED_ENTRY_primary(name)
+#define PYCO_VM_EXTENDED_ENTRY_extended(name) __extension__ &&_handler_##name,
+#endif
+
+        // A row's handler, by its format: a value-writing row's _value, a branch's _branch, and the control rows' own
+        // code in _execute, `step` and `jump` here, being short.
+#define PYCO_VM_VALUE(format, page, result, operands, evaluation, kind, other)                                                                                        \
+    {                                                                                                                                                                 \
+        _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);                                                                           \
+        scalar = _value<format_t::format, page_t::page, type_class_t::result, _evaluations::evaluation, _kinds::kind, _kinds::other>(word, pc, registers, constants); \
+        if (scalar != core::scalar_trap_t::none) [[unlikely]]                                                                                                         \
+        {                                                                                                                                                             \
+            goto _operation_trapped;                                                                                                                                  \
+        }                                                                                                                                                             \
+        pc += _WORDS<format_t::format, page_t::page>;                                                                                                                 \
+        PYCO_VM_NEXT();                                                                                                                                               \
+    }
+#define PYCO_VM_BRANCH(format, page, result, operands, evaluation, kind, other)                                              \
+    {                                                                                                                        \
+        _check<format_t::format, page_t::page, type_class_t::operands>(net, pc, registers);                                  \
+        pc = _branch<format_t::format, type_class_t::operands, _evaluations::evaluation, _kinds::kind>(word, pc, registers); \
+        PYCO_VM_NEXT();                                                                                                      \
+    }
+#define PYCO_VM_BODY_abc PYCO_VM_VALUE
+#define PYCO_VM_BODY_abc_count PYCO_VM_VALUE
+#define PYCO_VM_BODY_abcd PYCO_VM_VALUE
+#define PYCO_VM_BODY_ab PYCO_VM_VALUE
+#define PYCO_VM_BODY_ab_immediate PYCO_VM_VALUE
+#define PYCO_VM_BODY_a_type_immediate PYCO_VM_VALUE
+#define PYCO_VM_BODY_a_type_constant PYCO_VM_VALUE
+#define PYCO_VM_BODY_branch_registers PYCO_VM_BRANCH
+#define PYCO_VM_BODY_branch_registers_unless PYCO_VM_BRANCH
+#define PYCO_VM_BODY_branch_short PYCO_VM_BRANCH
+#define PYCO_VM_BODY_branch_bool PYCO_VM_BRANCH
+#define PYCO_VM_BODY_branch_bool_unless PYCO_VM_BRANCH
+// A jump relies on R1's 4: its target is an instruction's first word in its function.
+#define PYCO_VM_BODY_jump(format, page, result, operands, evaluation, kind, other)       \
+    {                                                                                    \
+        _check<format_t::jump, page_t::primary, type_class_t::none>(net, pc, registers); \
+        pc = _target(pc, _WORDS<format_t::jump, page_t::primary>, pc[1]);                \
+        PYCO_VM_NEXT();                                                                  \
+    }
+// A step spends one of the budget, or traps with budget_exhausted, as does an interrupt. R1's 11 puts a step or a call
+// on every cycle, so the budget bounds every run.
+#define PYCO_VM_BODY_step(format, page, result, operands, evaluation, kind, other)       \
+    {                                                                                    \
+        _check<format_t::step, page_t::primary, type_class_t::none>(net, pc, registers); \
+        if (++steps > budget || _interrupted(context)) [[unlikely]]                      \
+        {                                                                                \
+            goto _budget_trapped;                                                        \
+        }                                                                                \
+        pc += _WORDS<format_t::step, page_t::primary>;                                   \
+        PYCO_VM_NEXT();                                                                  \
+    }
+#define PYCO_VM_BODY_switch_table(format, page, result, operands, evaluation, kind, other) goto _jump_table;
+#define PYCO_VM_BODY_call(format, page, result, operands, evaluation, kind, other) goto _call;
+#define PYCO_VM_BODY_return_values(format, page, result, operands, evaluation, kind, other) goto _return;
+#define PYCO_VM_BODY_trap(format, page, result, operands, evaluation, kind, other) goto _trap_instruction;
+#define PYCO_VM_BODY_extended(format, page, result, operands, evaluation, kind, other) \
+    {                                                                                  \
+        PYCO_VM_EXTENDED();                                                            \
+    }
+
+        // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
+        static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
+        {
+#if !PYCO_VM_SWITCH_DISPATCH
+            // Each page's handlers by code: its rows in the table's order (R3's codes, bytecode::code_of).
+            static const void *const _PRIMARY[] = {
+#define PYCO_OPCODE(name, format, page, ...) PYCO_VM_ENTRY_##page(name)
+#include "../bytecode/opcodes.inc"
+#undef PYCO_OPCODE
+            };
+            static const void *const _EXTENDED[] = {
+#define PYCO_OPCODE(name, format, page, ...) PYCO_VM_EXTENDED_ENTRY_##page(name)
+#include "../bytecode/opcodes.inc"
+#undef PYCO_OPCODE
+            };
+            static_assert(PYCO_COUNT_OF(_PRIMARY) == _rows(page_t::primary) && PYCO_COUNT_OF(_EXTENDED) == _rows(page_t::extended), "a handler for each row of each page");
+#endif
+            frame_t *frame = &context->frames[0];
+            bytecode::function_t entry = bytecode::function(program, frame->function);
+            const uint32_t *pc = entry.code.data;
+            uint64_t *registers = context->registers;
+            const uint64_t *constants = frame->constants;
+            uint64_t steps = context->steps;
+            uint64_t budget = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
+            uint32_t word = 0;
+            core::scalar_trap_t scalar = core::scalar_trap_t::none;
+            bytecode::trap_t trap = bytecode::trap_t::none;
+            _net_t net = {};
+            _watch(&net, program, frame->function);
+#if PYCO_VM_SWITCH_DISPATCH
+            uint32_t code = 0;
+        _dispatch:
+            word = *pc;
+            code = word & 0xFF;
+        _redispatch:
+            switch (code)
+            {
+#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) PYCO_VM_HANDLER(name) PYCO_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
+#include "../bytecode/opcodes.inc"
+#undef PYCO_OPCODE
+            default:
+                // A code no row has, which R1's 2 rules out: asserted, and in release the run ends as a trap of none,
+                // rather than going on past the switch.
+                PYCO_ASSERT(false, "a code of a row of its page (08 R1's 2)");
+                goto _trapped;
+            }
+#else
+            PYCO_VM_NEXT();
+#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) PYCO_VM_HANDLER(name) PYCO_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
+#include "../bytecode/opcodes.inc"
+#undef PYCO_OPCODE
+#endif
+
+        // A jump table's entry for `a`, or its default (bytecode::table_t). It relies on R1's 6, the table is the
+        // function's, and 4, each entry and the default an instruction's first word in it.
+        _jump_table:
+        {
+            _check<format_t::switch_table, page_t::primary, type_class_t::integer>(net, pc, registers);
+            bytecode::table_t table = bytecode::table(program, frame->function, pc[1]);
+            uint64_t index = registers[_a(word)] - table.low;
+            int32_t offset = index < table.count ? table.offsets[index] : table.default_offset;
+            pc = _target(pc, _WORDS<format_t::switch_table, page_t::primary>, static_cast<uint32_t>(offset));
+            PYCO_VM_NEXT();
+        }
+
+        // A call: the depth first, since a call not made is no step; then its step, or an interrupt; then the room
+        // for the callee's frame from its window, growing the stacks (R2). Its arguments are already the callee's first
+        // registers (07 R2), and the rest of its frame is not zeroed (R3). It relies on R1's 5, the window and counts
+        // inside the frame, and 8, the callee and its counts its signature's.
+        _call:
+        {
+            _check<format_t::call, page_t::primary, type_class_t::none>(net, pc, registers);
+            if (context->frame_count >= context->recursion_limit) [[unlikely]]
+            {
+                trap = bytecode::trap_t::stack_overflow;
+                goto _trapped;
+            }
+            if (++steps > budget || _interrupted(context)) [[unlikely]]
+            {
+                goto _budget_trapped;
+            }
+            uint32_t index = pc[1];
+            bytecode::function_t callee = bytecode::function(program, index);
+            uint32_t base = frame->base + _a(word);
+            bool held = _hold_registers(context, uint64_t(base) + callee.frame_size, base + _b(word)) && _hold_frames(context);
+            // Either may have moved its stack: no pointer into one outlives a call, so `frame` and `registers` are
+            // found again from the context, as M5's host calls will do too.
+            frame = &context->frames[context->frame_count - 1];
+            if (!held) [[unlikely]]
+            {
+                trap = bytecode::trap_t::out_of_memory;
+                goto _trapped;
+            }
+            frame = &context->frames[context->frame_count++];
+            *frame = {.function = index, .base = base, .call = pc, .constants = callee.constants.data};
+            context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
+            registers = context->registers + base;
+            _poison(registers, callee.parameters.count, callee.frame_size);
+            _watch(&net, program, index);
+            pc = callee.code.data;
+            constants = frame->constants;
+            PYCO_VM_NEXT();
+        }
+
+        // A return: its values go to its window's start, in order, which is at or before them, so the caller finds its
+        // call's results there; the entry's go to the host's `results`. It relies on R1's 5 and 8: its values inside
+        // the frame, as many as its function's results.
+        _return:
+        {
+            _check<format_t::return_values, page_t::primary, type_class_t::none>(net, pc, registers);
+            uint32_t first = _a(word);
+            uint32_t count = _b(word);
+            if (context->frame_count == 1)
+            {
+                for (uint32_t slot = 0; slot < count; slot++)
+                {
+                    results[slot] = registers[first + slot];
+                }
+                context->frame_count = 0;
+                context->steps = steps;
+                return ran_t::returned;
+            }
+            for (uint32_t slot = 0; slot < count; slot++)
+            {
+                registers[slot] = registers[first + slot];
+            }
+            // The call is two words (bytecode::_fields), and its caller goes on after it.
+            pc = frame->call + _WORDS<format_t::call, page_t::primary>;
+            context->frame_count--;
+            frame = &context->frames[context->frame_count - 1];
+            registers = context->registers + frame->base;
+            constants = frame->constants;
+            _watch(&net, program, frame->function);
+            PYCO_VM_NEXT();
+        }
+
+        // A trap instruction raises its trap, which is its row's (R1's 10).
+        _trap_instruction:
+        {
+            _check<format_t::trap, page_t::primary, type_class_t::none>(net, pc, registers);
+            trap = static_cast<bytecode::trap_t>(_a(word));
+            PYCO_ASSERT((bytecode::opcode_info(opcode_t::trap).traps & bytecode::trap_bit(trap)) != 0, "a trap of the trap row's (08 R1's 10)");
+            goto _trapped;
+        }
+
+        _operation_trapped:
+            trap = bytecode::trap_of(scalar);
+            goto _trapped;
+
+        // A step or a call past the budget, or interrupted: the trap consumes the interrupt, so one sent now is not
+        // lost, and it stops this run (R9).
+        _budget_trapped:
+            _set_interrupt(context, 0);
+            trap = bytecode::trap_t::budget_exhausted;
+            goto _trapped;
+
+        // The trapping instruction at `pc` of the frame at `frame`, which the records keep standing (R5). With debug
+        // info its range is found (R1's 12).
+        _trapped:
+        {
+            bytecode::function_t trapping = bytecode::function(program, frame->function);
+            uint32_t offset = static_cast<uint32_t>(pc - trapping.code.data);
+            context->trap = trap;
+            context->trap_function = frame->function;
+            context->trap_offset = offset;
+            context->trap_range = {};
+            bool found = bytecode::debug_range(program, frame->function, offset, &context->trap_range);
+            PYCO_ASSERT(found || !bytecode::has_debug(program), "a trapping instruction's range (08 R1's 12)");
+            context->steps = steps;
+            return ran_t::trapped;
+        }
+        }
+
+#undef PYCO_VM_HANDLER
+#undef PYCO_VM_NEXT
+#undef PYCO_VM_EXTENDED
+#undef PYCO_VM_VALUE
+#undef PYCO_VM_BRANCH
+#if !PYCO_VM_SWITCH_DISPATCH
+#undef PYCO_VM_ENTRY_primary
+#undef PYCO_VM_ENTRY_extended
+#undef PYCO_VM_EXTENDED_ENTRY_primary
+#undef PYCO_VM_EXTENDED_ENTRY_extended
+#endif
+
+        // ---- the context --------------------------------------------------------------------------------------------
+
+        bool create(const options_t &options, context_t *context)
+        {
+            uint32_t limit = options.recursion_limit == 0 ? VM_RECURSION_LIMIT : options.recursion_limit;
+            limit = limit > RECURSION_LIMIT_MAXIMUM ? RECURSION_LIMIT_MAXIMUM : limit;
+            uint32_t bound = _register_bound(limit);
+            uint32_t capacity = options.register_capacity == 0 ? VM_REGISTER_CAPACITY : options.register_capacity;
+            capacity = capacity > bound ? bound : capacity;
+            uint32_t frames = (capacity + bytecode::FRAME_REGISTERS_MAXIMUM - 1) / bytecode::FRAME_REGISTERS_MAXIMUM;
+            frames = frames > limit ? limit : frames;
+            *context = {.allocator = options.allocator,
+                        .recursion_limit = limit,
+                        .step_budget = options.step_budget,
+                        .relocate_at_every_call = options.relocate_at_every_call,
+                        .registers = nullptr,
+                        .register_capacity = capacity,
+                        .frames = nullptr,
+                        .frame_capacity = frames,
+                        .frame_count = 0,
+                        ._interrupted = 0,
+                        .program = nullptr,
+                        .trap = bytecode::trap_t::none,
+                        .trap_function = 0,
+                        .trap_offset = 0,
+                        .trap_range = {},
+                        .steps = 0,
+                        .deepest = 0};
+            context->registers = static_cast<uint64_t *>(core::allocate(options.allocator, size_t(capacity) * sizeof(uint64_t), alignof(uint64_t)));
+            context->frames = context->registers == nullptr ? nullptr : static_cast<frame_t *>(core::allocate(options.allocator, size_t(frames) * sizeof(frame_t), alignof(frame_t)));
+            if (context->frames == nullptr)
+            {
+                destroy(context);
+                return false;
+            }
+            return true;
+        }
+
+        void destroy(context_t *context)
+        {
+            core::free(context->allocator, context->registers, size_t(context->register_capacity) * sizeof(uint64_t), alignof(uint64_t));
+            core::free(context->allocator, context->frames, size_t(context->frame_capacity) * sizeof(frame_t), alignof(frame_t));
+            *context = {};
+        }
+
+        // ---- the entry ----------------------------------------------------------------------------------------------
+
+        // A trap at the entry, before its first instruction: at the function's name, offset 0 (R5).
+        static ran_t _entry_trapped(context_t *context, const bytecode::function_t &entry, bytecode::trap_t trap)
+        {
+            context->trap = trap;
+            context->trap_range = entry.name_range;
+            return ran_t::trapped;
+        }
+
+        ran_t run(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results)
+        {
+            const bytecode::program_t *program = bytecode::program(verified);
+            PYCO_ASSERT(function < bytecode::function_count(program), "a function of the program (V8: the API checks it)");
+            bytecode::function_t entry = bytecode::function(program, function);
+            PYCO_ASSERT(arguments.count == entry.parameters.count, "an argument for each parameter (V8: the API checks it)");
+            for (uint32_t index = 0; index < arguments.count; index++)
+            {
+                PYCO_ASSERT(bytecode::is_canonical(entry.parameters.data[index], arguments.data[index]), "an argument canonical for its parameter (V8: the API checks it)");
+            }
+            context->program = verified;
+            context->trap = bytecode::trap_t::none;
+            context->trap_function = function;
+            context->trap_offset = 0;
+            context->trap_range = {};
+            // The host's call is a call: one level, then one step (06 R5), its frame the first record, which create
+            // always gives room for. The limit and a budget are at least 1, so only an interrupt stops the entry here.
+            context->frames[0] = {.function = function, .base = 0, .call = nullptr, .constants = entry.constants.data};
+            context->frame_count = 1;
+            context->steps = 1;
+            context->deepest = 1;
+            if (_interrupted(context))
+            {
+                _set_interrupt(context, 0);
+                return _entry_trapped(context, entry, bytecode::trap_t::budget_exhausted);
+            }
+            if (!_hold_registers(context, entry.frame_size, 0))
+            {
+                return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
+            }
+            for (uint32_t index = 0; index < arguments.count; index++)
+            {
+                context->registers[index] = arguments.data[index];
+            }
+            _poison(context->registers, arguments.count, entry.frame_size);
+            return _execute(context, program, results);
+        }
+
+        uint32_t call_offset(const context_t *context, uint32_t frame)
+        {
+            PYCO_ASSERT(frame < context->frame_count, "a frame of the last entry's");
+            const frame_t &called = context->frames[frame];
+            if (called.call == nullptr)
+            {
+                return bytecode::NO_OFFSET;
+            }
+            bytecode::function_t caller = bytecode::function(bytecode::program(context->program), context->frames[frame - 1].function);
+            return static_cast<uint32_t>(called.call - caller.code.data);
+        }
+
+        core::string_view_t dispatch_name()
+        {
+            return core::text(PYCO_VM_SWITCH_DISPATCH ? "switch" : "computed goto");
+        }
+    } // namespace vm
+} // namespace pyco

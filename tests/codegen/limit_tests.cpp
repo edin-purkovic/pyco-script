@@ -294,8 +294,8 @@ static uint64_t _block_size(test::context_t *context, const char *text, bool ent
     const ir_file_t file = {"main.pyco", text};
     build_program(context->allocator, &file, 1, entry, &built);
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    bytecode::program_t program = {};
-    uint64_t size = built.built && generate_bytecode(context, &built, DEFAULTS, &program, &message) == codegen::generated_t::generated ? program.size : 0;
+    bytecode::verified_program_t program = {};
+    uint64_t size = built.built && generate_bytecode(context, &built, DEFAULTS, &program, &message) == codegen::generated_t::generated ? bytecode::program(&program)->size : 0;
     bytecode::destroy(&program);
     core::destroy(&message.bytes);
     destroy(&built);
@@ -331,10 +331,10 @@ void a_function_left_unbuilt_is_never_generated(test::context_t *context)
     PYCO_REQUIRE(context, built.built && built.ir.functions.count == 2);
     built.ir.functions.data[0].built = false;
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    bytecode::program_t program = {};
+    bytecode::verified_program_t program = {};
     uint32_t reported = diagnostics::count(&built.diagnostics);
     PYCO_CHECK(context, generate_bytecode(context, &built, DEFAULTS, &program, &message) == codegen::generated_t::faulted);
-    PYCO_CHECK(context, program.block == nullptr && program.size == 0 && diagnostics::count(&built.diagnostics) == reported);
+    PYCO_CHECK(context, bytecode::program(&program)->block == nullptr && bytecode::program(&program)->size == 0 && diagnostics::count(&built.diagnostics) == reported);
     PYCO_CHECK(context, core::equal(core::view(&message), core::text("function 0 is not built")));
     built.ir.functions.data[0].built = true;
     bytecode::destroy(&program);
@@ -355,7 +355,7 @@ static void *_generate_on_its_own_stack(void *argument)
 {
     _stack_run_t *run = static_cast<_stack_run_t *>(argument);
     core::string_builder_t message = {.bytes = {.allocator = run->context->allocator}};
-    bytecode::program_t program = {};
+    bytecode::verified_program_t program = {};
     run->generated = generate_bytecode(run->context, run->built, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message);
     bytecode::destroy(&program);
     core::destroy(&message.bytes);

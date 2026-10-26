@@ -464,9 +464,9 @@ the same place at every optimization level ([20](20-the-host.md#steps-and-depth)
   body or one call of a script function, as the source writes them. When the budget runs out, the entry traps with
   `budget_exhausted`. That is how a host stops a loop or a recursion that never ends; without a budget, such a program
   runs until the host stops it.
-- **`out_of_memory`.** A value that needs memory the host's allocator does not give (an array that grows, a string
-  that is built) traps with `out_of_memory`. When that happens is the host's allocator's decision, which may refuse at
-  any size.
+- **`out_of_memory`.** A value, or a call's frame, that needs memory the host's allocator does not give (an array
+  that grows, a string that is built, the registers of a call) traps with `out_of_memory`, a call's at the call. When
+  that happens is the host's allocator's decision, which may refuse at any size.
 
 ```pyco
 forever :: function() int {

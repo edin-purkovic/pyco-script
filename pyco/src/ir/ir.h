@@ -62,7 +62,8 @@ namespace pyco
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        // Every trap an operation may raise in M3 (R3): 03's four, 04's `assertion_failed`, and the limits' two.
+        // Every trap an operation may raise in M3 (R3): 03's four, 04's `assertion_failed`, and the limits' three, a
+        // call's room among them (plans/003 09 R2).
         enum class trap_t : uint32_t
         {
             none = 0,
@@ -73,6 +74,7 @@ namespace pyco
             assertion_failed,
             budget_exhausted,
             stack_overflow,
+            out_of_memory, // a call whose frame the host's allocator gives no room for (09 R2)
         };
 
         constexpr uint32_t trap_bit(trap_t trap)
@@ -87,6 +89,7 @@ namespace pyco
         constexpr uint32_t TRAP_ASSERTION_FAILED = trap_bit(trap_t::assertion_failed);
         constexpr uint32_t TRAP_BUDGET_EXHAUSTED = trap_bit(trap_t::budget_exhausted);
         constexpr uint32_t TRAP_STACK_OVERFLOW = trap_bit(trap_t::stack_overflow);
+        constexpr uint32_t TRAP_OUT_OF_MEMORY = trap_bit(trap_t::out_of_memory);
 
         core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
         // The trap core's evaluator reports, as the IR names it.
@@ -395,7 +398,7 @@ namespace pyco
         constexpr uint32_t CAPABILITY_INT64 = 1u << 0;     // 64-bit integers: an int64 or a uint64 value
         constexpr uint32_t CAPABILITY_FLOAT64 = 1u << 1;   // a float64 value
         constexpr uint32_t CAPABILITY_TRAPS = 1u << 2;     // an operation that may trap with 03's or 04's kinds
-        constexpr uint32_t CAPABILITY_COUNTS = 1u << 3;    // V14's counts: a step, and a call's budget and depth
+        constexpr uint32_t CAPABILITY_COUNTS = 1u << 3;    // V14's counts: a step, and a call's budget, depth and room
         constexpr uint32_t CAPABILITY_RECURSION = 1u << 4; // a call in a cycle of the call graph
         constexpr uint32_t CAPABILITY_EXITS = 1u << 5;     // an exit R2's merge-block model has no form for
         constexpr uint32_t CAPABILITY_COUNT = 6;

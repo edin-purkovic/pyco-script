@@ -46,8 +46,13 @@ namespace pyco
         core::string_view_t type_name(type_t type); // as 03 writes it: "int32"
         core::scalar_kind_t scalar_kind(type_t type);
         bool is_integer(type_t type);
-        bool is_signed(type_t type);
         bool is_float(type_t type);
+
+        constexpr bool is_signed(type_t type)
+        {
+            return type == type_t::int8 || type == type_t::int16 || type == type_t::int32 || type == type_t::int64;
+        }
+
         // Whether `bits` are canonical for `type`, as a register holds them.
         bool is_canonical(type_t type, uint64_t bits);
 
@@ -80,8 +85,9 @@ namespace pyco
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        // Every trap an instruction may raise in M3: 03's four, 04's `assertion_failed`, and the limits' two, as the IR
-        // names them (ir::trap_t), which a case holds to each other.
+        // Every trap an instruction may raise in M3: 03's four, 04's `assertion_failed`, and the limits' three, a
+        // call's room among them (plans/003 09 R2), as the IR names them (ir::trap_t), which a case holds to each
+        // other.
         enum class trap_t : uint8_t
         {
             none = 0,
@@ -92,9 +98,10 @@ namespace pyco
             assertion_failed,
             budget_exhausted,
             stack_overflow,
+            out_of_memory, // a call whose frame the host's allocator gives no room for (09 R2)
         };
 
-        constexpr uint32_t TRAP_COUNT = 8;
+        constexpr uint32_t TRAP_COUNT = 9;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -108,6 +115,7 @@ namespace pyco
         constexpr uint32_t TRAP_ASSERTION_FAILED = trap_bit(trap_t::assertion_failed);
         constexpr uint32_t TRAP_BUDGET_EXHAUSTED = trap_bit(trap_t::budget_exhausted);
         constexpr uint32_t TRAP_STACK_OVERFLOW = trap_bit(trap_t::stack_overflow);
+        constexpr uint32_t TRAP_OUT_OF_MEMORY = trap_bit(trap_t::out_of_memory);
 
         core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
         // The trap core's evaluator reports, as bytecode names it.
@@ -170,6 +178,41 @@ namespace pyco
         };
 
         const opcode_info_t &opcode_info(opcode_t opcode);
+
+        // Each row's page, in the table's order, and a row's code on its page: how many rows of its page come before it
+        // (R3). Both are known at compile time, so the VM's dispatch tables are built from the table, and its switch's
+        // cases are a row's code (plans/003 09 R1).
+        constexpr page_t _PAGES[] = {
+#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) page_t::page,
+#include "opcodes.inc"
+#undef PYCO_OPCODE
+        };
+
+        constexpr uint8_t code_of(opcode_t opcode)
+        {
+            uint32_t index = static_cast<uint32_t>(opcode);
+            uint32_t code = 0;
+            for (uint32_t earlier = 0; earlier < index; earlier++)
+            {
+                code += _PAGES[earlier] == _PAGES[index] ? 1 : 0;
+            }
+            return static_cast<uint8_t>(code);
+        }
+
+        // The table's evaluation and kind columns name one of core's operations and kinds, or `none`, which is none, as
+        // the table's expansions read them: opcode_info()'s and the VM's handlers'.
+        namespace _evaluations
+        {
+            using enum core::operation_t;
+            constexpr core::operation_t none = static_cast<core::operation_t>(UINT32_MAX);
+        } // namespace _evaluations
+
+        namespace _kinds
+        {
+            using enum core::scalar_kind_t;
+            constexpr core::scalar_kind_t none = static_cast<core::scalar_kind_t>(UINT32_MAX);
+        } // namespace _kinds
+
         uint32_t opcode_count();
         // The rows on a page, each a code from 0 on, the primary page's `extended` included.
         uint32_t page_count(page_t page);
@@ -208,7 +251,65 @@ namespace pyco
         // extension for the rest.
         uint64_t short_immediate(const instruction_t &instruction);
         // An immediate's value as a type extends it, from 32 bits.
-        uint64_t extend(type_t type, uint32_t word);
+        constexpr uint64_t extend(type_t type, uint32_t word)
+        {
+            return is_signed(type) ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(word))) : word;
+        }
+
+        // What an instruction's words hold, by its format and page, in this one place: which of the bytes `a`, `b` and
+        // `c` are fields, how many words it takes, and which bits of the second word a field holds. Every other bit is
+        // zero, which decoding requires, so an instruction has one encoding and a stray bit is refused, not ignored.
+        // The encoder and decoder read it, and the VM's handlers at compile time (plans/003 09 R1).
+        struct _fields_t
+        {
+            bool a;
+            bool b;
+            bool c;           // an extended row's `c` byte is its code, which is no field of the row's
+            uint32_t words;   // 1, or 2 with a second word
+            uint32_t second;  // the second word's bits a field holds
+            bool second_is_c; // the second word's low byte is `c`: an extended row's third register
+            bool second_is_d; // the second word's low byte is `d`: abcd's fourth register
+        };
+
+        constexpr _fields_t _fields(format_t format, page_t page)
+        {
+            switch (format)
+            {
+            case format_t::abc:
+            case format_t::abc_count:
+                if (page == page_t::extended)
+                {
+                    return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFF, .second_is_c = true, .second_is_d = false};
+                }
+                return {.a = true, .b = true, .c = true, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::abcd:
+                return {.a = true, .b = true, .c = true, .words = 2, .second = 0xFF, .second_is_c = false, .second_is_d = true};
+            case format_t::ab:
+            case format_t::return_values:
+                return {.a = true, .b = true, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::ab_immediate:
+            case format_t::a_type_immediate:
+            case format_t::a_type_constant:
+            case format_t::branch_registers:
+            case format_t::branch_registers_unless:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::branch_short:
+            case format_t::call:
+                return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::branch_bool:
+            case format_t::branch_bool_unless:
+            case format_t::switch_table:
+                return {.a = true, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::jump:
+                return {.a = false, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::trap:
+                return {.a = true, .b = false, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::step:
+            case format_t::extended:
+                return {.a = false, .b = false, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            }
+            return {};
+        }
 
         // ---- limits -------------------------------------------------------------------------------------------------
 
@@ -477,6 +578,21 @@ namespace pyco
         // form the builder makes of its functions (R5, R12, R16). `allocator` is the verifier's scratch, freed before
         // it returns; a rejection is in `rejection`.
         verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection);
+
+        // A program `verify` accepted, held as the proof that it was (plans/003 09 R6): the only kind the VM runs. The
+        // verifying `verify` below is the one function that fills `_program`, by moving an accepted block into it, so a
+        // program codegen made or a loader read is verified once, and the VM's entry needs no check of its own (D5).
+        struct verified_program_t
+        {
+            program_t _program;
+        };
+
+        // Verifies `program` as `verify` does; when it is accepted, moves its block into `verified`, `program` then
+        // holding nothing, and otherwise leaves `program` as it was and `verified` empty.
+        verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified);
+        // The verified program's block, which the accessors above read.
+        const program_t *program(const verified_program_t *verified);
+        void destroy(verified_program_t *verified);
 
         // The most scratch `verify` takes from its allocator (R19), every array of it sized exactly: for a program
         // whose largest function has `words` words of code, its tables `entries` entries and defaults and `tables`

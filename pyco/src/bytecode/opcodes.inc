@@ -382,7 +382,7 @@ PYCO_OPCODE(load_constant, a_type_constant, primary, scalar, none, 0, none, none
 // runs the extended page's row in c.
 PYCO_OPCODE(jump, jump, primary, none, none, 0, none, none, none, "jump by the offset")
 PYCO_OPCODE(jump_table, switch_table, primary, none, integer, 0, none, none, none, "jump by the table's entry for a, or its default")
-PYCO_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW, none, none, none, "call the function the second word names, its window at a")
+PYCO_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, none, none, "call the function the second word names, its window at a")
 PYCO_OPCODE(return_values, return_values, primary, none, none, 0, none, none, none, "return the b registers from a")
 PYCO_OPCODE(step, step, primary, none, none, TRAP_BUDGET_EXHAUSTED, none, none, none, "count one step")
 PYCO_OPCODE(trap, trap, primary, none, none, TRAP_ASSERTION_FAILED, none, none, none, "raise the trap in a")

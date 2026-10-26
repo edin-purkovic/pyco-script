@@ -502,11 +502,11 @@ void a_host_finds_only_the_root_modules_functions(test::context_t *context)
         PYCO_REQUIRE(context, built.built && (level == 0 || optimize_program(&built)));
         core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
         PYCO_CHECK(context, bytecode_runs_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &difference));
-        bytecode::program_t program = {};
+        bytecode::verified_program_t program = {};
         PYCO_REQUIRE(context, generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &difference) == codegen::generated_t::generated);
         uint32_t found = UINT32_MAX;
-        bool helper = bytecode::find(&program, core::text("helper"), &found) && built.ir.functions.data[found].callable && core::equal(bytecode::function(&program, found).name, core::text("helper"));
-        bool main = bytecode::find(&program, core::text("main"), &found) && static_cast<int32_t>(found) == built.ir.entry;
+        bool helper = bytecode::find(bytecode::program(&program), core::text("helper"), &found) && built.ir.functions.data[found].callable && core::equal(bytecode::function(bytecode::program(&program), found).name, core::text("helper"));
+        bool main = bytecode::find(bytecode::program(&program), core::text("main"), &found) && static_cast<int32_t>(found) == built.ir.entry;
         if (!helper || !main)
         {
             printf("%s: `helper` %s, `main` %s\n", at, helper ? "found" : "not found", main ? "found" : "not found");
@@ -515,19 +515,19 @@ void a_host_finds_only_the_root_modules_functions(test::context_t *context)
         static const char *const HIDDEN[] = {"twice", "raycast", "alpha.twice", "alpha.helper", "physics.queries.raycast", "physics.queries.helper"};
         for (const char *hidden : HIDDEN)
         {
-            PYCO_CHECK(context, !bytecode::find(&program, core::text(hidden), &found));
+            PYCO_CHECK(context, !bytecode::find(bytecode::program(&program), core::text(hidden), &found));
         }
         // Every library function has its qualified name, and the disassembly writes it.
         core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
-        PYCO_REQUIRE(context, bytecode::disassemble(&program, nullptr, &shown));
+        PYCO_REQUIRE(context, bytecode::disassemble(bytecode::program(&program), nullptr, &shown));
         core::string_builder_t written = {.bytes = {.allocator = context->allocator}};
         static const char *const QUALIFIED[] = {"alpha.helper", "alpha.twice", "physics.queries.helper", "physics.queries.raycast"};
         for (const char *qualified : QUALIFIED)
         {
             bool named = false;
-            for (uint32_t index = 0; index < bytecode::function_count(&program) && !named; index++)
+            for (uint32_t index = 0; index < bytecode::function_count(bytecode::program(&program)) && !named; index++)
             {
-                named = core::equal(bytecode::function(&program, index).name, core::text(qualified));
+                named = core::equal(bytecode::function(bytecode::program(&program), index).name, core::text(qualified));
             }
             core::clear(&written);
             PYCO_REQUIRE(context, core::append(&written, core::text(" ")) && core::append(&written, core::text(qualified)) && core::append(&written, core::text(" (")));

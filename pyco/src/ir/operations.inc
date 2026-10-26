@@ -76,7 +76,7 @@ PYCO_OPERATION(bit_cast, "bit_cast", conversion, numeric, 0, bit_cast)
 // V14's counts (R5): a step at each loop body's entry, and a call, which counts its own step and depth level. A call
 // meets the depth first, since a call not made is no step (20 "Steps and depth").
 PYCO_OPERATION(step, "step", step, none, TRAP_BUDGET_EXHAUSTED, none)
-PYCO_OPERATION(call, "call", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW, none)
+PYCO_OPERATION(call, "call", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
 
 // Terminators, each a block's last instruction.
 PYCO_OPERATION(jump, "jump", jump, none, 0, none)

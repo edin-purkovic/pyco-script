@@ -137,7 +137,7 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
     }
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     diagnostics::list_t list = {.allocator = context->allocator};
-    bytecode::program_t program = {};
+    bytecode::verified_program_t program = {};
     if (kept)
     {
         clock_t started = clock();
@@ -215,15 +215,15 @@ static bool _measure_verify(test::context_t *context, void *user_data, uint32_t 
     }
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     diagnostics::list_t list = {.allocator = context->allocator};
-    bytecode::program_t program = {};
+    bytecode::verified_program_t program = {};
     codegen::generated_t generated = codegen::generated_t::refused;
     if (kept)
     {
         generated = codegen::generate(context->allocator, &built.ir, &built.registry, &list, &program, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0});
-        kept = generated == codegen::generated_t::generated && bytecode::function(&program, 0).frame_size >= 250;
+        kept = generated == codegen::generated_t::generated && bytecode::function(bytecode::program(&program), 0).frame_size >= 250;
         if (!kept)
         {
-            printf("verifying %u items: generated %u, frame %u: %.*s\n", count, static_cast<uint32_t>(generated), generated == codegen::generated_t::generated ? bytecode::function(&program, 0).frame_size : 0,
+            printf("verifying %u items: generated %u, frame %u: %.*s\n", count, static_cast<uint32_t>(generated), generated == codegen::generated_t::generated ? bytecode::function(bytecode::program(&program), 0).frame_size : 0,
                    static_cast<int>(message.bytes.count), message.bytes.data);
         }
     }
@@ -231,7 +231,7 @@ static bool _measure_verify(test::context_t *context, void *user_data, uint32_t 
     {
         bytecode::rejection_t rejection = {};
         clock_t started = clock();
-        kept = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        kept = bytecode::verify(context->allocator, bytecode::program(&program), &rejection) == bytecode::verified_t::accepted;
         seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
         if (!kept)
         {

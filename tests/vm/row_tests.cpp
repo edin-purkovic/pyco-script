@@ -1,0 +1,356 @@
+// tests/vm/row_tests.cpp - the VM's handlers against the opcode table (plans/003 09 R1, R8): the codes it dispatches
+// by are the table's, and every row that computes a value, loads one or branches is run on the VM and by the trusting
+// evaluator on samples of every type it serves, its function computing the row on its parameters and returning the
+// result, or which way it went. A handler generated from a row's columns otherwise than the evaluator reads them, a
+// wrong operation, kind, operand or immediate, is found at its row. The control rows are the limit cases'.
+
+#include "cases.h"
+
+#include "../bytecode/pairs.h"
+
+#include <stdio.h>
+
+using namespace pyco;
+using bytecode::format_t;
+using bytecode::instruction_t;
+using bytecode::opcode_t;
+using bytecode::type_class_t;
+using bytecode::type_t;
+
+void the_vms_codes_are_the_tables(test::context_t *context)
+{
+    // The VM's labels and cases are each row's code_of, worked out at compile time from the table's pages; the
+    // table's own codes, its decoder's, must be the same.
+    bool alike = true;
+    for (uint32_t index = 0; index < bytecode::opcode_count() && alike; index++)
+    {
+        opcode_t opcode = static_cast<opcode_t>(index);
+        const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
+        opcode_t found = opcode_t::extended;
+        alike = bytecode::code_of(opcode) == info.code && bytecode::_PAGES[index] == info.page && bytecode::opcode_at(info.page, info.code, &found) && found == opcode;
+        if (!alike)
+        {
+            printf("the row `%.*s`: code %u, the table's %u\n", static_cast<int>(info.name.length), info.name.data, bytecode::code_of(opcode), info.code);
+        }
+    }
+    PYCO_CHECK(context, alike);
+    core::string_view_t dispatch = vm::dispatch_name();
+    printf("the VM dispatches by %.*s\n", static_cast<int>(dispatch.length), dispatch.data);
+}
+
+static const evaluator::limits_t LIMITS = {.recursion_limit = 4, .step_budget = 100};
+
+// The most samples a parameter of a three-parameter row takes, so clamp's runs are 12 cubed.
+constexpr uint32_t TERNARY_SAMPLES = 12;
+
+struct _rows_t
+{
+    test::context_t *context;
+    test::random_t random;
+    vm::context_t vm;
+    uint32_t programs;
+    uint64_t runs;
+    uint32_t failures; // printed, up to a few
+    bool alike;
+};
+
+// The types of a class, in type_t's order.
+static uint32_t _types_in(type_class_t type_class, type_t *types)
+{
+    uint32_t count = 0;
+    for (uint32_t index = 0; index < bytecode::TYPE_COUNT; index++)
+    {
+        if (bytecode::in_class(type_class, static_cast<type_t>(index)))
+        {
+            types[count++] = static_cast<type_t>(index);
+        }
+    }
+    return count;
+}
+
+static void _fail(_rows_t *rows, const char *row, const char *how, const uint64_t *arguments, uint32_t count)
+{
+    rows->alike = false;
+    if (rows->failures++ < 8)
+    {
+        printf("the row `%s` %s, its arguments", row, how);
+        for (uint32_t index = 0; index < count; index++)
+        {
+            printf(" 0x%llx", static_cast<unsigned long long>(arguments[index]));
+        }
+        printf("\n");
+    }
+}
+
+// One function of `parameters` returning one `result`, of `code` and `constants` in a frame of `frame`, built with
+// debug info and verified, and run with every combination of its parameters' samples on both.
+static void _run(_rows_t *rows, const char *row, const type_t *parameters, uint32_t parameter_count, type_t result, uint32_t frame, core::view_t<const instruction_t> code, core::view_t<const uint64_t> constants)
+{
+    const hand_function_t function = {.name = "row",
+                                      .parameters = {parameters, parameter_count},
+                                      .results = {&result, 1},
+                                      .write_back_count = 0,
+                                      .frame_size = frame,
+                                      .constants = constants,
+                                      .table = {},
+                                      .table_low = 0,
+                                      .table_default = 0,
+                                      .code = code,
+                                      .name_range = {}};
+    bytecode::verified_program_t program = {};
+    if (!verify_hand(rows->context->allocator, &function, 1, true, &program))
+    {
+        _fail(rows, row, "is not verified", nullptr, 0);
+        return;
+    }
+    rows->programs++;
+    uint64_t samples[3][SAMPLES] = {};
+    uint32_t counts[3] = {1, 1, 1};
+    for (uint32_t index = 0; index < parameter_count; index++)
+    {
+        counts[index] = sample_values(parameters[index], &rows->random, samples[index]);
+        counts[index] = parameter_count == 3 && counts[index] > TERNARY_SAMPLES ? TERNARY_SAMPLES : counts[index];
+    }
+    core::string_builder_t difference = {.bytes = {.allocator = rows->context->allocator}};
+    for (uint32_t first = 0; first < counts[0] && rows->alike; first++)
+    {
+        for (uint32_t second = 0; second < counts[1] && rows->alike; second++)
+        {
+            for (uint32_t third = 0; third < counts[2] && rows->alike; third++)
+            {
+                const uint64_t arguments[3] = {samples[0][first], samples[1][second], samples[2][third]};
+                evaluator::outcome_t outcome = {.allocator = rows->context->allocator};
+                evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {arguments, parameter_count}, LIMITS, &outcome, evaluator::mode_t::trusting);
+                uint64_t results[1] = {};
+                vm::ran_t vm_ran = vm::run(&rows->vm, &program, 0, {arguments, parameter_count}, results);
+                core::clear(&difference);
+                if (ran != evaluator::ran_t::ran || !differential::same(&outcome, vm_ran, &rows->vm, results, &difference))
+                {
+                    _fail(rows, row, ran != evaluator::ran_t::ran ? "is not run by the evaluator" : "runs otherwise", arguments, parameter_count);
+                    printf("  %.*s\n", static_cast<int>(difference.bytes.count), difference.bytes.data);
+                }
+                rows->runs++;
+                evaluator::destroy(&outcome);
+            }
+        }
+    }
+    core::destroy(&difference.bytes);
+    bytecode::destroy(&program);
+}
+
+static instruction_t _instruction(opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint32_t word)
+{
+    return {.opcode = opcode, .a = a, .b = b, .c = c, .d = d, .word = word};
+}
+
+static instruction_t _return(uint8_t first)
+{
+    return _instruction(opcode_t::return_values, first, 1, 0, 0, 0);
+}
+
+static instruction_t _load(uint8_t to, type_t type, uint32_t word)
+{
+    return _instruction(opcode_t::load_immediate, to, static_cast<uint8_t>(type), 0, 0, word);
+}
+
+// A value row of operands `type`: its parameters, the row's into the register past them, and that returned.
+static void _value_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode_t opcode, type_t type)
+{
+    const char *row = info.name.data;
+    type_t result = info.result == type_class_t::scalar || static_cast<uint32_t>(info.result) > static_cast<uint32_t>(type_class_t::float64) ? type : static_cast<type_t>(static_cast<uint32_t>(info.result) - 1);
+    switch (info.format)
+    {
+    case format_t::abc:
+    {
+        const type_t parameters[2] = {type, type};
+        const instruction_t code[2] = {_instruction(opcode, 2, 0, 1, 0, 0), _return(2)};
+        _run(rows, row, parameters, 2, result, 3, {code, 2}, {});
+        break;
+    }
+    case format_t::abc_count:
+    {
+        // Counts of a narrow and a wide type of each signedness, read as the row's `other`.
+        const type_t counts[] = {type_t::int8, type_t::uint16, type_t::int64, type_t::uint64};
+        for (type_t count : counts)
+        {
+            const type_t parameters[2] = {type, count};
+            const instruction_t code[2] = {_instruction(opcode, 2, 0, 1, 0, 0), _return(2)};
+            _run(rows, row, parameters, 2, result, 3, {code, 2}, {});
+        }
+        break;
+    }
+    case format_t::abcd:
+    {
+        const type_t parameters[3] = {type, type, type};
+        const instruction_t code[2] = {_instruction(opcode, 3, 0, 1, 2, 0), _return(3)};
+        _run(rows, row, parameters, 3, result, 4, {code, 2}, {});
+        break;
+    }
+    case format_t::ab:
+    {
+        const type_t parameters[1] = {type};
+        const instruction_t code[2] = {_instruction(opcode, 1, 0, 0, 0, 0), _return(1)};
+        _run(rows, row, parameters, 1, result, 2, {code, 2}, {});
+        break;
+    }
+    case format_t::ab_immediate:
+    {
+        // Each sample an immediate's 32 bits extend to, as an immediate of the type.
+        uint64_t immediates[SAMPLES] = {};
+        uint32_t count = sample_values(type, &rows->random, immediates);
+        for (uint32_t index = 0; index < count; index++)
+        {
+            uint32_t word = static_cast<uint32_t>(immediates[index]);
+            if (bytecode::extend(type, word) == immediates[index])
+            {
+                const type_t parameters[1] = {type};
+                const instruction_t code[2] = {_instruction(opcode, 1, 0, 0, 0, word), _return(1)};
+                _run(rows, row, parameters, 1, result, 2, {code, 2}, {});
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// A branch row of operands `type`: 1 when it is taken, else 0, as an int32.
+static void _branch_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode_t opcode, type_t type)
+{
+    const char *row = info.name.data;
+    // The branch at 0, its words 2, to the load at 5: offsets 2, 4, 5 and 7 after it.
+    const uint32_t taken = 3;
+    switch (info.format)
+    {
+    case format_t::branch_registers:
+    case format_t::branch_registers_unless:
+    {
+        const type_t parameters[2] = {type, type};
+        const instruction_t code[5] = {_instruction(opcode, 0, 1, 0, 0, taken), _load(2, type_t::int32, 0), _return(2), _load(2, type_t::int32, 1), _return(2)};
+        _run(rows, row, parameters, 2, type_t::int32, 3, {code, 5}, {});
+        break;
+    }
+    case format_t::branch_bool:
+    case format_t::branch_bool_unless:
+    {
+        const type_t parameters[1] = {type};
+        const instruction_t code[5] = {_instruction(opcode, 0, 0, 0, 0, taken), _load(1, type_t::int32, 0), _return(1), _load(1, type_t::int32, 1), _return(1)};
+        _run(rows, row, parameters, 1, type_t::int32, 2, {code, 5}, {});
+        break;
+    }
+    case format_t::branch_short:
+    {
+        // Each sample the 16 bits extend to, as the row's operands extend them.
+        bool is_signed = info.operands == type_class_t::signed_integer;
+        uint64_t immediates[SAMPLES] = {};
+        uint32_t count = sample_values(type, &rows->random, immediates);
+        for (uint32_t index = 0; index < count; index++)
+        {
+            uint16_t bits = static_cast<uint16_t>(immediates[index]);
+            uint64_t extended = is_signed ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(bits))) : bits;
+            if (extended != immediates[index])
+            {
+                continue;
+            }
+            const type_t parameters[1] = {type};
+            const instruction_t code[5] = {_instruction(opcode, 0, static_cast<uint8_t>(bits), static_cast<uint8_t>(bits >> 8), 0, taken), _load(1, type_t::int32, 0), _return(1), _load(1, type_t::int32, 1), _return(1)};
+            _run(rows, row, parameters, 1, type_t::int32, 2, {code, 5}, {});
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// A load of `type`: each sample, as an immediate when its 32 bits extend to it, and as the pool's second constant
+// under another sample, so a load that reads the wrong entry returns the other.
+static void _load_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode_t opcode, type_t type)
+{
+    uint64_t values[SAMPLES] = {};
+    uint32_t count = sample_values(type, &rows->random, values);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        uint32_t word = static_cast<uint32_t>(values[index]);
+        if (info.format == format_t::a_type_immediate && bytecode::extend(type, word) == values[index])
+        {
+            const instruction_t code[2] = {_instruction(opcode, 0, static_cast<uint8_t>(type), 0, 0, word), _return(0)};
+            _run(rows, info.name.data, nullptr, 0, type, 1, {code, 2}, {});
+        }
+        else if (info.format == format_t::a_type_constant)
+        {
+            // The pool interns constants by their bits, so the one below is the next sample of other bits; with none,
+            // the sample is the pool's one constant.
+            uint32_t other = (index + 1) % count;
+            while (other != index && values[other] == values[index])
+            {
+                other = (other + 1) % count;
+            }
+            const uint64_t pool[2] = {values[other], values[index]};
+            const bool alone = other == index;
+            const instruction_t code[2] = {_instruction(opcode, 0, static_cast<uint8_t>(type), 0, 0, alone ? 0 : 1), _return(0)};
+            _run(rows, info.name.data, nullptr, 0, type, 1, {code, 2}, {alone ? pool + 1 : pool, alone ? 1u : 2u});
+        }
+    }
+}
+
+void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
+{
+    _rows_t rows = {.context = context, .random = {.state = test::seed(context)}, .vm = {}, .programs = 0, .runs = 0, .failures = 0, .alike = true};
+    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .register_capacity = 0, .relocate_at_every_call = false}, &rows.vm));
+    uint32_t value_rows = 0;
+    for (uint32_t index = 0; index < bytecode::opcode_count() && rows.alike; index++)
+    {
+        opcode_t opcode = static_cast<opcode_t>(index);
+        const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
+        type_t types[bytecode::TYPE_COUNT] = {};
+        uint32_t count = 0;
+        switch (info.format)
+        {
+        case format_t::abc:
+        case format_t::abc_count:
+        case format_t::abcd:
+        case format_t::ab:
+        case format_t::ab_immediate:
+            count = _types_in(info.operands, types);
+            for (uint32_t type = 0; type < count; type++)
+            {
+                _value_row(&rows, info, opcode, types[type]);
+            }
+            value_rows++;
+            break;
+        case format_t::branch_registers:
+        case format_t::branch_registers_unless:
+        case format_t::branch_short:
+        case format_t::branch_bool:
+        case format_t::branch_bool_unless:
+            count = _types_in(info.operands, types);
+            for (uint32_t type = 0; type < count; type++)
+            {
+                _branch_row(&rows, info, opcode, types[type]);
+            }
+            value_rows++;
+            break;
+        case format_t::a_type_immediate:
+        case format_t::a_type_constant:
+            for (uint32_t type = 0; type < bytecode::TYPE_COUNT; type++)
+            {
+                _load_row(&rows, info, opcode, static_cast<type_t>(type));
+            }
+            value_rows++;
+            break;
+        case format_t::jump:
+        case format_t::switch_table:
+        case format_t::call:
+        case format_t::return_values:
+        case format_t::step:
+        case format_t::trap:
+        case format_t::extended:
+            break;
+        }
+    }
+    vm::destroy(&rows.vm);
+    PYCO_CHECK(context, rows.alike);
+    printf("%u rows of %u, in %u programs, %llu runs alike\n", value_rows, bytecode::opcode_count(), rows.programs, static_cast<unsigned long long>(rows.runs));
+}

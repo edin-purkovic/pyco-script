@@ -33,9 +33,9 @@ namespace pyco
             return core::text("?");
         }
 
-        // The traps that are 03's and 04's, and those that are V14's counts.
+        // The traps that are 03's and 04's, and those of the limits a host sets on a call: V14's counts and its room.
         constexpr uint32_t _TRAPS = TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO | TRAP_SHIFT_OUT_OF_RANGE | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_ASSERTION_FAILED;
-        constexpr uint32_t _COUNTS = TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW;
+        constexpr uint32_t _COUNTS = TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY;
 
         struct _check_t
         {

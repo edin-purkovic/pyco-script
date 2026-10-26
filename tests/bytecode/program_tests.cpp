@@ -58,8 +58,9 @@ static const instruction_t SWAP[] = {
     {.opcode = opcode_t::return_values, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0},
 };
 static const uint64_t MAIN_CONSTANTS[] = {21, 0xFFFFFFFFFFFFFFFFull};
-// From the switch's end, at word 7: the load at 7, the return at 9 and the call at 3; the default, the step at 0.
-static const int32_t MAIN_TABLE[] = {0, 2, -4};
+// From the switch's end, at word 7: the load at 7, the constant's load at 1 and the call at 3; the default, the step at
+// 0. So the return at 9 is reached only through the load of r1 at 7, and reads no register unset.
+static const int32_t MAIN_TABLE[] = {0, -6, -4};
 
 static const hand_function_t FUNCTIONS[] = {
     {.name = "twice", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TWICE, PYCO_COUNT_OF(TWICE)}, .name_range = {{1}, {6}}},
@@ -118,7 +119,7 @@ void a_program_reads_as_it_was_built(test::context_t *context)
         PYCO_CHECK(context, held);
     }
     bytecode::table_t table = bytecode::table(&program, 1, 0);
-    PYCO_CHECK(context, table.low == 5 && table.count == 3 && table.default_offset == -7 && table.offsets[0] == 0 && table.offsets[1] == 2 && table.offsets[2] == -4);
+    PYCO_CHECK(context, table.low == 5 && table.count == 3 && table.default_offset == -7 && table.offsets[0] == 0 && table.offsets[1] == -6 && table.offsets[2] == -4);
     // Names by a binary search of the sorted ones; a missing name and a prefix are no function's.
     uint32_t found = UINT32_MAX;
     PYCO_CHECK(context, bytecode::find(&program, core::text("main"), &found) && found == 1);

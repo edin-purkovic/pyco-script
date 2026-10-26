@@ -12,6 +12,7 @@ static const test::case_t CASES[] = {
     {"the_table_agrees_with_the_irs", the_table_agrees_with_the_irs},
     {"the_pages_hold_their_rows", the_pages_hold_their_rows},
     {"types_and_traps_are_the_irs", types_and_traps_are_the_irs},
+    {"class_rows_are_closed_on_their_sets", class_rows_are_closed_on_their_sets},
     {"every_opcode_encodes_and_decodes", every_opcode_encodes_and_decodes},
     {"decoding_refuses_what_is_no_instruction", decoding_refuses_what_is_no_instruction},
     {"each_format_names_the_registers_it_reads_and_writes", each_format_names_the_registers_it_reads_and_writes},
@@ -30,6 +31,8 @@ static const test::case_t CASES[] = {
     {"the_verifier_accepts_the_base", the_verifier_accepts_the_base},
     {"each_rule_rejects_what_breaks_it_alone", each_rule_rejects_what_breaks_it_alone},
     {"a_refusal_anywhere_in_the_verifier_ends_clean", a_refusal_anywhere_in_the_verifier_ends_clean},
+    {"the_verifiers_scratch_is_within_its_bound", the_verifiers_scratch_is_within_its_bound},
+    {"verifying_scales_linearly_in_the_frame", verifying_scales_linearly_in_the_frame, true},
 };
 
 int main(int argument_count, char **arguments)

@@ -32,11 +32,13 @@ bool build_unverified(const pyco::allocator_t *allocator, const hand_function_t 
 // The program's disassembly is `expected`, printed when it is not.
 bool disassembles_as(pyco::test::context_t *context, const pyco::bytecode::program_t *program, const char *expected, const char *name);
 
-// table_tests.cpp: the opcode table against core's evaluator and the IR's table, and its pages.
+// table_tests.cpp: the opcode table against core's evaluator and the IR's table, its pages, and its class rows
+// closed on the sets the verifier's transfer gives them.
 void the_table_traps_as_the_evaluator_does(pyco::test::context_t *context);
 void the_table_agrees_with_the_irs(pyco::test::context_t *context);
 void the_pages_hold_their_rows(pyco::test::context_t *context);
 void types_and_traps_are_the_irs(pyco::test::context_t *context);
+void class_rows_are_closed_on_their_sets(pyco::test::context_t *context);
 
 // encoding_tests.cpp: every opcode's words, what decoding refuses, one encoding for each instruction, and each
 // format's registers.
@@ -66,3 +68,5 @@ void the_evaluator_refuses_malformed_code(pyco::test::context_t *context);
 void the_verifier_accepts_the_base(pyco::test::context_t *context);
 void each_rule_rejects_what_breaks_it_alone(pyco::test::context_t *context);
 void a_refusal_anywhere_in_the_verifier_ends_clean(pyco::test::context_t *context);
+void the_verifiers_scratch_is_within_its_bound(pyco::test::context_t *context);
+void verifying_scales_linearly_in_the_frame(pyco::test::context_t *context);

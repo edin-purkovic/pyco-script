@@ -6,7 +6,10 @@
 
 #include "evaluator/evaluator.h"
 
+#include <pyco/src/bytecode/block.h>
+
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco;
 using bytecode::instruction_t;
@@ -14,6 +17,27 @@ using bytecode::opcode_t;
 using bytecode::type_t;
 
 static const evaluator::limits_t LIMITS = {.recursion_limit = 64, .step_budget = 10000};
+
+// The heap, whose blocks are exactly as large as asked for, as ASan sees them.
+static const allocator_t *const HEAP = nullptr;
+
+// `program`'s block copied to a heap block of exactly its size, so a read or a write past it is ASan's to see.
+static bool _exact_copy(const bytecode::program_t *program, bytecode::program_t *copy)
+{
+    *copy = {.allocator = HEAP, .block = static_cast<uint8_t *>(core::allocate(HEAP, program->size, 8)), .size = program->size};
+    if (copy->block != nullptr)
+    {
+        memcpy(copy->block, program->block, program->size);
+    }
+    return copy->block != nullptr;
+}
+
+// The record of the function at `index`, written in place (block.h, by its path as the verifier's cases reach it).
+static bytecode::_function_record_t *_record(bytecode::program_t *program, uint32_t index)
+{
+    const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+    return reinterpret_cast<bytecode::_function_record_t *>(program->block + header->sections[static_cast<uint32_t>(bytecode::_section_t::functions)].offset) + index;
+}
 
 static instruction_t _op(opcode_t opcode, uint8_t a, uint8_t b, uint8_t c)
 {
@@ -316,44 +340,158 @@ void the_evaluator_counts_as_the_interpreter_does(test::context_t *context)
     bytecode::destroy(&program);
 }
 
+// A malformed program's run: malformed, naming the assumption it broke, printed when it did not.
+static bool _breaks(test::context_t *context, const bytecode::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, evaluator::assumption_t assumption, const char *name)
+{
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = evaluator::run(program, function, arguments, LIMITS, &outcome);
+    bool named = ran == evaluator::ran_t::malformed && outcome.broken == assumption;
+    if (!named)
+    {
+        core::string_view_t broken = evaluator::assumption_name(outcome.broken);
+        core::string_view_t expected = evaluator::assumption_name(assumption);
+        printf("%s: ran %u, broke %.*s, not %.*s\n", name, static_cast<uint32_t>(ran), static_cast<int>(broken.length), broken.data, static_cast<int>(expected.length), expected.data);
+    }
+    evaluator::destroy(&outcome);
+    return named;
+}
+
 void the_evaluator_refuses_malformed_code(test::context_t *context)
 {
-    // What stage 08's verifier rejects before a program runs, the evaluator refuses where it meets it: a register past
-    // the frame, a branch past the code, a constant or a table the function lacks, a call or a return of another count
-    // than the signature's, and a word no row has. Each is malformed on purpose, so built unverified (AQ11).
+    // What stage 08's verifier rejects before a program runs, the evaluator refuses where it meets it, naming which of
+    // R1's twelve assumptions broke, one list in both modes (plans/003 08 R21). Each program is malformed on purpose,
+    // so built unverified (AQ11).
     static const type_t INT32[] = {type_t::int32};
     static const instruction_t PAST_FRAME[] = {_op(opcode_t::add_int32, 1, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
     static const instruction_t PAST_CODE[] = {_word(opcode_t::jump, 0, 0, 100)};
+    // The jump at 2 goes to word 1, the load's second.
+    static const instruction_t INTO_A_SECOND_WORD[] = {_word(opcode_t::load_immediate, 0, _type(type_t::int32), 1), _word(opcode_t::jump, 0, 0, static_cast<uint32_t>(-3))};
     static const instruction_t NO_CONSTANT[] = {_word(opcode_t::load_constant, 0, _type(type_t::int32), 5), _op(opcode_t::return_values, 0, 1, 0)};
     static const instruction_t NO_TABLE[] = {_word(opcode_t::jump_table, 0, 0, 3)};
     static const instruction_t WRONG_CALL[] = {{.opcode = opcode_t::call, .a = 0, .b = 2, .c = 1, .d = 0, .word = 0}, _op(opcode_t::return_values, 0, 1, 0)};
     static const instruction_t WRONG_RETURN[] = {_op(opcode_t::return_values, 0, 2, 0)};
-    const hand_function_t functions[] = {
-        {.name = "past_frame", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {PAST_FRAME, 2}, .name_range = {}},
-        {.name = "past_code", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {PAST_CODE, 1}, .name_range = {}},
-        {.name = "no_constant", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NO_CONSTANT, 2}, .name_range = {}},
-        {.name = "no_table", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NO_TABLE, 1}, .name_range = {}},
-        {.name = "wrong_call", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WRONG_CALL, 2}, .name_range = {}},
-        {.name = "wrong_return", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WRONG_RETURN, 1}, .name_range = {}},
+    static const instruction_t FALLS_OFF[] = {_op(opcode_t::move, 0, 0, 0)};
+    static const instruction_t BOOL_OF_SEVEN[] = {_word(opcode_t::load_immediate, 0, _type(type_t::boolean), 7), _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t UNWRITTEN[] = {_op(opcode_t::return_values, 1, 1, 0)};
+    static const instruction_t NARROWING[] = {_op(opcode_t::add_int8, 0, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t WRONG_TRAP[] = {_op(opcode_t::trap, static_cast<uint8_t>(bytecode::trap_t::budget_exhausted), 0, 0)};
+    static const instruction_t STEPLESS[] = {_word(opcode_t::jump, 0, 0, static_cast<uint32_t>(-2))};
+    static const instruction_t TRAPS_ADDING[] = {_op(opcode_t::add_int32, 0, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t PAST_THE_FUNCTIONS[] = {{.opcode = opcode_t::call, .a = 0, .b = 1, .c = 1, .d = 0, .word = 99}, _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t WIDE_IMMEDIATE[] = {_word(opcode_t::add_immediate_int8, 0, 0, 200), _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t RETURNING[] = {_op(opcode_t::return_values, 0, 0, 0)};
+    static const type_t INT8[] = {type_t::int8};
+    struct expected_t
+    {
+        hand_function_t function;
+        evaluator::assumption_t assumption;
     };
+    const expected_t expected[] = {
+        {{.name = "past_frame", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {PAST_FRAME, 2}, .name_range = {}}, evaluator::assumption_t::registers},
+        {{.name = "past_code", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {PAST_CODE, 1}, .name_range = {}}, evaluator::assumption_t::targets},
+        {{.name = "into_a_second_word", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {INTO_A_SECOND_WORD, 2}, .name_range = {}}, evaluator::assumption_t::targets},
+        {{.name = "no_constant", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NO_CONSTANT, 2}, .name_range = {}}, evaluator::assumption_t::operands},
+        {{.name = "no_table", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NO_TABLE, 1}, .name_range = {}}, evaluator::assumption_t::operands},
+        {{.name = "wrong_call", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WRONG_CALL, 2}, .name_range = {}}, evaluator::assumption_t::calls},
+        {{.name = "wrong_return", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WRONG_RETURN, 1}, .name_range = {}}, evaluator::assumption_t::calls},
+        {{.name = "falls_off", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {FALLS_OFF, 1}, .name_range = {}}, evaluator::assumption_t::falls_off},
+        {{.name = "bool_of_seven", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {BOOL_OF_SEVEN, 2}, .name_range = {}}, evaluator::assumption_t::immediates},
+        {{.name = "unwritten", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {UNWRITTEN, 1}, .name_range = {}}, evaluator::assumption_t::types},
+        {{.name = "narrowing", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NARROWING, 2}, .name_range = {}}, evaluator::assumption_t::types},
+        {{.name = "wrong_trap", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WRONG_TRAP, 1}, .name_range = {}}, evaluator::assumption_t::traps},
+        {{.name = "spin", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {STEPLESS, 1}, .name_range = {}}, evaluator::assumption_t::counts},
+        {{.name = "past_the_functions", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {PAST_THE_FUNCTIONS, 2}, .name_range = {}}, evaluator::assumption_t::calls},
+        {{.name = "wide_immediate", .parameters = {INT8, 1}, .results = {INT8, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WIDE_IMMEDIATE, 2}, .name_range = {}}, evaluator::assumption_t::immediates},
+        // A frame below its parameter, though its code names no register.
+        {{.name = "narrow_frame", .parameters = {INT32, 1}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {RETURNING, 1}, .name_range = {}}, evaluator::assumption_t::registers},
+    };
+    hand_function_t functions[PYCO_COUNT_OF(expected)] = {};
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(expected); index++)
+    {
+        functions[index] = expected[index].function;
+    }
     bytecode::program_t program = {};
     PYCO_REQUIRE(context, build_unverified(context->allocator, functions, PYCO_COUNT_OF(functions), false, &program));
     const uint64_t one[] = {1};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(functions); index++)
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(expected); index++)
     {
-        evaluator::outcome_t outcome = {.allocator = context->allocator};
-        evaluator::ran_t ran = evaluator::run(&program, index, {one, 1}, LIMITS, &outcome);
-        if (ran != evaluator::ran_t::malformed)
-        {
-            printf("%s: ran %u\n", functions[index].name, static_cast<uint32_t>(ran));
-        }
-        PYCO_CHECK(context, ran == evaluator::ran_t::malformed);
-        evaluator::destroy(&outcome);
+        PYCO_CHECK(context, _breaks(context, &program, index, {one, 1}, expected[index].assumption, functions[index].name));
     }
     // Arguments of another count than the parameters'.
+    PYCO_CHECK(context, _breaks(context, &program, 0, {}, evaluator::assumption_t::calls, "no argument"));
+    // Trusting mode: the same list, a broken assumption the verifier's gap (R21).
     evaluator::outcome_t outcome = {.allocator = context->allocator};
-    PYCO_CHECK(context, evaluator::run(&program, 0, {}, LIMITS, &outcome) == evaluator::ran_t::malformed);
+    PYCO_CHECK(context, evaluator::run(&program, 9, {one, 1}, LIMITS, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::gap && outcome.broken == evaluator::assumption_t::types);
     evaluator::destroy(&outcome);
+    // A view of the block cut inside the last function's code, which then passes its end (R1's 1).
+    bytecode::program_t shorter = program;
+    shorter.size = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(bytecode::function(&program, PYCO_COUNT_OF(expected) - 1).code.data) - program.block) + 2;
+    PYCO_CHECK(context, _breaks(context, &shorter, PYCO_COUNT_OF(expected) - 1, {one, 1}, evaluator::assumption_t::structure, "a view of the block 8 bytes short"));
+    bytecode::destroy(&program);
+    // A jump table whose count runs past the block, its selector past the entries it has (R1's 1).
+    static const instruction_t SWITCHING[] = {_word(opcode_t::jump_table, 0, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
+    static const int32_t TO_THE_RETURN[] = {0, 0};
+    const hand_function_t switching = {.name = "switching", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {TO_THE_RETURN, 2}, .table_low = 0, .table_default = 0, .code = {SWITCHING, 2}, .name_range = {}};
+    PYCO_REQUIRE(context, build_unverified(context->allocator, &switching, 1, false, &program));
+    const int32_t *offsets = bytecode::table(&program, 0, 0).offsets;
+    const_cast<uint32_t *>(reinterpret_cast<const uint32_t *>(offsets))[-2] = 0x10000000;
+    const uint64_t third[] = {2};
+    PYCO_CHECK(context, _breaks(context, &program, 0, {third, 1}, evaluator::assumption_t::structure, "a table past the block"));
+    bytecode::destroy(&program);
+    // Code the records put where the evaluator must not read it, on copies of exactly the block's size (R1's 1, 4):
+    // first a callee's past the block's end, refused at the call; then function 1's before function 0's, which breaks
+    // none of the twelve, R12's order being the verifier's, so function 0 runs and returns.
+    static const instruction_t CALLING[] = {{.opcode = opcode_t::call, .a = 0, .b = 0, .c = 1, .d = 0, .word = 1}, _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t ONE[] = {_word(opcode_t::load_immediate, 0, _type(type_t::int32), 1), _op(opcode_t::return_values, 0, 1, 0)};
+    static const instruction_t TWO[] = {_word(opcode_t::load_immediate, 0, _type(type_t::int32), 2), _op(opcode_t::return_values, 0, 1, 0)};
+    const hand_function_t calling[] = {
+        {.name = "calling", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {CALLING, 2}, .name_range = {}},
+        {.name = "one", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONE, 2}, .name_range = {}},
+    };
+    PYCO_REQUIRE(context, build_unverified(context->allocator, calling, 2, false, &program));
+    bytecode::program_t exact = {};
+    PYCO_REQUIRE(context, _exact_copy(&program, &exact));
+    const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(exact.block);
+    _record(&exact, 1)->code_first = (exact.size - header->sections[static_cast<uint32_t>(bytecode::_section_t::code)].offset) / sizeof(uint32_t);
+    PYCO_CHECK(context, _breaks(context, &exact, 0, {}, evaluator::assumption_t::structure, "a callee's code past the block"));
+    core::free(HEAP, exact.block, exact.size, 8);
+    bytecode::destroy(&program);
+    const hand_function_t swapped[] = {
+        {.name = "one", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONE, 2}, .name_range = {}},
+        {.name = "two", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TWO, 2}, .name_range = {}},
+    };
+    PYCO_REQUIRE(context, build_unverified(context->allocator, swapped, 2, false, &program));
+    PYCO_REQUIRE(context, _exact_copy(&program, &exact));
+    bytecode::_function_record_t first = *_record(&exact, 0);
+    _record(&exact, 0)->code_first = _record(&exact, 1)->code_first;
+    _record(&exact, 0)->code_count = _record(&exact, 1)->code_count;
+    _record(&exact, 1)->code_first = first.code_first;
+    _record(&exact, 1)->code_count = first.code_count;
+    const uint64_t two[] = {2};
+    PYCO_CHECK(context, _returned(context, &exact, 0, {}, LIMITS, {two, 1}, "function 1's code before function 0's"));
+    core::free(HEAP, exact.block, exact.size, 8);
+    bytecode::destroy(&program);
+    // With debug info, a trapping instruction without its entry: the add's moved to the return (R1's 12).
+    const hand_function_t adding = {.name = "adding", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TRAPS_ADDING, 2}, .name_range = {{1}, {2}}};
+    PYCO_REQUIRE(context, build_unverified(context->allocator, &adding, 1, true, &program));
+    bytecode::function_t function = bytecode::function(&program, 0);
+    const_cast<bytecode::debug_entry_t *>(function.entries.data)[0].offset = 1;
+    const uint64_t biggest[] = {0x7FFFFFFF};
+    PYCO_CHECK(context, _breaks(context, &program, 0, {biggest, 1}, evaluator::assumption_t::debug, "a trap's entry moved"));
+    // The entry back at the add, its range backwards; then the name range backwards, which a trap at the entry reports
+    // (R1's 12, as amended at 08-2's table).
+    bytecode::debug_entry_t *entry = const_cast<bytecode::debug_entry_t *>(function.entries.data);
+    entry[0].offset = 0;
+    entry[0].range = {{5}, {2}};
+    PYCO_CHECK(context, _breaks(context, &program, 0, {biggest, 1}, evaluator::assumption_t::debug, "a trap's range backwards"));
+    bytecode::_function_record_t *record = _record(&program, 0);
+    uint32_t start = record->name_start;
+    record->name_start = record->name_end;
+    record->name_end = start;
+    evaluator::outcome_t entered = {.allocator = context->allocator};
+    bool named = evaluator::run(&program, 0, {biggest, 1}, {.recursion_limit = 0, .step_budget = 10000}, &entered) == evaluator::ran_t::malformed && entered.broken == evaluator::assumption_t::debug;
+    PYCO_CHECK(context, named);
+    evaluator::destroy(&entered);
     bytecode::destroy(&program);
     // A word no row has: the primary page's first free code, after `step` alone.
     uint32_t free_code = bytecode::page_count(bytecode::page_t::primary);
@@ -378,8 +516,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
         PYCO_CHECK(context, bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept && bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept);
         builder.code.data[builder.code.count - 1] = free_code;
         PYCO_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept && bytecode::finish(&builder, &program) == bytecode::built_t::kept);
-        PYCO_CHECK(context, evaluator::run(&program, 0, {}, LIMITS, &outcome) == evaluator::ran_t::malformed && outcome.steps == 2);
-        evaluator::destroy(&outcome);
+        PYCO_CHECK(context, _breaks(context, &program, 0, {}, evaluator::assumption_t::decoding, "a word no row has"));
         bytecode::destroy(&program);
         bytecode::destroy(&builder);
     }

@@ -7,6 +7,10 @@
 //
 // From 07-2 every example and both fuzzes run on bytecode by it, compared with the IR interpreter by its rule
 // (interpreter::same). It shares nothing with the VM but core's scalar operations and the opcode table.
+//
+// It checks every assumption plans/003 08 R1 lets the VM make, one list in two modes (R21): checking, for a program
+// that may be malformed, where a broken assumption is `malformed`; and trusting, for a program the verifier accepted,
+// where a broken one is a `gap`, the verifier's, in every build. Either way the outcome names the assumption.
 
 #include <pyco/src/bytecode/bytecode.h>
 
@@ -23,6 +27,26 @@ namespace pyco
             uint64_t step_budget;
         };
 
+        // R1's twelve: what the VM assumes of a program the verifier accepted, each in R1's order.
+        enum class assumption_t : uint8_t
+        {
+            none = 0,
+            structure,  // 1: each function's record and views inside the block
+            decoding,   // 2: every instruction decodes
+            falls_off,  // 3: no instruction goes on past its function's end
+            targets,    // 4: every target, entry and default an instruction's first word
+            registers,  // 5: every register named inside the frame, and every frame at most 256
+            operands,   // 6: a load's type, a constant's index and a table's index inside what the function has
+            immediates, // 7: every immediate written canonical for its type
+            calls,      // 8: a call's callee and counts its signature's, and a return's count its function's
+            types,      // 9: every register read written on every path, its bits canonical for the type read
+            traps,      // 10: a trap instruction's trap its row's
+            counts,     // 11: every cycle passes a step or a call
+            debug,      // 12: with debug info, every trapping instruction's range found, and each range in order
+        };
+
+        core::string_view_t assumption_name(assumption_t assumption);
+
         // How an entry ended: its results' bits, the write-backs included, or the trap it raised, where, and in which
         // function: the trapping instruction's debug range, or the function's name for a trap at the entry, both
         // empty without debug info, and the instruction's word offset.
@@ -37,19 +61,26 @@ namespace pyco
             core::array_t<bytecode::type_t> types;
             uint64_t steps;
             uint32_t deepest;
+            assumption_t broken; // the assumption a `malformed` or a `gap` broke, or none
+        };
+
+        enum class mode_t : uint8_t
+        {
+            checking = 0, // the program may be malformed: a broken assumption is `malformed`
+            trusting,     // the verifier accepted the program: a broken assumption is a `gap`, the verifier's
         };
 
         enum class ran_t : uint32_t
         {
             ran = 0,   // it returned or trapped, as `outcome` says
             refused,   // the allocator refused
-            malformed, // an instruction did not decode, or read or wrote past its frame, its code or its tables, which
-                       // stage 08's verifier refuses before a program runs
+            malformed, // checking mode: an assumption of R1's broke, `outcome->broken`, which the verifier refuses
+            gap,       // trusting mode: an assumption broke on a program the verifier accepted, the verifier's gap
         };
 
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, canonical for its
-        // parameters' types.
-        ran_t run(const bytecode::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome);
+        // parameters' types, holding every step to R1's twelve in `mode`.
+        ran_t run(const bytecode::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome, mode_t mode = mode_t::checking);
         void destroy(outcome_t *outcome);
     } // namespace evaluator
 } // namespace pyco

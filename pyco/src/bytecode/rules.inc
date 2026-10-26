@@ -1,9 +1,11 @@
-// bytecode/rules.inc - the bytecode verifier's rules (plans/003 08 R1, R6, R11-R16), one X-macro list giving rule_t,
-// each rule's name and the text a rejection names it by. `verify` reports the first rule a block breaks in the order it
-// checks them (AQ13), so one block gives one rejection: the block's own rules; each record's, record by record, then
-// what lies past the last record; the tables; the names; then function by function, its decoding, falls_off, the
-// operand rules instruction by instruction in code order, frame_exact, unreachable, no_step, and its debug rules, each
-// over all its entries. The list is in one function's order; every rule of a function is checked before the next's.
+// bytecode/rules.inc - the bytecode verifier's rules (plans/003 08 R1, R6, R11-R17, R24, R25), one X-macro list giving
+// rule_t, each rule's name and the text a rejection names it by. `verify` reports the first rule a block breaks in the
+// order it checks them (AQ13), so one block gives one rejection: the block's own rules; each record's, record by
+// record, then what lies past the last record; the tables; the names; then function by function, its decoding,
+// falls_off, the operand rules instruction by instruction in code order, frame_exact, table_use's unnamed tables,
+// unreachable, no_step, the type rules instruction by instruction in code order, each instruction's reads' unset rule
+// before its type rules, and its debug rules, each over all its entries. The list is in one
+// function's order; every rule of a function is checked before the next's.
 //
 // PYCO_RULE(name, "description"): the description says what a rejected program does.
 
@@ -17,18 +19,18 @@ PYCO_RULE(layout, "a section, or the block's end, is not where the layout of the
 PYCO_RULE(padding, "a byte between the sections, or after the last, is not zero")
 
 // ---- each function's record, its ranges in order, each where the previous function's ended (R12) -------------------
-PYCO_RULE(record_name, "a function's name is empty, or not where the previous function's ended in the names")
-PYCO_RULE(record_types, "a function's types are not where the previous function's ended in the types")
+PYCO_RULE(record_name, "a function's name is empty, or not where the previous function's ended in the names, or the names hold more than the functions'")
+PYCO_RULE(record_types, "a function's types are not where the previous function's ended in the types, or the types hold more than the functions'")
 PYCO_RULE(record_type, "a function's parameter or result is of no type")
 PYCO_RULE(record_counts, "a function has more than 255 parameters or results, or more write-backs than results or than parameters")
 PYCO_RULE(record_frame, "a function's frame passes 256 registers, or holds fewer than its parameters or its results")
-PYCO_RULE(record_code, "a function's code is empty, or not where the previous function's ended in the code")
-PYCO_RULE(record_constants, "a function's constants are not where the previous function's ended in the pools")
-PYCO_RULE(record_tables, "a function's jump tables are not where the previous function's ended in the directory")
-PYCO_RULE(record_debug, "a function's debug entries are not where the previous function's ended, its name's range starts past its end, or it has debug info the block does not")
+PYCO_RULE(record_code, "a function's code is empty, or not where the previous function's ended in the code, or the code holds more than the functions'")
+PYCO_RULE(record_constants, "a function's constants are not where the previous function's ended in the pools, or the pools hold more than the functions'")
+PYCO_RULE(record_tables, "a function's jump tables are not where the previous function's ended in the directory, or the directory holds more than the functions'")
+PYCO_RULE(record_debug, "a function's debug entries are not where the previous function's ended, or the entries hold more than the functions', or its name's range starts past its end, or it has debug info the block does not")
 
 // ---- the tables and the names ---------------------------------------------------------------------------------------
-PYCO_RULE(table_extent, "a jump table is not where the previous one ended, or passes the tables")
+PYCO_RULE(table_extent, "a jump table is not where the previous one ended, or passes the tables, or the last does not end them")
 PYCO_RULE(name_index, "the name index names no function, or its names are not strictly increasing")
 
 // ---- each function's code -------------------------------------------------------------------------------------------
@@ -41,14 +43,23 @@ PYCO_RULE(immediate, "an immediate is not canonical for the type it is extended 
 PYCO_RULE(constant_bits, "a pool constant is not canonical for the type its load gives it")
 PYCO_RULE(target, "a branch or a jump goes outside its function's code, or into an instruction's second word")
 PYCO_RULE(table_index, "a switch names a jump table past its function's")
+// Checked at a switch, before its table's entries are listed, so no pass walks one table twice (AQ14), and once the
+// function's operands have been, for a table no switch names.
+PYCO_RULE(table_use, "a jump table is named by a second switch, or by none")
 PYCO_RULE(table_target, "a jump table's entry or default goes outside its function's code, or into an instruction's second word")
 PYCO_RULE(callee, "a call names no function")
 PYCO_RULE(call_counts, "a call passes or takes another number of values than its callee's signature")
-PYCO_RULE(return_count, "a return gives another number of values than its function's results")
+PYCO_RULE(return_count, "a return gives another number of values than its function's results, or names a register other than r0 for none")
 PYCO_RULE(trap_code, "a trap instruction raises a trap its row does not hold")
 PYCO_RULE(frame_exact, "a function's frame is not the larger of its parameters, its results and one past the highest register its code names")
 PYCO_RULE(unreachable, "an instruction is reached by no path from its function's first")
 PYCO_RULE(no_step, "a cycle of instructions passes no step and no call")
+
+// ---- each function's types as canonical sets, by the dataflow from its entry (R2, R17, R25) ------------------------
+PYCO_RULE(read_unset, "an instruction reads a register that some path to it does not write")
+PYCO_RULE(operand_type, "an instruction reads a register whose values are not all canonical for a type its opcode takes")
+PYCO_RULE(argument_type, "a call passes a register whose values are not all canonical for its callee's parameter's type")
+PYCO_RULE(return_type, "a return gives a register whose values are not all canonical for its function's result's type")
 
 // ---- each function's debug entries, with the block's flag (R12) -----------------------------------------------------
 PYCO_RULE(debug_order, "a function's debug entries are not in strictly increasing order of their offsets")

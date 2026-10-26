@@ -402,6 +402,44 @@ namespace pyco
         uint64_t program_bytes_maximum(const builder_t *builder);
         void destroy(builder_t *builder);
 
+        // ---- types as canonical sets (verifier.cpp) -----------------------------------------------------------------
+
+        // What the verifier knows of a register's bits (plans/003 08 R25): that they are in a set of canonical values,
+        // one of eight that the types' canonical bits make. Several types share one: a signed type's are its
+        // sign-extended bits, an unsigned type's and bool's its zero-extended ones, float32's uint32's, and int64's,
+        // uint64's and float64's every 64 bits. So a free conversion (07's R1) reads a register of one type as another
+        // with nothing to do. verifier.cpp gives their order, the join and the transfer, which the evaluator and the
+        // table's cases use too.
+        enum class type_set_t : uint8_t
+        {
+            boolean = 0, // 0 and 1
+            uint8,
+            int8,
+            uint16,
+            int16,
+            uint32, // float32's too
+            int32,
+            all, // every 64 bits: int64's, uint64's and float64's
+        };
+
+        constexpr uint32_t TYPE_SET_COUNT = 8;
+
+        type_set_t type_set(type_t type); // the set of the type's canonical bits
+        // Whether every value of `set` is canonical for `type`, so a register of the set can be read as the type.
+        bool set_within(type_set_t set, type_t type);
+        // Whether some type of the class holds every value of `set`, so a register of it can be the class's operand.
+        bool set_in_class(type_class_t type_class, type_set_t set);
+        type_set_t join_sets(type_set_t first, type_set_t second); // the least set holding both
+        bool in_set(type_set_t set, uint64_t bits);
+        // How many of an instruction's reads, from its first in registers_of's order, its written set joins: a class
+        // row's operands, abc_count's value and not its count; 0 for a row of one result type, a load, or an
+        // instruction that writes no one value.
+        uint32_t joined_reads(const instruction_t &instruction);
+        // The set that an instruction writing one value, a call's results aside, writes, given the sets of its joined
+        // reads: the one transfer (R18). A class row's is the greatest lower bound of its class's sets that hold its
+        // operands' join; false when none does, or for a load of no type.
+        bool result_set(const instruction_t &instruction, const type_set_t *operands, uint32_t count, type_set_t *result);
+
         // ---- the verifier (verifier.cpp) ----------------------------------------------------------------------------
 
         // The verifier's rules (rules.inc), in the order it checks them.
@@ -439,6 +477,23 @@ namespace pyco
         // form the builder makes of its functions (R5, R12, R16). `allocator` is the verifier's scratch, freed before
         // it returns; a rejection is in `rejection`.
         verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection);
+
+        // The most scratch `verify` takes from its allocator (R19), every array of it sized exactly: for a program
+        // whose largest function has `words` words of code, its tables `entries` entries and defaults and `tables`
+        // tables, at most VERIFY_SCRATCH_PER_WORD a word (the worst a frame of 256 with a block at every one-word
+        // instruction: each block's 332, of which 256 are its states, 64 its sets and 12 its indexes, the write graph's
+        // 60 for an instruction and the walks' 21 for a word), 4 a table's entry and 1 a table, and
+        // VERIFY_SCRATCH_FIXED. No function is larger than its block's code and tables, so a host loading a block (D18)
+        // can give an allocator of 104 bytes a byte of the block and 12 more, and a refusal is `refused` (D8).
+        constexpr uint64_t VERIFY_SCRATCH_PER_WORD = 413;
+        constexpr uint64_t VERIFY_SCRATCH_PER_TABLE_ENTRY = 4;
+        constexpr uint64_t VERIFY_SCRATCH_PER_TABLE = 1;
+        constexpr uint64_t VERIFY_SCRATCH_FIXED = 12;
+
+        constexpr uint64_t verify_scratch_bound(uint64_t words, uint64_t entries, uint64_t tables)
+        {
+            return VERIFY_SCRATCH_PER_WORD * words + VERIFY_SCRATCH_PER_TABLE_ENTRY * entries + VERIFY_SCRATCH_PER_TABLE * tables + VERIFY_SCRATCH_FIXED;
+        }
         uint32_t rule_count();
         core::string_view_t rule_name(rule_t rule); // as rules.inc names it: "record_frame"
         core::string_view_t rule_text(rule_t rule); // what a program it rejects does

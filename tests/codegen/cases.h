@@ -42,6 +42,7 @@ void generating_a_loop_of_breaks_scales_linearly(pyco::test::context_t *context)
 void generating_loops_with_values_live_scales_linearly(pyco::test::context_t *context);
 void generating_loops_carrying_one_value_scales_linearly(pyco::test::context_t *context);
 void generating_loops_past_the_registers_scales_linearly(pyco::test::context_t *context);
+void verifying_a_full_frame_over_many_blocks_scales_linearly(pyco::test::context_t *context);
 
 // codegen/check_tests.cpp: R5's structural check against wrong code.
 void the_check_finds_wrong_code(pyco::test::context_t *context);

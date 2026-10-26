@@ -6,7 +6,9 @@
 // - every operation the IR holds, of every type it takes, is one row's, which computes what core does with the IR's
 //   kinds, bit for bit and trap for trap, or a conversion whose canonical bits are the same for every value of its
 //   source, which is free; so the free set is derived, never listed, and no row is orphaned. Its trap kinds, over its
-//   types, are the IR row's.
+//   types, are the IR row's;
+// - every row whose result is its class's writes, on operands of each set its class holds, a result in the set the
+//   verifier's transfer gives it (plans/003 08 R25).
 
 #include "cases.h"
 #include "pairs.h"
@@ -289,4 +291,85 @@ void types_and_traps_are_the_irs(test::context_t *context)
     PYCO_CHECK(context, bytecode::is_canonical(type_t::int8, UINT64_MAX) && !bytecode::is_canonical(type_t::int8, 0xFF) && bytecode::is_canonical(type_t::uint8, 0xFF) && !bytecode::is_canonical(type_t::uint8, UINT64_MAX));
     PYCO_CHECK(context, bytecode::is_canonical(type_t::boolean, 1) && !bytecode::is_canonical(type_t::boolean, 2) && !bytecode::is_canonical(type_t::float32, 1ull << 32) && bytecode::is_canonical(type_t::float64, UINT64_MAX));
     PYCO_CHECK(context, bytecode::extend(type_t::int32, 0xFFFFFFFF) == UINT64_MAX && bytecode::extend(type_t::uint32, 0xFFFFFFFF) == 0xFFFFFFFF && bytecode::extend(type_t::float32, 0x80000000) == 0x80000000);
+}
+
+// The type whose canonical bits a set is: the first of type_t's order with that set.
+static type_t _type_of_set(bytecode::type_set_t set)
+{
+    for (uint32_t index = 0; index < bytecode::TYPE_COUNT; index++)
+    {
+        if (bytecode::type_set(static_cast<type_t>(index)) == set)
+        {
+            return static_cast<type_t>(index);
+        }
+    }
+    return type_t::int64;
+}
+
+void class_rows_are_closed_on_their_sets(test::context_t *context)
+{
+    // R25: each row whose result is its class's, on operands all of one canonical set its class holds, writes a result
+    // in the set the verifier's transfer gives it, so the lift is sound for the table as it stands and a row added
+    // later that is not closed fails here. `integer` and `scalar` lift each set to itself, and the chains each set to
+    // their least member holding it, so every set a class holds is sampled: its type's samples, as G3's case takes
+    // them, each operand from them, a three-operand row's from the first 16.
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t rows = 0;
+    uint32_t sets = 0;
+    uint64_t evaluations = 0;
+    for (uint32_t code = 0; code < bytecode::opcode_count(); code++)
+    {
+        bytecode::opcode_t opcode = static_cast<bytecode::opcode_t>(code);
+        const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
+        const bytecode::instruction_t instruction = {.opcode = opcode, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+        uint32_t count = bytecode::joined_reads(instruction);
+        if (count == 0)
+        {
+            continue;
+        }
+        rows++;
+        bool sampled = info.format == format_t::abc || info.format == format_t::abcd || info.format == format_t::ab;
+        if (!sampled)
+        {
+            printf("%.*s: a class row of a format the case does not sample\n", static_cast<int>(info.name.length), info.name.data);
+        }
+        PYCO_CHECK(context, sampled);
+        for (uint32_t set_index = 0; set_index < bytecode::TYPE_SET_COUNT && sampled; set_index++)
+        {
+            bytecode::type_set_t set = static_cast<bytecode::type_set_t>(set_index);
+            if (!bytecode::set_in_class(info.operands, set))
+            {
+                continue;
+            }
+            sets++;
+            const bytecode::type_set_t operands[3] = {set, set, set};
+            bytecode::type_set_t written = bytecode::type_set_t::all;
+            PYCO_CHECK(context, bytecode::result_set(instruction, operands, count, &written));
+            uint64_t values[SAMPLES] = {};
+            uint32_t total = sample_values(_type_of_set(set), &random, values);
+            uint32_t limit = count == 3 && total > 16 ? 16 : total;
+            uint32_t tuples = count == 1 ? limit : count == 2 ? limit * limit
+                                                              : limit * limit * limit;
+            bool closed = true;
+            for (uint32_t tuple = 0; tuple < tuples && closed; tuple++)
+            {
+                uint64_t read[3] = {values[tuple % limit], values[(tuple / limit) % limit], values[(tuple / limit / limit) % limit]};
+                uint64_t result = read[0];
+                if (info.evaluated && core::evaluate(info.evaluation, info.kind, info.other, {.data = read, .count = count}, &result) != core::scalar_trap_t::none)
+                {
+                    continue;
+                }
+                evaluations++;
+                if (!bytecode::in_set(written, result))
+                {
+                    printf("%.*s on set %u: 0x%llx, 0x%llx, 0x%llx gave 0x%llx, outside set %u\n", static_cast<int>(info.name.length), info.name.data, set_index, static_cast<unsigned long long>(read[0]),
+                           static_cast<unsigned long long>(read[1]), static_cast<unsigned long long>(read[2]), static_cast<unsigned long long>(result), static_cast<uint32_t>(written));
+                    closed = false;
+                }
+            }
+            PYCO_CHECK(context, closed);
+        }
+    }
+    printf("pyco-bytecode-tests: class rows closed: %u rows over %u of their sets, %llu evaluations\n", rows, sets, static_cast<unsigned long long>(evaluations));
+    PYCO_CHECK(context, rows > 0);
 }

@@ -32,6 +32,7 @@ static const test::case_t CASES[] = {
     {"generating_loops_with_values_live_scales_linearly", generating_loops_with_values_live_scales_linearly, true},
     {"generating_loops_carrying_one_value_scales_linearly", generating_loops_carrying_one_value_scales_linearly, true},
     {"generating_loops_past_the_registers_scales_linearly", generating_loops_past_the_registers_scales_linearly, true},
+    {"verifying_a_full_frame_over_many_blocks_scales_linearly", verifying_a_full_frame_over_many_blocks_scales_linearly, true},
 };
 
 int main(int argument_count, char **arguments)

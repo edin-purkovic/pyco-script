@@ -306,6 +306,7 @@ static const test::case_t CASES[] = {
     {"parser_survives_mutated_examples", parser_survives_mutated_examples},
     {"checker_survives_mutated_examples", checker_survives_mutated_examples},
     {"ir_survives_mutated_programs", ir_survives_mutated_programs},
+    {"bytecode_survives_mutated_programs", bytecode_survives_mutated_programs},
 };
 
 int main(int argument_count, char **arguments)

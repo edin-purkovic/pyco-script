@@ -5,7 +5,9 @@
 // an `else if` chain, a loop left by many `break`s, loops in sequence each hoisting a pool constant and carrying values
 // live through all of them (R15's loop rule, R2's hoisting), the same with only their total carried, so that their
 // hoisted constants' loads on the loops' edges are most of the work, and the same with more than 255 values live, which
-// is E9909 at the first loop's header whatever the allocation, so its liveness stays linear too.
+// is E9909 at the first loop's header whatever the allocation, so its liveness stays linear too. And the verifier's own
+// (plans/003 08 R7): 250 values live through an `else if` chain, a frame at the registers' top over a block for each
+// arm, generated untimed and `verify` timed alone.
 
 #include "programs.h"
 
@@ -91,6 +93,28 @@ static bool _write_loops_past(core::string_builder_t *out, uint32_t count)
     return _write_loops(out, count, 256);
 }
 
+// `pick(seed, n)`: 250 int64 values made first and summed last, live through an `else if` chain of `count` arms, so the
+// frame is at the registers' top over a block for each arm (plans/003 08 R7).
+static bool _write_else_ifs_live(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("pick :: function(seed int64, n int64) int64 {\n"));
+    for (uint32_t index = 0; index < 250 && written; index++)
+    {
+        written = _number(out, "    v", index, " := seed + ") && core::append_unsigned(out, index) && core::append(out, core::text("\n"));
+    }
+    written = written && core::append(out, core::text("    r := seed\n    if n == 100000 {\n        r = 1\n"));
+    for (uint32_t arm = 1; arm < count && written; arm++)
+    {
+        written = _number(out, "    } else if n == ", 100000 + arm, " {\n") && _number(out, "        r = ", arm, "\n");
+    }
+    written = written && core::append(out, core::text("    }\n    total := r\n"));
+    for (uint32_t index = 0; index < 250 && written; index++)
+    {
+        written = _number(out, "    total += v", index, "\n");
+    }
+    return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
 struct _measured_t
 {
     write_t write;
@@ -173,4 +197,60 @@ void generating_loops_past_the_registers_scales_linearly(test::context_t *contex
     const char *const names[1] = {"generating loops with 256 values live"};
     _measured_t measured = {.write = _write_loops_past, .expected = codegen::generated_t::limited};
     PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
+}
+
+// The program of `count` items built and generated, untimed, then verified, timed alone; false when it did not build,
+// or was not generated at a frame of at least 250, or not accepted.
+static bool _measure_verify(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    const _measured_t *measured = static_cast<const _measured_t *>(user_data);
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool kept = measured->write(&text, count);
+    built_program_t built = {};
+    const ir_file_t file = {"main.pyco", text.bytes.data};
+    if (kept)
+    {
+        build_program(context->allocator, &file, 1, false, &built);
+        kept = built.built && built.ir.functions.count == 1;
+    }
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    bytecode::program_t program = {};
+    codegen::generated_t generated = codegen::generated_t::refused;
+    if (kept)
+    {
+        generated = codegen::generate(context->allocator, &built.ir, &built.registry, &list, &program, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0});
+        kept = generated == codegen::generated_t::generated && bytecode::function(&program, 0).frame_size >= 250;
+        if (!kept)
+        {
+            printf("verifying %u items: generated %u, frame %u: %.*s\n", count, static_cast<uint32_t>(generated), generated == codegen::generated_t::generated ? bytecode::function(&program, 0).frame_size : 0,
+                   static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+    }
+    if (kept)
+    {
+        bytecode::rejection_t rejection = {};
+        clock_t started = clock();
+        kept = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        if (!kept)
+        {
+            core::string_view_t rule = bytecode::rule_name(rejection.rule);
+            printf("verifying %u items: %.*s at offset %u\n", count, static_cast<int>(rule.length), rule.data, rejection.offset);
+        }
+    }
+    bytecode::destroy(&program);
+    diagnostics::destroy(&list);
+    core::destroy(&message.bytes);
+    destroy(&built);
+    core::destroy(&text.bytes);
+    return kept;
+}
+
+void verifying_a_full_frame_over_many_blocks_scales_linearly(test::context_t *context)
+{
+    // R7: the dataflow's own bound, a frame at the registers' top over a block for each arm, `verify` alone timed.
+    const char *const names[1] = {"verifying a full frame over many blocks"};
+    _measured_t measured = {.write = _write_else_ifs_live, .expected = codegen::generated_t::generated};
+    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure_verify, &measured, 16000));
 }

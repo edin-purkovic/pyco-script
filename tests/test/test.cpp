@@ -7,10 +7,17 @@
 #include <pyco/src/internal.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#if defined(__APPLE__)
+// The watchdog's thread, lock and condition (CASE_SECONDS). The Windows branch is unbuilt here, in
+// docs/claude/verification.md's by-hand list.
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <pthread.h>
 #endif
 
@@ -37,6 +44,161 @@ namespace pyco
             {
                 _write_standard_output(line);
             }
+        }
+
+        // ---- the per-case time limit ------------------------------------------------------------------------------
+
+        // A thread beside the run that waits on the running case's deadline. A case past it can't be stopped inside
+        // its own process, so the watchdog writes the case's FAIL line and ends the process with exit code 1 at once,
+        // never through abort(), which writes a crash report outside a debugger.
+        struct _watchdog_t
+        {
+            const output_t *output;
+            const char *program;
+            uint32_t seconds;
+            const char *case_name; // the case running, 0 between cases
+            uint64_t deadline;     // the running case's, in _milliseconds()
+            bool quit;
+#if defined(_WIN32)
+            CRITICAL_SECTION lock;
+            CONDITION_VARIABLE changed;
+            HANDLE thread;
+#else
+            pthread_mutex_t lock;
+            pthread_cond_t changed;
+            pthread_t thread;
+#endif
+        };
+
+        // Wall-clock milliseconds, on the clock the watchdog's waits are timed by.
+        static uint64_t _milliseconds()
+        {
+#if defined(_WIN32)
+            return GetTickCount64();
+#else
+            struct timespec now = {};
+            clock_gettime(CLOCK_REALTIME, &now);
+            return static_cast<uint64_t>(now.tv_sec) * 1000 + static_cast<uint64_t>(now.tv_nsec) / 1000000;
+#endif
+        }
+
+        [[noreturn]] static void _past_limit(_watchdog_t *watchdog)
+        {
+            char line[_LINE_SIZE];
+            snprintf(line, sizeof(line), "FAIL %s: past its %u s limit", watchdog->case_name, watchdog->seconds);
+            _write(*watchdog->output, line);
+            snprintf(line, sizeof(line), "%s: case %s passed its time limit, so the run ends (--case-seconds=N)", watchdog->program, watchdog->case_name);
+            _write(*watchdog->output, line);
+            fflush(stdout);
+            _Exit(1);
+        }
+
+#if defined(_WIN32)
+        static DWORD WINAPI _watch(void *argument)
+        {
+            _watchdog_t *watchdog = static_cast<_watchdog_t *>(argument);
+            EnterCriticalSection(&watchdog->lock);
+            while (!watchdog->quit)
+            {
+                if (!watchdog->case_name)
+                {
+                    SleepConditionVariableCS(&watchdog->changed, &watchdog->lock, INFINITE);
+                    continue;
+                }
+                uint64_t now = _milliseconds();
+                if (now >= watchdog->deadline)
+                {
+                    _past_limit(watchdog);
+                }
+                SleepConditionVariableCS(&watchdog->changed, &watchdog->lock, static_cast<DWORD>(watchdog->deadline - now));
+            }
+            LeaveCriticalSection(&watchdog->lock);
+            return 0;
+        }
+#else
+        static void *_watch(void *argument)
+        {
+            _watchdog_t *watchdog = static_cast<_watchdog_t *>(argument);
+            pthread_mutex_lock(&watchdog->lock);
+            while (!watchdog->quit)
+            {
+                if (!watchdog->case_name)
+                {
+                    pthread_cond_wait(&watchdog->changed, &watchdog->lock);
+                    continue;
+                }
+                if (_milliseconds() >= watchdog->deadline)
+                {
+                    _past_limit(watchdog);
+                }
+                // Woken by the case's end, a spurious wake or the deadline, the loop looks again in every case.
+                struct timespec until = {.tv_sec = static_cast<time_t>(watchdog->deadline / 1000), .tv_nsec = static_cast<long>(watchdog->deadline % 1000) * 1000000};
+                pthread_cond_timedwait(&watchdog->changed, &watchdog->lock, &until);
+            }
+            pthread_mutex_unlock(&watchdog->lock);
+            return nullptr;
+        }
+#endif
+
+        static bool _start_watchdog(_watchdog_t *watchdog)
+        {
+#if defined(_WIN32)
+            InitializeCriticalSection(&watchdog->lock);
+            InitializeConditionVariable(&watchdog->changed);
+            watchdog->thread = CreateThread(nullptr, 0, _watch, watchdog, 0, nullptr);
+            if (!watchdog->thread)
+            {
+                DeleteCriticalSection(&watchdog->lock);
+                return false;
+            }
+            return true;
+#else
+            if (pthread_mutex_init(&watchdog->lock, nullptr) != 0)
+            {
+                return false;
+            }
+            if (pthread_cond_init(&watchdog->changed, nullptr) != 0 || pthread_create(&watchdog->thread, nullptr, _watch, watchdog) != 0)
+            {
+                pthread_cond_destroy(&watchdog->changed);
+                pthread_mutex_destroy(&watchdog->lock);
+                return false;
+            }
+            return true;
+#endif
+        }
+
+        // The case now running, its deadline counted from now; or 0 once it has ended. `quit` ends the thread.
+        static void _tell_watchdog(_watchdog_t *watchdog, const char *case_name, bool quit)
+        {
+#if defined(_WIN32)
+            EnterCriticalSection(&watchdog->lock);
+#else
+            pthread_mutex_lock(&watchdog->lock);
+#endif
+            watchdog->case_name = case_name;
+            watchdog->deadline = _milliseconds() + static_cast<uint64_t>(watchdog->seconds) * 1000;
+            watchdog->quit = quit;
+#if defined(_WIN32)
+            WakeConditionVariable(&watchdog->changed);
+            LeaveCriticalSection(&watchdog->lock);
+#else
+            pthread_cond_signal(&watchdog->changed);
+            pthread_mutex_unlock(&watchdog->lock);
+#endif
+        }
+
+        static void _stop_watchdog(_watchdog_t *watchdog)
+        {
+            _tell_watchdog(watchdog, nullptr, true);
+#if defined(_WIN32)
+            WaitForSingleObject(watchdog->thread, INFINITE);
+            CloseHandle(watchdog->thread);
+            DeleteCriticalSection(&watchdog->lock);
+#else
+            pthread_join(watchdog->thread, nullptr);
+            pthread_cond_destroy(&watchdog->changed);
+            pthread_mutex_destroy(&watchdog->lock);
+#endif
         }
 
         // The program's file name, without its directory: what begins each line of the report.
@@ -257,6 +419,8 @@ namespace pyco
             uint64_t seed = 0;
             bool seeded = false;
             uint64_t iterations = 0;
+            uint64_t case_seconds = CASE_SECONDS;
+            bool case_times = false;
             for (int32_t argument = 1; argument < argument_count; argument++)
             {
                 const char *text = arguments[argument];
@@ -271,7 +435,13 @@ namespace pyco
                     {
                         continue;
                     }
-                    if (_number_option(text, "--break-at=", 1, UINT64_MAX, &break_at) || _number_option(text, "--iterations=", 1, UINT32_MAX, &iterations))
+                    if (strcmp(text, "--case-times") == 0)
+                    {
+                        case_times = true;
+                        continue;
+                    }
+                    if (_number_option(text, "--break-at=", 1, UINT64_MAX, &break_at) || _number_option(text, "--iterations=", 1, UINT32_MAX, &iterations) ||
+                        _number_option(text, "--case-seconds=", 0, UINT32_MAX, &case_seconds))
                     {
                         continue;
                     }
@@ -280,7 +450,7 @@ namespace pyco
                         seeded = true;
                         continue;
                     }
-                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --without-growth, --break-at=N, --seed=N, --iterations=N, case names, and prefixes ending in *)", program, text);
+                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --without-growth, --break-at=N, --seed=N, --iterations=N, --case-seconds=N, --case-times, case names, and prefixes ending in *)", program, text);
                     _write(output, line);
                     return 2;
                 }
@@ -314,6 +484,13 @@ namespace pyco
             {
                 seed = core::mix64(static_cast<uint64_t>(time(nullptr)));
             }
+            _watchdog_t watchdog = {.output = &output, .program = program, .seconds = static_cast<uint32_t>(case_seconds), .case_name = nullptr, .deadline = 0, .quit = false};
+            if (case_seconds > 0 && !_start_watchdog(&watchdog))
+            {
+                snprintf(line, sizeof(line), "%s: the watchdog of --case-seconds could not be started", program);
+                _write(output, line);
+                return 2;
+            }
             uint32_t cases_run = 0;
             uint32_t checks = 0;
             uint32_t cases_failed = 0;
@@ -324,12 +501,27 @@ namespace pyco
                 {
                     continue;
                 }
+                if (case_seconds > 0)
+                {
+                    _tell_watchdog(&watchdog, entry.name, false);
+                }
+                uint64_t started = _milliseconds();
                 core::tracking_allocator_t tracking = {.break_at = break_at};
                 const allocator_t *tracked = core::allocator_of(&tracking);
                 context_t context = {.allocator = tracked, ._case_name = entry.name, ._output = output, ._seed = seed, ._iterations = static_cast<uint32_t>(iterations), ._program = program};
                 entry.run(&context);
                 _report_memory(&context, &tracking);
                 core::destroy(&tracking);
+                if (case_seconds > 0)
+                {
+                    _tell_watchdog(&watchdog, nullptr, false);
+                }
+                if (case_times)
+                {
+                    uint64_t taken = _milliseconds() - started;
+                    snprintf(line, sizeof(line), "%s: case %s took %llu.%03llu s", program, entry.name, static_cast<unsigned long long>(taken / 1000), static_cast<unsigned long long>(taken % 1000));
+                    _write(output, line);
+                }
                 cases_run++;
                 checks += context._check_count;
                 if (context._failure_count > 0)
@@ -344,6 +536,10 @@ namespace pyco
                 }
             }
 
+            if (case_seconds > 0)
+            {
+                _stop_watchdog(&watchdog);
+            }
             snprintf(line, sizeof(line), "%s: %u cases, %u checks, %u failed", program, cases_run, checks, cases_failed);
             _write(output, line);
             return cases_failed > 0 ? 1 : 0;

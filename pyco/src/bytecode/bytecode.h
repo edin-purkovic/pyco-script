@@ -353,8 +353,8 @@ namespace pyco
 
         // The sections of a program's block, in their order: the functions' records, the signatures' types, the
         // constant pools, the code, the jump tables' directory and the tables, the names, the callable functions by
-        // name, and the debug entries.
-        constexpr uint32_t SECTION_COUNT = 9;
+        // name, the debug entries, the parameters' modes (plans/003 09 R14), and the debug info's paths (R15).
+        constexpr uint32_t SECTION_COUNT = 11;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -388,25 +388,53 @@ namespace pyco
             const int32_t *offsets;
         };
 
-        // A debug entry: an instruction's word offset in its function and its source range (R7).
+        // Where in its source a debug entry's instruction, or a function's name, is (plans/003 09 R15): its file's
+        // index in the debug info's paths, and its start's and end's line and column, from 1, columns counted in code
+        // points as source::position counts them, so a trap shows what a diagnostic at the same range shows. All zero
+        // without debug info.
+        struct debug_position_t
+        {
+            uint32_t file;
+            uint32_t line;
+            uint32_t column;
+            uint32_t end_line;
+            uint32_t end_column;
+        };
+
+        // A debug entry: an instruction's word offset in its function, its source range (R7), which the compiler's
+        // comparisons read, and its position, which a loaded program renders without its sources.
         struct debug_entry_t
         {
             uint32_t offset;
             source::range_t range;
+            debug_position_t position;
         };
+
+        // How a parameter is passed (05 "Parameters"), a byte of the block's `modes` a parameter (plans/003 09 R14): a
+        // host's signature names it, and a `&mutable` one is written back after the results. `&` is by value in M3.
+        enum class parameter_mode_t : uint8_t
+        {
+            value = 0,
+            reference,         // `&`
+            mutable_reference, // `&mutable`
+        };
+
+        constexpr uint32_t PARAMETER_MODE_COUNT = 3;
 
         // One function of a program, as views into its block.
         struct function_t
         {
             core::string_view_t name;
             core::view_t<const type_t> parameters;
-            core::view_t<const type_t> results; // the declared results, then a write-back for each `&mutable` parameter
-            uint32_t write_back_count;
-            uint32_t frame_size; // registers, the window's included
+            core::view_t<const parameter_mode_t> modes; // one for each parameter
+            core::view_t<const type_t> results;         // the declared results, then a write-back for each `&mutable` parameter
+            uint32_t write_back_count;                  // the `&mutable` modes' count
+            uint32_t frame_size;                        // registers, the window's included
             core::view_t<const uint32_t> code;
             core::view_t<const uint64_t> constants;
             uint32_t table_count;
             source::range_t name_range;                // with debug info; else empty
+            debug_position_t name_position;            // with debug info; else zero
             core::view_t<const debug_entry_t> entries; // with debug info, by offset; else none
         };
 
@@ -421,6 +449,11 @@ namespace pyco
         // The range of the instruction at `offset` of the function at `function`: false without debug info, or when it
         // has no entry, which an instruction that can't trap never has.
         bool debug_range(const program_t *program, uint32_t function, uint32_t offset, source::range_t *range);
+        // The same instruction's position (R15), false as debug_range is.
+        bool debug_position(const program_t *program, uint32_t function, uint32_t offset, debug_position_t *position);
+        // The debug info's files, in the order their indices name them; none without debug info.
+        uint32_t debug_path_count(const program_t *program);
+        core::string_view_t debug_path(const program_t *program, uint32_t file); // file < debug_path_count
         void destroy(program_t *program);
 
         // ---- building (program.cpp) ---------------------------------------------------------------------------------
@@ -442,6 +475,7 @@ namespace pyco
             uint32_t parameter_count;
             uint32_t result_count;
             uint32_t write_back_count;
+            uint32_t modes_first;
             uint32_t frame_size;
             uint32_t code_first;
             uint32_t code_count;
@@ -453,6 +487,7 @@ namespace pyco
             uint32_t debug_count;
             uint32_t name_start;
             uint32_t name_end;
+            debug_position_t name_position;
         };
 
         // A program as it is built: functions one at a time, each begun, its instructions emitted, its constants and
@@ -462,26 +497,31 @@ namespace pyco
         // E9912's and E9913's reports at small numbers through the one check each has here.
         struct builder_t
         {
-            const allocator_t *allocator;    // 0 = the heap
-            bool debug;                      // whether the program keeps debug info (R7), which changes no other byte
-            uint32_t function_words_maximum; // a function's code words, at most FUNCTION_WORDS_MAXIMUM
-            uint64_t program_bytes_maximum;  // the block's bytes, at most PROGRAM_BYTES_MAXIMUM
+            const allocator_t *allocator;       // 0 = the heap
+            bool debug;                         // whether the program keeps debug info (R7), which changes no other byte
+            const source::registry_t *registry; // with debug info, the sources the ranges are in, which the positions are of
+            uint32_t function_words_maximum;    // a function's code words, at most FUNCTION_WORDS_MAXIMUM
+            uint64_t program_bytes_maximum;     // the block's bytes, at most PROGRAM_BYTES_MAXIMUM
             core::array_t<_function_record_t> functions;
             core::array_t<uint8_t> types;
+            core::array_t<uint8_t> modes;
             core::array_t<uint64_t> constants;
             core::array_t<uint32_t> code;
             core::array_t<uint32_t> table_directory; // each table's first word in `tables`
             core::array_t<uint32_t> tables;
             core::array_t<char> names;
-            core::array_t<uint32_t> entries;            // the debug entries: offset, start and end for each
+            core::array_t<uint32_t> entries;            // the debug entries: offset, start, end and the position's five words for each
             core::array_t<uint32_t> callable;           // the functions a host can call, by index
             core::hash_map_t<uint64_t, uint32_t> _pool; // the open function's constants, by bits, to their index
             bool _open;
         };
 
         // Begins a function: its name, its name's range, for a trap at its entry, its signature, and whether a host can
-        // call it, which `find` then finds it by its name. Limited past PARAMETERS_MAXIMUM or RESULTS_MAXIMUM.
-        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const type_t> results, uint32_t write_back_count, bool callable);
+        // call it, which `find` then finds it by its name. The modes are one for each parameter, or none for every
+        // parameter by value, the `&mutable` ones `write_back_count`. Limited past PARAMETERS_MAXIMUM or
+        // RESULTS_MAXIMUM.
+        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, core::view_t<const type_t> results,
+                               uint32_t write_back_count, bool callable);
         // The open function's next instruction's word offset, where a branch to it points.
         uint32_t here(const builder_t *builder);
         // Appends an instruction, and with debug info its range when it can trap or is a `step` or a `call`. Limited

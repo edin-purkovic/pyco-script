@@ -218,6 +218,12 @@ namespace pyco
             ir::program_t ir;
             bool ran; // the entry ran, as `outcome` says
             interpreter::outcome_t outcome;
+            // The run the tags are judged by (plans/003 09): the entry's bytecode at O0 on the VM as a host runs it,
+            // its results' bits, in `outcome`'s types, or its trap at its range. The IR interpreter's run and the
+            // evaluator's are held to it, through differential::run_alike.
+            core::array_t<uint64_t> vm_results;
+            bytecode::trap_t vm_trap;
+            source::range_t vm_range;
             interpreter::outcome_t optimized;      // the optimized run's, which is `outcome` when nothing is `internal`
             bytecode::verified_program_t bytecode; // the entry's program's at O0, which the optimized one names alike (AQ10)
             core::string_builder_t internal;       // why it could not run, or ran unlike itself: the verifier's first violation,
@@ -228,6 +234,8 @@ namespace pyco
         bool compile(const specification_t *specification, uint32_t example, compiled_t *compiled);
         // A run's results in 03's text form, as an `# expect:` line writes them: `1, 2.5, true`.
         bool append_results(core::string_builder_t *out, const interpreter::outcome_t *outcome);
+        // The same of a run's results' bits in their IR types, the VM's.
+        bool append_results(core::string_builder_t *out, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types);
         void destroy(compiled_t *compiled);
 
         // Whether what a model holds in error is accounted for (V3; 05, on 003-05-1's AK2): a compilation that ended

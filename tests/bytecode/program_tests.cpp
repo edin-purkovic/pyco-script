@@ -143,6 +143,7 @@ void a_program_reads_as_it_was_built(test::context_t *context)
                                    .program_bytes_maximum = 0,
                                    .functions = {.allocator = context->allocator},
                                    .types = {.allocator = context->allocator},
+                                   .modes = {.allocator = context->allocator},
                                    .constants = {.allocator = context->allocator},
                                    .code = {.allocator = context->allocator},
                                    .table_directory = {.allocator = context->allocator},
@@ -157,7 +158,7 @@ void a_program_reads_as_it_was_built(test::context_t *context)
     uint32_t third = 0;
     for (uint32_t index = 0; index < 2; index++)
     {
-        PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("same"), {}, {}, {}, 0, index == 1) == bytecode::built_t::kept);
+        PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("same"), {}, {}, {}, {}, 0, index == 1) == bytecode::built_t::kept);
         PYCO_CHECK(context, bytecode::add_constant(&builder, 7, &first) && bytecode::add_constant(&builder, 9, &second) && bytecode::add_constant(&builder, 7, &third));
         PYCO_CHECK(context, first == 0 && second == 1 && third == 0);
         PYCO_CHECK(context, bytecode::emit(&builder, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept);
@@ -210,6 +211,7 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
                                    .program_bytes_maximum = 0,
                                    .functions = {.allocator = context->allocator},
                                    .types = {.allocator = context->allocator},
+                                   .modes = {.allocator = context->allocator},
                                    .constants = {.allocator = context->allocator},
                                    .code = {.allocator = context->allocator},
                                    .table_directory = {.allocator = context->allocator},
@@ -219,9 +221,9 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
                                    .callable = {.allocator = context->allocator},
                                    ._pool = {.allocator = context->allocator},
                                    ._open = false};
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, 0, true) == bytecode::built_t::limited);
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0, true) == bytecode::built_t::limited);
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {many, bytecode::RESULTS_MAXIMUM}, 0, true) == bytecode::built_t::kept);
+    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, {}, 0, true) == bytecode::built_t::limited);
+    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0, true) == bytecode::built_t::limited);
+    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {}, {many, bytecode::RESULTS_MAXIMUM}, 0, true) == bytecode::built_t::kept);
     PYCO_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM + 1) == bytecode::built_t::limited);
     PYCO_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM) == bytecode::built_t::kept);
     bytecode::destroy(&builder);
@@ -240,6 +242,7 @@ static bytecode::builder_t _builder(const allocator_t *allocator, uint32_t funct
             .program_bytes_maximum = program_bytes,
             .functions = {.allocator = allocator},
             .types = {.allocator = allocator},
+            .modes = {.allocator = allocator},
             .constants = {.allocator = allocator},
             .code = {.allocator = allocator},
             .table_directory = {.allocator = allocator},
@@ -254,7 +257,7 @@ static bytecode::builder_t _builder(const allocator_t *allocator, uint32_t funct
 // One function of `steps` one-word steps and a return, finished into `program`: how the builder ended.
 static bytecode::built_t _build_steps(bytecode::builder_t *builder, uint32_t steps, bytecode::program_t *program)
 {
-    bytecode::built_t built = bytecode::begin_function(builder, core::text("steps"), {}, {}, {}, 0, true);
+    bytecode::built_t built = bytecode::begin_function(builder, core::text("steps"), {}, {}, {}, {}, 0, true);
     for (uint32_t step = 0; step < steps && built == bytecode::built_t::kept; step++)
     {
         built = bytecode::emit(builder, {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {});

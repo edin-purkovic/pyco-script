@@ -6,14 +6,33 @@
 
 using namespace pyco;
 
+// The source a hand-built program's ranges are in (plans/003 09 R15): one file of HAND_SOURCE_SIZE bytes, lines of 15
+// characters and a line feed, so every range build_unverified gives has a position, from its file and its lines.
+constexpr uint32_t HAND_SOURCE_SIZE = 4096;
+
 bool build_unverified(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program)
 {
+    // The registry from the heap, so a sweep of the builder's allocations counts the builder's alone.
+    char text[HAND_SOURCE_SIZE];
+    for (uint32_t index = 0; index < HAND_SOURCE_SIZE; index++)
+    {
+        text[index] = index % 16 == 15 ? '\n' : 'x';
+    }
+    source::registry_t registry = {.allocator = nullptr};
+    uint32_t file = 0;
+    if (debug && source::add_file(&registry, core::text("hand.pyco"), {.data = text, .length = HAND_SOURCE_SIZE}, 0, &file) != source::add_result_t::added)
+    {
+        source::destroy(&registry);
+        return false;
+    }
     bytecode::builder_t builder = {.allocator = allocator,
                                    .debug = debug,
+                                   .registry = &registry,
                                    .function_words_maximum = 0,
                                    .program_bytes_maximum = 0,
                                    .functions = {.allocator = allocator},
                                    .types = {.allocator = allocator},
+                                   .modes = {.allocator = allocator},
                                    .constants = {.allocator = allocator},
                                    .code = {.allocator = allocator},
                                    .table_directory = {.allocator = allocator},
@@ -27,7 +46,17 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     for (uint32_t index = 0; index < count && kept; index++)
     {
         const hand_function_t &hand = functions[index];
-        kept = bytecode::begin_function(&builder, core::text(hand.name), hand.name_range, hand.parameters, hand.results, hand.write_back_count, true) == bytecode::built_t::kept;
+        bytecode::parameter_mode_t modes[bytecode::PARAMETERS_MAXIMUM] = {};
+        uint32_t parameters = hand.parameters.count < bytecode::PARAMETERS_MAXIMUM ? hand.parameters.count : bytecode::PARAMETERS_MAXIMUM;
+        for (uint32_t parameter = 0; parameter < parameters; parameter++)
+        {
+            bool written_back = parameter + hand.write_back_count >= parameters;
+            modes[parameter] = hand.modes.count > 0 ? hand.modes.data[parameter] : (written_back ? bytecode::parameter_mode_t::mutable_reference : bytecode::parameter_mode_t::value);
+        }
+        // A compiled function always has its name's range, which debug info places (R15): one given none takes the
+        // empty range at the file's start.
+        source::range_t name_range = debug && hand.name_range.start._value == 0 ? source::range_t{.start = {1}, .end = {1}} : hand.name_range;
+        kept = bytecode::begin_function(&builder, core::text(hand.name), name_range, hand.parameters, {modes, parameters}, hand.results, hand.write_back_count, true) == bytecode::built_t::kept;
         for (uint32_t constant = 0; constant < hand.constants.count && kept; constant++)
         {
             uint32_t at = 0;
@@ -44,6 +73,7 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     }
     kept = kept && bytecode::finish(&builder, program) == bytecode::built_t::kept;
     bytecode::destroy(&builder);
+    source::destroy(&registry);
     return kept;
 }
 

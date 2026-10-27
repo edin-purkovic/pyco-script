@@ -44,6 +44,7 @@ namespace pyco
             return {
                 .name = {.data = _section<char>(program, _section_t::names) + record.name_first, .length = record.name_length},
                 .parameters = {.data = types, .count = record.parameter_count},
+                .modes = {.data = _section<parameter_mode_t>(program, _section_t::modes) + record.modes_first, .count = record.parameter_count},
                 .results = {.data = types + record.parameter_count, .count = record.result_count},
                 .write_back_count = record.write_back_count,
                 .frame_size = record.frame_size,
@@ -51,6 +52,7 @@ namespace pyco
                 .constants = {.data = _section<uint64_t>(program, _section_t::constants) + record.constants_first, .count = record.constants_count},
                 .table_count = record.tables_count,
                 .name_range = {.start = {record.name_start}, .end = {record.name_end}},
+                .name_position = record.name_position,
                 .entries = {.data = _section<debug_entry_t>(program, _section_t::debug) + record.debug_first, .count = record.debug_count},
             };
         }
@@ -101,11 +103,13 @@ namespace pyco
             return (_header(program)->flags & _HAS_DEBUG) != 0;
         }
 
-        bool debug_range(const program_t *program, uint32_t function_index, uint32_t offset, source::range_t *range)
+        // The debug entry of the instruction at `offset`, by a binary search of its function's entries by offset; null
+        // without debug info or an entry there.
+        static const debug_entry_t *_entry_at(const program_t *program, uint32_t function_index, uint32_t offset)
         {
             if (!has_debug(program))
             {
-                return false;
+                return nullptr;
             }
             core::view_t<const debug_entry_t> entries = function(program, function_index).entries;
             uint32_t low = 0;
@@ -122,12 +126,41 @@ namespace pyco
                     high = middle;
                 }
             }
-            if (low == entries.count || entries.data[low].offset != offset)
+            return low < entries.count && entries.data[low].offset == offset ? &entries.data[low] : nullptr;
+        }
+
+        bool debug_range(const program_t *program, uint32_t function_index, uint32_t offset, source::range_t *range)
+        {
+            const debug_entry_t *entry = _entry_at(program, function_index, offset);
+            if (entry)
             {
-                return false;
+                *range = entry->range;
             }
-            *range = entries.data[low].range;
-            return true;
+            return entry != nullptr;
+        }
+
+        bool debug_position(const program_t *program, uint32_t function_index, uint32_t offset, debug_position_t *position)
+        {
+            const debug_entry_t *entry = _entry_at(program, function_index, offset);
+            if (entry)
+            {
+                *position = entry->position;
+            }
+            return entry != nullptr;
+        }
+
+        uint32_t debug_path_count(const program_t *program)
+        {
+            return _header(program)->sections[static_cast<uint32_t>(_section_t::paths)].size == 0 ? 0 : _section<uint32_t>(program, _section_t::paths)[0];
+        }
+
+        core::string_view_t debug_path(const program_t *program, uint32_t file)
+        {
+            PYCO_ASSERT(file < debug_path_count(program), "a file of the debug info's");
+            const uint32_t *words = _section<uint32_t>(program, _section_t::paths);
+            const _path_t *paths = reinterpret_cast<const _path_t *>(words + 1);
+            const char *bytes = reinterpret_cast<const char *>(paths + words[0]);
+            return {.data = bytes + paths[file].first, .length = paths[file].length};
         }
 
         void destroy(program_t *program)
@@ -141,16 +174,38 @@ namespace pyco
 
         // ---- building -----------------------------------------------------------------------------------------------
 
+        // A range's position in the builder's sources (R15), which a program with debug info keeps for it; zero
+        // without.
+        static debug_position_t _position_of(const builder_t *builder, source::range_t range)
+        {
+            if (!builder->debug || range.start._value == 0)
+            {
+                return {};
+            }
+            source::position_t start = source::position(builder->registry, range.start);
+            source::position_t end = source::position(builder->registry, range.end);
+            return {.file = start.file, .line = start.line, .column = start.column, .end_line = end.line, .end_column = end.column};
+        }
+
         static _function_record_t *_open(builder_t *builder)
         {
             PYCO_ASSERT(builder->_open && builder->functions.count > 0, "a function begun and not ended");
             return &builder->functions.data[builder->functions.count - 1];
         }
 
-        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const type_t> results, uint32_t write_back_count, bool callable)
+        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, core::view_t<const type_t> results,
+                               uint32_t write_back_count, bool callable)
         {
             PYCO_ASSERT(!builder->_open, "a function ended before the next begins");
+            PYCO_ASSERT(!builder->debug || builder->registry != nullptr, "the sources a program's debug info is of (09 R15)");
             PYCO_ASSERT(write_back_count <= results.count && write_back_count <= parameters.count, "the write-backs are results, each a `&mutable` parameter's");
+            PYCO_ASSERT(modes.count == 0 || modes.count == parameters.count, "a mode for each parameter, or none for every parameter by value");
+            uint32_t mutable_count = 0;
+            for (uint32_t index = 0; index < modes.count; index++)
+            {
+                mutable_count += modes.data[index] == parameter_mode_t::mutable_reference ? 1 : 0;
+            }
+            PYCO_ASSERT(mutable_count == write_back_count, "a write-back for each `&mutable` parameter (09 R14)");
             if (parameters.count > PARAMETERS_MAXIMUM || results.count > RESULTS_MAXIMUM)
             {
                 return built_t::limited;
@@ -162,6 +217,7 @@ namespace pyco
                 .parameter_count = parameters.count,
                 .result_count = results.count,
                 .write_back_count = write_back_count,
+                .modes_first = builder->modes.count,
                 .frame_size = 0,
                 .code_first = builder->code.count,
                 .code_count = 0,
@@ -169,10 +225,11 @@ namespace pyco
                 .constants_count = 0,
                 .tables_first = builder->table_directory.count,
                 .tables_count = 0,
-                .debug_first = builder->entries.count / 3,
+                .debug_first = builder->entries.count / 8,
                 .debug_count = 0,
                 .name_start = builder->debug ? name_range.start._value : 0,
                 .name_end = builder->debug ? name_range.end._value : 0,
+                .name_position = _position_of(builder, name_range),
             };
             bool kept = true;
             for (uint32_t index = 0; index < name.length && kept; index++)
@@ -187,12 +244,17 @@ namespace pyco
             {
                 kept = core::push(&builder->types, static_cast<uint8_t>(results.data[index]));
             }
+            for (uint32_t index = 0; index < parameters.count && kept; index++)
+            {
+                kept = core::push(&builder->modes, static_cast<uint8_t>(modes.count > 0 ? modes.data[index] : parameter_mode_t::value));
+            }
             uint32_t index = builder->functions.count;
             if (!kept || !core::push(&builder->functions, record) || (callable && !core::push(&builder->callable, index)))
             {
                 // What was pushed for it is left past the record's counts, which no other record covers.
                 builder->names.count = record.name_first;
                 builder->types.count = record.types_first;
+                builder->modes.count = record.modes_first;
                 builder->functions.count = index;
                 return built_t::refused;
             }
@@ -222,7 +284,15 @@ namespace pyco
             uint32_t code = builder->code.count;
             uint32_t entries = builder->entries.count;
             bool kept = core::push(&builder->code, words[0]) && (count == 1 || core::push(&builder->code, words[1]));
-            kept = kept && (!noted || (core::push(&builder->entries, record->code_count) && core::push(&builder->entries, range.start._value) && core::push(&builder->entries, range.end._value)));
+            if (noted)
+            {
+                debug_position_t position = _position_of(builder, range);
+                const uint32_t entry[8] = {record->code_count, range.start._value, range.end._value, position.file, position.line, position.column, position.end_line, position.end_column};
+                for (uint32_t word = 0; word < 8 && kept; word++)
+                {
+                    kept = core::push(&builder->entries, entry[word]);
+                }
+            }
             if (!kept)
             {
                 builder->code.count = code;
@@ -360,11 +430,53 @@ namespace pyco
             return maximum == 0 || maximum > PROGRAM_BYTES_MAXIMUM ? PROGRAM_BYTES_MAXIMUM : maximum;
         }
 
+        static bool _push_word(core::array_t<uint8_t> *bytes, uint32_t word)
+        {
+            uint8_t written[sizeof(word)];
+            memcpy(written, &word, sizeof(word));
+            bool kept = true;
+            for (uint32_t index = 0; index < sizeof(word) && kept; index++)
+            {
+                kept = core::push(bytes, written[index]);
+            }
+            return kept;
+        }
+
+        // The debug info's paths (R15): every file of the builder's sources, in the order positions name them, as
+        // block.h lays them out. False when the allocator refused.
+        static bool _write_paths(const builder_t *builder, core::array_t<uint8_t> *paths)
+        {
+            uint32_t count = source::file_count(builder->registry);
+            uint32_t first = 0;
+            bool kept = _push_word(paths, count);
+            for (uint32_t file = 0; file < count && kept; file++)
+            {
+                uint32_t length = source::file(builder->registry, file).path.length;
+                kept = _push_word(paths, first) && _push_word(paths, length);
+                first += length;
+            }
+            for (uint32_t file = 0; file < count && kept; file++)
+            {
+                core::string_view_t path = source::file(builder->registry, file).path;
+                for (uint32_t index = 0; index < path.length && kept; index++)
+                {
+                    kept = core::push(paths, static_cast<uint8_t>(path.data[index]));
+                }
+            }
+            return kept;
+        }
+
         built_t finish(const builder_t *builder, program_t *program)
         {
             PYCO_ASSERT(!builder->_open, "every function ended");
             *program = {.allocator = builder->allocator, .block = nullptr, .size = 0};
             uint32_t count = builder->functions.count;
+            core::array_t<uint8_t> paths = {.allocator = builder->allocator};
+            if (builder->debug && !_write_paths(builder, &paths))
+            {
+                core::destroy(&paths);
+                return built_t::refused;
+            }
             const uint64_t sizes[SECTION_COUNT] = {
                 static_cast<uint64_t>(count) * sizeof(_function_record_t),
                 builder->types.count,
@@ -375,10 +487,13 @@ namespace pyco
                 builder->names.count,
                 static_cast<uint64_t>(builder->callable.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->entries.count) * sizeof(uint32_t),
+                builder->modes.count,
+                paths.count,
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
             {
+                core::destroy(&paths);
                 return built_t::limited;
             }
             _header_t header = {.magic = _MAGIC, .version = _VERSION, .flags = builder->debug ? _HAS_DEBUG : 0, .function_count = count, .sections = {}};
@@ -415,9 +530,12 @@ namespace pyco
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::names)], builder->names.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::name_index)], by_name.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::debug)], builder->entries.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::modes)], builder->modes.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::paths)], paths.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
+            core::destroy(&paths);
             return block ? built_t::kept : built_t::refused;
         }
 
@@ -425,6 +543,7 @@ namespace pyco
         {
             core::destroy(&builder->functions);
             core::destroy(&builder->types);
+            core::destroy(&builder->modes);
             core::destroy(&builder->constants);
             core::destroy(&builder->code);
             core::destroy(&builder->table_directory);

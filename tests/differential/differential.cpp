@@ -128,7 +128,7 @@ namespace pyco
             for (uint32_t mode = 0; mode < 2 && compared == compared_t::alike; mode++)
             {
                 vm::context_t context = {};
-                vm::options_t options = {.allocator = allocator, .recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .register_capacity = 0, .relocate_at_every_call = mode == 1};
+                vm::options_t options = {.allocator = allocator, .recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .register_capacity = mode == 1 ? 1u : 0u, .relocate_at_every_call = mode == 1};
                 if (!vm::create(options, &context))
                 {
                     compared = compared_t::refused;

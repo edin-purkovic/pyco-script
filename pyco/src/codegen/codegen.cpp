@@ -22,6 +22,25 @@ namespace pyco
             return true;
         }
 
+        // The modes of a signature's parameters, for the builder (plans/003 09 R14): the semantic layer's, numbered as
+        // the bytecode's are.
+        static bool _signature_modes(const ir::program_t *ir, uint32_t first, uint32_t count, core::array_t<bytecode::parameter_mode_t> *modes)
+        {
+            core::clear(modes);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                semantic::parameter_mode_t mode = ir->modes.data[first + index];
+                bytecode::parameter_mode_t written = mode == semantic::parameter_mode_t::mutable_reference ? bytecode::parameter_mode_t::mutable_reference
+                                                     : mode == semantic::parameter_mode_t::reference       ? bytecode::parameter_mode_t::reference
+                                                                                                           : bytecode::parameter_mode_t::value;
+                if (!core::push(modes, written))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         void _destroy_state(_function_state_t *state)
         {
             core::destroy(&state->order);
@@ -165,12 +184,14 @@ namespace pyco
             faulted,
         };
 
-        static _function_result_t _function(_function_state_t *state, const source::registry_t *registry, diagnostics::list_t *diagnostics, core::array_t<bytecode::type_t> *parameters, core::array_t<bytecode::type_t> *results, core::string_builder_t *name)
+        static _function_result_t _function(_function_state_t *state, const source::registry_t *registry, diagnostics::list_t *diagnostics, core::array_t<bytecode::type_t> *parameters, core::array_t<bytecode::parameter_mode_t> *modes,
+                                            core::array_t<bytecode::type_t> *results, core::string_builder_t *name)
         {
             const ir::program_t *ir = state->ir;
             const ir::function_t *function = state->function;
             const ir::signature_t &signature = function->signature;
-            if (!_signature_types(ir, signature.first_type, signature.parameter_count, parameters) || !_signature_types(ir, signature.first_type + signature.parameter_count, signature.result_count, results))
+            if (!_signature_types(ir, signature.first_type, signature.parameter_count, parameters) || !_signature_modes(ir, signature.first_mode, signature.parameter_count, modes) ||
+                !_signature_types(ir, signature.first_type + signature.parameter_count, signature.result_count, results))
             {
                 return _function_result_t::refused;
             }
@@ -183,7 +204,8 @@ namespace pyco
             {
                 return _function_result_t::refused;
             }
-            bytecode::built_t begun = bytecode::begin_function(state->builder, core::view(name), function->name, {.data = parameters->data, .count = parameters->count}, {.data = results->data, .count = results->count}, signature.write_back_count, function->callable);
+            bytecode::built_t begun = bytecode::begin_function(state->builder, core::view(name), function->name, {.data = parameters->data, .count = parameters->count}, {.data = modes->data, .count = modes->count}, {.data = results->data, .count = results->count},
+                                                               signature.write_back_count, function->callable);
             if (begun == bytecode::built_t::refused)
             {
                 return _function_result_t::refused;
@@ -254,10 +276,12 @@ namespace pyco
             }
             bytecode::builder_t builder = {.allocator = allocator,
                                            .debug = options.debug,
+                                           .registry = registry,
                                            .function_words_maximum = options.function_words_maximum,
                                            .program_bytes_maximum = options.program_bytes_maximum,
                                            .functions = {.allocator = allocator},
                                            .types = {.allocator = allocator},
+                                           .modes = {.allocator = allocator},
                                            .constants = {.allocator = allocator},
                                            .code = {.allocator = allocator},
                                            .table_directory = {.allocator = allocator},
@@ -270,6 +294,7 @@ namespace pyco
             _lookup_t lookup = {.rows = {.allocator = allocator}};
             _function_state_t state = _make_state(allocator);
             core::array_t<bytecode::type_t> parameters = {.allocator = allocator};
+            core::array_t<bytecode::parameter_mode_t> modes = {.allocator = allocator};
             core::array_t<bytecode::type_t> results = {.allocator = allocator};
             core::string_builder_t name = {.bytes = {.allocator = allocator}};
             state.ir = ir;
@@ -283,7 +308,7 @@ namespace pyco
                 state.function = &ir->functions.data[index];
                 state.index = index;
                 state.refused = false;
-                _function_result_t result = _function(&state, registry, diagnostics, &parameters, &results, &name);
+                _function_result_t result = _function(&state, registry, diagnostics, &parameters, &modes, &results, &name);
                 generated = result == _function_result_t::kept ? generated_t::generated : (result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted));
             }
             if (generated == generated_t::generated)
@@ -335,6 +360,7 @@ namespace pyco
             _destroy_state(&state);
             core::destroy(&lookup.rows);
             core::destroy(&parameters);
+            core::destroy(&modes);
             core::destroy(&results);
             core::destroy(&name.bytes);
             bytecode::destroy(&builder);

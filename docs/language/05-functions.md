@@ -463,7 +463,8 @@ the same place at every optimization level ([20](20-the-host.md#steps-and-depth)
 - **`budget_exhausted`.** A host may give each entry a budget of execution steps: one step is one iteration of a loop
   body or one call of a script function, as the source writes them. When the budget runs out, the entry traps with
   `budget_exhausted`. That is how a host stops a loop or a recursion that never ends; without a budget, such a program
-  runs until the host stops it.
+  runs until the host interrupts it, from another thread, which traps it with `budget_exhausted` at its next step or
+  call.
 - **`out_of_memory`.** A value, or a call's frame, that needs memory the host's allocator does not give (an array
   that grows, a string that is built, the registers of a call) traps with `out_of_memory`, a call's at the call. When
   that happens is the host's allocator's decision, which may refuse at any size.

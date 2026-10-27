@@ -1,11 +1,14 @@
 // spec/expectations.cpp - each example compiled as far as the compiler goes and compared with its tags (plans/003 03
 // R3, R7, R8, and 04): the reach, which is the codes the built phases' tables hold; the exact comparison within it, by
-// code, severity and whole range; what lies beyond it, held to the tags it meets; the run's tags, judged by the IR
-// interpreter from 06 (R10); and V16's verdict, with the manifest's entry.
+// code, severity and whole range; what lies beyond it, held to the tags it meets; the run's tags, judged on the VM
+// (plans/003 09), the IR interpreter's run from 06 (R10) and the evaluator's held to it; and V16's verdict, with the
+// manifest's entry.
 
 #include "spec.h"
 
 #include "differential/differential.h"
+
+#include <pyco/src/vm/vm.h>
 
 namespace pyco
 {
@@ -284,6 +287,27 @@ namespace pyco
             return kept;
         }
 
+        // The entry's bytecode at O0 on the VM as a host runs it, under the runner's limits: the run the tags are
+        // judged by. The differential has held it to the evaluator's, and that to the interpreter's. False when an
+        // allocator refused, the VM's room for a frame included.
+        static bool _run_vm(compiled_t *compiled)
+        {
+            const bytecode::program_t *program = bytecode::program(&compiled->bytecode);
+            uint32_t entry = static_cast<uint32_t>(compiled->ir.entry);
+            vm::context_t machine = {};
+            if (!vm::create({.allocator = compiled->allocator, .recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
+            {
+                return false;
+            }
+            bool kept = core::resize(&compiled->vm_results, bytecode::function(program, entry).results.count);
+            vm::ran_t ran = kept ? vm::run(&machine, &compiled->bytecode, entry, {.data = nullptr, .count = 0}, compiled->vm_results.data) : vm::ran_t::returned;
+            kept = kept && !(ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory);
+            compiled->vm_trap = ran == vm::ran_t::trapped ? machine.trap : bytecode::trap_t::none;
+            compiled->vm_range = machine.trap_range;
+            vm::destroy(&machine);
+            return kept;
+        }
+
         // The compiled program's IR, each function verified, then its entry run under the runner's limits, at O0 and
         // optimized. A verifier's violation, or IR the interpreter can't run, is `internal`'s text. False when an
         // allocator refused.
@@ -316,7 +340,7 @@ namespace pyco
                 return core::append(&compiled->internal, core::text("the run reached a function that was not built"));
             }
             compiled->ran = true;
-            if (!_run_bytecode(compiled, &compiled->outcome, "the program's bytecode at O0: ", &compiled->bytecode))
+            if (!_run_bytecode(compiled, &compiled->outcome, "the program's bytecode at O0: ", &compiled->bytecode) || (compiled->internal.bytes.count == 0 && !_run_vm(compiled)))
             {
                 return false;
             }
@@ -334,9 +358,12 @@ namespace pyco
             compiled->example_files = {.allocator = allocator};
             compiled->reported = {.allocator = allocator};
             compiled->unsupported = {};
-            compiled->ir = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
+            compiled->ir = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .modes = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
             compiled->ran = false;
             compiled->outcome = {.allocator = allocator};
+            compiled->vm_results = {.allocator = allocator};
+            compiled->vm_trap = bytecode::trap_t::none;
+            compiled->vm_range = {};
             compiled->optimized = {.allocator = allocator};
             compiled->bytecode = {};
             compiled->internal = {.bytes = {.allocator = allocator}};
@@ -431,11 +458,16 @@ namespace pyco
 
         bool append_results(core::string_builder_t *out, const interpreter::outcome_t *outcome)
         {
+            return append_results(out, core::view(&outcome->results), core::view(&outcome->types));
+        }
+
+        bool append_results(core::string_builder_t *out, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types)
+        {
             bool written = true;
-            for (uint32_t index = 0; index < outcome->results.count && written; index++)
+            for (uint32_t index = 0; index < results.count && written; index++)
             {
-                uint64_t bits = outcome->results.data[index];
-                ir::type_t type = outcome->types.data[index];
+                uint64_t bits = results.data[index];
+                ir::type_t type = types.data[index];
                 written = index == 0 || core::append(out, core::text(", "));
                 if (!written)
                 {
@@ -468,6 +500,7 @@ namespace pyco
         void destroy(compiled_t *compiled)
         {
             core::destroy(&compiled->internal.bytes);
+            core::destroy(&compiled->vm_results);
             bytecode::destroy(&compiled->bytecode);
             interpreter::destroy(&compiled->optimized);
             interpreter::destroy(&compiled->outcome);
@@ -563,30 +596,29 @@ namespace pyco
             return line;
         }
 
-        // Whether the run meets a value or trap tag.
+        // Whether the VM's run meets a value or trap tag.
         static bool _meets(const specification_t *specification, const compiled_t *compiled, const tag_t &expected, bool *met)
         {
-            const interpreter::outcome_t &outcome = compiled->outcome;
             if (expected.kind == tag_kind_t::value)
             {
-                if (outcome.trap != ir::trap_t::none)
+                if (compiled->vm_trap != bytecode::trap_t::none)
                 {
                     *met = false;
                     return true;
                 }
                 core::string_builder_t written = {.bytes = {.allocator = compiled->allocator}};
-                bool kept = append_results(&written, &outcome);
+                bool kept = append_results(&written, core::view(&compiled->vm_results), core::view(&compiled->outcome.types));
                 *met = kept && core::equal(core::view(&written), expected.text);
                 core::destroy(&written.bytes);
                 return kept;
             }
             // A trap of the tag's name at an operation on its line (README "Examples").
-            if (outcome.trap == ir::trap_t::none || !core::equal(ir::trap_name(outcome.trap), expected.text))
+            if (compiled->vm_trap == bytecode::trap_t::none || !core::equal(bytecode::trap_name(compiled->vm_trap), expected.text))
             {
                 *met = false;
                 return true;
             }
-            source::position_t position = source::position(&compiled->registry, outcome.range.start);
+            source::position_t position = source::position(&compiled->registry, compiled->vm_range.start);
             uint32_t file = position.file < compiled->example_files.count ? compiled->example_files.data[position.file] : UINT32_MAX;
             *met = file == expected.file && position.line == _line_in(specification->files.data[expected.file].text, expected.at);
             return true;

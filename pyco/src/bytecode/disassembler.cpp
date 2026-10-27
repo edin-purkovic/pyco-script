@@ -235,7 +235,9 @@ namespace pyco
             _unsigned(disassembly, position.column);
         }
 
-        static void _types(_disassembly_t *disassembly, core::view_t<const type_t> types)
+        // A signature's types, each parameter's after its mode when it has one: `& int32`, `&mutable int32` (plans/003
+        // 09 R14), a byte that is no mode as its number.
+        static void _types(_disassembly_t *disassembly, core::view_t<const type_t> types, core::view_t<const parameter_mode_t> modes = {})
         {
             _text(disassembly, core::text("("));
             for (uint32_t index = 0; index < types.count; index++)
@@ -243,6 +245,21 @@ namespace pyco
                 if (index > 0)
                 {
                     _text(disassembly, core::text(", "));
+                }
+                uint8_t mode = index < modes.count ? static_cast<uint8_t>(modes.data[index]) : 0;
+                if (mode == static_cast<uint8_t>(parameter_mode_t::reference))
+                {
+                    _text(disassembly, core::text("& "));
+                }
+                else if (mode == static_cast<uint8_t>(parameter_mode_t::mutable_reference))
+                {
+                    _text(disassembly, core::text("&mutable "));
+                }
+                else if (mode != 0)
+                {
+                    _text(disassembly, core::text("mode "));
+                    _unsigned(disassembly, mode);
+                    _text(disassembly, core::text(" "));
                 }
                 uint8_t byte = static_cast<uint8_t>(types.data[index]);
                 type_t type = type_t::int64;
@@ -268,7 +285,7 @@ namespace pyco
             _text(disassembly, core::text(" "));
             _text(disassembly, shown.name);
             _text(disassembly, core::text(" "));
-            _types(disassembly, shown.parameters);
+            _types(disassembly, shown.parameters, shown.modes);
             _text(disassembly, core::text(" -> "));
             _types(disassembly, shown.results);
             if (shown.write_back_count > 0)

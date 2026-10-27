@@ -269,10 +269,12 @@ namespace pyco
 
         // A function's signature in its program's `types`: its parameters' types, then its results', its declared
         // results first and then a write-back for each `&mutable` parameter, in parameter order (R4: `&mutable` is
-        // copy-in and copy-out). `&` parameters are by value.
+        // copy-in and copy-out). `&` parameters are by value. Its parameters' modes are in the program's `modes`, which
+        // codegen gives the bytecode (plans/003 09 R14).
         struct signature_t
         {
             uint32_t first_type;
+            uint32_t first_mode;
             uint32_t parameter_count;
             uint32_t result_count; // the declared results and the write-backs
             uint32_t write_back_count;
@@ -317,6 +319,7 @@ namespace pyco
             const allocator_t *allocator; // 0 = the heap
             core::array_t<function_t> functions;
             core::array_t<type_t> types;                     // the signatures'
+            core::array_t<semantic::parameter_mode_t> modes; // the signatures' parameters', one each
             core::array_t<char> module_paths;                // every module's dotted path but the root's, once each
             core::hash_map_t<uint32_t, uint32_t> _by_symbol; // a function symbol's id to its index
             int32_t entry;                                   // the model's entry's index, or -1

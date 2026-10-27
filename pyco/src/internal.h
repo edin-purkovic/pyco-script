@@ -188,6 +188,14 @@ namespace pyco
 // Marks a value as deliberately unused, with the reason written beside it.
 #define PYCO_UNUSED(value) static_cast<void>(value)
 
+// A point no run reaches, by an invariant the code asserts just before it, so the compiler may assume it and drop
+// what would lead there, a switch's range check. Write the reason beside it.
+#if defined(_MSC_VER)
+#define PYCO_UNREACHABLE() __assume(0)
+#else
+#define PYCO_UNREACHABLE() __builtin_unreachable()
+#endif
+
 // Keeps a function out of its callers. Cold code, such as a diagnostic's, then takes no room in the frames of a
 // recursive descent that calls it, whose stack is bounded and measured (plans/003 02 R4).
 #if defined(_MSC_VER)

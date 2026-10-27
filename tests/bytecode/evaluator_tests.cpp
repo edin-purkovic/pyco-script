@@ -503,6 +503,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
                                        .program_bytes_maximum = 0,
                                        .functions = {.allocator = context->allocator},
                                        .types = {.allocator = context->allocator},
+                                       .modes = {.allocator = context->allocator},
                                        .constants = {.allocator = context->allocator},
                                        .code = {.allocator = context->allocator},
                                        .table_directory = {.allocator = context->allocator},
@@ -512,7 +513,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
                                        .callable = {.allocator = context->allocator},
                                        ._pool = {.allocator = context->allocator},
                                        ._open = false};
-        PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("unknown"), {}, {}, {}, 0, true) == bytecode::built_t::kept);
+        PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("unknown"), {}, {}, {}, {}, 0, true) == bytecode::built_t::kept);
         PYCO_CHECK(context, bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept && bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept);
         builder.code.data[builder.code.count - 1] = free_code;
         PYCO_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept && bytecode::finish(&builder, &program) == bytecode::built_t::kept);

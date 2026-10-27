@@ -1,7 +1,7 @@
 // runner/run_tests.cpp - pyco-runner-tests: the test runner (tests/test/) tested on tables of its own. Each case runs
 // a small table through pyco::test::run with an output that captures the report, then checks the exit code and the
-// lines. `pyco-runner-tests --deliberate-failure` runs one failing case for real, which a ctest entry checks end to
-// end (tests/CMakeLists.txt).
+// lines. `pyco-runner-tests --deliberate-failure` runs one failing case for real, and `--deliberate-hang` one that
+// never ends under a limit of 1 s, which ctest entries check end to end (tests/CMakeLists.txt).
 
 #include "test/test.h"
 
@@ -421,6 +421,25 @@ static void seed_and_iterations_need_numbers(test::context_t *context)
     PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=0"), 0);
 }
 
+// Cases inside their limit pass with the watchdog running, `--case-times` prints each one's time, and the limit takes
+// a number from 0, which is none, to UINT32_MAX. A case past its limit ends the real process, which a ctest entry
+// checks (`--deliberate-hang`).
+static void case_seconds_and_case_times_are_read(test::context_t *context)
+{
+    static const test::case_t nested[] = {{"alpha", _nested_pass}, {"beta", _nested_pass}};
+    _capture_t timed = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &timed, "--case-seconds=5", "--case-times"), 0);
+    PYCO_CHECK(context, _contains(timed, "nested: case alpha took ") && _contains(timed, "nested: case beta took "));
+    _capture_t untimed = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &untimed, "--case-seconds=0"), 0);
+    PYCO_CHECK(context, !_contains(untimed, " took "));
+    _capture_t bad = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &bad, "--case-seconds=x"), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &bad, "--case-seconds="), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &bad, "--case-seconds=4294967296"), 2);
+    PYCO_CHECK(context, _contains(bad, "nested: unknown option --case-seconds=x"));
+}
+
 static void failing_case_prints_the_seed_it_used(test::context_t *context)
 {
     static const test::case_t nested[] = {{"seeded", _nested_seeded_failure}, {"unseeded", _nested_unseeded_failure}};
@@ -571,6 +590,7 @@ static const test::case_t CASES[] = {
     {"seed_and_iterations_reach_the_case", seed_and_iterations_reach_the_case},
     {"seed_and_iterations_need_numbers", seed_and_iterations_need_numbers},
     {"failing_case_prints_the_seed_it_used", failing_case_prints_the_seed_it_used},
+    {"case_seconds_and_case_times_are_read", case_seconds_and_case_times_are_read},
     {"without_growth_leaves_out_long_input_cases", without_growth_leaves_out_long_input_cases},
     {"growth_fails_at_the_first_size_past_linear", growth_fails_at_the_first_size_past_linear},
 };
@@ -581,12 +601,30 @@ static void deliberate_failure(test::context_t *context)
     PYCO_CHECK(context, false);
 }
 
+// What `--deliberate-hang` runs, under a limit of 1 s: a case that never ends, so the watchdog's report and the real
+// process's exit code can be checked.
+static void deliberate_hang(test::context_t *context)
+{
+    PYCO_UNUSED(context);
+    volatile uint64_t turns = 0;
+    for (;;)
+    {
+        turns = turns + 1;
+    }
+}
+
 int main(int argument_count, char **arguments)
 {
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-failure") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_failure", deliberate_failure}};
         return test::run(deliberate, PYCO_COUNT_OF(deliberate), 1, arguments);
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-hang") == 0)
+    {
+        static const test::case_t deliberate[] = {{"deliberate_hang", deliberate_hang}};
+        const char *limited[] = {arguments[0], "--case-seconds=1"};
+        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 2, limited);
     }
     return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
 }

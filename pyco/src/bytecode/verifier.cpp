@@ -41,7 +41,7 @@ namespace pyco
         }
 
         // Each section's element, in bytes, so its size is a whole number of them.
-        static const uint32_t _ELEMENT_SIZES[SECTION_COUNT] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t)};
+        static const uint32_t _ELEMENT_SIZES[SECTION_COUNT] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t)};
 
         // A code word's marks while its function is walked.
         constexpr uint8_t _START = 1u << 0;     // an instruction's first word
@@ -71,6 +71,11 @@ namespace pyco
             const _function_record_t *records;
             const uint8_t *types;
             uint32_t types_count;
+            const uint8_t *modes;
+            uint32_t modes_count;
+            const uint8_t *paths;
+            uint32_t paths_size;
+            uint32_t path_count; // once _check_paths has read them
             const uint64_t *constants;
             uint32_t constants_count;
             const uint32_t *code;
@@ -210,6 +215,8 @@ namespace pyco
             verifier->names = _view<char>(verifier, _section_t::names, &verifier->names_count);
             verifier->name_index = _view<uint32_t>(verifier, _section_t::name_index, &verifier->name_index_count);
             verifier->entries = _view<debug_entry_t>(verifier, _section_t::debug, &verifier->entries_count);
+            verifier->modes = _view<uint8_t>(verifier, _section_t::modes, &verifier->modes_count);
+            verifier->paths = _view<uint8_t>(verifier, _section_t::paths, &verifier->paths_size);
             verifier->debug = (header->flags & _HAS_DEBUG) != 0;
             return true;
         }
@@ -232,6 +239,7 @@ namespace pyco
         {
             uint64_t name = 0;
             uint64_t types = 0;
+            uint64_t modes = 0;
             uint64_t code = 0;
             uint64_t constants = 0;
             uint64_t tables = 0;
@@ -261,6 +269,26 @@ namespace pyco
                 {
                     return _rejected(verifier, rule_t::record_counts, index, NO_OFFSET);
                 }
+                // A mode for each parameter (09 R14), and a write-back for each `&mutable` one, which the VM and the
+                // evaluator count by `write_back_count` alone.
+                uint64_t first_mode = modes;
+                if (!_next_run(record.modes_first, record.parameter_count, &modes, verifier->modes_count))
+                {
+                    return _rejected(verifier, rule_t::record_modes, index, NO_OFFSET);
+                }
+                uint32_t mutable_count = 0;
+                for (uint64_t mode = first_mode; mode < modes; mode++)
+                {
+                    if (verifier->modes[mode] >= PARAMETER_MODE_COUNT)
+                    {
+                        return _rejected(verifier, rule_t::record_mode, index, NO_OFFSET);
+                    }
+                    mutable_count += verifier->modes[mode] == static_cast<uint8_t>(parameter_mode_t::mutable_reference) ? 1 : 0;
+                }
+                if (mutable_count != record.write_back_count)
+                {
+                    return _rejected(verifier, rule_t::record_write_backs, index, NO_OFFSET);
+                }
                 if (record.frame_size > FRAME_REGISTERS_MAXIMUM || record.frame_size < record.parameter_count || record.frame_size < record.result_count)
                 {
                     return _rejected(verifier, rule_t::record_frame, index, NO_OFFSET);
@@ -277,8 +305,11 @@ namespace pyco
                 {
                     return _rejected(verifier, rule_t::record_tables, index, NO_OFFSET);
                 }
-                // With debug info, its name's range in order, as an entry's is (AQ12); without, none.
-                bool debugged = verifier->debug ? record.name_start <= record.name_end : record.debug_count == 0 && record.name_start == 0 && record.name_end == 0;
+                // With debug info, its name's range in order, as an entry's is (AQ12); without, none, and no position
+                // (plans/003 09 R15), which _check_debug holds with debug info.
+                const debug_position_t &named = record.name_position;
+                bool unplaced = named.file == 0 && named.line == 0 && named.column == 0 && named.end_line == 0 && named.end_column == 0;
+                bool debugged = verifier->debug ? record.name_start <= record.name_end : record.debug_count == 0 && record.name_start == 0 && record.name_end == 0 && unplaced;
                 if (!debugged || !_next_run(record.debug_first, record.debug_count, &entries, verifier->entries_count))
                 {
                     return _rejected(verifier, rule_t::record_debug, index, NO_OFFSET);
@@ -292,6 +323,10 @@ namespace pyco
             if (types != verifier->types_count)
             {
                 return _rejected(verifier, rule_t::record_types, NO_FUNCTION, NO_OFFSET);
+            }
+            if (modes != verifier->modes_count)
+            {
+                return _rejected(verifier, rule_t::record_modes, NO_FUNCTION, NO_OFFSET);
             }
             if (code != verifier->code_count)
             {
@@ -355,6 +390,55 @@ namespace pyco
                 }
             }
             return true;
+        }
+
+        // The debug info's paths (plans/003 09 R15), as block.h lays them out: their count, each one's place, each
+        // where the previous ended and none empty, then their bytes, which end the section. A block without debug info
+        // has none.
+        static bool _check_paths(_verifier_t *verifier)
+        {
+            uint32_t size = verifier->paths_size;
+            if (!verifier->debug || size == 0)
+            {
+                return verifier->debug || size == 0 ? true : _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);
+            }
+            uint32_t count = 0;
+            if (size >= sizeof(uint32_t))
+            {
+                memcpy(&count, verifier->paths, sizeof(count));
+            }
+            uint64_t bytes = sizeof(uint32_t) + static_cast<uint64_t>(count) * sizeof(_path_t);
+            if (size < sizeof(uint32_t) || bytes > size)
+            {
+                return _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);
+            }
+            uint64_t next = 0;
+            for (uint32_t file = 0; file < count; file++)
+            {
+                _path_t path = {};
+                memcpy(&path, verifier->paths + sizeof(uint32_t) + file * sizeof(_path_t), sizeof(path));
+                if (path.first != next || path.length == 0 || bytes + next + path.length > size)
+                {
+                    return _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);
+                }
+                next += path.length;
+            }
+            if (bytes + next != size)
+            {
+                return _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);
+            }
+            verifier->path_count = count;
+            return true;
+        }
+
+        // A position of the debug info's, a function's name's or an entry's: a file of the paths, lines and columns
+        // from 1, and its start no later than its end.
+        static bool _placed(const _verifier_t *verifier, const debug_position_t &position, rule_t *broken)
+        {
+            bool counted = position.line > 0 && position.column > 0 && position.end_line > 0 && position.end_column > 0;
+            bool ordered = position.line < position.end_line || (position.line == position.end_line && position.column <= position.end_column);
+            *broken = position.file >= verifier->path_count ? rule_t::debug_file : rule_t::debug_position;
+            return position.file < verifier->path_count && counted && ordered;
         }
 
         // ---- a function's code --------------------------------------------------------------------------------------
@@ -1569,6 +1653,19 @@ namespace pyco
                     return _rejected(verifier, rule_t::debug_range, index, entries[entry].offset);
                 }
             }
+            // Its name's position, then each entry's (R15).
+            rule_t broken = rule_t::debug_position;
+            if (!_placed(verifier, record.name_position, &broken))
+            {
+                return _rejected(verifier, broken, index, NO_OFFSET);
+            }
+            for (uint32_t entry = 0; entry < record.debug_count; entry++)
+            {
+                if (!_placed(verifier, entries[entry].position, &broken))
+                {
+                    return _rejected(verifier, broken, index, entries[entry].offset);
+                }
+            }
             return true;
         }
 
@@ -1582,6 +1679,11 @@ namespace pyco
                 .records = nullptr,
                 .types = nullptr,
                 .types_count = 0,
+                .modes = nullptr,
+                .modes_count = 0,
+                .paths = nullptr,
+                .paths_size = 0,
+                .path_count = 0,
                 .constants = nullptr,
                 .constants_count = 0,
                 .code = nullptr,
@@ -1621,7 +1723,7 @@ namespace pyco
                 .users = {.allocator = allocator},
                 .stack = {.allocator = allocator},
             };
-            bool held = _check_block(&verifier) && _check_records(&verifier) && _check_tables(&verifier) && _check_names(&verifier);
+            bool held = _check_block(&verifier) && _check_records(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
             for (uint32_t index = 0; held && index < verifier.header->function_count; index++)
             {
                 held = _check_code(&verifier, index) && _check_counts(&verifier, index) && _check_types(&verifier, index) && _check_debug(&verifier, index);

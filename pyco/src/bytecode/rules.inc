@@ -23,15 +23,19 @@ PYCO_RULE(record_name, "a function's name is empty, or not where the previous fu
 PYCO_RULE(record_types, "a function's types are not where the previous function's ended in the types, or the types hold more than the functions'")
 PYCO_RULE(record_type, "a function's parameter or result is of no type")
 PYCO_RULE(record_counts, "a function has more than 255 parameters or results, or more write-backs than results or than parameters")
+PYCO_RULE(record_modes, "a function's modes are not where the previous function's ended in the modes, or the modes hold more than the functions'")
+PYCO_RULE(record_mode, "a function's parameter has no mode")
+PYCO_RULE(record_write_backs, "a function's write-backs are not one for each of its `&mutable` parameters")
 PYCO_RULE(record_frame, "a function's frame passes 256 registers, or holds fewer than its parameters or its results")
 PYCO_RULE(record_code, "a function's code is empty, or not where the previous function's ended in the code, or the code holds more than the functions'")
 PYCO_RULE(record_constants, "a function's constants are not where the previous function's ended in the pools, or the pools hold more than the functions'")
 PYCO_RULE(record_tables, "a function's jump tables are not where the previous function's ended in the directory, or the directory holds more than the functions'")
 PYCO_RULE(record_debug, "a function's debug entries are not where the previous function's ended, or the entries hold more than the functions', or its name's range starts past its end, or it has debug info the block does not")
 
-// ---- the tables and the names ---------------------------------------------------------------------------------------
+// ---- the tables, the names and the debug info's paths ---------------------------------------------------------------
 PYCO_RULE(table_extent, "a jump table is not where the previous one ended, or passes the tables, or the last does not end them")
 PYCO_RULE(name_index, "the name index names no function, or its names are not strictly increasing")
+PYCO_RULE(debug_paths, "the debug info's paths are not each where the previous one ended in their section, or one is empty, or they do not end the section, or a block without debug info has some")
 
 // ---- each function's code -------------------------------------------------------------------------------------------
 PYCO_RULE(decode, "the words at an instruction's place are no instruction, or one cut short by the code's end")
@@ -66,3 +70,5 @@ PYCO_RULE(debug_order, "a function's debug entries are not in strictly increasin
 PYCO_RULE(debug_offset, "a debug entry is not at an instruction's first word")
 PYCO_RULE(debug_missing, "an instruction that can trap has no debug entry, or one that cannot has one")
 PYCO_RULE(debug_range, "a debug entry's range starts past its end")
+PYCO_RULE(debug_file, "a function's name's or a debug entry's file is none of the debug info's paths")
+PYCO_RULE(debug_position, "a function's name's or a debug entry's position has a line or a column of 0, or starts past its end")

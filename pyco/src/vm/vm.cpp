@@ -15,6 +15,8 @@
 
 #include "vm.h"
 
+#include <pyco/src/core/float_environment.h>
+
 #include <string.h>
 
 #if defined(_MSC_VER)
@@ -523,6 +525,7 @@ namespace pyco
             const uint64_t *constants;
             uint32_t constant_count;
             uint32_t table_count;
+            const bytecode::type_t *results;
             uint32_t result_count;
         };
 
@@ -538,6 +541,7 @@ namespace pyco
                         .constants = function.constants.data,
                         .constant_count = function.constants.count,
                         .table_count = function.table_count,
+                        .results = function.results.data,
                         .result_count = function.results.count};
             }
         }
@@ -591,6 +595,10 @@ namespace pyco
                 {
                     PYCO_ASSERT(a < frame && b < frame, "registers inside the frame (08 R1's 5)");
                     _check_read<S>(registers[b]);
+                    if constexpr (F == format_t::ab_immediate && _is_concrete(S))
+                    {
+                        PYCO_ASSERT(bytecode::is_canonical(_type_of_class(S), bytecode::extend(_type_of_class(S), pc[1])), "an immediate canonical for its row's type (08 R1's 7)");
+                    }
                 }
                 else if constexpr (F == format_t::a_type_immediate || F == format_t::a_type_constant)
                 {
@@ -615,6 +623,10 @@ namespace pyco
                     PYCO_ASSERT(a < frame, "a register inside the frame (08 R1's 5)");
                     _check_read<S>(registers[a]);
                     PYCO_ASSERT(F != format_t::switch_table || pc[1] < net.table_count, "a table of the function's (08 R1's 6)");
+                    // A short branch's immediate is canonical for its register's type (R1's 7), which the row does not
+                    // name: every short branch row is a class's, and the instruction holds no type. Extended as the
+                    // row extends it, 16 bits are canonical for each of the class's types of 16 bits and more, so only
+                    // the verifier, which knows the register's type, can hold it.
                 }
                 else if constexpr (F == format_t::call)
                 {
@@ -634,6 +646,10 @@ namespace pyco
                 else if constexpr (F == format_t::return_values)
                 {
                     PYCO_ASSERT(a + b <= frame && b == net.result_count, "a return's values inside the frame, as many as its results (08 R1's 5, 8)");
+                    for (uint32_t slot = 0; slot < b && slot < net.result_count; slot++)
+                    {
+                        PYCO_ASSERT(bytecode::is_canonical(net.results[slot], registers[a + slot]), "a returned value canonical for its result (08 R1's 9)");
+                    }
                 }
                 else
                 {
@@ -821,11 +837,15 @@ namespace pyco
 #else
 // Each label's address and each `goto *` marked as the extension it is (D8: no flag or pragma), the goto inside a
 // statement expression, which `__extension__` marks too: jumping out of one is the extension's own use.
+// A code indexes its page's table unchecked, by R1's 2 (R12), which debug builds assert before the jump.
 #define PYCO_VM_HANDLER(name) _handler_##name:
-#define PYCO_VM_NEXT() \
-    word = *pc;        \
+#define PYCO_VM_NEXT()                                                                               \
+    word = *pc;                                                                                      \
+    PYCO_ASSERT((word & 0xFF) < PYCO_COUNT_OF(_PRIMARY), "a code of a row of its page (08 R1's 2)"); \
     __extension__({ goto *_PRIMARY[word & 0xFF]; })
-#define PYCO_VM_EXTENDED() __extension__({ goto *_EXTENDED[word >> 24]; })
+#define PYCO_VM_EXTENDED()                                                                           \
+    PYCO_ASSERT((word >> 24) < PYCO_COUNT_OF(_EXTENDED), "a code of a row of its page (08 R1's 2)"); \
+    __extension__({ goto *_EXTENDED[word >> 24]; })
 #define PYCO_VM_ENTRY_primary(name) __extension__ &&_handler_##name,
 #define PYCO_VM_ENTRY_extended(name)
 #define PYCO_VM_EXTENDED_ENTRY_primary(name)
@@ -932,10 +952,11 @@ namespace pyco
 #include "../bytecode/opcodes.inc"
 #undef PYCO_OPCODE
             default:
-                // A code no row has, which R1's 2 rules out: asserted, and in release the run ends as a trap of none,
-                // rather than going on past the switch.
+                // A code no row of its page has, which R1's 2 rules out for both dispatches (R12): asserted, as
+                // computed goto asserts it before its jump, and in release unreachable, which drops the switch's range
+                // check as computed goto reads its table by the code unchecked.
                 PYCO_ASSERT(false, "a code of a row of its page (08 R1's 2)");
-                goto _trapped;
+                PYCO_UNREACHABLE();
             }
 #else
             PYCO_VM_NEXT();
@@ -984,6 +1005,7 @@ namespace pyco
                 trap = bytecode::trap_t::out_of_memory;
                 goto _trapped;
             }
+            PYCO_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
             frame = &context->frames[context->frame_count++];
             *frame = {.function = index, .base = base, .call = pc, .constants = callee.constants.data};
             context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
@@ -1078,10 +1100,16 @@ namespace pyco
 
         // ---- the context --------------------------------------------------------------------------------------------
 
+        // A recursion limit as a context holds it: 0 its default, and none past the most its registers are counted for.
+        static uint32_t _limit(uint32_t recursion_limit)
+        {
+            uint32_t limit = recursion_limit == 0 ? VM_RECURSION_LIMIT : recursion_limit;
+            return limit > RECURSION_LIMIT_MAXIMUM ? RECURSION_LIMIT_MAXIMUM : limit;
+        }
+
         bool create(const options_t &options, context_t *context)
         {
-            uint32_t limit = options.recursion_limit == 0 ? VM_RECURSION_LIMIT : options.recursion_limit;
-            limit = limit > RECURSION_LIMIT_MAXIMUM ? RECURSION_LIMIT_MAXIMUM : limit;
+            uint32_t limit = _limit(options.recursion_limit);
             uint32_t bound = _register_bound(limit);
             uint32_t capacity = options.register_capacity == 0 ? VM_REGISTER_CAPACITY : options.register_capacity;
             capacity = capacity > bound ? bound : capacity;
@@ -1102,6 +1130,7 @@ namespace pyco
                         .trap_function = 0,
                         .trap_offset = 0,
                         .trap_range = {},
+                        .trap_at_entry = false,
                         .steps = 0,
                         .deepest = 0};
             context->registers = static_cast<uint64_t *>(core::allocate(options.allocator, size_t(capacity) * sizeof(uint64_t), alignof(uint64_t)));
@@ -1112,6 +1141,12 @@ namespace pyco
                 return false;
             }
             return true;
+        }
+
+        void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget)
+        {
+            context->recursion_limit = _limit(recursion_limit);
+            context->step_budget = step_budget;
         }
 
         void destroy(context_t *context)
@@ -1128,6 +1163,7 @@ namespace pyco
         {
             context->trap = trap;
             context->trap_range = entry.name_range;
+            context->trap_at_entry = true;
             return ran_t::trapped;
         }
 
@@ -1146,6 +1182,7 @@ namespace pyco
             context->trap_function = function;
             context->trap_offset = 0;
             context->trap_range = {};
+            context->trap_at_entry = false;
             // The host's call is a call: one level, then one step (06 R5), its frame the first record, which create
             // always gives room for. The limit and a budget are at least 1, so only an interrupt stops the entry here.
             context->frames[0] = {.function = function, .base = 0, .call = nullptr, .constants = entry.constants.data};
@@ -1161,12 +1198,18 @@ namespace pyco
             {
                 return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
             }
+            PYCO_ASSERT(entry.frame_size <= context->register_capacity, "the entry's frame inside the registers held (09 R2)");
             for (uint32_t index = 0; index < arguments.count; index++)
             {
                 context->registers[index] = arguments.data[index];
             }
             _poison(context->registers, arguments.count, entry.frame_size);
-            return _execute(context, program, results);
+            // The run computes in Pyco's float environment, whatever the host set, and the host's is back when it
+            // returns or traps (R7): _execute has no other way out.
+            core::float_environment_t entered = core::enter_float_environment();
+            ran_t ran = _execute(context, program, results);
+            core::leave_float_environment(entered);
+            return ran;
         }
 
         uint32_t call_offset(const context_t *context, uint32_t frame)

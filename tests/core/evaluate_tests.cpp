@@ -13,7 +13,7 @@ using namespace pyco;
 
 using kind_t = core::scalar_kind_t;
 using operation_t = core::operation_t;
-using trap_t = core::scalar_trap_t;
+using scalar_trap_t = core::scalar_trap_t;
 
 constexpr uint64_t _MINUS_ONE = 0xFFFFFFFFFFFFFFFFull;
 constexpr uint64_t _UNTOUCHED = 0x5A5A5A5A5A5A5A5Aull; // the result's bits before a call, which a trap leaves
@@ -25,7 +25,7 @@ struct _row_t
     kind_t other;
     uint32_t count;
     uint64_t operands[3];
-    trap_t trap;
+    scalar_trap_t trap;
     uint64_t bits; // the result's, when nothing traps
 };
 
@@ -38,90 +38,90 @@ static constexpr uint64_t _signed(int64_t value)
 // clang-format off
 static const _row_t _ROWS[] = {
     // the arithmetic operators, their traps, and results sign-extended to 64 bits
-    {operation_t::add, kind_t::int8, kind_t::int8, 2, {100, 27}, trap_t::none, 127},
-    {operation_t::add, kind_t::int8, kind_t::int8, 2, {100, 28}, trap_t::integer_overflow, 0},
-    {operation_t::add, kind_t::int8, kind_t::int8, 2, {_MINUS_ONE, _MINUS_ONE}, trap_t::none, _signed(-2)},
-    {operation_t::add, kind_t::uint8, kind_t::uint8, 2, {200, 55}, trap_t::none, 255},
-    {operation_t::add, kind_t::uint8, kind_t::uint8, 2, {200, 56}, trap_t::integer_overflow, 0},
-    {operation_t::add, kind_t::float32, kind_t::float32, 2, {0x3F800000, 0x40000000}, trap_t::none, 0x40400000}, // 1 + 2
-    {operation_t::subtract, kind_t::uint16, kind_t::uint16, 2, {0, 1}, trap_t::integer_overflow, 0},
-    {operation_t::subtract, kind_t::int16, kind_t::int16, 2, {_signed(-32768), 1}, trap_t::integer_overflow, 0},
-    {operation_t::subtract, kind_t::int16, kind_t::int16, 2, {5, 7}, trap_t::none, _signed(-2)},
-    {operation_t::multiply, kind_t::int32, kind_t::int32, 2, {65536, 32768}, trap_t::integer_overflow, 0},
-    {operation_t::multiply, kind_t::int32, kind_t::int32, 2, {_signed(-3), 7}, trap_t::none, _signed(-21)},
-    {operation_t::multiply, kind_t::uint32, kind_t::uint32, 2, {65536, 65535}, trap_t::none, 0xFFFF0000},
-    {operation_t::divide, kind_t::int64, kind_t::int64, 2, {0x8000000000000000, _MINUS_ONE}, trap_t::integer_overflow, 0},
-    {operation_t::divide, kind_t::int64, kind_t::int64, 2, {7, _signed(-2)}, trap_t::none, _signed(-3)},
-    {operation_t::divide, kind_t::uint64, kind_t::uint64, 2, {_MINUS_ONE, 2}, trap_t::none, 0x7FFFFFFFFFFFFFFF},
-    {operation_t::divide, kind_t::uint32, kind_t::uint32, 2, {1, 0}, trap_t::division_by_zero, 0},
-    {operation_t::divide, kind_t::float64, kind_t::float64, 2, {0x3FF0000000000000, 0}, trap_t::none, 0x7FF0000000000000}, // 1 / 0
-    {operation_t::remainder, kind_t::int32, kind_t::int32, 2, {_signed(-7), 2}, trap_t::none, _MINUS_ONE},
-    {operation_t::remainder, kind_t::uint16, kind_t::uint16, 2, {7, 0}, trap_t::division_by_zero, 0},
-    {operation_t::remainder, kind_t::float64, kind_t::float64, 2, {0x4016000000000000, 0x4000000000000000}, trap_t::none, 0x3FF8000000000000}, // 5.5 % 2
+    {operation_t::add, kind_t::int8, kind_t::int8, 2, {100, 27}, scalar_trap_t::none, 127},
+    {operation_t::add, kind_t::int8, kind_t::int8, 2, {100, 28}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::add, kind_t::int8, kind_t::int8, 2, {_MINUS_ONE, _MINUS_ONE}, scalar_trap_t::none, _signed(-2)},
+    {operation_t::add, kind_t::uint8, kind_t::uint8, 2, {200, 55}, scalar_trap_t::none, 255},
+    {operation_t::add, kind_t::uint8, kind_t::uint8, 2, {200, 56}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::add, kind_t::float32, kind_t::float32, 2, {0x3F800000, 0x40000000}, scalar_trap_t::none, 0x40400000}, // 1 + 2
+    {operation_t::subtract, kind_t::uint16, kind_t::uint16, 2, {0, 1}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::subtract, kind_t::int16, kind_t::int16, 2, {_signed(-32768), 1}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::subtract, kind_t::int16, kind_t::int16, 2, {5, 7}, scalar_trap_t::none, _signed(-2)},
+    {operation_t::multiply, kind_t::int32, kind_t::int32, 2, {65536, 32768}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::multiply, kind_t::int32, kind_t::int32, 2, {_signed(-3), 7}, scalar_trap_t::none, _signed(-21)},
+    {operation_t::multiply, kind_t::uint32, kind_t::uint32, 2, {65536, 65535}, scalar_trap_t::none, 0xFFFF0000},
+    {operation_t::divide, kind_t::int64, kind_t::int64, 2, {0x8000000000000000, _MINUS_ONE}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::divide, kind_t::int64, kind_t::int64, 2, {7, _signed(-2)}, scalar_trap_t::none, _signed(-3)},
+    {operation_t::divide, kind_t::uint64, kind_t::uint64, 2, {_MINUS_ONE, 2}, scalar_trap_t::none, 0x7FFFFFFFFFFFFFFF},
+    {operation_t::divide, kind_t::uint32, kind_t::uint32, 2, {1, 0}, scalar_trap_t::division_by_zero, 0},
+    {operation_t::divide, kind_t::float64, kind_t::float64, 2, {0x3FF0000000000000, 0}, scalar_trap_t::none, 0x7FF0000000000000}, // 1 / 0
+    {operation_t::remainder, kind_t::int32, kind_t::int32, 2, {_signed(-7), 2}, scalar_trap_t::none, _MINUS_ONE},
+    {operation_t::remainder, kind_t::uint16, kind_t::uint16, 2, {7, 0}, scalar_trap_t::division_by_zero, 0},
+    {operation_t::remainder, kind_t::float64, kind_t::float64, 2, {0x4016000000000000, 0x4000000000000000}, scalar_trap_t::none, 0x3FF8000000000000}, // 5.5 % 2
     // the bitwise operators
-    {operation_t::bit_and, kind_t::int8, kind_t::int8, 2, {_MINUS_ONE, 0x0F}, trap_t::none, 0x0F},
-    {operation_t::bit_or, kind_t::int8, kind_t::int8, 2, {_signed(-128), 0x0F}, trap_t::none, _signed(-113)},
-    {operation_t::bit_xor, kind_t::uint64, kind_t::uint64, 2, {_MINUS_ONE, 1}, trap_t::none, 0xFFFFFFFFFFFFFFFE},
+    {operation_t::bit_and, kind_t::int8, kind_t::int8, 2, {_MINUS_ONE, 0x0F}, scalar_trap_t::none, 0x0F},
+    {operation_t::bit_or, kind_t::int8, kind_t::int8, 2, {_signed(-128), 0x0F}, scalar_trap_t::none, _signed(-113)},
+    {operation_t::bit_xor, kind_t::uint64, kind_t::uint64, 2, {_MINUS_ONE, 1}, scalar_trap_t::none, 0xFFFFFFFFFFFFFFFE},
     // shifts, each count of its own kind
-    {operation_t::shift_left, kind_t::int32, kind_t::int8, 2, {1, 31}, trap_t::none, _signed(INT32_MIN)},
-    {operation_t::shift_left, kind_t::int32, kind_t::uint64, 2, {1, 32}, trap_t::shift_out_of_range, 0},
-    {operation_t::shift_left, kind_t::uint8, kind_t::int64, 2, {1, _MINUS_ONE}, trap_t::shift_out_of_range, 0},
-    {operation_t::shift_left, kind_t::uint8, kind_t::uint64, 2, {1, 260}, trap_t::shift_out_of_range, 0}, // 4 if read as a uint8
-    {operation_t::shift_right, kind_t::int8, kind_t::uint16, 2, {_signed(-128), 1}, trap_t::none, _signed(-64)},
-    {operation_t::shift_right, kind_t::uint8, kind_t::int32, 2, {0x80, 7}, trap_t::none, 1},
+    {operation_t::shift_left, kind_t::int32, kind_t::int8, 2, {1, 31}, scalar_trap_t::none, _signed(INT32_MIN)},
+    {operation_t::shift_left, kind_t::int32, kind_t::uint64, 2, {1, 32}, scalar_trap_t::shift_out_of_range, 0},
+    {operation_t::shift_left, kind_t::uint8, kind_t::int64, 2, {1, _MINUS_ONE}, scalar_trap_t::shift_out_of_range, 0},
+    {operation_t::shift_left, kind_t::uint8, kind_t::uint64, 2, {1, 260}, scalar_trap_t::shift_out_of_range, 0}, // 4 if read as a uint8
+    {operation_t::shift_right, kind_t::int8, kind_t::uint16, 2, {_signed(-128), 1}, scalar_trap_t::none, _signed(-64)},
+    {operation_t::shift_right, kind_t::uint8, kind_t::int32, 2, {0x80, 7}, scalar_trap_t::none, 1},
     // comparisons, read in each kind
-    {operation_t::equal, kind_t::boolean, kind_t::boolean, 2, {1, 1}, trap_t::none, 1},
-    {operation_t::equal, kind_t::float32, kind_t::float32, 2, {0x7FC00000, 0x7FC00000}, trap_t::none, 0}, // NaN
-    {operation_t::not_equal, kind_t::float64, kind_t::float64, 2, {0x8000000000000000, 0}, trap_t::none, 0}, // -0.0 and 0.0
-    {operation_t::less, kind_t::int8, kind_t::int8, 2, {_MINUS_ONE, 1}, trap_t::none, 1},
-    {operation_t::less, kind_t::uint8, kind_t::uint8, 2, {255, 1}, trap_t::none, 0},
-    {operation_t::less_equal, kind_t::int64, kind_t::int64, 2, {0x8000000000000000, 0x8000000000000000}, trap_t::none, 1},
-    {operation_t::greater, kind_t::uint64, kind_t::uint64, 2, {_MINUS_ONE, 0}, trap_t::none, 1},
-    {operation_t::greater_equal, kind_t::int16, kind_t::int16, 2, {_signed(-1), 0}, trap_t::none, 0},
-    {operation_t::logic_and, kind_t::boolean, kind_t::boolean, 2, {1, 0}, trap_t::none, 0},
-    {operation_t::logic_or, kind_t::boolean, kind_t::boolean, 2, {1, 0}, trap_t::none, 1},
+    {operation_t::equal, kind_t::boolean, kind_t::boolean, 2, {1, 1}, scalar_trap_t::none, 1},
+    {operation_t::equal, kind_t::float32, kind_t::float32, 2, {0x7FC00000, 0x7FC00000}, scalar_trap_t::none, 0}, // NaN
+    {operation_t::not_equal, kind_t::float64, kind_t::float64, 2, {0x8000000000000000, 0}, scalar_trap_t::none, 0}, // -0.0 and 0.0
+    {operation_t::less, kind_t::int8, kind_t::int8, 2, {_MINUS_ONE, 1}, scalar_trap_t::none, 1},
+    {operation_t::less, kind_t::uint8, kind_t::uint8, 2, {255, 1}, scalar_trap_t::none, 0},
+    {operation_t::less_equal, kind_t::int64, kind_t::int64, 2, {0x8000000000000000, 0x8000000000000000}, scalar_trap_t::none, 1},
+    {operation_t::greater, kind_t::uint64, kind_t::uint64, 2, {_MINUS_ONE, 0}, scalar_trap_t::none, 1},
+    {operation_t::greater_equal, kind_t::int16, kind_t::int16, 2, {_signed(-1), 0}, scalar_trap_t::none, 0},
+    {operation_t::logic_and, kind_t::boolean, kind_t::boolean, 2, {1, 0}, scalar_trap_t::none, 0},
+    {operation_t::logic_or, kind_t::boolean, kind_t::boolean, 2, {1, 0}, scalar_trap_t::none, 1},
     // unary operators
-    {operation_t::negate, kind_t::int8, kind_t::int8, 1, {_signed(-128)}, trap_t::integer_overflow, 0},
-    {operation_t::negate, kind_t::int64, kind_t::int64, 1, {5}, trap_t::none, _signed(-5)},
-    {operation_t::negate, kind_t::float32, kind_t::float32, 1, {0x3F800000}, trap_t::none, 0xBF800000},
-    {operation_t::bit_not, kind_t::uint8, kind_t::uint8, 1, {0}, trap_t::none, 0xFF},
-    {operation_t::bit_not, kind_t::int16, kind_t::int16, 1, {0}, trap_t::none, _MINUS_ONE},
-    {operation_t::logic_not, kind_t::boolean, kind_t::boolean, 1, {0}, trap_t::none, 1},
+    {operation_t::negate, kind_t::int8, kind_t::int8, 1, {_signed(-128)}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::negate, kind_t::int64, kind_t::int64, 1, {5}, scalar_trap_t::none, _signed(-5)},
+    {operation_t::negate, kind_t::float32, kind_t::float32, 1, {0x3F800000}, scalar_trap_t::none, 0xBF800000},
+    {operation_t::bit_not, kind_t::uint8, kind_t::uint8, 1, {0}, scalar_trap_t::none, 0xFF},
+    {operation_t::bit_not, kind_t::int16, kind_t::int16, 1, {0}, scalar_trap_t::none, _MINUS_ONE},
+    {operation_t::logic_not, kind_t::boolean, kind_t::boolean, 1, {0}, scalar_trap_t::none, 1},
     // the built-in functions
-    {operation_t::minimum, kind_t::float64, kind_t::float64, 2, {0, 0x8000000000000000}, trap_t::none, 0x8000000000000000},
-    {operation_t::minimum, kind_t::uint32, kind_t::uint32, 2, {0xFFFFFFFF, 3}, trap_t::none, 3},
-    {operation_t::maximum, kind_t::int8, kind_t::int8, 2, {_MINUS_ONE, _signed(-2)}, trap_t::none, _MINUS_ONE},
-    {operation_t::clamp, kind_t::uint16, kind_t::uint16, 3, {9, 2, 5}, trap_t::none, 5},
-    {operation_t::clamp, kind_t::int32, kind_t::int32, 3, {_signed(-9), _signed(-2), 5}, trap_t::none, _signed(-2)},
-    {operation_t::absolute, kind_t::int32, kind_t::int32, 1, {_signed(INT32_MIN)}, trap_t::integer_overflow, 0},
-    {operation_t::absolute, kind_t::float32, kind_t::float32, 1, {0xC0000000}, trap_t::none, 0x40000000}, // |-2|
-    {operation_t::wrapping_add, kind_t::int8, kind_t::int8, 2, {127, 1}, trap_t::none, _signed(-128)},
-    {operation_t::wrapping_subtract, kind_t::uint8, kind_t::uint8, 2, {0, 1}, trap_t::none, 255},
-    {operation_t::wrapping_multiply, kind_t::int16, kind_t::int16, 2, {256, 256}, trap_t::none, 0},
-    {operation_t::wrapping_negate, kind_t::int32, kind_t::int32, 1, {_signed(INT32_MIN)}, trap_t::none, _signed(INT32_MIN)},
-    {operation_t::saturating_add, kind_t::int8, kind_t::int8, 2, {127, 1}, trap_t::none, 127},
-    {operation_t::saturating_subtract, kind_t::uint32, kind_t::uint32, 2, {0, 1}, trap_t::none, 0},
-    {operation_t::saturating_multiply, kind_t::int64, kind_t::int64, 2, {0x4000000000000000, _signed(-4)}, trap_t::none, 0x8000000000000000},
-    {operation_t::saturating_negate, kind_t::int8, kind_t::int8, 1, {_signed(-128)}, trap_t::none, 127},
-    {operation_t::rotate_left, kind_t::uint8, kind_t::int32, 2, {0x81, 1}, trap_t::none, 0x03},
-    {operation_t::rotate_left, kind_t::int16, kind_t::uint64, 2, {0x4000, 2}, trap_t::none, 1},
-    {operation_t::rotate_right, kind_t::uint8, kind_t::int8, 2, {0x81, _MINUS_ONE}, trap_t::none, 0x03}, // -1 turns it left
-    {operation_t::rotate_right, kind_t::int8, kind_t::uint8, 2, {1, 1}, trap_t::none, _signed(-128)},
+    {operation_t::minimum, kind_t::float64, kind_t::float64, 2, {0, 0x8000000000000000}, scalar_trap_t::none, 0x8000000000000000},
+    {operation_t::minimum, kind_t::uint32, kind_t::uint32, 2, {0xFFFFFFFF, 3}, scalar_trap_t::none, 3},
+    {operation_t::maximum, kind_t::int8, kind_t::int8, 2, {_MINUS_ONE, _signed(-2)}, scalar_trap_t::none, _MINUS_ONE},
+    {operation_t::clamp, kind_t::uint16, kind_t::uint16, 3, {9, 2, 5}, scalar_trap_t::none, 5},
+    {operation_t::clamp, kind_t::int32, kind_t::int32, 3, {_signed(-9), _signed(-2), 5}, scalar_trap_t::none, _signed(-2)},
+    {operation_t::absolute, kind_t::int32, kind_t::int32, 1, {_signed(INT32_MIN)}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::absolute, kind_t::float32, kind_t::float32, 1, {0xC0000000}, scalar_trap_t::none, 0x40000000}, // |-2|
+    {operation_t::wrapping_add, kind_t::int8, kind_t::int8, 2, {127, 1}, scalar_trap_t::none, _signed(-128)},
+    {operation_t::wrapping_subtract, kind_t::uint8, kind_t::uint8, 2, {0, 1}, scalar_trap_t::none, 255},
+    {operation_t::wrapping_multiply, kind_t::int16, kind_t::int16, 2, {256, 256}, scalar_trap_t::none, 0},
+    {operation_t::wrapping_negate, kind_t::int32, kind_t::int32, 1, {_signed(INT32_MIN)}, scalar_trap_t::none, _signed(INT32_MIN)},
+    {operation_t::saturating_add, kind_t::int8, kind_t::int8, 2, {127, 1}, scalar_trap_t::none, 127},
+    {operation_t::saturating_subtract, kind_t::uint32, kind_t::uint32, 2, {0, 1}, scalar_trap_t::none, 0},
+    {operation_t::saturating_multiply, kind_t::int64, kind_t::int64, 2, {0x4000000000000000, _signed(-4)}, scalar_trap_t::none, 0x8000000000000000},
+    {operation_t::saturating_negate, kind_t::int8, kind_t::int8, 1, {_signed(-128)}, scalar_trap_t::none, 127},
+    {operation_t::rotate_left, kind_t::uint8, kind_t::int32, 2, {0x81, 1}, scalar_trap_t::none, 0x03},
+    {operation_t::rotate_left, kind_t::int16, kind_t::uint64, 2, {0x4000, 2}, scalar_trap_t::none, 1},
+    {operation_t::rotate_right, kind_t::uint8, kind_t::int8, 2, {0x81, _MINUS_ONE}, scalar_trap_t::none, 0x03}, // -1 turns it left
+    {operation_t::rotate_right, kind_t::int8, kind_t::uint8, 2, {1, 1}, scalar_trap_t::none, _signed(-128)},
     // conversions to `kind` from `other`
-    {operation_t::convert, kind_t::int32, kind_t::float64, 1, {0x400F333333333333}, trap_t::none, 3}, // 3.9
-    {operation_t::convert, kind_t::uint8, kind_t::int32, 1, {300}, trap_t::conversion_out_of_range, 0},
-    {operation_t::convert, kind_t::int64, kind_t::uint8, 1, {255}, trap_t::none, 255},
-    {operation_t::convert, kind_t::int16, kind_t::int8, 1, {_MINUS_ONE}, trap_t::none, _MINUS_ONE},
-    {operation_t::convert, kind_t::float32, kind_t::int64, 1, {16777217}, trap_t::none, 0x4B800000}, // rounds to 2^24
-    {operation_t::convert, kind_t::int32, kind_t::boolean, 1, {1}, trap_t::none, 1},
-    {operation_t::convert, kind_t::boolean, kind_t::boolean, 1, {1}, trap_t::none, 1},
-    {operation_t::saturating_convert, kind_t::uint8, kind_t::int32, 1, {_signed(-5)}, trap_t::none, 0},
-    {operation_t::saturating_convert, kind_t::float32, kind_t::float64, 1, {0x7E37E43C8800759C}, trap_t::none, 0x7F7FFFFF}, // 1e300
-    {operation_t::wrapping_convert, kind_t::int8, kind_t::uint32, 1, {200}, trap_t::none, _signed(-56)},
-    {operation_t::wrapping_convert, kind_t::uint16, kind_t::int64, 1, {_MINUS_ONE}, trap_t::none, 0xFFFF},
-    {operation_t::bit_cast, kind_t::uint32, kind_t::float32, 1, {0x3F800000}, trap_t::none, 0x3F800000},
-    {operation_t::bit_cast, kind_t::int32, kind_t::uint32, 1, {0x80000000}, trap_t::none, _signed(INT32_MIN)},
-    {operation_t::bit_cast, kind_t::float64, kind_t::int64, 1, {_MINUS_ONE}, trap_t::none, _MINUS_ONE},
+    {operation_t::convert, kind_t::int32, kind_t::float64, 1, {0x400F333333333333}, scalar_trap_t::none, 3}, // 3.9
+    {operation_t::convert, kind_t::uint8, kind_t::int32, 1, {300}, scalar_trap_t::conversion_out_of_range, 0},
+    {operation_t::convert, kind_t::int64, kind_t::uint8, 1, {255}, scalar_trap_t::none, 255},
+    {operation_t::convert, kind_t::int16, kind_t::int8, 1, {_MINUS_ONE}, scalar_trap_t::none, _MINUS_ONE},
+    {operation_t::convert, kind_t::float32, kind_t::int64, 1, {16777217}, scalar_trap_t::none, 0x4B800000}, // rounds to 2^24
+    {operation_t::convert, kind_t::int32, kind_t::boolean, 1, {1}, scalar_trap_t::none, 1},
+    {operation_t::convert, kind_t::boolean, kind_t::boolean, 1, {1}, scalar_trap_t::none, 1},
+    {operation_t::saturating_convert, kind_t::uint8, kind_t::int32, 1, {_signed(-5)}, scalar_trap_t::none, 0},
+    {operation_t::saturating_convert, kind_t::float32, kind_t::float64, 1, {0x7E37E43C8800759C}, scalar_trap_t::none, 0x7F7FFFFF}, // 1e300
+    {operation_t::wrapping_convert, kind_t::int8, kind_t::uint32, 1, {200}, scalar_trap_t::none, _signed(-56)},
+    {operation_t::wrapping_convert, kind_t::uint16, kind_t::int64, 1, {_MINUS_ONE}, scalar_trap_t::none, 0xFFFF},
+    {operation_t::bit_cast, kind_t::uint32, kind_t::float32, 1, {0x3F800000}, scalar_trap_t::none, 0x3F800000},
+    {operation_t::bit_cast, kind_t::int32, kind_t::uint32, 1, {0x80000000}, scalar_trap_t::none, _signed(INT32_MIN)},
+    {operation_t::bit_cast, kind_t::float64, kind_t::int64, 1, {_MINUS_ONE}, scalar_trap_t::none, _MINUS_ONE},
 };
 // clang-format on
 
@@ -131,8 +131,8 @@ void evaluate_runs_each_operation_on_bits(test::context_t *context)
     {
         const _row_t &row = _ROWS[index];
         uint64_t result = _UNTOUCHED;
-        trap_t trap = core::evaluate(row.operation, row.kind, row.other, {.data = row.operands, .count = row.count}, &result);
-        uint64_t expected = row.trap == trap_t::none ? row.bits : _UNTOUCHED;
+        scalar_trap_t trap = core::evaluate(row.operation, row.kind, row.other, {.data = row.operands, .count = row.count}, &result);
+        uint64_t expected = row.trap == scalar_trap_t::none ? row.bits : _UNTOUCHED;
         if (trap != row.trap || result != expected)
         {
             char text[160];
@@ -230,12 +230,12 @@ static T _random(test::random_t *random)
 }
 
 // One operation through `evaluate` against the template's own trap and result.
-static bool _agrees(operation_t operation, kind_t kind, uint64_t first, uint64_t second, trap_t expected_trap, uint64_t expected)
+static bool _agrees(operation_t operation, kind_t kind, uint64_t first, uint64_t second, scalar_trap_t expected_trap, uint64_t expected)
 {
     const uint64_t operands[] = {first, second};
     uint64_t result = _UNTOUCHED;
-    trap_t trap = core::evaluate(operation, kind, kind, {.data = operands, .count = 2}, &result);
-    return trap == expected_trap && result == (expected_trap == trap_t::none ? expected : _UNTOUCHED);
+    scalar_trap_t trap = core::evaluate(operation, kind, kind, {.data = operands, .count = 2}, &result);
+    return trap == expected_trap && result == (expected_trap == scalar_trap_t::none ? expected : _UNTOUCHED);
 }
 
 // Random pairs of T through the arithmetic operators, the comparisons, `min` and `max`, against the templates on T.
@@ -250,7 +250,7 @@ static uint32_t _disagreements(kind_t kind, test::random_t *random, uint32_t cou
         uint64_t a = _bits(first);
         uint64_t b = _bits(second);
         T value = 0;
-        trap_t trap = core::add(first, second, &value);
+        scalar_trap_t trap = core::add(first, second, &value);
         disagreements += _agrees(operation_t::add, kind, a, b, trap, _bits(value)) ? 0 : 1;
         trap = core::subtract(first, second, &value);
         disagreements += _agrees(operation_t::subtract, kind, a, b, trap, _bits(value)) ? 0 : 1;
@@ -260,10 +260,10 @@ static uint32_t _disagreements(kind_t kind, test::random_t *random, uint32_t cou
         disagreements += _agrees(operation_t::divide, kind, a, b, trap, _bits(value)) ? 0 : 1;
         trap = core::remainder(first, second, &value);
         disagreements += _agrees(operation_t::remainder, kind, a, b, trap, _bits(value)) ? 0 : 1;
-        disagreements += _agrees(operation_t::less, kind, a, b, trap_t::none, first < second ? 1 : 0) ? 0 : 1;
-        disagreements += _agrees(operation_t::equal, kind, a, b, trap_t::none, first == second ? 1 : 0) ? 0 : 1;
-        disagreements += _agrees(operation_t::minimum, kind, a, b, trap_t::none, _bits(core::minimum(first, second))) ? 0 : 1;
-        disagreements += _agrees(operation_t::maximum, kind, a, b, trap_t::none, _bits(core::maximum(first, second))) ? 0 : 1;
+        disagreements += _agrees(operation_t::less, kind, a, b, scalar_trap_t::none, first < second ? 1 : 0) ? 0 : 1;
+        disagreements += _agrees(operation_t::equal, kind, a, b, scalar_trap_t::none, first == second ? 1 : 0) ? 0 : 1;
+        disagreements += _agrees(operation_t::minimum, kind, a, b, scalar_trap_t::none, _bits(core::minimum(first, second))) ? 0 : 1;
+        disagreements += _agrees(operation_t::maximum, kind, a, b, scalar_trap_t::none, _bits(core::maximum(first, second))) ? 0 : 1;
     }
     return disagreements;
 }

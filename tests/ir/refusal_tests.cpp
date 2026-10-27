@@ -67,7 +67,7 @@ static _ended_t _through(built_program_t *built, ir::program_t *ir, interpreter:
 
 static ir::program_t _empty_ir(const allocator_t *allocator)
 {
-    return {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
+    return {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .modes = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
 }
 
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)

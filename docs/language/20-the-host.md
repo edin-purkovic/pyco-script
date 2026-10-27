@@ -562,8 +562,9 @@ A type is **shareable** when it is made only of the kinds below other than spans
 ### The float environment
 
 Each entry runs in Pyco's floating-point environment, round to nearest with ties to even and denormals kept
-([03](03-scalars-and-operators.md#floats)), whatever the host had set; the host's environment is restored when the entry
-returns or traps. Host functions called from a script run in Pyco's environment. A batch switches once.
+([03](03-scalars-and-operators.md#floats)), whatever the host had set, and so does each compilation, so a float the
+compiler folds has the bits a run of it gives. The host's environment is restored when the entry returns or traps, and
+when the compilation ends. Host functions called from a script run in Pyco's environment. A batch switches once.
 
 ### Steps and depth
 
@@ -576,7 +577,10 @@ program, so they trap at the same place at every optimization level:
 - **a call that meets both limits traps with `stack_overflow`**, since a call not made is no step;
 - **the host's call of an entry counts one step and one level**, as any call of a script function does;
 - **an entry that resumes a coroutine** counts both from where its tasks stopped
-  ([23](23-coroutines.md#steps-depth-and-events)), with the budget the host passes for that entry.
+  ([23](23-coroutines.md#steps-depth-and-events)), with the budget the host passes for that entry;
+- **without a budget, an entry runs until the host interrupts it** from another thread, which traps it with
+  `budget_exhausted` at its next step or call. The trap consumes the interrupt, so none is lost, and one sent between
+  entries stops the next at its first step.
 
 ### Nested entries
 

@@ -1,0 +1,30 @@
+// tests/api/run_tests.cpp - pyco-api-tests: the public API (pyco/pyco.h, plans/003 09 R6): compiling a host's files
+// with its diagnostics, finding and calling functions with checked arguments, traps read back with their stacks and
+// positions, the interrupt and the limits, the float environment at compile, and a refusal anywhere in it. Each case's
+// table row is here; the cases themselves are in the files cases.h names.
+
+#include "cases.h"
+
+using namespace pyco;
+
+static const test::case_t CASES[] = {
+    {"a_host_compiles_a_program_of_its_files", a_host_compiles_a_program_of_its_files},
+    {"one_text_compiles_as_its_files_do", one_text_compiles_as_its_files_do},
+    {"diagnostics_read_back_as_structs_text_and_json", diagnostics_read_back_as_structs_text_and_json},
+    {"an_unsupported_construct_is_named", an_unsupported_construct_is_named},
+    {"compiling_runs_in_pycos_float_environment", compiling_runs_in_pycos_float_environment},
+    {"a_lookup_checks_the_signature", a_lookup_checks_the_signature},
+    {"a_call_runs_and_writes_back", a_call_runs_and_writes_back},
+    {"a_call_checks_its_arguments", a_call_checks_its_arguments},
+    {"a_trap_reads_back_with_its_stack", a_trap_reads_back_with_its_stack},
+    {"a_trap_after_multibyte_characters_renders_the_diagnostics_column", a_trap_after_multibyte_characters_renders_the_diagnostics_column},
+    {"a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden", a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden},
+    {"an_interrupt_from_another_thread_stops_a_run", an_interrupt_from_another_thread_stops_a_run},
+    {"limits_change_between_entries", limits_change_between_entries},
+    {"a_refusal_anywhere_in_the_api_ends_clean", a_refusal_anywhere_in_the_api_ends_clean},
+};
+
+int main(int argument_count, char **arguments)
+{
+    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+}

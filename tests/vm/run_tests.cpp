@@ -1,9 +1,12 @@
 // tests/vm/run_tests.cpp - pyco-vm-tests: the VM (plans/003 09): its handlers against the table and the evaluator, what
-// it checks itself, traps as values, its stacks, and fib(30)'s time. Each case's table row is here; the cases
-// themselves are in the files cases.h names. Every codegen case and spec example is held on the VM as well, by
-// differential::run_alike, in those suites.
+// it checks itself, traps as values, its stacks, fib(30)'s time, and the float environment. Each case's table row is
+// here; the cases themselves are in the files cases.h names. `--deliberate-<what>` trips one of the debug net's
+// asserts on purpose (assert_tests.cpp), which ctest runs under lldb. Every codegen case and spec example is held on
+// the VM as well, by differential::run_alike, in those suites.
 
 #include "cases.h"
+
+#include <string.h>
 
 using namespace pyco;
 
@@ -20,9 +23,15 @@ static const test::case_t CASES[] = {
     {"debug_builds_poison_a_new_frame", debug_builds_poison_a_new_frame},
     {"the_cpp_stack_is_constant_in_the_depth", the_cpp_stack_is_constant_in_the_depth},
     {"fib_30_is_timed", fib_30_is_timed},
+    {"entries_run_in_pycos_float_environment", entries_run_in_pycos_float_environment},
 };
 
 int main(int argument_count, char **arguments)
 {
+    const char *deliberate = "--deliberate-";
+    if (argument_count == 2 && strncmp(arguments[1], deliberate, strlen(deliberate)) == 0)
+    {
+        return deliberate_vm_assert(arguments[1] + strlen(deliberate));
+    }
     return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
 }

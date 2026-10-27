@@ -43,7 +43,8 @@ namespace pyco
         // `entry` of `program` run by the VM with `arguments`, under `limits`, each at least 1, which the VM reads as
         // the evaluator does, and held to `expected`, the evaluator's run of it: once as a host would run it, and once
         // with both stacks moved at every call (09 R2's test mode), so a pointer one kept past a call is a use after
-        // free on `sanitize`. A VM context refused, or a run trapped with out_of_memory, is `refused`.
+        // free on `sanitize`. That run starts from one register, so its calls grow the stacks too (plans/003 09 AQ16).
+        // A VM context refused, or a run trapped with out_of_memory, is `refused`.
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
                             core::string_builder_t *difference);
 

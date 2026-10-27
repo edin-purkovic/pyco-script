@@ -69,12 +69,13 @@ namespace pyco
             uint32_t _interrupted;
             // The last entry's report: its program, its trap, `none` when it returned, the trapping instruction's
             // function and word offset and its debug range (for a trap at the entry, the function's name range, the
-            // offset 0), and the steps it took and the deepest it nested.
+            // offset 0, and `trap_at_entry`), and the steps it took and the deepest it nested.
             const bytecode::verified_program_t *program;
             bytecode::trap_t trap;
             uint32_t trap_function;
             uint32_t trap_offset;
             source::range_t trap_range;
+            bool trap_at_entry;
             uint64_t steps;
             uint32_t deepest;
         };
@@ -82,6 +83,9 @@ namespace pyco
         // A context with its first stacks; false when the allocator refused them, the context then holding nothing.
         bool create(const options_t &options, context_t *context);
         void destroy(context_t *context);
+        // The limits of the context's next entries, each 0 its default as create reads it, between entries. Its stacks
+        // keep what they hold, and grow to the new limit's bound when a run needs them to.
+        void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget);
         // Stops the running entry, or the next, at its next `step` or call, or at the next entry's own step, which
         // traps with budget_exhausted there (R9). The one function another thread may call on a context; the trap
         // consumes the interrupt.

@@ -39,8 +39,9 @@ endif()
 # Each module is an object library of its own, so the layering check below can read every module's objects, and the
 # library is all of them. PYCO_MODULES lists the modules bottom up: a module builds only on those before it
 # (plans/003 V1). bytecode/ and vm/ are the runtime's, below everything of the compiler's, so they build on core and
-# source alone and a runtime-only library can hold them without them (plans/003 07, 09).
-set(PYCO_MODULES core source diagnostics bytecode vm syntax semantic ir codegen)
+# source alone and a runtime-only library can hold them without them (plans/003 07, 09). api/ is the public header's,
+# on every module, and on nothing above it (plans/003 09 R6).
+set(PYCO_MODULES core source diagnostics bytecode vm syntax semantic ir codegen api)
 
 # pyco_add_module(<module> <sources>): pyco/src/<module>/'s object library, built as the library is.
 function(pyco_add_module module)
@@ -63,6 +64,7 @@ pyco_add_module(core
     pyco/src/core/evaluate.cpp
     pyco/src/core/heap_allocator.cpp
     pyco/src/core/exact_integer.cpp
+    pyco/src/core/float_environment.cpp
     pyco/src/core/numbers.cpp
     pyco/src/core/scalars.cpp
     pyco/src/core/text.cpp
@@ -121,6 +123,9 @@ pyco_add_module(codegen
     pyco/src/codegen/emission.cpp
     pyco/src/codegen/check.cpp
     pyco/src/codegen/codegen.cpp)
+pyco_add_module(api
+    pyco/src/api/compiler.cpp
+    pyco/src/api/calls.cpp)
 
 set(PYCO_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_MODULES)

@@ -1,6 +1,6 @@
 // tests/bytecode/disassembler_tests.cpp - the disassembler (plans/003 07): the golden of a hand-built program that
-// holds every format, an extended row of each length among them, and that the verifier accepts (AQ11): its frame
-// exact, every instruction reached, and no cycle.
+// holds every format, an extended row of each length among them, and each parameter mode, and that the verifier
+// accepts (AQ11): its frame exact, every instruction reached, and no cycle.
 
 #include "cases.h"
 
@@ -11,6 +11,10 @@ using bytecode::type_t;
 
 static const type_t PARAMETERS[] = {type_t::int32, type_t::float64};
 static const type_t INT32[] = {type_t::int32};
+// Each mode once (plans/003 09 R14): `formats` takes its int32 as `&` and its float64 by value, and `callee` takes its
+// one parameter as `&mutable`, written back as its one result.
+static const bytecode::parameter_mode_t FORMATS_MODES[] = {bytecode::parameter_mode_t::reference, bytecode::parameter_mode_t::value};
+static const bytecode::parameter_mode_t CALLEE_MODES[] = {bytecode::parameter_mode_t::mutable_reference};
 
 // Each format once, the word offsets on the right, every register written before it is read with a type its reader
 // takes, so the verifier accepts it (AQ11, R25): the call clobbers r3 and up, which nothing after it reads, and the
@@ -47,12 +51,12 @@ static const int32_t TABLE[] = {0, 2};
 void the_disassembly_shows_every_format(test::context_t *context)
 {
     const hand_function_t functions[] = {
-        {.name = "formats", .parameters = {PARAMETERS, 2}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 7, .constants = {CONSTANTS, 1}, .table = {TABLE, 2}, .table_low = 3, .table_default = 5, .code = {FORMATS, PYCO_COUNT_OF(FORMATS)}, .name_range = {}},
-        {.name = "callee", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {CALLEE, 1}, .name_range = {}},
+        {.name = "formats", .parameters = {PARAMETERS, 2}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 7, .constants = {CONSTANTS, 1}, .table = {TABLE, 2}, .table_low = 3, .table_default = 5, .code = {FORMATS, PYCO_COUNT_OF(FORMATS)}, .name_range = {}, .modes = {FORMATS_MODES, 2}},
+        {.name = "callee", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 1, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {CALLEE, 1}, .name_range = {}, .modes = {CALLEE_MODES, 1}},
     };
     bytecode::program_t program = {};
     PYCO_REQUIRE(context, build_hand(context->allocator, functions, PYCO_COUNT_OF(functions), false, &program));
-    PYCO_CHECK(context, disassembles_as(context, &program, R"text(function 0 formats (int32, float64) -> (int32), frame 7
+    PYCO_CHECK(context, disassembles_as(context, &program, R"text(function 0 formats (& int32, float64) -> (int32), frame 7
   constant 0: 0x4004000000000000
   table 0: from 3, default 5, entries 0 2
      0  load_immediate r4, int32 -1
@@ -75,7 +79,7 @@ void the_disassembly_shows_every_format(test::context_t *context)
     29  step
     30  trap assertion_failed
     31  return_values r2, 1
-function 1 callee (int32) -> (int32), frame 1
+function 1 callee (&mutable int32) -> (int32), 1 written back, frame 1
      0  return_values r0, 1
 )text",
                                         "every format"));

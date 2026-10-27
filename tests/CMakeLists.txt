@@ -54,11 +54,13 @@ pyco_add_suite(diagnostics)
 pyco_add_suite(syntax parser_tests.cpp)
 pyco_add_suite(semantic checker_tests.cpp programs.cpp module_tests.cpp body_tests.cpp scale_tests.cpp)
 pyco_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp LIBRARIES pyco-evaluator)
-pyco_add_suite(ir programs.cpp dump_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp scale_tests.cpp LIBRARIES pyco-interpreter)
+pyco_add_suite(ir programs.cpp dump_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-interpreter)
 pyco_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
-pyco_add_suite(vm programs.cpp row_tests.cpp limit_tests.cpp stack_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
+pyco_add_suite(vm programs.cpp row_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
+# The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through pyco/pyco.h.
+pyco_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp)
 pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit
@@ -90,6 +92,18 @@ add_test(NAME pyco-runner-reports-a-failure
         -DEXPECTED_EXIT=1
         "-DEXPECTED_OUTPUT_1=FAIL deliberate_failure .*run_tests.cpp:[0-9]+: false"
         "-DEXPECTED_OUTPUT_2=pyco-runner-tests: 1 cases, 1 checks, 1 failed"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+
+# The per-case limit, end to end: a case that never ends, under `--case-seconds=1`, must end the real process with exit
+# code 1 and its FAIL line, the summary line never reached.
+add_test(NAME pyco-runner-ends-a-case-past-its-limit
+    COMMAND "${CMAKE_COMMAND}"
+        "-DBINARY=$<TARGET_FILE:pyco-runner-tests>"
+        -DARGUMENT=--deliberate-hang
+        -DEXPECTED_EXIT=1
+        "-DEXPECTED_OUTPUT_1=FAIL deliberate_hang: past its 1 s limit"
+        "-DEXPECTED_OUTPUT_2=pyco-runner-tests: case deliberate_hang passed its time limit, so the run ends"
+        "-DFORBIDDEN_OUTPUT=cases, [0-9]+ checks"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
 
 # A failing PYCO_ASSERT, end to end, in the builds that compile asserts in: one line naming the file, the line, the
@@ -143,6 +157,26 @@ if(PYCO_ASSERTS AND PYCO_LLDB)
     set_tests_properties(pyco-fix-edits-never-overlap PROPERTIES TIMEOUT 120)
     pyco_add_container_assert_row(pyco-at-checks-bounds out-of-bounds
         "PYCO_ASSERT failed: [^:]*containers.h:[0-9]+: index < array->count: an index inside the array" _deliberate_out_of_bounds)
+    # The VM's debug net (plans/003 09 R12, AQ15): a verified block changed in place, so the assert for what changed
+    # reports and traps in the VM's run, an impossible code in either dispatch, whichever the build has. A handler's
+    # assert is reported where its macro expands, in vm.cpp or opcodes.inc.
+    function(pyco_add_vm_assert_row name what report)
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}"
+                "-DBINARY=$<TARGET_FILE:pyco-vm-tests>"
+                -DARGUMENT=--deliberate-${what}
+                "-DDEBUGGER=${PYCO_LLDB}"
+                "-DEXPECTED_OUTPUT_1=PYCO_ASSERT failed: [^:]*(vm.cpp|opcodes.inc):[0-9]+: .*: ${report}"
+                "-DEXPECTED_OUTPUT_2=stop reason = "
+                "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*deliberate_vm_assert"
+                "-DFORBIDDEN_OUTPUT=exited with status"
+                -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+        set_tests_properties(${name} PROPERTIES TIMEOUT 120)
+    endfunction()
+    pyco_add_vm_assert_row(pyco-vm-asserts-a-code-of-its-page unknown-code "a code of a row of its page")
+    pyco_add_vm_assert_row(pyco-vm-asserts-an-extended-code-of-its-page unknown-extended-code "a code of a row of its page")
+    pyco_add_vm_assert_row(pyco-vm-asserts-a-canonical-immediate noncanonical-immediate "an immediate canonical for its row's type")
+    pyco_add_vm_assert_row(pyco-vm-asserts-a-canonical-result noncanonical-result "a returned value canonical for its result")
     pyco_add_container_assert_row(pyco-iteration-checks-changes change-during-iteration
         "PYCO_ASSERT failed: [^:]*containers.h:[0-9]+: cursor->_modifications == map->_modifications: a hash map unchanged during its iteration"
         _deliberate_change_during_iteration)

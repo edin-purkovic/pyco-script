@@ -38,6 +38,7 @@ static ir::verified_t _checked(test::context_t *context, built_program_t *built,
                                    .program_bytes_maximum = 0,
                                    .functions = {.allocator = allocator},
                                    .types = {.allocator = allocator},
+                                   .modes = {.allocator = allocator},
                                    .constants = {.allocator = allocator},
                                    .code = {.allocator = allocator},
                                    .table_directory = {.allocator = allocator},
@@ -54,6 +55,12 @@ static ir::verified_t _checked(test::context_t *context, built_program_t *built,
     {
         types[slot] = codegen::type_of(ir->types.data[function->signature.first_type + slot]);
     }
+    // The IR's modes as codegen gives them, numbered as the bytecode's are.
+    bytecode::parameter_mode_t modes[bytecode::PARAMETERS_MAXIMUM] = {};
+    for (uint32_t slot = 0; slot < parameters; slot++)
+    {
+        modes[slot] = static_cast<bytecode::parameter_mode_t>(static_cast<uint32_t>(ir->modes.data[function->signature.first_mode + slot]));
+    }
     codegen::_lookup_t lookup = {.rows = {.allocator = allocator}};
     codegen::_function_state_t state = codegen::_make_state(allocator);
     state.ir = ir;
@@ -66,7 +73,7 @@ static ir::verified_t _checked(test::context_t *context, built_program_t *built,
     state.hoisting = true;
     ir::verified_t checked = ir::verified_t::refused;
     bool kept = state.moves != nullptr &&
-                bytecode::begin_function(&builder, core::text("checked"), function->name, {.data = types, .count = parameters}, {.data = types + parameters, .count = results}, function->signature.write_back_count, function->callable) == bytecode::built_t::kept &&
+                bytecode::begin_function(&builder, core::text("checked"), function->name, {.data = types, .count = parameters}, {.data = modes, .count = parameters}, {.data = types + parameters, .count = results}, function->signature.write_back_count, function->callable) == bytecode::built_t::kept &&
                 codegen::_allocate(&state) && !state.out_of_registers;
     if (kept && breakage == _breakage_t::shared_register)
     {

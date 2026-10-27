@@ -17,8 +17,8 @@ bool verify_hand(const pyco::allocator_t *allocator, const hand_function_t *func
 bool generate_text(pyco::test::context_t *context, const char *text, bool optimized, bool debug, built_program_t *built, pyco::bytecode::verified_program_t *program);
 // The callable function named `name`; UINT32_MAX when there is none.
 uint32_t function_named(const pyco::bytecode::verified_program_t *program, const char *name);
-// Whether `function` of `program` runs on the VM as the trusting evaluator runs it, under `limits`
-// (differential::vm_alike: as a host runs it, and moving the stacks at every call); printed when not.
+// Whether `function` of `program` runs on the VM as the trusting evaluator runs it, under `limits`, printed when not:
+// differential::vm_alike, as a host runs it, and from one register moving the stacks at every call.
 bool vm_runs_alike(pyco::test::context_t *context, const pyco::bytecode::verified_program_t *program, uint32_t function, pyco::core::view_t<const uint64_t> arguments, const pyco::evaluator::limits_t &limits, const char *name);
 
 // row_tests.cpp: the VM's dispatch against the table, and every row of it held to the evaluator on samples.
@@ -38,3 +38,11 @@ void debug_builds_poison_a_new_frame(pyco::test::context_t *context);
 // stack_tests.cpp: the C++ stack a run takes, constant in the script's depth, and fib(30)'s time, printed.
 void the_cpp_stack_is_constant_in_the_depth(pyco::test::context_t *context);
 void fib_30_is_timed(pyco::test::context_t *context);
+
+// float_tests.cpp: each entry in Pyco's float environment, whatever the host's, and the host's back after it.
+void entries_run_in_pycos_float_environment(pyco::test::context_t *context);
+
+// assert_tests.cpp: what `--deliberate-<what>` runs, a verified block changed in place so the VM's debug net traps:
+// `unknown-code`, `unknown-extended-code`, `noncanonical-immediate` or `noncanonical-result`. Returns only in a build
+// with asserts off, 1, or 2 when `what` names none.
+int deliberate_vm_assert(const char *what);

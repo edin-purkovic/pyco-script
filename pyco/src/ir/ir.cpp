@@ -219,6 +219,7 @@ namespace pyco
             }
             core::destroy(&program->functions);
             core::destroy(&program->types);
+            core::destroy(&program->modes);
             core::destroy(&program->module_paths);
             core::destroy(&program->_by_symbol);
         }

@@ -87,6 +87,11 @@ static const instruction_t TABLE_CODE[] = {_word(opcode_t::jump_table, 0, 0, 0),
                                            _op(opcode_t::return_values, 1, 1, 0)};                        // 13
 static const int32_t TABLE[] = {3, 6, 9};
 static const type_t UINT32_[] = {type_t::uint32};
+// 12 and 13, `signed_table` and `unsigned_table`: `table`'s code on a 64-bit selector, from -1 on int64 and from
+// 2^32 - 1 on uint64, so their entries cross zero and the 32-bit boundary.
+static const type_t INT64_[] = {type_t::int64};
+static const type_t UINT64_[] = {type_t::uint64};
+constexpr uint64_t UNSIGNED_TABLE_LOW = 0xFFFFFFFFull;
 // 11, `swaps`: `swap` called with its window at r0, so the callee's return moves its r1 and r2 to its r0 and r1, each
 // value one register below itself, over the other.
 static const instruction_t SWAPS[] = {_call(0, 2, 2, 7), _op(opcode_t::return_values, 0, 2, 0)};
@@ -104,6 +109,8 @@ static const hand_function_t FUNCTIONS[] = {
     {.name = "wide", .parameters = {INT32_, 1}, .results = {INT32_, 1}, .write_back_count = 0, .frame_size = 256, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WIDE, 5}, .name_range = {}},
     {.name = "table", .parameters = {UINT32_, 1}, .results = {INT32_, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {TABLE, 3}, .table_low = 1, .table_default = 0, .code = {TABLE_CODE, 9}, .name_range = {}},
     {.name = "swaps", .parameters = {INT32_INT32_, 2}, .results = {INT32_INT32_, 2}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {SWAPS, 2}, .name_range = {}},
+    {.name = "signed_table", .parameters = {INT64_, 1}, .results = {INT32_, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {TABLE, 3}, .table_low = static_cast<uint64_t>(int64_t{-1}), .table_default = 0, .code = {TABLE_CODE, 9}, .name_range = {}},
+    {.name = "unsigned_table", .parameters = {UINT64_, 1}, .results = {INT32_, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {TABLE, 3}, .table_low = UNSIGNED_TABLE_LOW, .table_default = 0, .code = {TABLE_CODE, 9}, .name_range = {}},
 };
 
 constexpr uint32_t COUNT_FUNCTION = 0;
@@ -116,6 +123,8 @@ constexpr uint32_t CALLS_FUNCTION = 8;
 constexpr uint32_t WIDE_FUNCTION = 9;
 constexpr uint32_t TABLE_FUNCTION = 10;
 constexpr uint32_t SWAPS_FUNCTION = 11;
+constexpr uint32_t SIGNED_TABLE_FUNCTION = 12;
+constexpr uint32_t UNSIGNED_TABLE_FUNCTION = 13;
 
 static bool _built(test::context_t *context, bool debug, bytecode::verified_program_t *program)
 {
@@ -183,6 +192,49 @@ void calls_and_limits_run_as_the_evaluator_runs_them(test::context_t *context)
     {
         PYCO_CHECK(context, vm_runs_alike(context, &program, TABLE_FUNCTION, {selectors + index, 1}, {1, 1}, "a jump table's entry"));
     }
+    // 64-bit selectors (plans/003 09 AQ17): each entry of both tables, the selectors just outside them, one 2^32 past
+    // an entry, which an index cut to 32 bits would take as that entry, and the extremes. Each is held to the
+    // evaluator, and to what its entry or the default loads: 1, 2 and 3, or 100.
+    struct wide_t
+    {
+        uint32_t function;
+        uint64_t selector;
+        uint64_t loaded;
+    };
+    const uint64_t past = uint64_t{1} << 32;
+    const wide_t wide[] = {
+        {SIGNED_TABLE_FUNCTION, static_cast<uint64_t>(int64_t{-2}), 100},
+        {SIGNED_TABLE_FUNCTION, static_cast<uint64_t>(int64_t{-1}), 1},
+        {SIGNED_TABLE_FUNCTION, 0, 2},
+        {SIGNED_TABLE_FUNCTION, 1, 3},
+        {SIGNED_TABLE_FUNCTION, 2, 100},
+        {SIGNED_TABLE_FUNCTION, past - 1, 100},
+        {SIGNED_TABLE_FUNCTION, past + 1, 100},
+        {SIGNED_TABLE_FUNCTION, static_cast<uint64_t>(INT64_MIN), 100},
+        {SIGNED_TABLE_FUNCTION, static_cast<uint64_t>(INT64_MAX), 100},
+        {UNSIGNED_TABLE_FUNCTION, UNSIGNED_TABLE_LOW - 1, 100},
+        {UNSIGNED_TABLE_FUNCTION, UNSIGNED_TABLE_LOW, 1},
+        {UNSIGNED_TABLE_FUNCTION, UNSIGNED_TABLE_LOW + 1, 2},
+        {UNSIGNED_TABLE_FUNCTION, UNSIGNED_TABLE_LOW + 2, 3},
+        {UNSIGNED_TABLE_FUNCTION, UNSIGNED_TABLE_LOW + 3, 100},
+        {UNSIGNED_TABLE_FUNCTION, UNSIGNED_TABLE_LOW + past, 100},
+        {UNSIGNED_TABLE_FUNCTION, 0, 100},
+        {UNSIGNED_TABLE_FUNCTION, UINT64_MAX, 100},
+    };
+    vm::context_t tables = {};
+    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &tables));
+    for (const wide_t &run : wide)
+    {
+        PYCO_CHECK(context, vm_runs_alike(context, &program, run.function, {&run.selector, 1}, {1, 1}, "a 64-bit selector"));
+        uint64_t result = 0;
+        bool loaded = vm::run(&tables, &program, run.function, {&run.selector, 1}, &result) == vm::ran_t::returned && result == run.loaded;
+        if (!loaded)
+        {
+            printf("function %u's selector %llu loaded %llu, not %llu\n", run.function, static_cast<unsigned long long>(run.selector), static_cast<unsigned long long>(result), static_cast<unsigned long long>(run.loaded));
+        }
+        PYCO_CHECK(context, loaded);
+    }
+    vm::destroy(&tables);
     // And where, as the evaluator's cases give it: count's call is at 4, its range 12-13.
     vm::context_t machine = {};
     PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 3, .step_budget = 3, .register_capacity = 0, .relocate_at_every_call = false}, &machine));

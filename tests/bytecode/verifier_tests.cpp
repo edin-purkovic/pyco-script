@@ -13,6 +13,7 @@
 #include <pyco/src/bytecode/block.h>
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 using namespace pyco;
@@ -168,9 +169,10 @@ static void _wrong_magic(bytecode::program_t *program)
     _header(program)->magic ^= 1;
 }
 
+// The version before the modes' section (plans/003 09 R14), which a block of today's never is.
 static void _wrong_version(bytecode::program_t *program)
 {
-    _header(program)->version = 2;
+    _header(program)->version = 1;
 }
 
 static void _unknown_flag(bytecode::program_t *program)
@@ -214,6 +216,35 @@ static void _shifted_types(bytecode::program_t *program)
 static void _no_type(bytecode::program_t *program)
 {
     _section<uint8_t>(program, bytecode::_section_t::types)[0] = bytecode::TYPE_COUNT;
+}
+
+// The parameters' modes (plans/003 09 R14): `pick`'s one byte on; a byte that is no mode; `loop`'s parameter
+// `&mutable` with no write-back, and a write-back of it by value; and one byte no record's, `repick`'s parameter taken
+// for a result, so its types stay where they were.
+static void _shifted_modes(bytecode::program_t *program)
+{
+    _record(program, 1)->modes_first += 1;
+}
+
+static void _no_mode(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::modes)[0] = bytecode::PARAMETER_MODE_COUNT;
+}
+
+static void _mutable_not_written_back(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::modes)[0] = static_cast<uint8_t>(bytecode::parameter_mode_t::mutable_reference);
+}
+
+static void _value_written_back(bytecode::program_t *program)
+{
+    _record(program, 0)->write_back_count = 1;
+}
+
+static void _mode_unnamed(bytecode::program_t *program)
+{
+    _record(program, REPICK_INDEX)->parameter_count -= 1;
+    _record(program, REPICK_INDEX)->result_count += 1;
 }
 
 static void _write_backs_past_results(bytecode::program_t *program)
@@ -296,6 +327,68 @@ static void _name_range_without_debug(bytecode::program_t *program)
 static void _name_range_backwards(bytecode::program_t *program)
 {
     _record(program, 0)->name_start = 6;
+}
+
+// The debug info's positions and paths (plans/003 09 R15). The base's sources are one file, "hand.pyco", so its paths
+// are their count, one place, at 0 for 9 bytes, then its bytes.
+static uint32_t *_paths(bytecode::program_t *program)
+{
+    return _section<uint32_t>(program, bytecode::_section_t::paths);
+}
+
+static void _paths_past_their_places(bytecode::program_t *program)
+{
+    _paths(program)[0] = 1000;
+}
+
+static void _path_one_byte_on(bytecode::program_t *program)
+{
+    _paths(program)[1] += 1;
+}
+
+static void _path_empty(bytecode::program_t *program)
+{
+    _paths(program)[2] = 0;
+}
+
+static void _paths_short_of_the_section(bytecode::program_t *program)
+{
+    _paths(program)[2] -= 1;
+}
+
+static void _name_of_no_file(bytecode::program_t *program)
+{
+    _record(program, 0)->name_position.file = 1;
+}
+
+static void _entry_of_no_file(bytecode::program_t *program)
+{
+    _entries(program, 0)[0].position.file = 1;
+}
+
+// `loop`'s name from column 6 to 5 of its line.
+static void _name_position_backwards(bytecode::program_t *program)
+{
+    bytecode::debug_position_t *position = &_record(program, 0)->name_position;
+    position->column = position->end_column + 1;
+}
+
+static void _entry_on_line_zero(bytecode::program_t *program)
+{
+    _entries(program, 0)[0].position.line = 0;
+}
+
+// Ending on a later line, so the end is no earlier than the start, at column 0.
+static void _entry_ending_at_column_zero(bytecode::program_t *program)
+{
+    bytecode::debug_position_t *position = &_entries(program, 0)[0].position;
+    position->end_line = position->line + 1;
+    position->end_column = 0;
+}
+
+static void _name_position_without_debug(bytecode::program_t *program)
+{
+    _record(program, 0)->name_position.line = 1;
 }
 
 static void _shifted_table(bytecode::program_t *program)
@@ -544,6 +637,10 @@ static const _rule_case_t CASES[] = {
     {"a parameter of no type", bytecode::rule_t::record_type, 0, bytecode::NO_OFFSET, true, _no_type},
     {"more write-backs than results", bytecode::rule_t::record_counts, 0, bytecode::NO_OFFSET, true, _write_backs_past_results},
     {"a write-back without a parameter", bytecode::rule_t::record_counts, 2, bytecode::NO_OFFSET, true, _write_back_without_a_parameter},
+    {"modes one byte on", bytecode::rule_t::record_modes, 1, bytecode::NO_OFFSET, true, _shifted_modes},
+    {"a parameter of no mode", bytecode::rule_t::record_mode, 0, bytecode::NO_OFFSET, true, _no_mode},
+    {"a `&mutable` parameter not written back", bytecode::rule_t::record_write_backs, 0, bytecode::NO_OFFSET, true, _mutable_not_written_back},
+    {"a parameter by value written back", bytecode::rule_t::record_write_backs, 0, bytecode::NO_OFFSET, true, _value_written_back},
     {"a frame of 257", bytecode::rule_t::record_frame, 0, bytecode::NO_OFFSET, true, _frame_past_256},
     {"a frame below its results", bytecode::rule_t::record_frame, 2, bytecode::NO_OFFSET, true, _frame_below_its_results},
     {"code one word on", bytecode::rule_t::record_code, 1, bytecode::NO_OFFSET, true, _shifted_code},
@@ -551,17 +648,23 @@ static const _rule_case_t CASES[] = {
     {"tables another's", bytecode::rule_t::record_tables, 2, bytecode::NO_OFFSET, true, _shared_tables},
     {"a name's byte no record's", bytecode::rule_t::record_name, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _name_byte_unnamed},
     {"a type no record's", bytecode::rule_t::record_types, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _type_unnamed},
+    {"a mode no record's", bytecode::rule_t::record_modes, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _mode_unnamed},
     {"a code word no record's", bytecode::rule_t::record_code, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _code_word_unnamed},
     {"a constant no record's", bytecode::rule_t::record_constants, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _constant_unnamed},
     {"a table no record's", bytecode::rule_t::record_tables, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _table_unnamed_by_the_records},
     {"a debug entry no record's", bytecode::rule_t::record_debug, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _debug_entry_unnamed},
     {"a name's range without debug info", bytecode::rule_t::record_debug, 0, bytecode::NO_OFFSET, false, _name_range_without_debug},
     {"a name's range backwards", bytecode::rule_t::record_debug, 0, bytecode::NO_OFFSET, true, _name_range_backwards},
+    {"a name's position without debug info", bytecode::rule_t::record_debug, 0, bytecode::NO_OFFSET, false, _name_position_without_debug},
     {"a table one word on", bytecode::rule_t::table_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _shifted_table},
     {"a table found twice", bytecode::rule_t::table_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _one_table_twice_in_the_directory},
     {"a table's word no table's", bytecode::rule_t::table_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _table_word_unheld},
     {"names out of order", bytecode::rule_t::name_index, 0, bytecode::NO_OFFSET, true, _unsorted_names},
     {"a name's function past the functions", bytecode::rule_t::name_index, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _name_index_past_the_functions},
+    {"the paths' count past their places", bytecode::rule_t::debug_paths, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _paths_past_their_places},
+    {"a path one byte on", bytecode::rule_t::debug_paths, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _path_one_byte_on},
+    {"an empty path", bytecode::rule_t::debug_paths, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _path_empty},
+    {"the paths short of their section", bytecode::rule_t::debug_paths, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _paths_short_of_the_section},
     {"an opcode no row has", bytecode::rule_t::decode, 0, 0, true, _unknown_opcode},
     {"a function ending in a step", bytecode::rule_t::falls_off, 2, 6, true, _main_ends_with_a_step},
     {"a register past the frame", bytecode::rule_t::frame_register, 0, 1, true, _add_into_r1},
@@ -594,6 +697,11 @@ static const _rule_case_t CASES[] = {
     {"a debug entry at a second word", bytecode::rule_t::debug_offset, 0, 2, true, _entry_at_a_second_word},
     {"a debug entry at a branch", bytecode::rule_t::debug_missing, 0, 1, true, _entry_at_the_branch},
     {"a range backwards", bytecode::rule_t::debug_range, 0, 0, true, _range_backwards},
+    {"a name of no file", bytecode::rule_t::debug_file, 0, bytecode::NO_OFFSET, true, _name_of_no_file},
+    {"an entry of no file", bytecode::rule_t::debug_file, 0, 0, true, _entry_of_no_file},
+    {"a name's position backwards", bytecode::rule_t::debug_position, 0, bytecode::NO_OFFSET, true, _name_position_backwards},
+    {"an entry on line 0", bytecode::rule_t::debug_position, 0, 0, true, _entry_on_line_zero},
+    {"an entry ending at column 0", bytecode::rule_t::debug_position, 0, 0, true, _entry_ending_at_column_zero},
 };
 
 static bool _base(test::context_t *context, bool debug, bytecode::program_t *program)
@@ -638,6 +746,41 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
         }
         PYCO_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    // Paths in a block without debug info, which no patch of the base reaches: a program of one function that can't
+    // trap, so it has no entries, built with debug info, then its flag and its name's range and position cleared.
+    {
+        static const instruction_t ONLY_RETURN[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+        const hand_function_t returns[] = {{.name = "returns", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONLY_RETURN, 1}, .name_range = {}}};
+        bytecode::program_t program = {};
+        PYCO_REQUIRE(context, build_hand(context->allocator, returns, 1, true, &program));
+        _header(&program)->flags = 0;
+        _record(&program, 0)->name_start = 0;
+        _record(&program, 0)->name_end = 0;
+        _record(&program, 0)->name_position = {};
+        bytecode::rejection_t rejection = {};
+        PYCO_CHECK(context, bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::debug_paths && rejection.function == bytecode::NO_FUNCTION);
+        bytecode::destroy(&program);
+    }
+    // A paths section shorter than its first place, 6 bytes: the count and part of path 0's place, the block cut to end
+    // with it, its padding zero, on a heap block of exactly its size. The count's check rejects it before a place is
+    // read; the places' loop alone would read path 0's past the section and the block, which ASan sees on `sanitize`.
+    {
+        bytecode::program_t program = {};
+        PYCO_REQUIRE(context, _base(context, true, &program));
+        bytecode::_extent_t &paths = _header(&program)->sections[static_cast<uint32_t>(bytecode::_section_t::paths)];
+        PYCO_REQUIRE(context, paths.size >= sizeof(uint32_t) + sizeof(bytecode::_path_t) && paths.offset + paths.size <= program.size);
+        paths.size = 6;
+        uint32_t size = (paths.offset + paths.size + 7) & ~7u;
+        memset(program.block + paths.offset + paths.size, 0, size - paths.offset - paths.size);
+        const allocator_t *heap = nullptr;
+        bytecode::program_t exact = {.allocator = heap, .block = static_cast<uint8_t *>(core::allocate(heap, size, 8)), .size = size};
+        PYCO_REQUIRE(context, exact.block != nullptr);
+        memcpy(exact.block, program.block, size);
+        bytecode::rejection_t rejection = {};
+        PYCO_CHECK(context, bytecode::verify(context->allocator, &exact, &rejection) == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::debug_paths && rejection.function == bytecode::NO_FUNCTION);
+        bytecode::destroy(&exact);
         bytecode::destroy(&program);
     }
     // Every rule has its case.

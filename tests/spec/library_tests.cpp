@@ -460,7 +460,7 @@ void checker_survives_mutated_examples(test::context_t *context)
         diagnostics::list_t list = {.allocator = context->allocator};
         semantic::program_t program = {.allocator = context->allocator};
         semantic::model_t model = {.allocator = context->allocator};
-        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
         core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
                 semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
@@ -635,7 +635,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         diagnostics::list_t list = {.allocator = context->allocator};
         semantic::program_t program = {.allocator = context->allocator};
         semantic::model_t model = {.allocator = context->allocator};
-        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
                 semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
         bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);

@@ -298,7 +298,7 @@ function 1 main () -> (int32), frame 1
     {"calls and write-backs",
      "pair :: function(value int, &mutable total int) (int, int) {\n    total += value\n    return value * 2, value + 1\n}\n\n"
      "main :: function() (int, int, int) {\n    total := 1\n    doubled, next := pair(20, &mutable total)\n    return next, doubled, total\n}\n",
-     R"text(function 0 pair (int32, int32) -> (int32, int32, int32), 1 written back, frame 4
+     R"text(function 0 pair (int32, &mutable int32) -> (int32, int32, int32), 1 written back, frame 4
      0  add_int32 r1, r1, r0
      1  load_immediate r2, int32 2
      3  multiply_int32 r2, r0, r2
@@ -317,7 +317,7 @@ function 1 main () -> (int32, int32, int32), frame 4
      8  move r0, r3
      9  return_values r0, 3
 )text",
-     R"text(function 0 pair (int32, int32) -> (int32, int32, int32), 1 written back, frame 4
+     R"text(function 0 pair (int32, &mutable int32) -> (int32, int32, int32), 1 written back, frame 4
      0  add_int32 r1, r1, r0
      1  load_immediate r2, int32 2
      3  multiply_int32 r2, r0, r2

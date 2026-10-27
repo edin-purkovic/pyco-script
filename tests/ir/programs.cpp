@@ -54,7 +54,7 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
         .diagnostics = {.allocator = allocator},
         .program = {.allocator = allocator},
         .model = {.allocator = allocator},
-        .ir = {.allocator = ir_allocator, .functions = {.allocator = ir_allocator}, .types = {.allocator = ir_allocator}, .module_paths = {.allocator = ir_allocator}, ._by_symbol = {.allocator = ir_allocator}, .entry = -1},
+        .ir = {.allocator = ir_allocator, .functions = {.allocator = ir_allocator}, .types = {.allocator = ir_allocator}, .modes = {.allocator = ir_allocator}, .module_paths = {.allocator = ir_allocator}, ._by_symbol = {.allocator = ir_allocator}, .entry = -1},
         .compiled = false,
         .built = false,
         .violation = {.bytes = {.allocator = allocator}},

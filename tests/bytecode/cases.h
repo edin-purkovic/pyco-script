@@ -21,6 +21,9 @@ struct hand_function_t
     int32_t table_default;
     pyco::core::view_t<const pyco::bytecode::instruction_t> code;
     pyco::source::range_t name_range;
+    // Its parameters' modes (plans/003 09 R14); none for the last `write_back_count` parameters `&mutable` and the rest
+    // by value.
+    pyco::core::view_t<const pyco::bytecode::parameter_mode_t> modes;
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and

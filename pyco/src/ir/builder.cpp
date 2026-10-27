@@ -79,7 +79,7 @@ namespace pyco
                     .callable = module == 0,
                     .module_path_first = module < path_first.count ? path_first.data[module] : 0,
                     .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
-                    .signature = {.first_type = ir->types.count},
+                    .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
                     .built = false,
                 };
                 _empty_body(&function, allocator);
@@ -88,7 +88,7 @@ namespace pyco
                 bool kept = true;
                 for (uint32_t index = 0; index < parameters && kept; index++)
                 {
-                    kept = core::push(&ir->types, type_of(semantic::parameter_type(types, signature, index)));
+                    kept = core::push(&ir->types, type_of(semantic::parameter_type(types, signature, index))) && core::push(&ir->modes, semantic::parameter_mode(types, signature, index));
                 }
                 // The declared results: one type, or a `results` type of none or several.
                 semantic::type_t result = semantic::result_type(types, signature);

@@ -94,7 +94,7 @@ static size_t _stack_used(test::context_t *context, const char *text)
     build_program(context->allocator, &file, 1, false, &built);
     // build_program built it already; the IR is built again, alone, on the painted stack.
     ir::destroy(&built.ir);
-    built.ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+    built.ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
     const size_t size = 16u << 20;
     const size_t page = 16384;
     unsigned char *stack = built.compiled ? static_cast<unsigned char *>(aligned_alloc(page, size)) : nullptr;
@@ -205,7 +205,7 @@ void a_function_builds_alone(test::context_t *context)
     build_program(context->allocator, &file, 1, true, &built);
     PYCO_REQUIRE(context, built.compiled);
     ir::destroy(&built.ir);
-    built.ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+    built.ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
     PYCO_REQUIRE(context, ir::declare(&built.model, &built.program, &built.registry, &built.ir) && built.ir.functions.count == 2 && built.ir.entry == 1);
     PYCO_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 1));
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};

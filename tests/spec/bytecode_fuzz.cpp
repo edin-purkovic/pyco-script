@@ -2,14 +2,17 @@
 // that compiles, generated at O0 and optimized, its block copied to an allocation of exactly its size and mutated one
 // way, then verified on the heap, whose verdict is accepted or rejected and never refused. A rejection is counted by
 // its rule. An accepted mutant runs each of its functions in the evaluator's trusting mode, where a broken assumption
-// is the verifier's gap, and on `sanitize` ASan and UBSan watch the verifier and the runs alike. The mutations are
+// is the verifier's gap, then on the VM, held to the evaluator's run (plans/003 09 R8), whose debug net asserts what
+// the verifier proved; on `sanitize` ASan and UBSan watch the verifier and the runs alike. The mutations are
 // blind (a bit, a byte, a word) and structured, each found in the unmutated block, so the structured ones reach the
 // code's rules: an instruction's register, opcode or second word, a record's field, a section's extent, a table's word,
-// a debug entry, a switch's table named by a second switch or by none (AQ14), a load's type and a trap's code; and the
-// block itself cut short or misaligned, each copied to an allocation of exactly its bytes (R23).
+// a debug entry, a switch's table named by a second switch or by none (AQ14), a load's type, a trap's code and a
+// parameter's mode (plans/003 09 R14); and the block itself cut short or misaligned, each copied to an allocation of
+// exactly its bytes (R23).
 
 #include "cases.h"
 
+#include "differential/differential.h"
 #include "evaluator/evaluator.h"
 
 #include <pyco/src/bytecode/block.h>
@@ -46,12 +49,14 @@ enum class _mutation_t : uint32_t
     table_use,
     load_type,
     trap_code,
+    parameter_mode,
     cut,
     misaligned,
     count,
 };
 
-static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a debug entry", "a table's switch", "a load's type", "a trap's code", "the block cut short", "the block misaligned"};
+static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "the block cut short", "the block misaligned"};
+static_assert(PYCO_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
 static const allocator_t *const HEAP = nullptr;
@@ -391,6 +396,19 @@ static void _mutate(const bytecode::program_t *program, uint8_t *block, test::ra
             return;
         }
         break;
+    case _mutation_t::parameter_mode:
+    {
+        // Another mode, or a byte that is no mode, so record_mode and record_write_backs are met alone (plans/003 09
+        // R14). The block ends at a multiple of 8, so the word around any mode byte is the block's.
+        const bytecode::_extent_t &extent = header->sections[static_cast<uint32_t>(bytecode::_section_t::modes)];
+        if (extent.size == 0)
+        {
+            break;
+        }
+        uint32_t at = extent.offset + test::below(random, extent.size);
+        _set_byte(block, at & ~3u, at & 3u, (program->block[at] + 1 + test::below(random, bytecode::PARAMETER_MODE_COUNT)) % (bytecode::PARAMETER_MODE_COUNT + 1), change);
+        return;
+    }
     default:
         break;
     }
@@ -596,13 +614,29 @@ static void _print_census(const core::array_t<_corpus_block_t> *blocks)
     uint64_t calls = 0;
     uint64_t short_branches = 0;
     uint64_t entries = 0;
+    uint64_t modes[bytecode::PARAMETER_MODE_COUNT] = {};
+    // The debug info's bytes (plans/003 09 R15): its entries, the functions' name positions and the paths, of the
+    // blocks' bytes.
+    uint64_t block_bytes = 0;
+    uint64_t entry_bytes = 0;
+    uint64_t name_position_bytes = 0;
+    uint64_t path_bytes = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
     {
         const bytecode::program_t *program = bytecode::program(&blocks->data[index].program);
+        const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+        block_bytes += program->size;
+        entry_bytes += header->sections[static_cast<uint32_t>(bytecode::_section_t::debug)].size;
+        path_bytes += header->sections[static_cast<uint32_t>(bytecode::_section_t::paths)].size;
+        name_position_bytes += (header->flags & bytecode::_HAS_DEBUG) != 0 ? uint64_t(bytecode::function_count(program)) * sizeof(bytecode::debug_position_t) : 0;
         for (uint32_t function = 0; function < bytecode::function_count(program); function++)
         {
             bytecode::function_t chosen = bytecode::function(program, function);
             entries += chosen.entries.count;
+            for (uint32_t parameter = 0; parameter < chosen.modes.count; parameter++)
+            {
+                modes[static_cast<uint32_t>(chosen.modes.data[parameter])]++;
+            }
             instruction_t instruction = {};
             uint32_t words = 0;
             for (uint32_t at = 0; at < chosen.code.count && bytecode::decode(chosen.code.data, chosen.code.count, at, &instruction, &words); at += words)
@@ -616,8 +650,11 @@ static void _print_census(const core::array_t<_corpus_block_t> *blocks)
             }
         }
     }
-    printf("pyco-spec-tests: the bytecode fuzz's corpus: %u blocks: %llu traps, %llu loads, %llu switches, %llu calls, %llu short branches, %llu debug entries\n", blocks->count, static_cast<unsigned long long>(traps), static_cast<unsigned long long>(loads),
-           static_cast<unsigned long long>(switches), static_cast<unsigned long long>(calls), static_cast<unsigned long long>(short_branches), static_cast<unsigned long long>(entries));
+    printf("pyco-spec-tests: the bytecode fuzz's corpus: %u blocks: %llu traps, %llu loads, %llu switches, %llu calls, %llu short branches, %llu debug entries, parameters %llu by value, %llu &, %llu &mutable\n", blocks->count,
+           static_cast<unsigned long long>(traps), static_cast<unsigned long long>(loads), static_cast<unsigned long long>(switches), static_cast<unsigned long long>(calls), static_cast<unsigned long long>(short_branches),
+           static_cast<unsigned long long>(entries), static_cast<unsigned long long>(modes[0]), static_cast<unsigned long long>(modes[1]), static_cast<unsigned long long>(modes[2]));
+    printf("pyco-spec-tests: the bytecode fuzz's corpus: %llu bytes of blocks, the debug info's %llu in entries, %llu in name positions, %llu in paths\n", static_cast<unsigned long long>(block_bytes), static_cast<unsigned long long>(entry_bytes),
+           static_cast<unsigned long long>(name_position_bytes), static_cast<unsigned long long>(path_bytes));
 }
 
 // The corpus: each example that compiles, its bytecode at O0 as the spec's run made it, and at the optimized level,
@@ -682,6 +719,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     PYCO_REQUIRE(context, core::resize(&rejected, bytecode::rule_count()));
     uint32_t accepted = 0;
     uint64_t runs = 0;
+    uint64_t vm_runs = 0;
     bool sound = true;
     for (uint32_t step = 0; step < count && sound; step++)
     {
@@ -692,10 +730,18 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         PYCO_REQUIRE(context, _copy(original->block, original->size, 0, &copy));
         _change_t change = {};
         PYCO_REQUIRE(context, _mutate_copy(original, &copy, &random, &change));
-        const bytecode::program_t &mutant = copy.program;
+        // An accepted mutant's block moves into `verified_program`, which then owns the copy's allocation: no
+        // misaligned copy is accepted (block_size), so the block is the allocation, exactly its size.
+        bytecode::verified_program_t verified_program = {};
         bytecode::rejection_t rejection = {};
-        bytecode::verified_t verified = bytecode::verify(nullptr, &mutant, &rejection);
+        bytecode::verified_t verified = bytecode::verify(nullptr, &copy.program, &rejection, &verified_program);
         const char *what = nullptr;
+        core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+        if (verified == bytecode::verified_t::accepted)
+        {
+            PYCO_REQUIRE(context, bytecode::program(&verified_program)->block == copy.allocation);
+            copy = {};
+        }
         if (verified == bytecode::verified_t::refused)
         {
             what = "verifying it was refused on the heap";
@@ -707,16 +753,18 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         else
         {
             accepted++;
-            for (uint32_t function = 0; function < bytecode::function_count(&mutant) && what == nullptr; function++)
+            const bytecode::program_t *mutant = bytecode::program(&verified_program);
+            for (uint32_t function = 0; function < bytecode::function_count(mutant) && what == nullptr; function++)
             {
-                bytecode::function_t running = bytecode::function(&mutant, function);
+                bytecode::function_t running = bytecode::function(mutant, function);
                 uint64_t arguments[bytecode::PARAMETERS_MAXIMUM] = {};
                 for (uint32_t parameter = 0; parameter < running.parameters.count; parameter++)
                 {
                     arguments[parameter] = _canonical(running.parameters.data[parameter], &random);
                 }
                 evaluator::outcome_t outcome = {.allocator = context->allocator};
-                evaluator::ran_t ran = evaluator::run(&mutant, function, {arguments, running.parameters.count}, {.recursion_limit = 16, .step_budget = 2000}, &outcome, evaluator::mode_t::trusting);
+                const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 2000};
+                evaluator::ran_t ran = evaluator::run(mutant, function, {arguments, running.parameters.count}, limits, &outcome, evaluator::mode_t::trusting);
                 runs++;
                 if (ran == evaluator::ran_t::gap)
                 {
@@ -728,6 +776,20 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                 {
                     what = "an accepted mutant's run was refused";
                 }
+                else
+                {
+                    differential::compared_t compared = differential::vm_alike(context->allocator, &verified_program, function, {arguments, running.parameters.count}, limits, &outcome, &difference);
+                    vm_runs++;
+                    if (compared == differential::compared_t::refused)
+                    {
+                        what = "an accepted mutant's VM run was refused";
+                    }
+                    else if (compared != differential::compared_t::alike)
+                    {
+                        printf("the VM's run of function %u: %.*s\n", function, static_cast<int>(difference.bytes.count), difference.bytes.data);
+                        what = "an accepted mutant ran on the VM unlike the evaluator";
+                    }
+                }
                 evaluator::destroy(&outcome);
             }
         }
@@ -738,9 +800,11 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                    chosen.optimized ? "optimized" : "at O0", _MUTATION_NAMES[static_cast<uint32_t>(change.mutation)], change.offset, static_cast<unsigned long long>(change.before), static_cast<unsigned long long>(change.after), what);
             sound = false;
         }
+        core::destroy(&difference.bytes);
+        bytecode::destroy(&verified_program);
         _free_copy(&copy);
     }
-    printf("pyco-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs\n", count, blocks.count, accepted, static_cast<unsigned long long>(runs));
+    printf("pyco-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM\n", count, blocks.count, accepted, static_cast<unsigned long long>(runs), static_cast<unsigned long long>(vm_runs));
     core::string_builder_t line = {.bytes = {.allocator = context->allocator}};
     bool written = core::append(&line, core::text("pyco-spec-tests: the bytecode fuzz's rejections by rule:"));
     for (uint32_t rule = 0; rule < bytecode::rule_count() && written; rule++)

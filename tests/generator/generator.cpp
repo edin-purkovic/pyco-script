@@ -1,0 +1,2012 @@
+// generator/generator.cpp - the program generator (generator.h, plans/003 10 R1, R2): source text drawn from M3's
+// subset under a swarm mask, its productions read from one table, each guarded unless a trap is planted, with the
+// ranges the reducer needs and the census the fuzz prints.
+
+#include "generator.h"
+
+#include <pyco/src/core/numbers.h>
+
+#include <stdio.h>
+#include <string.h>
+
+namespace pyco
+{
+    namespace generator
+    {
+        using ir::opcode_t;
+        using ir::operand_types_t;
+        using ir::trap_t;
+        using ir::type_t;
+
+        // ---- the productions ----------------------------------------------------------------------------------------
+
+        static const production_t _PRODUCTIONS[] = {
+            {opcode_t::add, operand_types_t::integers, shape_t::infix, guard_t::small_operands, "+", trap_t::integer_overflow},
+            {opcode_t::subtract, operand_types_t::integers, shape_t::infix, guard_t::unsigned_minuend, "-", trap_t::integer_overflow},
+            {opcode_t::multiply, operand_types_t::integers, shape_t::infix, guard_t::small_operands, "*", trap_t::integer_overflow},
+            {opcode_t::divide, operand_types_t::integers, shape_t::infix, guard_t::divisor, "/", trap_t::division_by_zero},
+            {opcode_t::remainder, operand_types_t::integers, shape_t::infix, guard_t::divisor, "%", trap_t::division_by_zero},
+            {opcode_t::negate, operand_types_t::signed_integers, shape_t::prefix, guard_t::magnitude, "-", trap_t::integer_overflow},
+            {opcode_t::absolute, operand_types_t::signed_integers, shape_t::call_one, guard_t::magnitude, "abs", trap_t::integer_overflow},
+            {opcode_t::shift_left, operand_types_t::integers, shape_t::shift, guard_t::count, "<<", trap_t::shift_out_of_range},
+            {opcode_t::shift_right, operand_types_t::integers, shape_t::shift, guard_t::count, ">>", trap_t::shift_out_of_range},
+            {opcode_t::convert_checked, operand_types_t::numeric, shape_t::conversion, guard_t::conversion, "", trap_t::conversion_out_of_range},
+            {opcode_t::float_add, operand_types_t::floats, shape_t::infix, guard_t::none, "+", trap_t::none},
+            {opcode_t::float_subtract, operand_types_t::floats, shape_t::infix, guard_t::none, "-", trap_t::none},
+            {opcode_t::float_multiply, operand_types_t::floats, shape_t::infix, guard_t::none, "*", trap_t::none},
+            {opcode_t::float_divide, operand_types_t::floats, shape_t::infix, guard_t::divisor, "/", trap_t::none},
+            {opcode_t::float_remainder, operand_types_t::floats, shape_t::infix, guard_t::divisor, "%", trap_t::none},
+            {opcode_t::float_negate, operand_types_t::floats, shape_t::prefix, guard_t::none, "-", trap_t::none},
+            {opcode_t::float_absolute, operand_types_t::floats, shape_t::call_one, guard_t::none, "abs", trap_t::none},
+            {opcode_t::bit_and, operand_types_t::integers, shape_t::infix, guard_t::none, "&", trap_t::none},
+            {opcode_t::bit_or, operand_types_t::integers, shape_t::infix, guard_t::none, "|", trap_t::none},
+            {opcode_t::bit_xor, operand_types_t::integers, shape_t::infix, guard_t::none, "^", trap_t::none},
+            {opcode_t::bit_not, operand_types_t::integers, shape_t::prefix, guard_t::none, "~", trap_t::none},
+            {opcode_t::logic_not, operand_types_t::bools, shape_t::prefix, guard_t::none, "!", trap_t::none},
+            {opcode_t::equal, operand_types_t::scalars, shape_t::comparison, guard_t::none, "==", trap_t::none},
+            {opcode_t::not_equal, operand_types_t::scalars, shape_t::comparison, guard_t::none, "!=", trap_t::none},
+            {opcode_t::less, operand_types_t::numeric, shape_t::comparison, guard_t::none, "<", trap_t::none},
+            {opcode_t::less_equal, operand_types_t::numeric, shape_t::comparison, guard_t::none, "<=", trap_t::none},
+            {opcode_t::greater, operand_types_t::numeric, shape_t::comparison, guard_t::none, ">", trap_t::none},
+            {opcode_t::greater_equal, operand_types_t::numeric, shape_t::comparison, guard_t::none, ">=", trap_t::none},
+            {opcode_t::minimum, operand_types_t::numeric, shape_t::call_two, guard_t::none, "min", trap_t::none},
+            {opcode_t::maximum, operand_types_t::numeric, shape_t::call_two, guard_t::none, "max", trap_t::none},
+            {opcode_t::clamp, operand_types_t::numeric, shape_t::call_three, guard_t::none, "clamp", trap_t::none},
+            {opcode_t::wrapping_add, operand_types_t::integers, shape_t::call_two, guard_t::none, "wrapping_add", trap_t::none},
+            {opcode_t::wrapping_subtract, operand_types_t::integers, shape_t::call_two, guard_t::none, "wrapping_sub", trap_t::none},
+            {opcode_t::wrapping_multiply, operand_types_t::integers, shape_t::call_two, guard_t::none, "wrapping_mul", trap_t::none},
+            {opcode_t::wrapping_negate, operand_types_t::integers, shape_t::call_one, guard_t::none, "wrapping_neg", trap_t::none},
+            {opcode_t::saturating_add, operand_types_t::integers, shape_t::call_two, guard_t::none, "saturating_add", trap_t::none},
+            {opcode_t::saturating_subtract, operand_types_t::integers, shape_t::call_two, guard_t::none, "saturating_sub", trap_t::none},
+            {opcode_t::saturating_multiply, operand_types_t::integers, shape_t::call_two, guard_t::none, "saturating_mul", trap_t::none},
+            {opcode_t::saturating_negate, operand_types_t::integers, shape_t::call_one, guard_t::none, "saturating_neg", trap_t::none},
+            {opcode_t::rotate_left, operand_types_t::integers, shape_t::rotation, guard_t::none, "rotate_left", trap_t::none},
+            {opcode_t::rotate_right, operand_types_t::integers, shape_t::rotation, guard_t::none, "rotate_right", trap_t::none},
+            {opcode_t::convert, operand_types_t::scalars, shape_t::conversion, guard_t::none, "", trap_t::none},
+            {opcode_t::saturating_convert, operand_types_t::numeric, shape_t::deliberate, guard_t::none, "saturating_convert", trap_t::none},
+            {opcode_t::wrapping_convert, operand_types_t::integers, shape_t::deliberate, guard_t::none, "wrapping_convert", trap_t::none},
+            {opcode_t::bit_cast, operand_types_t::numeric, shape_t::deliberate, guard_t::none, "bit_cast", trap_t::none},
+        };
+
+        core::view_t<const production_t> productions()
+        {
+            return {_PRODUCTIONS, PYCO_COUNT_OF(_PRODUCTIONS)};
+        }
+
+        ir::opcode_t conversion_of(type_t from, type_t to)
+        {
+            if (ir::same(from, to) || ir::same(to, ir::TYPE_BOOL))
+            {
+                return opcode_t::step;
+            }
+            if (ir::same(from, ir::TYPE_BOOL) || ir::is_float(to))
+            {
+                return opcode_t::convert; // a bool is 0 or 1; an integer or a float rounds to the nearest float
+            }
+            if (ir::is_float(from))
+            {
+                return opcode_t::convert_checked; // truncated, and out of range for NaN, an infinity or a large value
+            }
+            // An integer to an integer: every value fits a type of its signedness at least as wide, and an unsigned
+            // one fits a signed type wider than it.
+            bool same_signedness = ir::is_signed(from) == ir::is_signed(to) && ir::bit_width(to) >= ir::bit_width(from);
+            bool widened = !ir::is_signed(from) && ir::is_signed(to) && ir::bit_width(to) > ir::bit_width(from);
+            bool holds = same_signedness || widened;
+            return holds ? opcode_t::convert : opcode_t::convert_checked;
+        }
+
+        bool deliberate_of(opcode_t opcode, type_t from, type_t to)
+        {
+            if (ir::same(from, ir::TYPE_BOOL) || ir::same(to, ir::TYPE_BOOL) || ir::same(from, to))
+            {
+                return false;
+            }
+            switch (opcode)
+            {
+            case opcode_t::saturating_convert:
+                return ir::is_integer(to) || (ir::same(from, ir::TYPE_FLOAT64) && ir::same(to, ir::TYPE_FLOAT32));
+            case opcode_t::wrapping_convert:
+                return ir::is_integer(from) && ir::is_integer(to);
+            case opcode_t::bit_cast:
+                return ir::bit_width(from) == ir::bit_width(to);
+            default:
+                return false;
+            }
+        }
+
+        static const char *const _CONSTRUCT_NAMES[] = {"functions", "by-value parameters", "& parameters", "&mutable parameters", "several results", "calls", "nested calls", "module calls", "recursions", "ifs", "elses", "whiles", "endless loops", "fors", "labels", "breaks", "continues", "early returns",
+                                                       "defers", "constants", "ternaries", "asserts", "compound assignments", "multiple assignments", "discards", "modules", "pressure functions"};
+        static_assert(PYCO_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
+
+        core::string_view_t construct_name(construct_t construct)
+        {
+            return core::text(_CONSTRUCT_NAMES[static_cast<uint32_t>(construct)]);
+        }
+
+        // ---- the generator's state ----------------------------------------------------------------------------------
+
+        constexpr uint32_t _PARAMETERS_MOST = 4;
+        constexpr uint32_t _RESULTS_MOST = 3;
+
+        enum class _mode_t : uint8_t
+        {
+            value = 0,
+            reference,
+            mutable_reference,
+        };
+
+        // A value in scope: a local, a parameter or a loop's variable.
+        struct _variable_t
+        {
+            uint32_t number;
+            type_t type;
+            bool assignable; // a local or a `&mutable` parameter, and not a loop's counter or variable
+        };
+
+        // A function the program has: drawn, then written.
+        struct _function_t
+        {
+            uint32_t number;
+            uint32_t module; // 0 the root, k the module m_k
+            bool exported;
+            bool recursive; // its first parameter is the depth, an int
+            uint32_t parameter_count;
+            type_t parameters[_PARAMETERS_MOST];
+            _mode_t modes[_PARAMETERS_MOST];
+            uint32_t result_count;
+            type_t results[_RESULTS_MOST];
+        };
+
+        // A module constant: untyped, an integer from 0 to 100 or a float, adapting to the operand beside it.
+        struct _constant_t
+        {
+            uint32_t number;
+            uint32_t module;
+            bool is_float;
+        };
+
+        struct _state_t
+        {
+            test::random_t *random;
+            options_t options;
+            program_t *program;
+            core::string_builder_t out; // the file being written
+            uint32_t module;            // the file's module: 0 the root
+            uint32_t file;              // its index among the program's files, once it is added
+            uint32_t indent;
+            uint32_t written; // the finished files' bytes
+            core::array_t<_variable_t> scope;
+            core::array_t<_function_t> functions;
+            core::array_t<_constant_t> constants;
+            core::array_t<uint32_t> labels; // each enclosing loop's label, 0 for none
+            uint32_t next_name;
+            uint32_t loop_depth;
+            bool in_defer;
+            uint32_t current; // the function being written, an index into `functions`, or UINT32_MAX for `main`
+            type_t main_results[_RESULTS_MOST];
+            uint32_t main_result_count;
+            uint32_t pressure_number; // the pressure function's, 0 for none
+            bool kept;                // false once an allocator refused
+        };
+
+        static bool _has(const _state_t *state, uint32_t feature)
+        {
+            return (state->program->features & feature) != 0;
+        }
+
+        static uint32_t _below(_state_t *state, uint32_t bound)
+        {
+            return test::below(state->random, bound);
+        }
+
+        static bool _chance(_state_t *state, uint32_t per_thousand)
+        {
+            return _below(state, 1000) < per_thousand;
+        }
+
+        static bool _spent(const _state_t *state)
+        {
+            return state->written + state->out.bytes.count >= state->options.byte_budget;
+        }
+
+        static void _write(_state_t *state, const char *text)
+        {
+            state->kept = state->kept && core::append(&state->out, core::text(text));
+        }
+
+        static void _write_unsigned(_state_t *state, uint64_t value)
+        {
+            state->kept = state->kept && core::append_unsigned(&state->out, value);
+        }
+
+        static void _write_name(_state_t *state, const char *prefix, uint32_t number)
+        {
+            _write(state, prefix);
+            _write_unsigned(state, number);
+        }
+
+        static void _write_indent(_state_t *state)
+        {
+            state->kept = state->kept && core::append_repeated(&state->out, ' ', 4 * state->indent);
+        }
+
+        static uint32_t _here(const _state_t *state)
+        {
+            return state->out.bytes.count;
+        }
+
+        static void _record(_state_t *state, uint32_t first, range_kind_t kind, type_t type)
+        {
+            range_t range = {.file = state->file, .first = first, .end = _here(state), .kind = kind, .type = type};
+            state->kept = state->kept && core::push(&state->program->ranges, range);
+        }
+
+        static void _count(_state_t *state, construct_t construct)
+        {
+            state->program->constructs[static_cast<uint32_t>(construct)]++;
+        }
+
+        static uint32_t _name(_state_t *state)
+        {
+            return ++state->next_name;
+        }
+
+        // ---- types and literals -------------------------------------------------------------------------------------
+
+        static const char *_type_name(_state_t *state, type_t type)
+        {
+            switch (type._value)
+            {
+            case 1:
+                return "bool";
+            case 2:
+                return "int8";
+            case 3:
+                return "int16";
+            case 4:
+                return _below(state, 2) == 0 ? "int" : "int32";
+            case 5:
+                return "int64";
+            case 6:
+                return "uint8";
+            case 7:
+                return "uint16";
+            case 8:
+                return "uint32";
+            case 9:
+                return "uint64";
+            case 10:
+                return _below(state, 2) == 0 ? "float" : "float32";
+            case 11:
+                return "float64";
+            default:
+                return "none";
+            }
+        }
+
+        // A type the mask allows; a bool only when asked for and allowed.
+        static type_t _type(_state_t *state, bool bools)
+        {
+            type_t choices[ir::TYPE_COUNT] = {};
+            uint32_t count = 0;
+            choices[count++] = ir::TYPE_INT32;
+            if (_has(state, FEATURE_NARROW_INTEGERS))
+            {
+                choices[count++] = ir::TYPE_INT8;
+                choices[count++] = ir::TYPE_INT16;
+                choices[count++] = ir::TYPE_UINT8;
+                choices[count++] = ir::TYPE_UINT16;
+            }
+            if (_has(state, FEATURE_WIDE_INTEGERS))
+            {
+                choices[count++] = ir::TYPE_INT64;
+                choices[count++] = ir::TYPE_UINT32;
+                choices[count++] = ir::TYPE_UINT64;
+            }
+            if (_has(state, FEATURE_FLOATS))
+            {
+                choices[count++] = ir::TYPE_FLOAT32;
+                choices[count++] = ir::TYPE_FLOAT64;
+            }
+            if (bools && _has(state, FEATURE_BOOLS))
+            {
+                choices[count++] = ir::TYPE_BOOL;
+            }
+            return choices[_below(state, count)];
+        }
+
+        // The smallest and largest values of an integer type, as the literals that spell them.
+        static const char *const _SMALLEST[] = {"", "", "-128", "-32768", "-2147483648", "-9223372036854775808", "0", "0", "0", "0"};
+        static const char *const _LARGEST[] = {"", "", "127", "32767", "2147483647", "9223372036854775807", "255", "65535", "4294967295", "18446744073709551615"};
+        static const char *const _FLOATS[] = {"0.0", "0.5", "1.5", "-2.25", "100.0", "-0.0", "3.0e38", "1.0e-40", "0.1", "12345.678"};
+
+        // A literal of `type`, typed (`int8(5)`), so it never meets an untyped constant's exact arithmetic.
+        static void _literal(_state_t *state, type_t type)
+        {
+            if (ir::same(type, ir::TYPE_BOOL))
+            {
+                _write(state, _below(state, 2) == 0 ? "true" : "false");
+                return;
+            }
+            _write(state, _type_name(state, type));
+            _write(state, "(");
+            if (ir::is_float(type))
+            {
+                // float32's largest finite is 3.4e38; 1.0e-40 is a float32 subnormal.
+                const char *value = _FLOATS[_below(state, PYCO_COUNT_OF(_FLOATS))];
+                _write(state, ir::same(type, ir::TYPE_FLOAT32) && strcmp(value, "3.0e38") == 0 ? "3.0e30" : value);
+            }
+            else
+            {
+                uint32_t pick = _below(state, 10);
+                if (pick == 0)
+                {
+                    _write(state, _SMALLEST[type._value]);
+                }
+                else if (pick == 1)
+                {
+                    _write(state, _LARGEST[type._value]);
+                }
+                else
+                {
+                    if (ir::is_signed(type) && _below(state, 3) == 0)
+                    {
+                        _write(state, "-");
+                    }
+                    _write_unsigned(state, _below(state, 20));
+                }
+            }
+            _write(state, ")");
+        }
+
+        // The largest or the smallest value of an integer type, typed: `int8(127)`.
+        static void _extreme(_state_t *state, type_t type, bool largest)
+        {
+            _write(state, _type_name(state, type));
+            _write(state, "(");
+            _write(state, largest ? _LARGEST[type._value] : _SMALLEST[type._value]);
+            _write(state, ")");
+        }
+
+        // ---- the scope ----------------------------------------------------------------------------------------------
+
+        static uint32_t _declare(_state_t *state, type_t type, bool assignable)
+        {
+            uint32_t number = _name(state);
+            _variable_t variable = {.number = number, .type = type, .assignable = assignable};
+            state->kept = state->kept && core::push(&state->scope, variable);
+            state->program->types[type._value]++;
+            return number;
+        }
+
+        // A variable of `type` in scope, assignable when asked, picked at random; false when there is none.
+        static bool _pick_variable(_state_t *state, type_t type, bool assignable, _variable_t *picked)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->scope.count; index++)
+            {
+                const _variable_t &variable = state->scope.data[index];
+                count += ir::same(variable.type, type) && (!assignable || variable.assignable) ? 1 : 0;
+            }
+            if (count == 0)
+            {
+                return false;
+            }
+            uint32_t chosen = _below(state, count);
+            for (uint32_t index = 0; index < state->scope.count; index++)
+            {
+                const _variable_t &variable = state->scope.data[index];
+                if (ir::same(variable.type, type) && (!assignable || variable.assignable) && chosen-- == 0)
+                {
+                    *picked = variable;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // ---- expressions --------------------------------------------------------------------------------------------
+
+        static bool _expression(_state_t *state, type_t type, uint32_t depth);
+
+        // Whether a function may be called in an expression of `type` from where the generator is: one result of the
+        // type, no `&mutable` parameter, drawn before the function being written, and the root's or exported.
+        static bool _callable_in_expression(const _state_t *state, const _function_t &function, type_t type)
+        {
+            if (function.result_count != 1 || !ir::same(function.results[0], type))
+            {
+                return false;
+            }
+            for (uint32_t parameter = 0; parameter < function.parameter_count; parameter++)
+            {
+                if (function.modes[parameter] == _mode_t::mutable_reference)
+                {
+                    return false;
+                }
+            }
+            bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
+            bool visible = function.module == state->module || (state->module == 0 && function.exported);
+            return earlier && visible && !function.recursive;
+        }
+
+        // `f_n` or `m_k.f_n`, as the current file calls it.
+        static void _write_callee(_state_t *state, const _function_t &function)
+        {
+            if (function.module != state->module)
+            {
+                _write_name(state, "m_", function.module);
+                _write(state, ".");
+                _count(state, construct_t::module_call);
+            }
+            _write_name(state, "f_", function.number);
+        }
+
+        // A recursive function's call: its depth guarded to 0..7, or planted past the recursion limit.
+        static bool _recursive_call(_state_t *state, const _function_t &function, uint32_t depth)
+        {
+            _write_callee(state, function);
+            _write(state, "(");
+            if (_has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand))
+            {
+                _write(state, "int(200)");
+                state->program->planted[static_cast<uint32_t>(trap_t::stack_overflow)]++;
+            }
+            else
+            {
+                _write(state, "(");
+                bool varying = _expression(state, ir::TYPE_INT32, depth);
+                _write(state, " & 7)");
+                PYCO_UNUSED(varying);
+            }
+            _write(state, ", ");
+            _expression(state, function.parameters[1], depth);
+            _write(state, ")");
+            _count(state, construct_t::recursion);
+            return true;
+        }
+
+        // A call of `function`'s arguments, none `&mutable`.
+        static void _arguments(_state_t *state, const _function_t &function, uint32_t depth)
+        {
+            _write(state, "(");
+            for (uint32_t parameter = 0; parameter < function.parameter_count; parameter++)
+            {
+                _write(state, parameter > 0 ? ", " : "");
+                uint32_t first = _here(state);
+                _expression(state, function.parameters[parameter], depth);
+                PYCO_UNUSED(first);
+                _count(state, construct_t::nested_call);
+            }
+            _write(state, ")");
+        }
+
+        // A leaf of `type`: a variable, a literal or a call. True when it may vary at run time, so a planted trap
+        // beside it is a run's, not a constant's that the checker reports (E0304, E0306).
+        static bool _leaf(_state_t *state, type_t type, uint32_t depth)
+        {
+            uint32_t pick = _below(state, 10);
+            _variable_t variable = {};
+            if (pick < 5 && _pick_variable(state, type, false, &variable))
+            {
+                _write_name(state, "v_", variable.number);
+                return true;
+            }
+            if (pick < 7 && depth > 0 && _has(state, FEATURE_CALLS))
+            {
+                uint32_t count = 0;
+                for (uint32_t index = 0; index < state->functions.count; index++)
+                {
+                    count += _callable_in_expression(state, state->functions.data[index], type) ? 1 : 0;
+                }
+                if (count > 0)
+                {
+                    uint32_t chosen = _below(state, count);
+                    for (uint32_t index = 0; index < state->functions.count; index++)
+                    {
+                        const _function_t &function = state->functions.data[index];
+                        if (_callable_in_expression(state, function, type) && chosen-- == 0)
+                        {
+                            _write_callee(state, function);
+                            _arguments(state, function, depth - 1);
+                            _count(state, construct_t::call);
+                            return true;
+                        }
+                    }
+                }
+            }
+            _literal(state, type);
+            return false;
+        }
+
+        // An untyped module constant beside a typed operand, when the file has one of the kind; else an expression.
+        static bool _operand(_state_t *state, type_t type, uint32_t depth)
+        {
+            if (_has(state, FEATURE_CONSTANTS) && !ir::same(type, ir::TYPE_BOOL) && _below(state, 4) == 0)
+            {
+                bool is_float = ir::is_float(type);
+                for (uint32_t index = 0; index < state->constants.count; index++)
+                {
+                    const _constant_t &constant = state->constants.data[index];
+                    if (constant.module == state->module && constant.is_float == is_float && _below(state, 2) == 0)
+                    {
+                        _write_name(state, "K_", constant.number);
+                        return false;
+                    }
+                }
+            }
+            return _expression(state, type, depth);
+        }
+
+        static bool _planted(_state_t *state, const production_t &production)
+        {
+            if (production.planted == trap_t::none || !_has(state, FEATURE_TRAPS) || !_chance(state, state->options.trap_per_thousand))
+            {
+                return false;
+            }
+            state->program->planted[static_cast<uint32_t>(production.planted)]++;
+            return true;
+        }
+
+        // Whether `production` writes a value of `type`, from operands of its own type.
+        static bool _serves(const production_t &production, type_t type)
+        {
+            switch (production.operand_types)
+            {
+            case operand_types_t::integers:
+                return ir::is_integer(type);
+            case operand_types_t::signed_integers:
+                return ir::is_signed(type);
+            case operand_types_t::floats:
+                return ir::is_float(type);
+            case operand_types_t::numeric:
+                return ir::is_integer(type) || ir::is_float(type);
+            case operand_types_t::scalars:
+                return true;
+            case operand_types_t::bools:
+                return ir::same(type, ir::TYPE_BOOL);
+            default:
+                return false;
+            }
+        }
+
+        static bool _allowed(const _state_t *state, const production_t &production)
+        {
+            switch (production.opcode)
+            {
+            case opcode_t::bit_and:
+            case opcode_t::bit_or:
+            case opcode_t::bit_xor:
+            case opcode_t::bit_not:
+            case opcode_t::shift_left:
+            case opcode_t::shift_right:
+            case opcode_t::rotate_left:
+            case opcode_t::rotate_right:
+                return _has(state, FEATURE_BITS);
+            case opcode_t::convert:
+            case opcode_t::convert_checked:
+            case opcode_t::saturating_convert:
+            case opcode_t::wrapping_convert:
+            case opcode_t::bit_cast:
+                return _has(state, FEATURE_CONVERSIONS);
+            case opcode_t::absolute:
+            case opcode_t::float_absolute:
+            case opcode_t::minimum:
+            case opcode_t::maximum:
+            case opcode_t::clamp:
+            case opcode_t::wrapping_add:
+            case opcode_t::wrapping_subtract:
+            case opcode_t::wrapping_multiply:
+            case opcode_t::wrapping_negate:
+            case opcode_t::saturating_add:
+            case opcode_t::saturating_subtract:
+            case opcode_t::saturating_multiply:
+            case opcode_t::saturating_negate:
+                return _has(state, FEATURE_BUILT_INS);
+            default:
+                return true;
+            }
+        }
+
+        // An integer type the mask allows, for a shift's or a rotation's count.
+        static type_t _integer_type(_state_t *state)
+        {
+            type_t type = _type(state, false);
+            return ir::is_float(type) ? ir::TYPE_INT32 : type;
+        }
+
+        // A conversion's source for `to`: a type `T(x)` or the deliberate conversion converts from.
+        static bool _source_for(_state_t *state, const production_t &production, type_t to, type_t *from)
+        {
+            for (uint32_t attempt = 0; attempt < 8; attempt++)
+            {
+                type_t candidate = _type(state, true);
+                bool converts = production.shape == shape_t::conversion ? conversion_of(candidate, to) == production.opcode : deliberate_of(production.opcode, candidate, to);
+                if (converts)
+                {
+                    *from = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // `production` of `type`, guarded unless a trap is planted. True when it may vary at run time.
+        static bool _production(_state_t *state, const production_t &production, type_t type, uint32_t depth)
+        {
+            bool planted = false;
+            bool varying = false;
+            // What varies where a planted trap would be: its operands, or a shift's count alone.
+            bool trap_varies = false;
+            uint32_t width = ir::bit_width(type);
+            uint32_t mark = _here(state);
+            uint32_t ranges = state->program->ranges.count;
+            switch (production.shape)
+            {
+            case shape_t::infix:
+            {
+                // Guarded: each operand masked, or the divisor kept from zero. Planted: an operand masked to zero and
+                // the type's extreme beside it, so the operation traps whenever it runs (R2), at a run, never at a
+                // constant the checker folds, since `a & 0` is a constant only when `a` is.
+                bool guarded = production.guard != guard_t::none;
+                planted = guarded && _planted(state, production);
+                bool divides = production.guard == guard_t::divisor;
+                bool unsigned_difference = production.guard == guard_t::unsigned_minuend && !ir::is_signed(type);
+                bool masked = guarded && !planted && !divides;
+                bool extreme = planted && !divides;
+                _write(state, "(");
+                _write(state, masked || extreme ? "((" : "");
+                varying = _expression(state, type, depth - 1);
+                if (extreme)
+                {
+                    _write(state, " & 0) | ");
+                    _extreme(state, type, production.opcode != opcode_t::subtract);
+                }
+                else if (masked)
+                {
+                    _write(state, unsigned_difference ? " | 16)" : " & 15)");
+                }
+                _write(state, masked || extreme ? ")" : "");
+                _write(state, " ");
+                _write(state, production.spelling);
+                _write(state, " ");
+                bool divisor = guarded && !planted && divides;
+                if (divisor)
+                {
+                    _write(state, ir::is_float(type) ? "(abs(" : "((");
+                }
+                _write(state, extreme ? "((" : masked || (planted && divides) ? "("
+                                                                              : "");
+                // An untyped constant only where it adapts to the typed operand beside it: never inside a guard, where
+                // `abs(K)` alone would take its default type.
+                bool second = divisor || planted ? _expression(state, type, depth - 1) : _operand(state, type, depth - 1);
+                varying = varying || second;
+                if (divisor)
+                {
+                    _write(state, ir::is_float(type) ? ") + 0.5)" : " & 7) | 1)");
+                }
+                else if (planted && divides)
+                {
+                    _write(state, " & 0)");
+                }
+                else if (extreme)
+                {
+                    _write(state, production.opcode == opcode_t::multiply ? " & 0) | 2)" : " & 0) | 1)");
+                }
+                else if (masked)
+                {
+                    _write(state, production.opcode == opcode_t::multiply ? " & 7)" : " & 15)");
+                }
+                _write(state, ")");
+                // A constant zero divisor is E0306 whatever the dividend, so a planted division needs its divisor to
+                // vary.
+                trap_varies = divides ? second : varying;
+                break;
+            }
+            case shape_t::prefix:
+            {
+                planted = production.guard != guard_t::none && _planted(state, production);
+                bool masked = production.guard == guard_t::magnitude && !planted;
+                _write(state, production.spelling);
+                _write(state, masked || planted ? "((" : "(");
+                varying = _expression(state, type, depth - 1);
+                if (planted)
+                {
+                    // The smallest value, whose negation does not fit.
+                    _write(state, " & 0) | ");
+                    _extreme(state, type, false);
+                    _write(state, ")");
+                }
+                else
+                {
+                    _write(state, masked ? " & 63))" : ")");
+                }
+                trap_varies = varying;
+                break;
+            }
+            case shape_t::call_one:
+            {
+                planted = production.guard != guard_t::none && _planted(state, production);
+                bool masked = production.guard == guard_t::magnitude && !planted;
+                _write(state, production.spelling);
+                _write(state, masked || planted ? "((" : "(");
+                varying = _expression(state, type, depth - 1);
+                if (planted)
+                {
+                    _write(state, " & 0) | ");
+                    _extreme(state, type, false);
+                    _write(state, ")");
+                }
+                else
+                {
+                    _write(state, masked ? " & 63))" : ")");
+                }
+                trap_varies = varying;
+                break;
+            }
+            case shape_t::call_two:
+            case shape_t::call_three:
+            {
+                _write(state, production.spelling);
+                _write(state, "(");
+                varying = _expression(state, type, depth - 1);
+                _write(state, ", ");
+                varying = _operand(state, type, depth - 1) || varying;
+                if (production.shape == shape_t::call_three)
+                {
+                    _write(state, ", ");
+                    varying = _operand(state, type, depth - 1) || varying;
+                }
+                _write(state, ")");
+                break;
+            }
+            case shape_t::shift:
+            case shape_t::rotation:
+            {
+                type_t count_type = _integer_type(state);
+                planted = production.shape == shape_t::shift && _planted(state, production);
+                _write(state, production.shape == shape_t::shift ? "(" : production.spelling);
+                _write(state, production.shape == shape_t::shift ? "" : "(");
+                varying = _expression(state, type, depth - 1);
+                _write(state, production.shape == shape_t::shift ? " " : ", ");
+                _write(state, production.shape == shape_t::shift ? production.spelling : "");
+                _write(state, production.shape != shape_t::shift ? "" : planted ? " (("
+                                                                                : " (");
+                bool count_varies = _expression(state, count_type, depth - 1);
+                if (production.shape == shape_t::shift)
+                {
+                    // Guarded, a count masked into range; planted, one of the type's width, which is out of it.
+                    _write(state, planted ? " & 0) | " : " & ");
+                    _write_unsigned(state, planted ? width : width - 1);
+                }
+                _write(state, production.shape == shape_t::shift ? "))" : ")");
+                varying = varying || count_varies;
+                // A constant count out of range is E0307, the checker's.
+                trap_varies = count_varies;
+                break;
+            }
+            case shape_t::comparison:
+            {
+                type_t operands = _type(state, production.operand_types == operand_types_t::scalars);
+                _write(state, "(");
+                varying = _expression(state, operands, depth - 1);
+                _write(state, " ");
+                _write(state, production.spelling);
+                _write(state, " ");
+                varying = _expression(state, operands, depth - 1) || varying;
+                _write(state, ")");
+                break;
+            }
+            case shape_t::conversion:
+            {
+                type_t from = {};
+                if (!_source_for(state, production, type, &from))
+                {
+                    return _leaf(state, type, depth);
+                }
+                planted = production.opcode == opcode_t::convert_checked && _planted(state, production);
+                bool guarded = production.opcode == opcode_t::convert_checked && !planted;
+                if (guarded && ir::is_float(from))
+                {
+                    // NaN, an infinity or a large value would trap: compared with itself, NaN is not taken, and
+                    // clamped, an infinity or a large value is in every integer type's range.
+                    uint32_t number = 0;
+                    _variable_t variable = {};
+                    if (_pick_variable(state, from, false, &variable))
+                    {
+                        number = variable.number;
+                    }
+                    if (number == 0)
+                    {
+                        _literal(state, type);
+                        return false;
+                    }
+                    _write(state, "(if v_");
+                    _write_unsigned(state, number);
+                    _write(state, " == v_");
+                    _write_unsigned(state, number);
+                    _write(state, " then ");
+                    _write(state, _type_name(state, type));
+                    _write(state, "(clamp(v_");
+                    _write_unsigned(state, number);
+                    _write(state, ir::is_signed(type) ? ", -50.0, 50.0)) else " : ", 0.0, 50.0)) else ");
+                    _literal(state, type);
+                    _write(state, ")");
+                    varying = true;
+                    break;
+                }
+                _write(state, _type_name(state, type));
+                _write(state, guarded || planted ? "((" : "(");
+                varying = _expression(state, from, depth - 1);
+                if (planted && ir::is_float(from))
+                {
+                    // Past every integer type's range, and NaN for a NaN or an infinity.
+                    _write(state, " * 0.0) + 1.0e20)");
+                }
+                else if (planted)
+                {
+                    // The source's extreme the target can't hold: a signed source's smallest for an unsigned target,
+                    // else its largest, past a narrower type's or a signed type's of the width.
+                    _write(state, " & 0) | ");
+                    _extreme(state, from, !(ir::is_signed(from) && !ir::is_signed(type)));
+                    _write(state, ")");
+                }
+                else
+                {
+                    _write(state, guarded ? " & 63))" : ")");
+                }
+                trap_varies = varying;
+                break;
+            }
+            case shape_t::deliberate:
+            {
+                type_t from = {};
+                if (!_source_for(state, production, type, &from))
+                {
+                    return _leaf(state, type, depth);
+                }
+                _write(state, production.spelling);
+                _write(state, "[");
+                _write(state, _type_name(state, type));
+                _write(state, "](");
+                varying = _expression(state, from, depth - 1);
+                _write(state, ")");
+                break;
+            }
+            case shape_t::none:
+                break;
+            }
+            // A planted trap is only a run's: beside constants alone it would be the checker's error (E0304, E0306,
+            // E0307), so the production is taken back, with the ranges inside it, and a literal written instead. Float
+            // arithmetic on constants alone is folded, and an infinity or a NaN folded from finite operands is E0309,
+            // so it is taken back too.
+            bool float_constant = production.shape == shape_t::infix && ir::is_float(type) && !varying;
+            if ((planted && !trap_varies) || float_constant)
+            {
+                state->kept = state->kept && core::resize(&state->out.bytes, mark);
+                state->program->ranges.count = ranges;
+                state->program->planted[static_cast<uint32_t>(production.planted)] -= planted ? 1 : 0;
+                _literal(state, type);
+                return false;
+            }
+            state->program->operations[static_cast<uint32_t>(production.opcode)]++;
+            return varying;
+        }
+
+        // `&&`, `||` or a ternary, the control flow that has no operation of its own.
+        static bool _logic(_state_t *state, uint32_t depth)
+        {
+            _write(state, "(");
+            bool varying = _expression(state, ir::TYPE_BOOL, depth - 1);
+            _write(state, _below(state, 2) == 0 ? " && " : " || ");
+            varying = _expression(state, ir::TYPE_BOOL, depth - 1) || varying;
+            _write(state, ")");
+            return varying;
+        }
+
+        static bool _ternary(_state_t *state, type_t type, uint32_t depth)
+        {
+            _write(state, "(if ");
+            bool varying = _expression(state, ir::TYPE_BOOL, depth - 1);
+            _write(state, " then ");
+            varying = _expression(state, type, depth - 1) || varying;
+            _write(state, " else ");
+            varying = _expression(state, type, depth - 1) || varying;
+            _write(state, ")");
+            _count(state, construct_t::ternary);
+            return varying;
+        }
+
+        static bool _expression(_state_t *state, type_t type, uint32_t depth)
+        {
+            if (depth == 0 || _spent(state) || _below(state, 4) == 0)
+            {
+                return _leaf(state, type, depth);
+            }
+            uint32_t first = _here(state);
+            bool varying = false;
+            if (_has(state, FEATURE_TERNARY) && _below(state, 12) == 0)
+            {
+                varying = _ternary(state, type, depth);
+            }
+            else if (ir::same(type, ir::TYPE_BOOL) && _below(state, 4) == 0)
+            {
+                varying = _logic(state, depth);
+            }
+            else
+            {
+                const production_t *chosen = nullptr;
+                uint32_t count = 0;
+                for (const production_t &production : _PRODUCTIONS)
+                {
+                    bool fits = production.shape == shape_t::comparison ? ir::same(type, ir::TYPE_BOOL) : production.shape == shape_t::conversion || production.shape == shape_t::deliberate ? !ir::same(type, ir::TYPE_BOOL)
+                                                                                                                                                                                             : _serves(production, type);
+                    if (fits && _allowed(state, production) && _below(state, ++count) == 0)
+                    {
+                        chosen = &production;
+                    }
+                }
+                if (!chosen)
+                {
+                    return _leaf(state, type, depth);
+                }
+                varying = _production(state, *chosen, type, depth);
+            }
+            _record(state, first, range_kind_t::expression, type);
+            return varying;
+        }
+
+        // ---- statements ---------------------------------------------------------------------------------------------
+
+        static void _statements(_state_t *state, uint32_t depth, uint32_t count);
+
+        static void _block(_state_t *state, uint32_t depth, uint32_t count)
+        {
+            uint32_t marked = state->scope.count;
+            _write(state, "{\n");
+            state->indent++;
+            _statements(state, depth, count);
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            state->scope.count = marked;
+        }
+
+        // `v := e`: a new local of a type the mask allows.
+        static void _declaration(_state_t *state, uint32_t depth)
+        {
+            type_t type = _type(state, true);
+            uint32_t mark = _here(state);
+            _write(state, "v_");
+            uint32_t number = state->next_name + 1;
+            _write_unsigned(state, number);
+            _write(state, " := ");
+            PYCO_UNUSED(mark);
+            // Declared after its value, which may not read it.
+            state->next_name++;
+            _expression(state, type, state->options.expression_depth);
+            _variable_t variable = {.number = number, .type = type, .assignable = true};
+            state->kept = state->kept && core::push(&state->scope, variable);
+            state->program->types[type._value]++;
+            PYCO_UNUSED(depth);
+        }
+
+        static void _assignment(_state_t *state)
+        {
+            type_t type = _type(state, true);
+            _variable_t target = {};
+            if (!_pick_variable(state, type, true, &target))
+            {
+                _declaration(state, 0);
+                return;
+            }
+            _write_name(state, "v_", target.number);
+            if (ir::is_integer(type) && _has(state, FEATURE_BITS) && _below(state, 3) == 0)
+            {
+                // A compound assignment that never traps: a bit operator, or a shift by a masked count.
+                uint32_t pick = _below(state, 4);
+                const char *const operators[] = {" ^= ", " |= ", " &= ", " <<= "};
+                _write(state, operators[pick]);
+                if (pick == 3)
+                {
+                    _write(state, "(");
+                    _expression(state, _integer_type(state), 2);
+                    _write(state, " & ");
+                    _write_unsigned(state, ir::bit_width(type) - 1);
+                    _write(state, ")");
+                }
+                else
+                {
+                    _expression(state, type, 2);
+                }
+                _count(state, construct_t::compound_assignment);
+                return;
+            }
+            if (ir::is_float(type) && _below(state, 3) == 0)
+            {
+                _write(state, _below(state, 2) == 0 ? " += " : " *= ");
+                _expression(state, type, 2);
+                _count(state, construct_t::compound_assignment);
+                return;
+            }
+            _write(state, " = ");
+            _expression(state, type, state->options.expression_depth);
+        }
+
+        // `v_a, v_b = v_b, v_a` on two assignable values of one type, the type an assignable variable's.
+        static void _swap(_state_t *state)
+        {
+            _variable_t first = {};
+            _variable_t second = {};
+            bool found = false;
+            for (uint32_t attempt = 0; attempt < 4 && !found; attempt++)
+            {
+                const _variable_t &drawn = state->scope.data[_below(state, state->scope.count)];
+                found = drawn.assignable && _pick_variable(state, drawn.type, true, &second) && second.number != drawn.number;
+                first = drawn;
+            }
+            if (!found)
+            {
+                _assignment(state);
+                return;
+            }
+            _write_name(state, "v_", first.number);
+            _write(state, ", ");
+            _write_name(state, "v_", second.number);
+            _write(state, " = ");
+            _write_name(state, "v_", second.number);
+            _write(state, ", ");
+            _write_name(state, "v_", first.number);
+            _count(state, construct_t::multiple_assignment);
+        }
+
+        // A call as a statement: a function of no result, `_ = f(...)`, or `v_a, v_b := f(...)`, with `&mutable`
+        // arguments, each a distinct assignable variable, declared first when there is none.
+        static bool _call_statement(_state_t *state)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->functions.count; index++)
+            {
+                const _function_t &function = state->functions.data[index];
+                bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
+                bool visible = function.module == state->module || (state->module == 0 && function.exported);
+                count += earlier && visible && !function.recursive ? 1 : 0;
+            }
+            if (count == 0)
+            {
+                return false;
+            }
+            uint32_t chosen = _below(state, count);
+            const _function_t *callee = nullptr;
+            for (uint32_t index = 0; index < state->functions.count && !callee; index++)
+            {
+                const _function_t &function = state->functions.data[index];
+                bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
+                bool visible = function.module == state->module || (state->module == 0 && function.exported);
+                if (earlier && visible && !function.recursive && chosen-- == 0)
+                {
+                    callee = &function;
+                }
+            }
+            // The `&mutable` arguments first, each a distinct assignable variable of its type.
+            uint32_t mutable_variables[_PARAMETERS_MOST] = {};
+            bool mutating = false;
+            for (uint32_t parameter = 0; parameter < callee->parameter_count; parameter++)
+            {
+                if (callee->modes[parameter] != _mode_t::mutable_reference)
+                {
+                    continue;
+                }
+                mutating = true;
+                uint32_t found = 0;
+                for (uint32_t index = 0; index < state->scope.count && found == 0; index++)
+                {
+                    const _variable_t &variable = state->scope.data[index];
+                    bool taken = false;
+                    for (uint32_t earlier = 0; earlier < parameter; earlier++)
+                    {
+                        taken = taken || mutable_variables[earlier] == variable.number;
+                    }
+                    found = variable.assignable && ir::same(variable.type, callee->parameters[parameter]) && !taken && _below(state, 2) == 0 ? variable.number : 0;
+                }
+                if (found == 0)
+                {
+                    // A new local for it, on a line of its own.
+                    uint32_t first = _here(state);
+                    found = _declare(state, callee->parameters[parameter], true);
+                    _write_name(state, "v_", found);
+                    _write(state, " := ");
+                    _literal(state, callee->parameters[parameter]);
+                    _write(state, "\n");
+                    _record(state, first, range_kind_t::statement, {});
+                    _write_indent(state);
+                }
+                mutable_variables[parameter] = found;
+            }
+            // Its results: none, one or several, discarded or declared. A declared one is in scope after the call, so
+            // its arguments never read it, and one at least is declared, since `_ := ` is E0404.
+            uint32_t declared[_RESULTS_MOST] = {};
+            bool declaring = callee->result_count > 1 && _below(state, 2) == 0;
+            if (declaring)
+            {
+                for (uint32_t result = 0; result < callee->result_count; result++)
+                {
+                    _write(state, result > 0 ? ", " : "");
+                    if (_below(state, 4) == 0 && result + 1 < callee->result_count)
+                    {
+                        _write(state, "_");
+                        continue;
+                    }
+                    declared[result] = _name(state);
+                    _write_name(state, "v_", declared[result]);
+                }
+                _write(state, " := ");
+                _count(state, construct_t::several_results);
+            }
+            else if (callee->result_count > 0)
+            {
+                _write(state, "_ = ");
+                _count(state, construct_t::discard);
+            }
+            _write_callee(state, *callee);
+            _write(state, "(");
+            for (uint32_t parameter = 0; parameter < callee->parameter_count; parameter++)
+            {
+                _write(state, parameter > 0 ? ", " : "");
+                if (callee->modes[parameter] == _mode_t::mutable_reference)
+                {
+                    _write(state, "&mutable ");
+                    _write_name(state, "v_", mutable_variables[parameter]);
+                }
+                else if (mutating && callee->modes[parameter] == _mode_t::reference)
+                {
+                    // A `&` argument never names a variable passed `&mutable` in the same call (E0511).
+                    _literal(state, callee->parameters[parameter]);
+                }
+                else
+                {
+                    _expression(state, callee->parameters[parameter], 2);
+                }
+            }
+            _write(state, ")");
+            for (uint32_t result = 0; declaring && result < callee->result_count; result++)
+            {
+                if (declared[result] != 0)
+                {
+                    _variable_t variable = {.number = declared[result], .type = callee->results[result], .assignable = true};
+                    state->kept = state->kept && core::push(&state->scope, variable);
+                    state->program->types[callee->results[result]._value]++;
+                }
+            }
+            _count(state, construct_t::call);
+            return true;
+        }
+
+        static void _if(_state_t *state, uint32_t depth)
+        {
+            _write(state, "if ");
+            _expression(state, ir::TYPE_BOOL, 3);
+            _write(state, " ");
+            _block(state, depth + 1, 1 + _below(state, 3));
+            _count(state, construct_t::if_statement);
+            while (_below(state, 3) == 0)
+            {
+                _write(state, " else ");
+                _count(state, construct_t::else_branch);
+                if (_below(state, 2) == 0)
+                {
+                    _write(state, "if ");
+                    _expression(state, ir::TYPE_BOOL, 3);
+                    _write(state, " ");
+                    _block(state, depth + 1, 1 + _below(state, 3));
+                    continue;
+                }
+                _block(state, depth + 1, 1 + _below(state, 3));
+                break;
+            }
+        }
+
+        // A loop's label, when jumps are drawn and none of its enclosing loops has the same: each label is new.
+        static uint32_t _label(_state_t *state)
+        {
+            if (!_has(state, FEATURE_JUMPS) || _below(state, 3) != 0)
+            {
+                return 0;
+            }
+            uint32_t label = _name(state);
+            _write_name(state, "l_", label);
+            _write(state, ": ");
+            _count(state, construct_t::label);
+            return label;
+        }
+
+        // A loop's body, after its counter's increment when it has one.
+        static void _loop_body(_state_t *state, uint32_t depth, uint32_t label, uint32_t counter, uint32_t bound)
+        {
+            state->kept = state->kept && core::push(&state->labels, label);
+            state->loop_depth++;
+            uint32_t marked = state->scope.count;
+            _write(state, "{\n");
+            state->indent++;
+            if (counter != 0)
+            {
+                _write_indent(state);
+                _write_name(state, "v_", counter);
+                _write(state, " += 1\n");
+                if (bound != 0)
+                {
+                    _write_indent(state);
+                    _write(state, "if v_");
+                    _write_unsigned(state, counter);
+                    _write(state, " > ");
+                    _write_unsigned(state, bound);
+                    _write(state, " {\n");
+                    state->indent++;
+                    _write_indent(state);
+                    _write(state, "break\n");
+                    state->indent--;
+                    _write_indent(state);
+                    _write(state, "}\n");
+                }
+            }
+            _statements(state, depth + 1, 1 + _below(state, 3));
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            state->scope.count = marked;
+            state->loop_depth--;
+            state->labels.count--;
+        }
+
+        static void _loop(_state_t *state, uint32_t depth)
+        {
+            uint32_t pick = _below(state, 3);
+            uint32_t bound = 1 + _below(state, 5);
+            if (pick == 2)
+            {
+                // `for v in low ..< high`, of literals of one integer type, its variable read-only.
+                type_t type = _integer_type(state);
+                const char *name = _type_name(state, type);
+                uint32_t label = _label(state);
+                uint32_t number = _declare(state, type, false);
+                _write(state, "for ");
+                _write_name(state, "v_", number);
+                _write(state, " in ");
+                _write(state, name);
+                _write(state, "(");
+                _write_unsigned(state, _below(state, 3));
+                _write(state, _below(state, 2) == 0 ? ") ..< " : ") ..= ");
+                _write(state, name);
+                _write(state, "(");
+                _write_unsigned(state, bound);
+                _write(state, ") ");
+                _count(state, construct_t::for_loop);
+                _loop_body(state, depth, label, 0, 0);
+                state->scope.count--;
+                return;
+            }
+            // A counter of its own, which nothing else assigns, raised first in the body.
+            uint32_t counter = _declare(state, ir::TYPE_INT32, false);
+            _write_name(state, "v_", counter);
+            _write(state, " := 0\n");
+            _write_indent(state);
+            uint32_t label = _label(state);
+            if (pick == 0)
+            {
+                _write(state, "while v_");
+                _write_unsigned(state, counter);
+                _write(state, " < ");
+                _write_unsigned(state, bound);
+                _write(state, " ");
+                _count(state, construct_t::while_loop);
+                _loop_body(state, depth, label, counter, 0);
+                return;
+            }
+            _write(state, "while ");
+            _count(state, construct_t::endless_loop);
+            // Planted, it has no bound, so the step budget ends it (budget_exhausted), and what follows is W0401's.
+            bool planted = _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand);
+            state->program->planted[static_cast<uint32_t>(trap_t::budget_exhausted)] += planted ? 1 : 0;
+            _loop_body(state, depth, label, counter, planted ? 0 : bound);
+        }
+
+        // `break` or `continue`, of the innermost loop or of a labelled one around it, in an `if` so it ends its block.
+        static void _jump(_state_t *state, uint32_t depth)
+        {
+            _write(state, "if ");
+            _expression(state, ir::TYPE_BOOL, 2);
+            _write(state, " {\n");
+            state->indent++;
+            _write_indent(state);
+            bool leaving = _below(state, 2) == 0;
+            _write(state, leaving ? "break" : "continue");
+            _count(state, leaving ? construct_t::break_statement : construct_t::continue_statement);
+            uint32_t labelled = 0;
+            for (uint32_t index = 0; index < state->labels.count; index++)
+            {
+                labelled = state->labels.data[index] != 0 && _below(state, 2) == 0 ? state->labels.data[index] : labelled;
+            }
+            if (labelled != 0)
+            {
+                _write_name(state, " l_", labelled);
+            }
+            _write(state, "\n");
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            PYCO_UNUSED(depth);
+        }
+
+        // The current function's results, as `return` gives them.
+        static void _return_values(_state_t *state)
+        {
+            const type_t *results = state->current == UINT32_MAX ? state->main_results : state->functions.data[state->current].results;
+            uint32_t count = state->current == UINT32_MAX ? state->main_result_count : state->functions.data[state->current].result_count;
+            _write(state, "return");
+            for (uint32_t result = 0; result < count; result++)
+            {
+                _write(state, result == 0 ? " " : ", ");
+                _expression(state, results[result], state->options.expression_depth);
+            }
+        }
+
+        static void _early_return(_state_t *state)
+        {
+            _write(state, "if ");
+            _expression(state, ir::TYPE_BOOL, 2);
+            _write(state, " {\n");
+            state->indent++;
+            _write_indent(state);
+            _return_values(state);
+            _write(state, "\n");
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            _count(state, construct_t::early_return);
+        }
+
+        // `defer { ... }`: assignments and calls alone, so nothing in it leaves it (E0416).
+        static void _defer(_state_t *state)
+        {
+            _write(state, "defer {\n");
+            state->indent++;
+            bool deferring = state->in_defer;
+            state->in_defer = true;
+            uint32_t marked = state->scope.count;
+            for (uint32_t index = 0; index < 1 + _below(state, 2); index++)
+            {
+                _write_indent(state);
+                uint32_t first = _here(state);
+                if (_below(state, 3) == 0 && _has(state, FEATURE_CALLS) && _call_statement(state))
+                {
+                    _write(state, "\n");
+                }
+                else
+                {
+                    _assignment(state);
+                    _write(state, "\n");
+                }
+                _record(state, first, range_kind_t::statement, {});
+            }
+            state->scope.count = marked;
+            state->in_defer = deferring;
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            _count(state, construct_t::defer);
+        }
+
+        static void _assert(_state_t *state)
+        {
+            _write(state, "assert(");
+            _variable_t variable = {};
+            if (_has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand) && _pick_variable(state, ir::TYPE_INT32, false, &variable))
+            {
+                // False whenever it runs, and never a constant: a variable's bits masked to zero are not one.
+                _write(state, "(v_");
+                _write_unsigned(state, variable.number);
+                _write(state, " & 0) == 1");
+                state->program->planted[static_cast<uint32_t>(trap_t::assertion_failed)]++;
+            }
+            else
+            {
+                // What holds for every value: an integer's bits exclusive-or'ed with themselves are zero.
+                type_t type = _integer_type(state);
+                _write(state, "(");
+                uint32_t first = _here(state);
+                _expression(state, type, 1);
+                uint32_t end = _here(state);
+                _write(state, " ^ ");
+                // The same text again, so the same value.
+                char copy[2048];
+                uint32_t length = end - first;
+                if (length >= sizeof(copy))
+                {
+                    // Too long to copy: the tautology is spelled outright.
+                    state->kept = state->kept && core::resize(&state->out.bytes, first);
+                    _write(state, "0 ^ 0");
+                    length = 0;
+                }
+                else
+                {
+                    memcpy(copy, state->out.bytes.data + first, length);
+                    copy[length] = '\0';
+                    _write(state, copy);
+                }
+                _write(state, ") == ");
+                _write(state, _type_name(state, type));
+                _write(state, "(0)");
+            }
+            _write(state, ")");
+            _count(state, construct_t::assert_statement);
+        }
+
+        // One statement on a line of its own, its range recorded.
+        static void _statement(_state_t *state, uint32_t depth)
+        {
+            _write_indent(state);
+            uint32_t first = _here(state);
+            uint32_t pick = _below(state, 20);
+            bool deep = depth >= state->options.statement_depth || _spent(state);
+            if (pick < 5 || state->scope.count == 0)
+            {
+                _declaration(state, depth);
+            }
+            else if (pick < 9)
+            {
+                _assignment(state);
+            }
+            else if (pick < 10)
+            {
+                _swap(state);
+            }
+            else if (pick < 12 && _has(state, FEATURE_CALLS) && _call_statement(state))
+            {
+            }
+            else if (pick < 14 && !deep && _has(state, FEATURE_BRANCHES))
+            {
+                _if(state, depth);
+            }
+            else if (pick < 16 && !deep && _has(state, FEATURE_LOOPS) && !state->in_defer)
+            {
+                _loop(state, depth);
+            }
+            else if (pick < 17 && state->loop_depth > 0 && _has(state, FEATURE_JUMPS) && !state->in_defer)
+            {
+                _jump(state, depth);
+            }
+            else if (pick < 18 && _has(state, FEATURE_JUMPS) && !state->in_defer)
+            {
+                _early_return(state);
+            }
+            else if (pick < 19 && _has(state, FEATURE_DEFER) && !state->in_defer && !deep)
+            {
+                _defer(state);
+            }
+            else if (pick < 20)
+            {
+                _assert(state);
+            }
+            else
+            {
+                _assignment(state);
+            }
+            _write(state, "\n");
+            _record(state, first, range_kind_t::statement, {});
+        }
+
+        static void _statements(_state_t *state, uint32_t depth, uint32_t count)
+        {
+            for (uint32_t index = 0; index < count && state->kept; index++)
+            {
+                _statement(state, depth);
+            }
+        }
+
+        // ---- functions and files ------------------------------------------------------------------------------------
+
+        static void _write_signature(_state_t *state, const _function_t &function)
+        {
+            _write(state, function.exported ? "export " : "");
+            _write_name(state, "f_", function.number);
+            _write(state, " :: function(");
+            for (uint32_t parameter = 0; parameter < function.parameter_count; parameter++)
+            {
+                _write(state, parameter > 0 ? ", " : "");
+                _write(state, function.modes[parameter] == _mode_t::mutable_reference ? "&mutable " : function.modes[parameter] == _mode_t::reference ? "&"
+                                                                                                                                                      : "");
+                uint32_t number = _declare(state, function.parameters[parameter], function.modes[parameter] == _mode_t::mutable_reference);
+                _write_name(state, "v_", number);
+                _write(state, " ");
+                _write(state, _type_name(state, function.parameters[parameter]));
+            }
+            _write(state, ")");
+            if (function.result_count == 1)
+            {
+                _write(state, " ");
+                _write(state, _type_name(state, function.results[0]));
+            }
+            else if (function.result_count > 1)
+            {
+                _write(state, " (");
+                for (uint32_t result = 0; result < function.result_count; result++)
+                {
+                    _write(state, result > 0 ? ", " : "");
+                    _write(state, _type_name(state, function.results[result]));
+                }
+                _write(state, ")");
+            }
+        }
+
+        static void _draw_function(_state_t *state, uint32_t module, _function_t *function)
+        {
+            *function = {.number = _name(state), .module = module, .exported = module != 0 && _below(state, 4) != 0, .recursive = false, .parameter_count = _below(state, _PARAMETERS_MOST + 1), .parameters = {}, .modes = {}, .result_count = _below(state, _RESULTS_MOST + 1), .results = {}};
+            for (uint32_t parameter = 0; parameter < function->parameter_count; parameter++)
+            {
+                function->parameters[parameter] = _type(state, true);
+                uint32_t mode = _has(state, FEATURE_MODES) ? _below(state, 4) : 0;
+                function->modes[parameter] = mode == 1 ? _mode_t::reference : mode == 2 ? _mode_t::mutable_reference
+                                                                                        : _mode_t::value;
+                _count(state, function->modes[parameter] == _mode_t::mutable_reference ? construct_t::mutable_parameter : function->modes[parameter] == _mode_t::reference ? construct_t::reference_parameter
+                                                                                                                                                                           : construct_t::by_value_parameter);
+            }
+            for (uint32_t result = 0; result < function->result_count; result++)
+            {
+                function->results[result] = _type(state, true);
+            }
+            _count(state, construct_t::function);
+        }
+
+        // A function: its signature, a body of statements, and its return when it has results.
+        static void _write_function(_state_t *state, uint32_t index)
+        {
+            const _function_t function = state->functions.data[index];
+            uint32_t first = _here(state);
+            state->current = index;
+            uint32_t marked = state->scope.count;
+            _write_signature(state, function);
+            _write(state, " {\n");
+            state->indent = 1;
+            _statements(state, 0, 1 + _below(state, 5));
+            if (function.result_count > 0)
+            {
+                _write_indent(state);
+                uint32_t statement = _here(state);
+                _return_values(state);
+                _write(state, "\n");
+                _record(state, statement, range_kind_t::statement, {});
+            }
+            state->indent = 0;
+            _write(state, "}\n\n");
+            _record(state, first, range_kind_t::function, {});
+            state->scope.count = marked;
+        }
+
+        // `f_r(v_d int, v_x T) T`: itself to the depth its first argument gives, so bounded.
+        static void _write_recursive(_state_t *state, uint32_t index)
+        {
+            const _function_t function = state->functions.data[index];
+            uint32_t first = _here(state);
+            state->current = index;
+            uint32_t marked = state->scope.count;
+            _write_signature(state, function);
+            uint32_t depth = state->scope.data[marked].number;
+            uint32_t value = state->scope.data[marked + 1].number;
+            _write(state, " {\n    if v_");
+            _write_unsigned(state, depth);
+            _write(state, " <= 0 {\n        return v_");
+            _write_unsigned(state, value);
+            _write(state, "\n    }\n    return ");
+            _write_name(state, "f_", function.number);
+            _write(state, "(v_");
+            _write_unsigned(state, depth);
+            _write(state, " - 1, ");
+            state->indent = 1;
+            _expression(state, function.parameters[1], 2);
+            state->indent = 0;
+            _write(state, ")\n}\n\n");
+            _record(state, first, range_kind_t::function, {});
+            state->scope.count = marked;
+        }
+
+        // The most values a pressure function's frame holds across its call: 255 registers, one of them the call's.
+        constexpr uint32_t _PRESSURE_HELD_MOST = 254;
+        // How often it keeps 129 to 254, past r127 and inside its frame, in 100.
+        constexpr uint32_t _PRESSURE_HIGH_PER_HUNDRED = 70;
+
+        // How many values a pressure function keeps live: past its frame, to `pressure_most`, as the options say; 129
+        // to 254 most often; else 1 to 128. Never past `pressure_most`.
+        static uint32_t _pressure_count(_state_t *state)
+        {
+            const options_t &options = state->options;
+            uint32_t pick = _below(state, 100);
+            uint32_t count = 1 + _below(state, 128);
+            if (pick < options.pressure_past_per_hundred && options.pressure_most > _PRESSURE_HELD_MOST)
+            {
+                count = _PRESSURE_HELD_MOST + 1 + _below(state, options.pressure_most - _PRESSURE_HELD_MOST);
+            }
+            else if (pick < options.pressure_past_per_hundred + _PRESSURE_HIGH_PER_HUNDRED)
+            {
+                count = 129 + _below(state, _PRESSURE_HELD_MOST - 128);
+            }
+            return count < options.pressure_most ? count : options.pressure_most;
+        }
+
+        // A pressure function's read of its value `number`, a range the reducer may replace by its type's zero.
+        static void _pressure_read(_state_t *state, uint32_t number)
+        {
+            uint32_t first = _here(state);
+            _write_name(state, "_v_", number);
+            _record(state, first, range_kind_t::expression, ir::TYPE_INT32);
+        }
+
+        // `f_p(v_a int) int`: `count` values live across a call, then read. From 4 values on, the registers past r127
+        // are met as a full frame meets them (AQ25): the first values are folded into one, read last there, so the low
+        // registers they held are free; then a value carried round a loop starts from a value still live after it, and
+        // a value converted for free to int64 is read and dies, each hinted to a register a live value holds. Its
+        // values are named `_v_<n>`, which no unused rule meets, and each statement and each read is a range, so the
+        // reducer takes a read to zero and then its declaration away (R4, AQ26).
+        static void _write_pressure(_state_t *state, uint32_t index, uint32_t helper, uint32_t count)
+        {
+            const _function_t function = state->functions.data[index];
+            uint32_t first = _here(state);
+            state->current = index;
+            uint32_t marked = state->scope.count;
+            _write_signature(state, function);
+            uint32_t argument = state->scope.data[marked].number;
+            _write(state, " {\n");
+            uint32_t base = state->next_name + 1;
+            for (uint32_t value = 0; value < count; value++)
+            {
+                uint32_t statement = _here(state);
+                _write(state, "    _v_");
+                _write_unsigned(state, _declare(state, ir::TYPE_INT32, true));
+                _write(state, " := wrapping_add(v_");
+                _write_unsigned(state, argument);
+                _write(state, ", ");
+                _write_unsigned(state, value);
+                _write(state, ")\n");
+                _record(state, statement, range_kind_t::statement, {});
+            }
+            _write(state, "    _ = ");
+            _write_name(state, "f_", helper);
+            _write(state, "(1)\n");
+            uint32_t folded = count >= 4 ? 2 + _below(state, count / 2) : 0;
+            uint32_t sum = 0;
+            uint32_t carried = 0;
+            uint32_t narrowed = 0;
+            if (folded > 0)
+            {
+                uint32_t statement = _here(state);
+                sum = _declare(state, ir::TYPE_INT32, false);
+                _write_name(state, "    _v_", sum);
+                _write(state, " := ");
+                _pressure_read(state, base);
+                for (uint32_t value = 1; value < folded; value++)
+                {
+                    _write(state, " ^ ");
+                    _pressure_read(state, base + value);
+                }
+                _write(state, "\n");
+                _record(state, statement, range_kind_t::statement, {});
+                // The rest, live to the return: one carried from, one added in the loop, one converted.
+                uint32_t live = count - folded;
+                statement = _here(state);
+                carried = _declare(state, ir::TYPE_INT32, true);
+                _write_name(state, "    _v_", carried);
+                _write(state, " := ");
+                _pressure_read(state, base + folded + _below(state, live));
+                _write(state, "\n");
+                _record(state, statement, range_kind_t::statement, {});
+                statement = _here(state);
+                _write(state, "    for _k_");
+                _write_unsigned(state, _name(state));
+                _write(state, " in 0 ..< 2 {\n");
+                _write_name(state, "        _v_", carried);
+                _write(state, " = wrapping_add(");
+                _write_name(state, "_v_", carried);
+                _write(state, ", ");
+                _pressure_read(state, base + folded + _below(state, live));
+                _write(state, ")\n    }\n");
+                _record(state, statement, range_kind_t::statement, {});
+                statement = _here(state);
+                uint32_t widened = _declare(state, ir::TYPE_INT64, false);
+                _write_name(state, "    _v_", widened);
+                _write(state, " := int64(");
+                _pressure_read(state, base + folded + _below(state, live));
+                _write(state, ")\n");
+                _record(state, statement, range_kind_t::statement, {});
+                statement = _here(state);
+                narrowed = _declare(state, ir::TYPE_INT32, false);
+                _write_name(state, "    _v_", narrowed);
+                _write_name(state, " := int32(_v_", widened);
+                _write(state, " & int64(65535))\n");
+                _record(state, statement, range_kind_t::statement, {});
+            }
+            _write(state, "    return ");
+            _pressure_read(state, folded > 0 ? sum : base);
+            for (uint32_t value = folded > 0 ? folded : 1; value < count; value++)
+            {
+                _write(state, " ^ ");
+                _pressure_read(state, base + value);
+            }
+            if (folded > 0)
+            {
+                _write(state, " ^ ");
+                _pressure_read(state, carried);
+                _write(state, " ^ ");
+                _pressure_read(state, narrowed);
+            }
+            _write(state, "\n}\n\n");
+            _record(state, first, range_kind_t::function, {});
+            state->scope.count = marked;
+            // Its name, for E9909.
+            char name[32];
+            int length = snprintf(name, sizeof(name), "f_%u", function.number);
+            for (int at = 0; at <= length && state->kept; at++)
+            {
+                state->kept = core::push(&state->program->pressure, name[at]);
+            }
+            state->program->most_live = count > state->program->most_live ? count : state->program->most_live;
+            _count(state, construct_t::pressure);
+        }
+
+        static void _add_function(_state_t *state, const _function_t &function)
+        {
+            state->kept = state->kept && core::push(&state->functions, function);
+        }
+
+        // The file being written, added to the program under `path`.
+        static void _finish_file(_state_t *state, const char *path)
+        {
+            program_t *program = state->program;
+            file_t file = {.path_first = program->bytes.count, .path_length = static_cast<uint32_t>(strlen(path)), .text_first = 0, .text_length = state->out.bytes.count};
+            for (uint32_t at = 0; at < file.path_length && state->kept; at++)
+            {
+                state->kept = core::push(&program->bytes, path[at]);
+            }
+            file.text_first = program->bytes.count;
+            for (uint32_t at = 0; at < state->out.bytes.count && state->kept; at++)
+            {
+                state->kept = core::push(&program->bytes, state->out.bytes.data[at]);
+            }
+            state->kept = state->kept && core::push(&program->files, file);
+            state->written += state->out.bytes.count;
+            core::clear(&state->out);
+        }
+
+        static void _write_constants(_state_t *state, uint32_t module)
+        {
+            if (!_has(state, FEATURE_CONSTANTS))
+            {
+                return;
+            }
+            for (uint32_t index = 0; index < 1 + _below(state, 3); index++)
+            {
+                _constant_t constant = {.number = _name(state), .module = module, .is_float = _has(state, FEATURE_FLOATS) && _below(state, 3) == 0};
+                state->kept = state->kept && core::push(&state->constants, constant);
+                _write_name(state, "K_", constant.number);
+                _write(state, " :: ");
+                if (constant.is_float)
+                {
+                    _write(state, _below(state, 2) == 0 ? "2.5" : "0.125");
+                }
+                else
+                {
+                    _write_unsigned(state, _below(state, 101));
+                }
+                _write(state, "\n");
+                _count(state, construct_t::constant);
+            }
+            _write(state, "\n");
+        }
+
+        // A module's file, `m_<k>.pyco`: its constants and functions, some exported.
+        static void _write_module(_state_t *state, uint32_t module, uint32_t file_index)
+        {
+            state->module = module;
+            state->file = file_index;
+            _write_constants(state, module);
+            uint32_t count = 1 + _below(state, 2);
+            for (uint32_t index = 0; index < count && state->kept; index++)
+            {
+                _function_t function = {};
+                _draw_function(state, module, &function);
+                _add_function(state, function);
+                _write_function(state, state->functions.count - 1);
+            }
+            char path[32];
+            snprintf(path, sizeof(path), "m_%u.pyco", module);
+            _finish_file(state, path);
+            _count(state, construct_t::module);
+        }
+
+        static void _write_root(_state_t *state, uint32_t modules, uint32_t file_index)
+        {
+            state->module = 0;
+            state->file = file_index;
+            for (uint32_t module = 1; module <= modules; module++)
+            {
+                _write_name(state, "import m_", module);
+                _write(state, "\n");
+            }
+            _write(state, modules > 0 ? "\n" : "");
+            _write_constants(state, 0);
+            uint32_t count = _has(state, FEATURE_CALLS) ? _below(state, state->options.function_most + 1) : 0;
+            for (uint32_t index = 0; index < count && state->kept && !_spent(state); index++)
+            {
+                _function_t function = {};
+                _draw_function(state, 0, &function);
+                _add_function(state, function);
+                _write_function(state, state->functions.count - 1);
+            }
+            if (_has(state, FEATURE_RECURSION))
+            {
+                type_t type = _type(state, true);
+                _function_t function = {.number = _name(state), .module = 0, .exported = false, .recursive = true, .parameter_count = 2, .parameters = {ir::TYPE_INT32, type}, .modes = {}, .result_count = 1, .results = {type}};
+                _add_function(state, function);
+                _write_recursive(state, state->functions.count - 1);
+            }
+            if (_has(state, FEATURE_PRESSURE))
+            {
+                _function_t helper = {.number = _name(state), .module = 0, .exported = false, .recursive = false, .parameter_count = 1, .parameters = {ir::TYPE_INT32}, .modes = {}, .result_count = 1, .results = {ir::TYPE_INT32}};
+                _add_function(state, helper);
+                _write_function(state, state->functions.count - 1);
+                _function_t pressure = {.number = _name(state), .module = 0, .exported = false, .recursive = false, .parameter_count = 1, .parameters = {ir::TYPE_INT32}, .modes = {}, .result_count = 1, .results = {ir::TYPE_INT32}};
+                _add_function(state, pressure);
+                state->pressure_number = pressure.number;
+                _write_pressure(state, state->functions.count - 1, helper.number, _pressure_count(state));
+            }
+            // `main`, its results one to three, calling what came before.
+            state->current = UINT32_MAX;
+            state->main_result_count = 1 + _below(state, _RESULTS_MOST);
+            for (uint32_t result = 0; result < state->main_result_count; result++)
+            {
+                state->main_results[result] = _type(state, true);
+            }
+            _write(state, "main :: function() ");
+            _write(state, state->main_result_count > 1 ? "(" : "");
+            for (uint32_t result = 0; result < state->main_result_count; result++)
+            {
+                _write(state, result > 0 ? ", " : "");
+                _write(state, _type_name(state, state->main_results[result]));
+            }
+            _write(state, state->main_result_count > 1 ? ") {\n" : " {\n");
+            state->indent = 1;
+            // The recursive function, by its guarded call, and the pressure function, whose values are all read.
+            for (uint32_t index = 0; index < state->functions.count && state->kept; index++)
+            {
+                const _function_t &function = state->functions.data[index];
+                if (function.recursive || (function.number == state->pressure_number && state->pressure_number != 0))
+                {
+                    _write_indent(state);
+                    uint32_t first = _here(state);
+                    _write(state, "_ = ");
+                    if (function.recursive)
+                    {
+                        _recursive_call(state, function, 2);
+                    }
+                    else
+                    {
+                        _write_name(state, "f_", function.number);
+                        _write(state, "(3)");
+                    }
+                    _write(state, "\n");
+                    _record(state, first, range_kind_t::statement, {});
+                }
+            }
+            _statements(state, 0, 2 + _below(state, 6));
+            _write_indent(state);
+            uint32_t statement = _here(state);
+            _return_values(state);
+            _write(state, "\n");
+            _record(state, statement, range_kind_t::statement, {});
+            state->indent = 0;
+            _write(state, "}\n");
+            _finish_file(state, "main.pyco");
+        }
+
+        bool generate(test::random_t *random, const options_t &options, program_t *program)
+        {
+            const allocator_t *allocator = program->allocator;
+            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0};
+            if (program->features == 0)
+            {
+                program->features = static_cast<uint32_t>(test::next(random)) & FEATURE_ALL;
+            }
+            _state_t state = {.random = random,
+                              .options = options,
+                              .program = program,
+                              .out = {.bytes = {.allocator = allocator}},
+                              .module = 0,
+                              .file = 0,
+                              .indent = 0,
+                              .written = 0,
+                              .scope = {.allocator = allocator},
+                              .functions = {.allocator = allocator},
+                              .constants = {.allocator = allocator},
+                              .labels = {.allocator = allocator},
+                              .next_name = 0,
+                              .loop_depth = 0,
+                              .in_defer = false,
+                              .current = UINT32_MAX,
+                              .main_results = {},
+                              .main_result_count = 0,
+                              .pressure_number = 0,
+                              .kept = true};
+            // The modules first, so the root's main.pyco is written last but listed first: its file index is 0, and
+            // the modules' are 1 up.
+            uint32_t modules = _has(&state, FEATURE_MODULES) ? 1 + _below(&state, options.module_most) : 0;
+            for (uint32_t module = 1; module <= modules && state.kept; module++)
+            {
+                _write_module(&state, module, module);
+            }
+            _write_root(&state, modules, modules + 1);
+            // main.pyco was added last: move its record first, and renumber the ranges' files to match.
+            if (state.kept && program->files.count > 1)
+            {
+                file_t root = program->files.data[program->files.count - 1];
+                for (uint32_t index = program->files.count - 1; index > 0; index--)
+                {
+                    program->files.data[index] = program->files.data[index - 1];
+                }
+                program->files.data[0] = root;
+                for (uint32_t index = 0; index < program->ranges.count; index++)
+                {
+                    range_t &range = program->ranges.data[index];
+                    range.file = range.file == modules + 1 ? 0 : range.file;
+                }
+            }
+            else if (state.kept)
+            {
+                for (uint32_t index = 0; index < program->ranges.count; index++)
+                {
+                    program->ranges.data[index].file = 0;
+                }
+            }
+            core::destroy(&state.out.bytes);
+            core::destroy(&state.scope);
+            core::destroy(&state.functions);
+            core::destroy(&state.constants);
+            core::destroy(&state.labels);
+            return state.kept;
+        }
+
+        void destroy(program_t *program)
+        {
+            core::destroy(&program->bytes);
+            core::destroy(&program->files);
+            core::destroy(&program->ranges);
+            core::destroy(&program->pressure);
+        }
+
+        core::string_view_t path(const program_t *program, uint32_t file)
+        {
+            const file_t &chosen = program->files.data[file];
+            return {.data = program->bytes.data + chosen.path_first, .length = chosen.path_length};
+        }
+
+        core::string_view_t text(const program_t *program, uint32_t file)
+        {
+            const file_t &chosen = program->files.data[file];
+            return {.data = program->bytes.data + chosen.text_first, .length = chosen.text_length};
+        }
+
+        bool is_pressure_function(const program_t *program, core::string_view_t name)
+        {
+            uint32_t start = 0;
+            for (uint32_t at = 0; at < program->pressure.count; at++)
+            {
+                if (program->pressure.data[at] == '\0')
+                {
+                    core::string_view_t candidate = {.data = program->pressure.data + start, .length = at - start};
+                    if (core::equal(candidate, name))
+                    {
+                        return true;
+                    }
+                    start = at + 1;
+                }
+            }
+            return false;
+        }
+    } // namespace generator
+} // namespace pyco

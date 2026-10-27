@@ -419,6 +419,7 @@ namespace pyco
             uint64_t seed = 0;
             bool seeded = false;
             uint64_t iterations = 0;
+            uint64_t input = NO_INPUT;
             uint64_t case_seconds = CASE_SECONDS;
             bool case_times = false;
             for (int32_t argument = 1; argument < argument_count; argument++)
@@ -440,7 +441,7 @@ namespace pyco
                         case_times = true;
                         continue;
                     }
-                    if (_number_option(text, "--break-at=", 1, UINT64_MAX, &break_at) || _number_option(text, "--iterations=", 1, UINT32_MAX, &iterations) ||
+                    if (_number_option(text, "--break-at=", 1, UINT64_MAX, &break_at) || _number_option(text, "--iterations=", 1, UINT32_MAX, &iterations) || _number_option(text, "--input=", 0, NO_INPUT - 1, &input) ||
                         _number_option(text, "--case-seconds=", 0, UINT32_MAX, &case_seconds))
                     {
                         continue;
@@ -450,7 +451,7 @@ namespace pyco
                         seeded = true;
                         continue;
                     }
-                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --without-growth, --break-at=N, --seed=N, --iterations=N, --case-seconds=N, --case-times, case names, and prefixes ending in *)", program, text);
+                    snprintf(line, sizeof(line), "%s: unknown option %s (the options are --list, --without-growth, --break-at=N, --seed=N, --iterations=N, --input=K, --case-seconds=N, --case-times, case names, and prefixes ending in *)", program, text);
                     _write(output, line);
                     return 2;
                 }
@@ -508,7 +509,7 @@ namespace pyco
                 uint64_t started = _milliseconds();
                 core::tracking_allocator_t tracking = {.break_at = break_at};
                 const allocator_t *tracked = core::allocator_of(&tracking);
-                context_t context = {.allocator = tracked, ._case_name = entry.name, ._output = output, ._seed = seed, ._iterations = static_cast<uint32_t>(iterations), ._program = program};
+                context_t context = {.allocator = tracked, ._case_name = entry.name, ._output = output, ._seed = seed, ._iterations = static_cast<uint32_t>(iterations), ._input = static_cast<uint32_t>(input), ._program = program};
                 entry.run(&context);
                 _report_memory(&context, &tracking);
                 core::destroy(&tracking);
@@ -547,6 +548,15 @@ namespace pyco
 
         uint64_t seed(context_t *context)
         {
+            // The seed is said when a case first takes it, before its first input, so a crash, an assert or a
+            // sanitizer's report later in the case leaves it said (AQ28); a failure says it again at the end.
+            if (!context->_seed_used)
+            {
+                char line[512];
+                unsigned long long shown = context->_seed;
+                snprintf(line, sizeof(line), "%s: case %s uses seed %llu; --seed=%llu repeats it", context->_program, context->_case_name, shown, shown);
+                _write(context->_output, line);
+            }
             context->_seed_used = true;
             return context->_seed;
         }
@@ -554,6 +564,11 @@ namespace pyco
         uint32_t iterations(const context_t *context, uint32_t default_count)
         {
             return context->_iterations ? context->_iterations : default_count;
+        }
+
+        uint32_t input(const context_t *context)
+        {
+            return context->_input;
         }
 
         void fail_at(context_t *context, const char *file, int32_t line, const char *message)

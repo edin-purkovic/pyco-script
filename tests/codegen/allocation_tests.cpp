@@ -1,6 +1,7 @@
 // tests/codegen/allocation_tests.cpp - register allocation (plans/003 07 R2, R5, L10): what coalescing leaves of each
 // shape's parallel moves, values live through loops kept in their registers whatever the layout puts after their last
-// use (AQ1), and constants hoisted before their loops, or loaded at their uses when hoisting would pass r254 (AQ4).
+// use (AQ1), constants hoisted before their loops, or loaded at their uses when hoisting would pass r254 (AQ4), and a
+// hint's register past r127 taken only when it is free (AQ25).
 // Every program runs alike on bytecode, at O0 and optimized; the counts pin what allocation leaves, never whether it is
 // right.
 
@@ -170,4 +171,41 @@ void a_hoisted_constant_lives_to_its_loops_end(test::context_t *context)
     PYCO_CHECK_EQUAL(context, opcodes_in(context, text.bytes.data, false, bytecode::opcode_t::load_constant), 2u);
     PYCO_CHECK(context, runs_alike(context, text.bytes.data, "251 values after the constant, loaded at its reads"));
     core::destroy(&text.bytes);
+}
+
+// `high(seed, d)`: `seed` and `d` in r0 and r1, 127 values in r2-r128 and `a` in r129, all but `d` live to the end;
+// `d` read last by a branch, so r1 is free after it; then a value hinted to `a`'s register while `a` still holds it.
+// Either a loop's header parameter starting from `a` (`conversion` false), or `a` converted for free to int64 (true),
+// read by two values and dying at the second, so a register it shared with `a` would be freed under `a` and taken.
+static bool _write_high_hint(core::string_builder_t *out, bool conversion)
+{
+    bool written = core::append(out, core::text("high :: function(seed int32, d int32) int64 {\n"));
+    for (uint32_t index = 0; index < 127 && written; index++)
+    {
+        written = core::append(out, core::text("    v")) && core::append_unsigned(out, index) && core::append(out, core::text(" := wrapping_add(seed, ")) && core::append_unsigned(out, index) && core::append(out, core::text(")\n"));
+    }
+    written = written && core::append(out, core::text("    a := wrapping_mul(seed, 5)\n    if d == 12345 {\n        return 0\n    }\n"));
+    written = written && core::append(out, conversion ? core::text("    p := int64(a)\n    q := p * 3\n    w := p * 5\n    total := q + w + int64(a)\n")
+                                                      : core::text("    p := a\n    while p < seed + 40 {\n        p = wrapping_add(p, 3)\n    }\n    total := int64(p) + int64(a)\n"));
+    for (uint32_t index = 0; index < 127 && written; index++)
+    {
+        written = core::append(out, core::text("    total += int64(v")) && core::append_unsigned(out, index) && core::append(out, core::text(")\n"));
+    }
+    return written && core::append(out, core::text("    return total + int64(seed)\n}\n\nmain :: function() int64 {\n    return high(7, 2)\n}\n")) && core::append_byte(out, '\0');
+}
+
+void a_hint_past_r127_is_taken_only_when_free(test::context_t *context)
+{
+    // L10, R5, AQ25: a hint's register past r127 is free only when its own bit says so. With 130 values live and r1
+    // free, a loop's header parameter hinted to `a`'s r129, and a free conversion's result hinted to it, each while `a`
+    // holds it, take another register. Were r129 read as r1, the parameter would take r129 beside `a` and its loop
+    // write it, and the conversion's result would free r129 under `a` when it dies, for the next value to take: either
+    // way `a` is lost, which the check (AQ3) and the run both see, with or without asserts.
+    for (uint32_t conversion = 0; conversion < 2; conversion++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_REQUIRE(context, _write_high_hint(&text, conversion == 1));
+        PYCO_CHECK(context, runs_alike(context, text.bytes.data, conversion == 1 ? "a free conversion hinted past r127" : "a loop's parameter hinted past r127"));
+        core::destroy(&text.bytes);
+    }
 }

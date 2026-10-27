@@ -36,7 +36,9 @@
 //
 // A randomized case draws from `random_t`, seeded with `seed(context)`: the run's seed, `--seed=N` or else a fresh one
 // from the clock. When such a case fails, the runner prints the seed with it, and `--seed=N` repeats the run exactly.
-// `iterations(context, default_count)` is how long it runs: `--iterations=N` when given, else its default.
+// `iterations(context, default_count)` is how long it runs: `--iterations=N` when given, else its default. A fuzz that
+// prints the index of a failing input takes `--input=K` (`input(context)`) to run that input alone, after drawing the
+// ones before it, so `--seed=N --input=K` repeats one failure without the run around it.
 //
 // Checks take the case's context first, like every function of a module takes its context:
 //
@@ -77,14 +79,19 @@ namespace pyco
             output_t _output;
             uint64_t _seed;
             uint32_t _iterations; // 0 = the case's default
+            uint32_t _input;      // --input=K, or NO_INPUT
             bool _seed_used;
             const char *_program; // the suite's file name, which begins its lines
         };
 
-        // The run's seed, for a case's random_t. A case that asks for it has the seed printed with its failures.
+        // The run's seed, for a case's random_t. A case that asks for it has the seed printed when it first asks, and
+        // again with its failures.
         uint64_t seed(context_t *context);
         // How many iterations a randomized case runs: `--iterations=N`, or `default_count`.
         uint32_t iterations(const context_t *context, uint32_t default_count);
+        // The one input a fuzz runs, `--input=K`, or NO_INPUT for every one.
+        constexpr uint32_t NO_INPUT = UINT32_MAX;
+        uint32_t input(const context_t *context);
         // A failure at `line` of `file`, with `message` in the place of a check's expression: one failed check,
         // reported as a failing check is. A case gives its own `__FILE__` and `__LINE__` for a message it builds, or
         // the place in a file it checks, as the spec suite does for the examples of docs/language.

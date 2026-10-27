@@ -64,6 +64,7 @@ void flow_follows_04s_and_05s_rules(pyco::test::context_t *context);
 void warnings_follow_02_04_05_17(pyco::test::context_t *context);
 void renames_reach_every_use(pyco::test::context_t *context);
 void scalar_default_values_are_constants(pyco::test::context_t *context);
+void an_operator_after_a_dropped_prefix_is_read_as_written(pyco::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco::test::context_t *context);
 void repeated_imports_scale_linearly(pyco::test::context_t *context);

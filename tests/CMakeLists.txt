@@ -28,6 +28,13 @@ target_include_directories(pyco-differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(pyco-differential PUBLIC pyco-interpreter pyco-evaluator)
 pyco_configure_target(pyco-differential)
 
+# pyco-generator: the program generator (plans/003 10 R1) and its reducer (R4), random programs of M3's subset as source
+# text for the generator's suite and the spec suite's mutators; refused in libpyco.a as the oracles are.
+add_library(pyco-generator STATIC generator/generator.cpp generator/reducer.cpp)
+target_include_directories(pyco-generator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pyco-generator PUBLIC pyco-test pyco)
+pyco_configure_target(pyco-generator)
+
 # pyco_add_suite(<suite> [more sources] [LIBRARIES <libraries>]): tests/<suite>/run_tests.cpp, which holds the
 # suite's table and main, and the suite's other source files, named relative to its folder, linked with the test
 # libraries it names before pyco-test and pyco, so libpyco.a comes once and last. With the sanitizers on, every suite
@@ -61,7 +68,30 @@ pyco_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp dif
 pyco_add_suite(vm programs.cpp row_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
 # The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through pyco/pyco.h.
 pyco_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp)
-pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
+# The generator's suite (plans/003 10): its oracle compiles through the IR suite's in-memory resolver and runs through
+# the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
+# is read where it lies, so a new entry needs no rebuild but the glob's.
+pyco_add_suite(generator oracle.cpp generator_tests.cpp ../ir/programs.cpp LIBRARIES pyco-generator pyco-differential pyco-interpreter pyco-evaluator)
+file(GLOB PYCO_CORPUS_PATHS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator/*.pyco")
+set(PYCO_CORPUS_FILES "")
+foreach(path IN LISTS PYCO_CORPUS_PATHS)
+    get_filename_component(name "${path}" NAME)
+    string(APPEND PYCO_CORPUS_FILES " ${name}")
+endforeach()
+string(STRIP "${PYCO_CORPUS_FILES}" PYCO_CORPUS_FILES)
+target_compile_definitions(pyco-generator-tests PRIVATE
+    "PYCO_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator\""
+    "PYCO_CORPUS_FILES=\"${PYCO_CORPUS_FILES}\"")
+# Every fuzz on its standing seed (plans/003 10 R3), beside each suite's own run on a fresh one: the lexer's and the
+# parser's, the spec suite's mutators and the bytecode fuzz, and the generator's. A failure on one is the same every
+# time, and its line names the seed and the input.
+add_test(NAME pyco-syntax-fuzzes-standing-seed COMMAND pyco-syntax-tests lexer_survives_random_input parser_survives_random_expressions --seed=20261027)
+add_test(NAME pyco-spec-fuzzes-standing-seed COMMAND pyco-spec-tests parser_survives_mutated_examples checker_survives_mutated_examples ir_survives_mutated_programs bytecode_survives_mutated_programs --seed=20261027)
+add_test(NAME pyco-generator-standing-seed COMMAND pyco-generator-tests generated_programs_run_alike --seed=20261027)
+# One input alone, as a failure's line says to repeat it (R3): at 003-10-1, input 404 of seed 20261025 traps with
+# integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
+add_test(NAME pyco-generator-one-input COMMAND pyco-generator-tests generated_programs_run_alike --seed=20261025 --input=404)
+pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp LIBRARIES pyco-generator pyco-differential pyco-interpreter pyco-evaluator)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit
 # needs no rebuild (R1). The directory's .md files, globbed again at each build, are checked against the README's

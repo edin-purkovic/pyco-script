@@ -192,6 +192,7 @@ static const test::case_t CASES[] = {
     {"calls_follow_their_signatures", calls_follow_their_signatures},
     {"body_fixes_say_what_was_meant", body_fixes_say_what_was_meant},
     {"bodies_go_on_past_what_m3_lacks", bodies_go_on_past_what_m3_lacks},
+    {"an_operator_after_a_dropped_prefix_is_read_as_written", an_operator_after_a_dropped_prefix_is_read_as_written},
     {"local_constants_fold_and_untyped_floats_wait_for_every_use", local_constants_fold_and_untyped_floats_wait_for_every_use},
     {"long_bodies_cost_no_stack", long_bodies_cost_no_stack},
     {"the_dump_shows_a_body", the_dump_shows_a_body},

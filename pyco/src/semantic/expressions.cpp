@@ -601,7 +601,7 @@ namespace pyco
             }
             uint32_t first = syntax::child(context.tree, node, 0);
             uint32_t operand_node = syntax::child(context.tree, node, index);
-            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, operand_node).first_token - 1)));
+            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, index))));
             source::range_t start = _range(context, first);
             source::range_t right_range = _range(context, operand_node);
             // Operands before this one that are all untyped constants folded into one, which no node holds, so the
@@ -736,7 +736,7 @@ namespace pyco
             }
             uint32_t first = syntax::child(context.tree, node, 0);
             uint32_t count_node = syntax::child(context.tree, node, index);
-            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, count_node).first_token - 1)));
+            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, index))));
             source::range_t start = _range(context, first);
             _side_t left = {.operand = accumulated, .node = index == 1 ? first : 0, .range = _span(start, _range(context, syntax::child(context.tree, node, index - 1)))};
             _side_t right = {.operand = by, .node = count_node, .range = _range(context, count_node)};
@@ -849,7 +849,7 @@ namespace pyco
         {
             uint32_t first = syntax::child(context.tree, node, 0);
             uint32_t second = syntax::child(context.tree, node, 1);
-            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, first).last_token + 1)));
+            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, 1))));
             _side_t left = {.operand = _expression(checker, context, first, TYPE_NONE), .node = first, .range = _range(context, first)};
             _side_t right = {.operand = _expression(checker, context, second, TYPE_NONE), .node = second, .range = _range(context, second)};
             return _compared(checker, context, node, operation, left, right);

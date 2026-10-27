@@ -388,6 +388,12 @@ static void _nested_seed_and_iterations(test::context_t *context)
 static void _nested_default_iterations(test::context_t *context)
 {
     PYCO_CHECK_EQUAL(context, test::iterations(context, 100), 100u);
+    PYCO_CHECK_EQUAL(context, test::input(context), test::NO_INPUT);
+}
+
+static void _nested_input(test::context_t *context)
+{
+    PYCO_CHECK_EQUAL(context, test::input(context), 7u);
 }
 
 static void _nested_seeded_failure(test::context_t *context)
@@ -405,9 +411,11 @@ static void seed_and_iterations_reach_the_case(test::context_t *context)
 {
     static const test::case_t given[] = {{"given", _nested_seed_and_iterations}};
     static const test::case_t defaulted[] = {{"defaulted", _nested_default_iterations}};
+    static const test::case_t one_input[] = {{"one_input", _nested_input}};
     _capture_t capture = {};
     PYCO_CHECK_EQUAL(context, _run_nested(given, PYCO_COUNT_OF(given), &capture, "--seed=5", "--iterations=3"), 0);
     PYCO_CHECK_EQUAL(context, _run_nested(defaulted, PYCO_COUNT_OF(defaulted), &capture), 0);
+    PYCO_CHECK_EQUAL(context, _run_nested(one_input, PYCO_COUNT_OF(one_input), &capture, "--input=7"), 0);
 }
 
 static void seed_and_iterations_need_numbers(test::context_t *context)
@@ -419,6 +427,10 @@ static void seed_and_iterations_need_numbers(test::context_t *context)
     PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--iterations=0"), 2);
     PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--iterations=4294967296"), 2);
     PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=0"), 0);
+    // An input is an index from 0; UINT32_MAX is NO_INPUT, so the largest given is one less.
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--input=x"), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--input=4294967295"), 2);
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--input=0"), 0);
 }
 
 // Cases inside their limit pass with the watchdog running, `--case-times` prints each one's time, and the limit takes
@@ -442,11 +454,16 @@ static void case_seconds_and_case_times_are_read(test::context_t *context)
 
 static void failing_case_prints_the_seed_it_used(test::context_t *context)
 {
+    // AQ28: a case says its seed when it first takes it, before anything it checks, so a crash later leaves the seed
+    // said; a failing one says it again at its end. A case that never takes it says neither.
     static const test::case_t nested[] = {{"seeded", _nested_seeded_failure}, {"unseeded", _nested_unseeded_failure}};
     _capture_t capture = {};
     PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=77"), 1);
+    const char *taken = strstr(capture.text, "nested: case seeded uses seed 77; --seed=77 repeats it\n");
+    const char *failed = strstr(capture.text, "FAIL seeded");
+    PYCO_CHECK(context, taken != nullptr && failed != nullptr && taken < failed);
     PYCO_CHECK(context, _contains(capture, "nested: case seeded used seed 77; --seed=77 repeats it\n"));
-    PYCO_CHECK(context, !_contains(capture, "case unseeded used seed"));
+    PYCO_CHECK(context, !_contains(capture, "case unseeded used seed") && !_contains(capture, "case unseeded uses seed"));
 }
 
 // ---- long-input cases -----------------------------------------------------------------------------------------------

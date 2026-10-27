@@ -4,10 +4,12 @@
 //     PYCO_NODE(name, dump name, layout)
 //
 // The layout says where a node keeps its children (syntax.h): `leaf` has none, `one` and `two` keep one or two node
-// indices, and `list` a run of the tree's extra array. A node's own tokens are its first and last token; the comment
-// says which token holds what. A chain (a sum, an `and`, a postfix, a ternary) is one node however long it is, so no
-// stage recurses per element of flat code (R2, 001/05's AD1): the operator before each operand after the first is the
-// token before that operand. An operator adds no nesting level; a bracket, a prefix and a keyword's construct do (R11).
+// indices, `list` a run of the tree's extra array, and `operators` a list followed by the token of the operator before
+// each child after the first (syntax::operator_token), which no stage reads from the tokens around a child: a
+// recovery such as E0414's, which reads `--x` as `x`, leaves another token before it (AQ27). A node's own tokens are
+// its first and last token; the comment says which token holds what. A chain (a sum, an `and`, a postfix, a ternary)
+// is one node however long it is, so no stage recurses per element of flat code (R2, 001/05's AD1). An operator adds
+// no nesting level; a bracket, a prefix and a keyword's construct do (R11).
 
 // The file: its imports, its definitions and, which E0213 refuses (the checker's, R16), its statements. A definition's
 // children begin with its annotations, in source order, then its name; NODE_EXPORTED says `export` came before it.
@@ -47,7 +49,7 @@ PYCO_NODE(expressions, "expressions", list)                // the values of a de
 PYCO_NODE(typed_declaration, "typed_declaration", list)    // `name: T = value` or `name: T`: name, type, [value]; E0205 is the checker's (R12)
 PYCO_NODE(assignment, "assignment", two)                   // targets, expressions
 PYCO_NODE(targets, "targets", list)                        // expressions and blanks
-PYCO_NODE(compound_assignment, "compound_assignment", two) // target, value; the operator is the token after the target
+PYCO_NODE(compound_assignment, "compound_assignment", operators) // target, value, and its operator
 PYCO_NODE(increment, "increment", one)                     // its target; `++` or `--` is its last token
 PYCO_NODE(expression_statement, "expression", one)         // an expression standing alone, E0402 when it does nothing (the checker's)
 PYCO_NODE(if_statement, "if", list)                        // condition, block, each `else if`'s condition and block, then the `else`'s block
@@ -94,17 +96,17 @@ PYCO_NODE(unary, "unary", one)
 PYCO_NODE(await, "await", one)
 PYCO_NODE(try_expression, "try", one) // its operand: a result's or an optional's value, or its failure returned (08)
 PYCO_NODE(start, "async", one)        // `async` and the call it starts
-PYCO_NODE(sum, "sum", list)           // `+` and `-`
-PYCO_NODE(product, "product", list)   // `*`, `/` and `%`
-PYCO_NODE(bit_and, "bit_and", list)
-PYCO_NODE(bit_or, "bit_or", list)
-PYCO_NODE(bit_xor, "bit_xor", list)
-PYCO_NODE(logic_and, "and", list)
-PYCO_NODE(logic_or, "or", list)
-PYCO_NODE(fallback, "fallback", list)    // `??`, which groups to the right
-PYCO_NODE(comparison, "comparison", two) // its operator is the token after the first's last
+PYCO_NODE(sum, "sum", operators)           // `+` and `-`
+PYCO_NODE(product, "product", operators)   // `*`, `/` and `%`
+PYCO_NODE(bit_and, "bit_and", operators)
+PYCO_NODE(bit_or, "bit_or", operators)
+PYCO_NODE(bit_xor, "bit_xor", operators)
+PYCO_NODE(logic_and, "and", operators)
+PYCO_NODE(logic_or, "or", operators)
+PYCO_NODE(fallback, "fallback", operators)    // `??`, which groups to the right
+PYCO_NODE(comparison, "comparison", operators) // two operands and their operator
 PYCO_NODE(is_test, "is", two)            // value, pattern (07)
-PYCO_NODE(shift, "shift", list)          // two operands; more is E0312, and the chain is read left to right as C does
+PYCO_NODE(shift, "shift", operators)          // two operands; more is E0312, and the chain is read left to right as C does
 PYCO_NODE(ternary, "ternary", list)      // condition, arm, then each `else if`'s condition and arm, then the else arm
 
 // Expressions that hold blocks, and `match`'s patterns.

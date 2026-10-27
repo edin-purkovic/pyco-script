@@ -26,11 +26,12 @@ void e9912_and_e9913_are_met_at_small_maxima(pyco::test::context_t *context);
 void a_function_left_unbuilt_is_never_generated(pyco::test::context_t *context);
 void codegen_stack_at_the_nesting_limit(pyco::test::context_t *context);
 
-// codegen/allocation_tests.cpp: coalescing, values live through loops, and hoisting.
+// codegen/allocation_tests.cpp: coalescing, values live through loops, hoisting, and hints past r127.
 void coalescing_leaves_the_moves_a_shape_needs(pyco::test::context_t *context);
 void values_live_through_loops_keep_their_registers(pyco::test::context_t *context);
 void constants_are_hoisted_unless_that_passes_r254(pyco::test::context_t *context);
 void a_hoisted_constant_lives_to_its_loops_end(pyco::test::context_t *context);
+void a_hint_past_r127_is_taken_only_when_free(pyco::test::context_t *context);
 
 // codegen/refusal_tests.cpp: a refusal at every allocation of codegen.
 void a_refusal_anywhere_in_codegen_ends_clean(pyco::test::context_t *context);

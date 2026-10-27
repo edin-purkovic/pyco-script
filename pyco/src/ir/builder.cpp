@@ -1328,7 +1328,7 @@ namespace pyco
             {
                 uint32_t operand = _child(builder, node, index);
                 value_t right = _value(builder, operand);
-                uint32_t written = _node(builder, operand).first_token - 1;
+                uint32_t written = syntax::operator_token(builder->tree, node, index);
                 accumulated = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), accumulated, right, type, _token_range(builder, written));
             }
             return accumulated;
@@ -1360,7 +1360,7 @@ namespace pyco
             uint32_t count_node = _child(builder, node, 1);
             value_t value = _value(builder, _child(builder, node, 0));
             value_t count = _value(builder, count_node);
-            uint32_t written = _node(builder, count_node).first_token - 1;
+            uint32_t written = syntax::operator_token(builder->tree, node, 1);
             return _binary_operation(builder, _arithmetic_opcode(_token(builder, written), TYPE_INT32), value, count, _type(builder, node), _token_range(builder, written));
         }
 
@@ -1369,7 +1369,7 @@ namespace pyco
             uint32_t first = _child(builder, node, 0);
             value_t left = _value(builder, first);
             value_t right = _value(builder, _child(builder, node, 1));
-            uint32_t written = _node(builder, first).last_token + 1;
+            uint32_t written = syntax::operator_token(builder->tree, node, 1);
             opcode_t opcode = opcode_t::equal;
             switch (_token(builder, written))
             {
@@ -1816,7 +1816,7 @@ namespace pyco
             }
             value_t left = core::at(&builder->values, slot);
             value_t right = _value(builder, _child(builder, node, 1));
-            uint32_t written = _node(builder, target).last_token + 1;
+            uint32_t written = syntax::operator_token(builder->tree, node, 1);
             type_t type = core::at(&builder->slot_types, slot);
             core::at(&builder->values, slot) = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), left, right, type, _token_range(builder, written));
         }

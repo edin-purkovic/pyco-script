@@ -10,6 +10,7 @@
 void parser_builds_each_constructs_tree(pyco::test::context_t *context);
 void parser_tree_reads_through_its_layout(pyco::test::context_t *context);
 void parser_trees_are_well_formed(pyco::test::context_t *context);
+void operators_are_recorded_where_they_are_written(pyco::test::context_t *context);
 void parser_reads_line_endings_as_01_says(pyco::test::context_t *context);
 void parser_reports_each_of_its_diagnostics(pyco::test::context_t *context);
 void parser_reads_idioms_as_they_meant(pyco::test::context_t *context);

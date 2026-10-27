@@ -19,6 +19,7 @@ static const test::case_t CASES[] = {
     {"values_live_through_loops_keep_their_registers", values_live_through_loops_keep_their_registers},
     {"constants_are_hoisted_unless_that_passes_r254", constants_are_hoisted_unless_that_passes_r254},
     {"a_hoisted_constant_lives_to_its_loops_end", a_hoisted_constant_lives_to_its_loops_end},
+    {"a_hint_past_r127_is_taken_only_when_free", a_hint_past_r127_is_taken_only_when_free},
     {"e9909_is_met_at_its_number", e9909_is_met_at_its_number},
     {"e9910_is_met_at_its_number", e9910_is_met_at_its_number},
     {"a_return_needs_no_register_past_its_values", a_return_needs_no_register_past_its_values},

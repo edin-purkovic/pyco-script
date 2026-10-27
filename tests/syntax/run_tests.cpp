@@ -894,6 +894,7 @@ static const test::case_t CASES[] = {
     {"parser_builds_each_constructs_tree", parser_builds_each_constructs_tree},
     {"parser_tree_reads_through_its_layout", parser_tree_reads_through_its_layout},
     {"parser_trees_are_well_formed", parser_trees_are_well_formed},
+    {"operators_are_recorded_where_they_are_written", operators_are_recorded_where_they_are_written},
     {"parser_reads_line_endings_as_01_says", parser_reads_line_endings_as_01_says},
     {"parser_reports_each_of_its_diagnostics", parser_reports_each_of_its_diagnostics},
     {"parser_reads_idioms_as_they_meant", parser_reads_idioms_as_they_meant},

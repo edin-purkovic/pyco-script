@@ -47,6 +47,7 @@ namespace pyco
             case node_layout_t::two:
                 return 2;
             case node_layout_t::list:
+            case node_layout_t::operators:
                 return shown.second;
             }
             return 0;
@@ -65,9 +66,81 @@ namespace pyco
             case node_layout_t::two:
                 return index == 0 ? shown.first : shown.second;
             case node_layout_t::list:
+            case node_layout_t::operators:
                 return core::at(&tree->extra, shown.first + index);
             }
             return 0;
+        }
+
+        uint32_t operator_token(const tree_t *tree, uint32_t node, uint32_t index)
+        {
+            const node_t &shown = core::at(&tree->nodes, node);
+            PYCO_ASSERT(node_layout(kind(shown)) == node_layout_t::operators && index > 0 && index < shown.second, "an operator the node has");
+            return core::at(&tree->extra, shown.first + shown.second + index - 1);
+        }
+
+        // Whether `written` is an operator a node of `made` may hold (the parser's reading of each, E0312's, E0313's
+        // and E0314's trees included).
+        static bool _operator_of_kind(node_kind_t made, token_kind_t written)
+        {
+            switch (made)
+            {
+            case node_kind_t::sum:
+                return written == token_kind_t::plus || written == token_kind_t::minus;
+            case node_kind_t::product:
+                return written == token_kind_t::star || written == token_kind_t::slash || written == token_kind_t::percent || written == token_kind_t::star_star;
+            case node_kind_t::shift:
+                return written == token_kind_t::shift_left || written == token_kind_t::shift_right;
+            case node_kind_t::bit_and:
+                return written == token_kind_t::ampersand;
+            case node_kind_t::bit_or:
+                return written == token_kind_t::bar;
+            case node_kind_t::bit_xor:
+                return written == token_kind_t::caret;
+            case node_kind_t::logic_and:
+                return written == token_kind_t::and_and || written == token_kind_t::keyword_and;
+            case node_kind_t::logic_or:
+                return written == token_kind_t::bar_bar || written == token_kind_t::keyword_or;
+            case node_kind_t::fallback:
+                return written == token_kind_t::question_question;
+            case node_kind_t::comparison:
+                return written == token_kind_t::equal_equal || written == token_kind_t::bang_equal || written == token_kind_t::less || written == token_kind_t::less_equal || written == token_kind_t::greater ||
+                       written == token_kind_t::greater_equal;
+            case node_kind_t::compound_assignment:
+                return written == token_kind_t::plus_equal || written == token_kind_t::minus_equal || written == token_kind_t::star_equal || written == token_kind_t::slash_equal || written == token_kind_t::percent_equal ||
+                       written == token_kind_t::ampersand_equal || written == token_kind_t::bar_equal || written == token_kind_t::caret_equal || written == token_kind_t::shift_left_equal || written == token_kind_t::shift_right_equal;
+            default:
+                return false;
+            }
+        }
+
+        // Whether a node of the `operators` layout keeps its run whole: two children at least, exactly two for a
+        // comparison and a compound assignment, and each operator one of its kind's, after the child before it and
+        // before its own.
+        static bool _operators_well_formed(const tree_t *tree, uint32_t node)
+        {
+            const node_t &shown = tree->nodes.data[node];
+            uint32_t count = shown.second;
+            bool pair = kind(shown) == node_kind_t::comparison || kind(shown) == node_kind_t::compound_assignment;
+            if (count < 2 || (pair && count != 2) || shown.first > tree->extra.count || 2 * count - 1 > tree->extra.count - shown.first)
+            {
+                return false;
+            }
+            for (uint32_t index = 1; index < count; index++)
+            {
+                uint32_t before = tree->extra.data[shown.first + index - 1];
+                uint32_t after = tree->extra.data[shown.first + index];
+                uint32_t written = tree->extra.data[shown.first + count + index - 1];
+                if (before >= tree->nodes.count || after >= tree->nodes.count || written >= tree->tokens.tokens.count || !_operator_of_kind(kind(shown), kind(tree->tokens.tokens.data[written])))
+                {
+                    return false;
+                }
+                if (written <= tree->nodes.data[before].last_token || written >= tree->nodes.data[after].first_token)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         bool well_formed(const tree_t *tree)
@@ -80,6 +153,10 @@ namespace pyco
                     return false;
                 }
                 if (node_layout(kind(shown)) == node_layout_t::list && (shown.first > tree->extra.count || shown.second > tree->extra.count - shown.first))
+                {
+                    return false;
+                }
+                if (node_layout(kind(shown)) == node_layout_t::operators && !_operators_well_formed(tree, node))
                 {
                     return false;
                 }

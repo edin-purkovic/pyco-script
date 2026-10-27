@@ -2391,7 +2391,7 @@ void parser_trees_are_well_formed(test::context_t *context)
     // tokens out of order or out of range, a list past `extra`, a child that is the module, and a child that is not
     // made before its parent, which is how a cycle would start.
     _parsed_t parsed = {};
-    _parse(context, "X :: f(a, b) < 1\n", &parsed); // a comparison has two children, and a call's arguments are a list
+    _parse(context, "X :: f(a, b)[0 ..< 1]\n", &parsed); // a slice has two children, and a call's arguments are a list
     PYCO_REQUIRE(context, parsed.parsed && syntax::well_formed(&parsed.tree));
     syntax::tree_t *tree = &parsed.tree;
     uint32_t pair = 0;
@@ -2427,6 +2427,151 @@ void parser_trees_are_well_formed(test::context_t *context)
     tree->nodes.data[pair] = kept_pair;
     PYCO_CHECK(context, syntax::well_formed(tree));
     _destroy(&parsed);
+}
+
+// The token of each operator of an `operators` node, as `text` holds them from the first written: `a + b - c` gives
+// "+-". The node is the first of `made` in the tree.
+static bool _operators_read(const allocator_t *allocator, const _parsed_t *parsed, syntax::node_kind_t made, const char *expected)
+{
+    const syntax::tree_t *tree = &parsed->tree;
+    for (uint32_t node = 1; node < tree->nodes.count; node++)
+    {
+        if (syntax::kind(tree->nodes.data[node]) != made)
+        {
+            continue;
+        }
+        core::string_builder_t read = {.bytes = {.allocator = allocator}};
+        bool written = true;
+        for (uint32_t index = 1; index < syntax::child_count(tree, node) && written; index++)
+        {
+            const syntax::token_t &token = tree->tokens.tokens.data[syntax::operator_token(tree, node, index)];
+            written = core::append(&read, source::text(&parsed->registry, syntax::range(token)));
+        }
+        bool same = written && core::equal(core::view(&read), core::text(expected));
+        core::destroy(&read.bytes);
+        return same;
+    }
+    return false;
+}
+
+void operators_are_recorded_where_they_are_written(test::context_t *context)
+{
+    // AQ27: every operator node keeps the token of each operator it was written with, which no stage reads from the
+    // tokens beside a child: E0414 reads `--b` as `b`, so the token before `b` is `--`, and the operator is still the
+    // `^` before it. well_formed refuses an operator out of its place, of another kind, or a comparison of three.
+    struct written_t
+    {
+        const char *text;
+        syntax::node_kind_t made;
+        const char *operators;
+    };
+    static const written_t WRITTEN[] = {
+        {"X :: a + b - c\n", syntax::node_kind_t::sum, "+-"},
+        {"X :: a * b / c % d\n", syntax::node_kind_t::product, "*/%"},
+        {"X :: a << b\n", syntax::node_kind_t::shift, "<<"},
+        {"X :: a & b\n", syntax::node_kind_t::bit_and, "&"},
+        {"X :: a | b\n", syntax::node_kind_t::bit_or, "|"},
+        {"X :: a ^ --b\n", syntax::node_kind_t::bit_xor, "^"},
+        {"X :: a && b and c\n", syntax::node_kind_t::logic_and, "&&and"},
+        {"X :: a || b\n", syntax::node_kind_t::logic_or, "||"},
+        {"X :: a ?? b ?? c\n", syntax::node_kind_t::fallback, "????"},
+        {"X :: a <= --b\n", syntax::node_kind_t::comparison, "<="},
+        {"f :: function() {\n    x := 1\n    x <<= --x\n}\n", syntax::node_kind_t::compound_assignment, "<<="},
+    };
+    for (const written_t &row : WRITTEN)
+    {
+        _parsed_t parsed = {};
+        _parse(context, row.text, &parsed);
+        bool read = parsed.parsed && syntax::well_formed(&parsed.tree) && _operators_read(context->allocator, &parsed, row.made, row.operators);
+        if (!read)
+        {
+            printf("%s: the operators are not read as written\n", row.text);
+        }
+        PYCO_CHECK(context, read);
+        _destroy(&parsed);
+    }
+    _parsed_t parsed = {};
+    _parse(context, "X :: a + b < c\nY :: d < e\n", &parsed);
+    PYCO_REQUIRE(context, parsed.parsed && syntax::well_formed(&parsed.tree));
+    syntax::tree_t *tree = &parsed.tree;
+    uint32_t comparison = 0; // X's, the first
+    uint32_t other = 0;      // Y's
+    for (uint32_t node = 1; node < tree->nodes.count; node++)
+    {
+        bool compares = syntax::kind(tree->nodes.data[node]) == syntax::node_kind_t::comparison;
+        other = compares && comparison != 0 ? node : other;
+        comparison = compares && comparison == 0 ? node : comparison;
+    }
+    PYCO_REQUIRE(context, comparison != 0 && other != 0);
+    const syntax::node_t kept = tree->nodes.data[comparison];
+    uint32_t *recorded = &tree->extra.data[kept.first + kept.second];
+    const uint32_t written = *recorded;
+    *recorded = written - 1; // the left operand's last token
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    *recorded = written + 1; // the right operand's first
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    *recorded = syntax::operator_token(tree, syntax::child(tree, comparison, 0), 1); // the sum's `+`, of another kind
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    *recorded = syntax::operator_token(tree, other, 1); // Y's `<`: a comparison's kind, out of this one's place
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    *recorded = written;
+    tree->nodes.data[comparison].second = 3;
+    PYCO_CHECK(context, !syntax::well_formed(tree));
+    tree->nodes.data[comparison] = kept;
+    PYCO_CHECK(context, syntax::well_formed(tree));
+    _destroy(&parsed);
+    // E0312 stands at the operator that may not follow, as recorded, though E0414 left `--` before the operand after
+    // it: a shift under `&`, and shifts in a row.
+    static const char *const MIXED[] = {"X :: a & b << --c\n", "X :: a << b << --c\n"};
+    for (const char *text : MIXED)
+    {
+        _parsed_t mixed = {};
+        _parse(context, text, &mixed);
+        // The last `<<`, the one that may not follow.
+        source::location_t shift = {};
+        for (uint32_t token = 0; mixed.parsed && token < mixed.tree.tokens.tokens.count; token++)
+        {
+            const syntax::token_t &read = mixed.tree.tokens.tokens.data[token];
+            shift = syntax::kind(read) == syntax::token_kind_t::shift_left ? read.start : shift;
+        }
+        bool placed = false;
+        for (uint32_t index = 0; mixed.parsed && index < diagnostics::count(&mixed.diagnostics); index++)
+        {
+            diagnostics::diagnostic_t shown = diagnostics::diagnostic(&mixed.diagnostics, index);
+            placed = placed || (shown.code == diagnostics::code_t::e0312 && shown.range.start._value == shift._value);
+        }
+        if (!placed)
+        {
+            printf("%s: E0312 is not at its last `<<`\n", text);
+        }
+        PYCO_CHECK(context, placed);
+        _destroy(&mixed);
+    }
+    // The dump shows the operator recorded, and a ternary's words by their places, never the token before a child.
+    static const char *const DUMPED[][2] = {
+        {"X :: a ^ --b", R"dump((module 1:1-1:13
+  (definition 1:1-1:13
+    (name X 1:1-1:2)
+    (bit_xor 1:6-1:13
+      (name a 1:6-1:7)
+      ^ (name b 1:12-1:13))))
+)dump"},
+        {"X :: if c then --x else y", R"dump((module 1:1-1:26
+  (definition 1:1-1:26
+    (name X 1:1-1:2)
+    (ternary 1:6-1:26
+      if (name c 1:9-1:10)
+      then (name x 1:18-1:19)
+      else (name y 1:25-1:26))))
+)dump"},
+    };
+    for (const auto &row : DUMPED)
+    {
+        _parsed_t dumped = {};
+        _parse(context, row[0], &dumped);
+        PYCO_CHECK(context, dumped.parsed && _dumps_as(context, &dumped, row[0], row[1]));
+        _destroy(&dumped);
+    }
 }
 
 void parser_survives_random_expressions(test::context_t *context)

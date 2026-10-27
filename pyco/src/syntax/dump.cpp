@@ -66,8 +66,9 @@ namespace pyco
             case node_kind_t::field_value:
                 return _token_text(dump, shown.first_token + 1);
             case node_kind_t::comparison:
-            case node_kind_t::slice:
             case node_kind_t::compound_assignment:
+                return _token_text(dump, operator_token(dump->tree, node, 1));
+            case node_kind_t::slice:
             case node_kind_t::range_pattern:
                 return _token_text(dump, core::at(&dump->tree->nodes, shown.first).last_token + 1);
             case node_kind_t::range:
@@ -184,10 +185,17 @@ namespace pyco
             for (uint32_t index = 0; index < count && dump->written; index++)
             {
                 uint32_t operand = child(tree, node, index);
+                // A chain's operator as the parser recorded it, and a ternary's words by their places: `if` before each
+                // condition, `then` before each arm, `else` before the last (AQ27).
                 core::string_view_t shown_before = {};
-                if (operators && (index > 0 || made == node_kind_t::ternary))
+                if (made == node_kind_t::ternary)
                 {
-                    shown_before = _token_text(dump, core::at(&tree->nodes, operand).first_token - 1);
+                    shown_before = index + 1 == count ? core::text("else") : index % 2 == 1 ? core::text("then")
+                                                                                            : core::text("if");
+                }
+                else if (operators && index > 0)
+                {
+                    shown_before = _token_text(dump, operator_token(tree, node, index));
                 }
                 _append(dump, core::text("\n"));
                 _node(dump, operand, depth + 1, shown_before);

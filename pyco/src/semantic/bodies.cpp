@@ -709,7 +709,7 @@ namespace pyco
                 return;
             }
             type_t type = _target(checker, context, target, 0);
-            _operator_t operation = _compound_operator(syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, target).last_token + 1)));
+            _operator_t operation = _compound_operator(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, 1))));
             bool shift = operation == _operator_t::shift_left || operation == _operator_t::shift_right;
             _operand_t operand = _expression(checker, context, value, shift || same(type, TYPE_ERROR) ? TYPE_NONE : type);
             if (same(type, TYPE_ERROR) || same(operand.type, TYPE_ERROR) || operation == _operator_t::none)
@@ -776,7 +776,7 @@ namespace pyco
             diagnostics::report(checker->diagnostics, code_t::e0402, range);
             if (_kind(context, expression) == syntax::node_kind_t::comparison)
             {
-                uint32_t written = _node(context, syntax::child(context.tree, expression, 0)).last_token + 1;
+                uint32_t written = syntax::operator_token(context.tree, expression, 1);
                 if (syntax::kind(core::at(&context.tree->tokens.tokens, written)) == syntax::token_kind_t::equal_equal)
                 {
                     diagnostics::note(checker->diagnostics, core::text("`==` compares, and `=` assigns"));

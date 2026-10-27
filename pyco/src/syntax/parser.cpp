@@ -265,6 +265,36 @@ namespace pyco
             return _node(parser, kind, first_token, last_token, start, count, flags);
         }
 
+        // An operator chain waiting from `mark` as its operands with each operator's token between them, the first an
+        // operand: a node of the `operators` layout, its children and then those tokens (AQ27).
+        static uint32_t _operator_list(_parser_t *parser, node_kind_t kind, uint32_t mark, uint32_t first_token, uint32_t last_token)
+        {
+            core::array_t<uint32_t> *extra = &parser->tree->extra;
+            uint32_t start = extra->count;
+            uint32_t waiting = parser->pending.count - mark;
+            PYCO_ASSERT(waiting % 2 == 1, "operands with an operator between each two");
+            uint32_t count = (waiting + 1) / 2;
+            for (uint32_t pass = 0; pass < 2 && !parser->refused; pass++)
+            {
+                // The operands at the even places, then the operators at the odd ones.
+                for (uint32_t index = pass; index < waiting && !parser->refused; index += 2)
+                {
+                    uint32_t held = parser->pending.data[mark + index];
+                    PYCO_ASSERT(pass == 1 || (held && held < parser->tree->nodes.count), "a child made before its parent");
+                    if (!core::push(extra, held))
+                    {
+                        _refuse(parser);
+                    }
+                }
+            }
+            _drop(parser, mark);
+            if (parser->refused)
+            {
+                return 0;
+            }
+            return _node(parser, kind, first_token, last_token, start, count);
+        }
+
         // The postfix chain waiting from `mark`: its operand alone when no suffix followed it.
         static uint32_t _chain(_parser_t *parser, uint32_t mark, uint32_t first_token)
         {
@@ -697,7 +727,7 @@ namespace pyco
                 uint32_t operand = child(tree, node, index);
                 if (unary_operands && _is_operand_group(_kind_of(parser, operand)))
                 {
-                    uint32_t at = index == 0 ? _last_token(parser, operand) + 1 : _first_token(parser, child(tree, operand, 1)) - 1;
+                    uint32_t at = index == 0 ? operator_token(tree, node, 1) : operator_token(tree, operand, 1);
                     *first_mix = at < *first_mix ? at : *first_mix;
                     _parenthesize(parser, parentheses, operand);
                 }
@@ -705,7 +735,7 @@ namespace pyco
             }
             if (made == node_kind_t::shift && count > 2)
             {
-                uint32_t at = _first_token(parser, child(tree, node, 2)) - 1;
+                uint32_t at = operator_token(tree, node, 2);
                 *first_mix = at < *first_mix ? at : *first_mix;
                 source::location_t start = range(tree, child(tree, node, 0)).start;
                 for (uint32_t index = 1; index + 1 < count && !parser->refused; index++)
@@ -897,17 +927,18 @@ namespace pyco
             return current == token_kind_t::and_and || current == token_kind_t::bar_bar || current == token_kind_t::keyword_and || current == token_kind_t::keyword_or;
         }
 
-        // Two or more operands of one `&&` group, waiting from `mark`, become one `and` node in their place.
+        // Two or more operands of one `&&` group, waiting from `mark` with each `&&`'s token between them, become one
+        // `and` node in their place.
         static void _close_group(_parser_t *parser, uint32_t mark)
         {
-            uint32_t count = parser->pending.count - mark;
-            if (count < 2 || parser->skipping)
+            uint32_t waiting = parser->pending.count - mark;
+            if (waiting < 3 || parser->skipping)
             {
                 return;
             }
             uint32_t first_token = _first_token(parser, parser->pending.data[mark]);
-            uint32_t last_token = _last_token(parser, parser->pending.data[mark + count - 1]);
-            _pend(parser, _list(parser, node_kind_t::logic_and, mark, first_token, last_token));
+            uint32_t last_token = _last_token(parser, parser->pending.data[mark + waiting - 1]);
+            _pend(parser, _operator_list(parser, node_kind_t::logic_and, mark, first_token, last_token));
         }
 
         static void _meeting(_parser_t *parser, uint32_t chain, uint32_t meeting);
@@ -918,7 +949,7 @@ namespace pyco
         // followed by there.
         static bool _joins_types(_parser_t *parser, uint32_t mark)
         {
-            for (uint32_t index = mark; index < parser->pending.count; index++)
+            for (uint32_t index = mark; index < parser->pending.count; index += 2)
             {
                 if (!_type_shaped(parser, parser->pending.data[index]))
                 {
@@ -964,6 +995,7 @@ namespace pyco
             {
                 while (_logic_follows(parser) && _kind(parser) == token_kind_t::keyword_or && _type_shaped(parser, parser->pending.data[parser->pending.count - 1]))
                 {
+                    _pend(parser, parser->at);
                     _advance(parser);
                     _pend(parser, _logic_operand(parser));
                     if (parser->skipping)
@@ -973,21 +1005,22 @@ namespace pyco
                 }
                 if (_joins_types(parser, mark))
                 {
+                    // The types at the even places, each `or`'s token between them.
                     uint32_t success = parser->pending.data[mark];
-                    uint32_t error = parser->pending.data[mark + 1];
+                    uint32_t error = parser->pending.data[mark + 2];
                     _as_type(parser, success);
                     _as_type(parser, error);
-                    if (parser->pending.count - mark > 2)
+                    if (parser->pending.count - mark > 3)
                     {
-                        _second_error_type(parser, _first_token(parser, parser->pending.data[mark + 2]) - 1);
+                        _second_error_type(parser, parser->pending.data[mark + 3]);
                     }
                     _drop(parser, mark);
                     return _node(parser, node_kind_t::result_type, first_token, _last_token(parser, error), success, error);
                 }
                 // An expression after all: each `or` is the word E0313 replaces, closing a group of one.
-                for (uint32_t index = mark + 1; index < parser->pending.count; index++)
+                for (uint32_t index = mark + 1; index < parser->pending.count; index += 2)
                 {
-                    _word(parser, _first_token(parser, parser->pending.data[index]) - 1, core::text("||"));
+                    _word(parser, parser->pending.data[index], core::text("||"));
                 }
                 seen_or = true;
                 group_mark = parser->pending.count - 1;
@@ -1010,6 +1043,10 @@ namespace pyco
                 if (!is_and)
                 {
                     _close_group(parser, group_mark);
+                }
+                _pend(parser, operator_token);
+                if (!is_and)
+                {
                     group_mark = _mark(parser);
                 }
                 _advance(parser);
@@ -1023,7 +1060,7 @@ namespace pyco
             uint32_t chain = 0;
             if (seen_or)
             {
-                chain = _list(parser, node_kind_t::logic_or, mark, first_token, _previous(parser));
+                chain = _operator_list(parser, node_kind_t::logic_or, mark, first_token, _previous(parser));
             }
             else
             {
@@ -1125,31 +1162,33 @@ namespace pyco
             return holds;
         }
 
-        // Comparisons in a row (E0311), waiting from `mark`: reported at the second operator, with a fix that joins
-        // them with `&&` (machine unless a middle operand would then run twice), and read as an error node, since the
-        // fix's tree would hold its middle operands twice.
+        // Comparisons in a row (E0311), waiting from `mark` as operands with each operator's token between them:
+        // reported at the second operator, with a fix that joins them with `&&` (machine unless a middle operand would
+        // then run twice), and read as an error node, since the fix's tree would hold its middle operands twice.
         PYCO_NOINLINE static uint32_t _chained_comparison(_parser_t *parser, uint32_t mark)
         {
-            uint32_t count = parser->pending.count - mark;
-            const uint32_t *operands = parser->pending.data + mark;
-            uint32_t first_token = _first_token(parser, operands[0]);
-            uint32_t last_token = _last_token(parser, operands[count - 1]);
+            uint32_t count = (parser->pending.count - mark + 1) / 2;
+            const uint32_t *waiting = parser->pending.data + mark;
+            uint32_t first_token = _first_token(parser, waiting[0]);
+            uint32_t last_token = _last_token(parser, waiting[2 * (count - 1)]);
             bool calls = false;
             core::string_builder_t joined = {.bytes = {.allocator = parser->tree->allocator}};
             bool built = true;
             for (uint32_t index = 0; index + 1 < count; index++)
             {
+                uint32_t operand = waiting[2 * index];
+                uint32_t next = waiting[2 * index + 2];
                 if (index > 0)
                 {
-                    calls = calls || _holds_call(parser, operands[index]);
+                    calls = calls || _holds_call(parser, operand);
                     built = built && core::append(&joined, core::text(" && "));
                 }
-                uint32_t operator_token = _last_token(parser, operands[index]) + 1;
-                built = built && core::append(&joined, source::text(parser->registry, range(parser->tree, operands[index])));
+                uint32_t operator_token = waiting[2 * index + 1];
+                built = built && core::append(&joined, source::text(parser->registry, range(parser->tree, operand)));
                 built = built && core::append_byte(&joined, ' ') && core::append(&joined, _text(parser, operator_token)) && core::append_byte(&joined, ' ');
-                built = built && core::append(&joined, source::text(parser->registry, range(parser->tree, operands[index + 1])));
+                built = built && core::append(&joined, source::text(parser->registry, range(parser->tree, next)));
             }
-            uint32_t second_operator = _last_token(parser, operands[1]) + 1;
+            uint32_t second_operator = waiting[3];
             _drop(parser, mark);
             diagnostics::report(parser->diagnostics, code_t::e0311, range(parser->tokens[second_operator]));
             if (built)
@@ -1186,6 +1225,7 @@ namespace pyco
             _pend(parser, left);
             while (_comparison_follows(parser))
             {
+                _pend(parser, parser->at);
                 _advance(parser);
                 _pend(parser, _fallback(parser));
             }
@@ -1193,13 +1233,13 @@ namespace pyco
             {
                 return _drop(parser, mark);
             }
-            if (parser->pending.count - mark > 2)
+            // Two operands and their operator, or more in a row.
+            if (parser->pending.count - mark > 3)
             {
                 return _chained_comparison(parser, mark);
             }
-            uint32_t right = parser->pending.data[mark + 1];
-            _drop(parser, mark);
-            return _node(parser, node_kind_t::comparison, _first_token(parser, left), _last_token(parser, right), left, right);
+            uint32_t right = parser->pending.data[mark + 2];
+            return _operator_list(parser, node_kind_t::comparison, mark, _first_token(parser, left), _last_token(parser, right));
         }
 
         static uint32_t _operand(_parser_t *parser);
@@ -1221,6 +1261,7 @@ namespace pyco
             _pend(parser, first);
             while (_fallback_follows(parser))
             {
+                _pend(parser, parser->at);
                 _advance(parser);
                 _pend(parser, _operand(parser));
             }
@@ -1228,7 +1269,7 @@ namespace pyco
             {
                 return _drop(parser, mark);
             }
-            return _list(parser, node_kind_t::fallback, mark, _first_token(parser, first), _previous(parser));
+            return _operator_list(parser, node_kind_t::fallback, mark, _first_token(parser, first), _previous(parser));
         }
 
         // ---- an operand's operators ---------------------------------------------------------------------------------
@@ -1292,7 +1333,7 @@ namespace pyco
             {
                 _open_chain_t chain = open->data[--open->count];
                 _pend(parser, operand);
-                operand = _list(parser, _tier_kind(chain.tier), chain.mark, chain.first_token, _previous(parser));
+                operand = _operator_list(parser, _tier_kind(chain.tier), chain.mark, chain.first_token, _previous(parser));
             }
             return operand;
         }
@@ -1324,6 +1365,7 @@ namespace pyco
                     }
                 }
                 _pend(parser, operand);
+                _pend(parser, parser->at);
                 if (_kind(parser) == token_kind_t::star_star && *power == UINT32_MAX)
                 {
                     *power = parser->at;
@@ -3812,9 +3854,16 @@ namespace pyco
             _drop(parser, mark);
             if (_is_compound_operator(written))
             {
+                uint32_t operands = _mark(parser);
+                _pend(parser, first);
+                _pend(parser, parser->at);
                 _advance(parser);
-                uint32_t value = _part_expression(parser);
-                return parser->skipping ? 0 : _node(parser, node_kind_t::compound_assignment, first_token, _previous(parser), first, value);
+                _pend(parser, _part_expression(parser));
+                if (parser->skipping)
+                {
+                    return _drop(parser, operands);
+                }
+                return _operator_list(parser, node_kind_t::compound_assignment, operands, first_token, _previous(parser));
             }
             if ((written == token_kind_t::plus_plus || written == token_kind_t::minus_minus) && !_line_ends(parser))
             {
@@ -4093,7 +4142,7 @@ namespace pyco
                 return;
             }
             core::string_view_t counter = _text(parser, _first_token(parser, child(tree, bindings, 0)));
-            token_kind_t compared = kind(parser->tokens[_last_token(parser, child(tree, condition, 0)) + 1]);
+            token_kind_t compared = kind(parser->tokens[operator_token(tree, condition, 1)]);
             if (!_same_name(parser, child(tree, condition, 0), counter) || (compared != token_kind_t::less && compared != token_kind_t::less_equal))
             {
                 return;
@@ -4103,7 +4152,7 @@ namespace pyco
             if (_kind_of(parser, step) == node_kind_t::compound_assignment)
             {
                 uint32_t by = child(tree, step, 1);
-                counts = kind(parser->tokens[_last_token(parser, stepped) + 1]) == token_kind_t::plus_equal && _kind_of(parser, by) == node_kind_t::integer && core::equal(_text(parser, _first_token(parser, by)), core::text("1"));
+                counts = kind(parser->tokens[operator_token(tree, step, 1)]) == token_kind_t::plus_equal && _kind_of(parser, by) == node_kind_t::integer && core::equal(_text(parser, _first_token(parser, by)), core::text("1"));
             }
             if (!counts || _kind_of(parser, stepped) != node_kind_t::name || !_same_name(parser, stepped, counter))
             {

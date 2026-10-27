@@ -108,10 +108,11 @@ namespace pyco
         // Where a node keeps its children.
         enum class node_layout_t : uint32_t
         {
-            leaf = 0, // none
-            one,      // `first`
-            two,      // `first`, then `second`
-            list,     // `second` of them, from `first` on in the tree's `extra`
+            leaf = 0,  // none
+            one,       // `first`
+            two,       // `first`, then `second`
+            list,      // `second` of them, from `first` on in the tree's `extra`
+            operators, // a list, then the operator token before each child after the first (operator_token)
         };
 
         core::string_view_t node_name(node_kind_t kind); // as the dump writes it
@@ -159,6 +160,9 @@ namespace pyco
         // A node's children, in source order, as its layout keeps them.
         uint32_t child_count(const tree_t *tree, uint32_t node);
         uint32_t child(const tree_t *tree, uint32_t node, uint32_t index);
+        // The token of the operator written before child `index` of a node of the `operators` layout, 0 < index < its
+        // child count: what the parser read there, never the token beside the child (AQ27).
+        uint32_t operator_token(const tree_t *tree, uint32_t node, uint32_t index);
         source::range_t range(const tree_t *tree, uint32_t node);
         // A declaration's documentation (01 "Comments", 19): the run directly above its first token, which is its first
         // annotation's `@` when it has annotations (plans/003 02 R5). False when it has none.

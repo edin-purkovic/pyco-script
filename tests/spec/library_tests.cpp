@@ -6,6 +6,7 @@
 #include "cases.h"
 
 #include "differential/differential.h"
+#include "generator/generator.h"
 
 #include <stdio.h>
 
@@ -260,6 +261,44 @@ void parser_survives_mutated_examples(test::context_t *context)
 // ---- the checker over mutated examples (plans/003 04 K7) ------------------------------------------------------------
 
 // An example's files, one of them mutated, as the resolver's source.
+// Generated programs as examples (plans/003 10 R1), so the mutators mutate shapes the docs never had: each one's files
+// an example's, `main.pyco` first, their texts `programs`', which the caller keeps until the run ends and destroys.
+// The indices of the examples added go to `added`.
+constexpr uint32_t GENERATED_EXAMPLES = 40;
+
+static bool _add_generated(test::context_t *context, spec::specification_t *specification, test::random_t *random, core::array_t<generator::program_t> *programs, core::array_t<uint32_t> *added)
+{
+    bool kept = true;
+    for (uint32_t index = 0; index < GENERATED_EXAMPLES && kept; index++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        kept = generator::generate(random, generator::DEFAULT_OPTIONS, &program) && core::push(programs, program);
+        if (!kept)
+        {
+            generator::destroy(&program);
+            break;
+        }
+        uint32_t example = specification->examples.count;
+        uint32_t first_file = specification->files.count;
+        for (uint32_t file = 0; file < program.files.count && kept; file++)
+        {
+            kept = core::push(&specification->files, spec::example_file_t{.example = example, .path = generator::path(&program, file), .text = generator::text(&program, file), .offset = 0});
+        }
+        kept = kept && core::push(&specification->examples, spec::example_t{.fence = 0, .bytes = false, .anchor = core::text("a generated program"), .text = generator::text(&program, 0), .hash = 0, .first_file = first_file, .file_count = program.files.count, .first_tag = 0, .tag_count = 0, .first_line_start = 0, .line_start_count = 0}) &&
+               core::push(added, example);
+    }
+    return kept;
+}
+
+static void _destroy_generated(core::array_t<generator::program_t> *programs)
+{
+    for (uint32_t index = 0; index < programs->count; index++)
+    {
+        generator::destroy(&programs->data[index]);
+    }
+    core::destroy(programs);
+}
+
 struct _mutated_example_t
 {
     const spec::specification_t *specification;
@@ -430,15 +469,18 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
 
 void checker_survives_mutated_examples(test::context_t *context)
 {
-    // K7: an example of docs/language with one of its files mutated (_mutate), resolved and checked whole, `main`
-    // required, as the suite compiles every example. Each must end in a model that dumps, with no crash, no hang and no
-    // assert, and whose errors are accounted for (spec::errors_accounted_for). One that compiles is carried through the
-    // IR (R11): built, verified, dumped, run, optimized with the verifier after each pass, and run again alike, and, as
-    // built and as optimized, generated into bytecode and run there alike (07 R11, _built_and_run). Its long run goes
-    // on `sanitize`.
+    // K7: an example of docs/language, or a generated program (plans/003 10 R1), with one of its files mutated
+    // (_mutate), resolved and checked whole, `main` required, as the suite compiles every example. Each must end in a
+    // model that dumps, with no crash, no hang and no assert, and whose errors are accounted for
+    // (spec::errors_accounted_for). One that compiles is carried through the IR (R11): built, verified, dumped, run,
+    // optimized with the verifier after each pass, and run again alike, and, as built and as optimized, generated into
+    // bytecode and run there alike (07 R11, _built_and_run). Its long run goes on `sanitize`.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     test::random_t random = {.state = test::seed(context)};
+    core::array_t<generator::program_t> generated = {.allocator = context->allocator};
+    core::array_t<uint32_t> added = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &added));
     uint32_t count = test::iterations(context, 2000);
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
@@ -485,6 +527,8 @@ void checker_survives_mutated_examples(test::context_t *context)
     printf("pyco-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR and bytecode\n", count, carried);
     PYCO_CHECK(context, sound && accounted);
     core::destroy(&mutated);
+    core::destroy(&added);
+    _destroy_generated(&generated);
     spec::destroy(&specification);
 }
 
@@ -598,11 +642,11 @@ static bool _mutate_values(const allocator_t *allocator, test::random_t *random,
 
 void ir_survives_mutated_programs(test::context_t *context)
 {
-    // R11: an example that runs (one with a value or a trap tag, so it compiles), its main.pyco's literals and
-    // operators respelled (_mutate_values), so most still compile and run some other way: into a trap, a loop that
-    // spends its budget, a branch the original never took. Each that compiles is built, verified, dumped, run,
-    // optimized and run again, and generated into bytecode and run there as built and as optimized (_built_and_run), as
-    // the checker's fuzz carries its own. Its long run goes on `sanitize`.
+    // R11: an example that runs (one with a value or a trap tag, so it compiles), or a generated program (plans/003 10
+    // R1), its main.pyco's literals and operators respelled (_mutate_values), so most still compile and run some other
+    // way: into a trap, a loop that spends its budget, a branch the original never took. Each that compiles is built,
+    // verified, dumped, run, optimized and run again, and generated into bytecode and run there as built and as
+    // optimized (_built_and_run), as the checker's fuzz carries its own. Its long run goes on `sanitize`.
     spec::specification_t specification = {};
     PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     core::array_t<uint32_t> running = {.allocator = context->allocator};
@@ -619,6 +663,9 @@ void ir_survives_mutated_programs(test::context_t *context)
     }
     PYCO_REQUIRE(context, running.count > 50);
     test::random_t random = {.state = test::seed(context)};
+    // Generated programs run too, so each joins the examples that do (plans/003 10 R1).
+    core::array_t<generator::program_t> generated = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &running));
     uint32_t count = test::iterations(context, 2000);
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
@@ -658,5 +705,6 @@ void ir_survives_mutated_programs(test::context_t *context)
     PYCO_CHECK(context, sound && carried > 0);
     core::destroy(&mutated);
     core::destroy(&running);
+    _destroy_generated(&generated);
     spec::destroy(&specification);
 }

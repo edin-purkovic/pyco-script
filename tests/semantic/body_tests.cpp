@@ -780,3 +780,34 @@ void scalar_default_values_are_constants(test::context_t *context)
     PYCO_CHECK(context, compiled.model.status == semantic::status_t::unsupported && same_text(semantic::feature_name(compiled.model.feature), "structs"));
     destroy_program(&compiled);
 }
+
+void an_operator_after_a_dropped_prefix_is_read_as_written(test::context_t *context)
+{
+    // AQ27: E0414 reads `--x` as `x`, so the token before `x` is `--`. The checker reads each operator as the parser
+    // recorded it: a chain's, a shift's and a comparison's after such an operand, and a compound assignment's, of
+    // constants the checker folds, each E0414 alone, with no assert (the checker fuzz's mutant, reduced), and a
+    // constant the operator's own value: `1 << 2` is 4, `6 ^ 3` is 5, `1 < 2` is true.
+    struct written_t
+    {
+        const char *text;
+        const char *listing;
+        const char *constant;
+        const char *value;
+    };
+    static const written_t WRITTEN[] = {
+        {"f :: function() {\n    assert((-(int16(52)) ^ --(int16(52))) == int16(0))\n}\n", "E0414 main.pyco:2 `--`\n", nullptr, nullptr},
+        {"X :: 1 << --(2)\n", "E0414 main.pyco:1 `--`\n", "X", "4"},
+        {"X :: 6 ^ --(3)\n", "E0414 main.pyco:1 `--`\n", "X", "5"},
+        {"X :: 1 < --(2)\n", "E0414 main.pyco:1 `--`\n", "X", "true"},
+        {"f :: function() int {\n    x := 3\n    x <<= --(1)\n    return x\n}\n", "E0414 main.pyco:3 `--`\n", nullptr, nullptr},
+    };
+    for (const written_t &row : WRITTEN)
+    {
+        const program_file_t files[] = {{"main.pyco", row.text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, nullptr, &compiled);
+        PYCO_CHECK(context, lists_as(context, &compiled, row.listing, row.text));
+        PYCO_CHECK(context, row.constant == nullptr || value_is(context, &compiled, row.constant, row.value));
+        destroy_program(&compiled);
+    }
+}

@@ -11,10 +11,7 @@
 
 using namespace pyco;
 
-uint64_t now_milliseconds()
-{
-    return test::wall_nanoseconds() / 1000000;
-}
+uint32_t planted_slow_input = UINT32_MAX;
 
 // Appends one file, `path` and `text`, to `program`.
 static bool _add_file(generator::program_t *program, core::string_view_t path, core::string_view_t text)
@@ -358,6 +355,9 @@ void generated_programs_run_alike(test::context_t *context)
     uint32_t only = test::input(context);
     _census_t census = {};
     bool sound = true;
+    // The hang bound is this thread's processor time, as the coverage-guided fuzzer's is (pyco-62's ruling at 10-3-2):
+    // a hang spins, and a machine that stalls the process ends no input.
+    test::thread_clock_t clock = test::this_thread_clock();
     for (uint32_t input = 0; input < count && sound; input++)
     {
         // Each input is 8 bytes of the run's sequence, which fuzz_one turns into a program and judges.
@@ -370,9 +370,13 @@ void generated_programs_run_alike(test::context_t *context)
         memcpy(data, &word, sizeof(word));
         generator::program_t program = {};
         oracle_report_t report = {};
-        uint64_t started = now_milliseconds();
+        uint64_t started = test::thread_nanoseconds(clock);
         PYCO_REQUIRE(context, fuzz_one(context->allocator, data, sizeof(data), &program, &report));
-        uint64_t taken = now_milliseconds() - started;
+        // The planted slow input (cases.h): the processor spun past the bound, as a hang spins.
+        while (input == planted_slow_input && (test::thread_nanoseconds(clock) - started) / 1000000 <= GENERATOR_INPUT_MILLISECONDS)
+        {
+        }
+        uint64_t taken = (test::thread_nanoseconds(clock) - started) / 1000000;
         if (report.check != oracle_check_t::none && report.check != oracle_check_t::refused)
         {
             _report_failure(context, seed, input, &program, &report);
@@ -380,7 +384,7 @@ void generated_programs_run_alike(test::context_t *context)
         }
         else if (taken > GENERATOR_INPUT_MILLISECONDS)
         {
-            printf("the generator's fuzz, seed %llu, input %u (--seed=%llu --input=%u): %llu ms, past the bound of %llu ms (a hang, V3)\n", static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(taken),
+            printf("the generator's fuzz, seed %llu, input %u (--seed=%llu --input=%u): %llu ms of processor time, past the bound of %llu ms (a hang, V3)\n", static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(taken),
                    static_cast<unsigned long long>(GENERATOR_INPUT_MILLISECONDS));
             print_program(&program);
             test::fail_at(context, __FILE__, __LINE__, "an input inside the hang bound");
@@ -417,6 +421,7 @@ void generated_programs_run_alike(test::context_t *context)
         destroy(&report);
         generator::destroy(&program);
     }
+    test::release_thread_clock(clock);
     _print_census("pyco-generator-tests", &census);
     PYCO_CHECK(context, sound && census.programs > 0);
     // R2: guarded, most runs return, and the planted traps are the rest; a guard lost would make most of them trap.
@@ -683,16 +688,21 @@ void the_corpus_still_holds(test::context_t *context)
 {
     // R4: each file of tests/corpus/generator, a reduced failure, opens with `# broke: ` and what it broke, and the
     // program it holds, its modules after their marks (program_of_text), now passes the oracle.
-    const char *names = PYCO_CORPUS_FILES;
+    // The corpus is listed at run time (test::list_files), so a file added to it changes no binary.
+    test::file_names_t names = {};
+    PYCO_REQUIRE(context, test::list_files(context->allocator, PYCO_CORPUS_DIRECTORY, ".pyco", &names));
     uint32_t files = 0;
-    for (const char *at = names; *at != '\0';)
+    const char *at = names.bytes;
+    for (uint32_t file = 0; file < names.count; file++, at += strlen(at) + 1)
     {
-        const char *end = strchr(at, ' ');
-        size_t length = end ? static_cast<size_t>(end - at) : strlen(at);
         char path[1024];
-        snprintf(path, sizeof(path), "%s/%.*s", PYCO_CORPUS_DIRECTORY, static_cast<int>(length), at);
+        snprintf(path, sizeof(path), "%s/%s", PYCO_CORPUS_DIRECTORY, at);
         FILE *opened = fopen(path, "rb");
-        PYCO_REQUIRE(context, opened != nullptr);
+        if (opened == nullptr)
+        {
+            test::fail_at(context, __FILE__, __LINE__, "a corpus file that can be opened");
+            continue;
+        }
         core::array_t<char> text = {.allocator = context->allocator};
         char buffer[4096];
         size_t read = 0;
@@ -718,8 +728,8 @@ void the_corpus_still_holds(test::context_t *context)
         destroy(&report);
         core::destroy(&text);
         files++;
-        at = end ? end + 1 : at + length;
     }
+    test::destroy(&names);
     printf("pyco-generator-tests: the corpus: %u files\n", files);
 }
 

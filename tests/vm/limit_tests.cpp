@@ -472,3 +472,93 @@ void debug_builds_poison_a_new_frame(test::context_t *context)
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }
+
+// ---- the control rows' cost of a step (`--step-costs`, row_tests.cpp) ----------------------------------------------
+
+// The widest window: 255 parameters in, the same 255 back as results, its frame exactly those registers (the
+// verifier's frame_exact), so an entry into it and its return each move the most values a call can move; and the `trap`
+// row alone. wide's frame, 256 registers, is the widest a call pushes.
+static type_t _wide_types[bytecode::PARAMETERS_MAXIMUM];
+static const instruction_t WIDEST[] = {_op(opcode_t::return_values, 0, 255, 0)};
+static const instruction_t TRAPPING[] = {_op(opcode_t::trap, static_cast<uint8_t>(bytecode::trap_t::assertion_failed), 0, 0)};
+
+// Each engine's processor time a step for `function` of `program` on `arguments`, under the block target's limits
+// (tests/spec/bytecode_fuzz.cpp's _run_accepted: recursion 16, 2,000 steps), over repeated runs.
+static void _cost(test::context_t *context, vm::context_t *machine, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const char *what, step_costs_t *costs)
+{
+    const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 2000};
+    constexpr uint32_t RUNS = 50;
+    uint64_t results[bytecode::RESULTS_MAXIMUM] = {};
+    evaluator::outcome_t first = {.allocator = context->allocator};
+    PYCO_UNUSED(evaluator::run(bytecode::program(program), function, arguments, limits, &first, evaluator::mode_t::trusting));
+    uint64_t evaluator_steps = first.steps > 0 ? first.steps : 1;
+    evaluator::destroy(&first);
+    PYCO_UNUSED(vm::run(machine, program, function, arguments, results));
+    uint64_t vm_steps = machine->steps > 0 ? machine->steps : 1;
+    test::thread_clock_t clock = test::this_thread_clock();
+    uint64_t started = test::thread_nanoseconds(clock);
+    for (uint32_t run = 0; run < RUNS; run++)
+    {
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        PYCO_UNUSED(evaluator::run(bytecode::program(program), function, arguments, limits, &outcome, evaluator::mode_t::trusting));
+        evaluator::destroy(&outcome);
+    }
+    uint64_t evaluated = test::thread_nanoseconds(clock);
+    for (uint32_t run = 0; run < RUNS; run++)
+    {
+        PYCO_UNUSED(vm::run(machine, program, function, arguments, results));
+    }
+    uint64_t ended = test::thread_nanoseconds(clock);
+    test::release_thread_clock(clock);
+    keep_step_cost(&costs->evaluator, static_cast<double>(evaluated - started) / (RUNS * evaluator_steps), what);
+    keep_step_cost(&costs->vm, static_cast<double>(ended - evaluated) / (RUNS * vm_steps), what);
+    printf("pyco-vm-tests: step costs, %s: %llu steps evaluated, %llu on the VM\n", what, static_cast<unsigned long long>(evaluator_steps), static_cast<unsigned long long>(vm_steps));
+}
+
+void calls_and_steps_cost(test::context_t *context, step_costs_t *costs)
+{
+    // The control rows per step: jump and the short branches in count's and wide's recursion (wide's frame the
+    // widest, 256 registers), call and return in outer's, middle's and calls', step in spin's and calls' loops, the
+    // table's jump in the three tables, a trap ending a run in inner's division by zero, and windows below a call in
+    // caller's, swap's and swaps'; then the widest window, 255 values each way, and the `trap` row alone.
+    bytecode::verified_program_t program = {};
+    PYCO_REQUIRE(context, _built(context, false, &program));
+    vm::context_t machine = {};
+    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 16, .step_budget = 2000, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    const uint64_t twelve[] = {12};
+    const uint64_t seven[] = {7};
+    const uint64_t many[] = {5000};
+    const uint64_t pair[] = {7, 2};
+    const uint64_t selector[] = {1};
+    const uint64_t signed_selector[] = {0};
+    const uint64_t unsigned_selector[] = {UNSIGNED_TABLE_LOW};
+    struct
+    {
+        uint32_t function;
+        core::view_t<const uint64_t> arguments;
+    } const runs[] = {{COUNT_FUNCTION, {twelve, 1}}, {SPIN_FUNCTION, {many, 1}}, {OUTER_FUNCTION, {seven, 1}}, {INNER_FUNCTION, {seven, 1}}, {CALLER_FUNCTION, {seven, 1}}, {SWAP_FUNCTION, {pair, 2}}, {CALLS_FUNCTION, {many, 1}}, {WIDE_FUNCTION, {twelve, 1}}, {TABLE_FUNCTION, {selector, 1}}, {SWAPS_FUNCTION, {pair, 2}}, {SIGNED_TABLE_FUNCTION, {signed_selector, 1}}, {UNSIGNED_TABLE_FUNCTION, {unsigned_selector, 1}}};
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(runs); index++)
+    {
+        _cost(context, &machine, &program, runs[index].function, runs[index].arguments, FUNCTIONS[runs[index].function].name, costs);
+    }
+    bytecode::destroy(&program);
+    for (uint32_t index = 0; index < bytecode::PARAMETERS_MAXIMUM; index++)
+    {
+        _wide_types[index] = type_t::int32;
+    }
+    const hand_function_t wide[] = {{.name = "the widest window", .parameters = {_wide_types, bytecode::PARAMETERS_MAXIMUM}, .results = {_wide_types, bytecode::RESULTS_MAXIMUM}, .write_back_count = 0, .frame_size = bytecode::PARAMETERS_MAXIMUM, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WIDEST, 1}, .name_range = {}},
+                                    {.name = "the trap row", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TRAPPING, 1}, .name_range = {}}};
+    uint64_t arguments[bytecode::PARAMETERS_MAXIMUM] = {};
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(wide); index++)
+    {
+        bytecode::verified_program_t built = {};
+        bool verified = verify_hand(context->allocator, &wide[index], 1, false, &built);
+        PYCO_CHECK(context, verified);
+        if (verified)
+        {
+            _cost(context, &machine, &built, 0, {arguments, wide[index].parameters.count}, wide[index].name, costs);
+            bytecode::destroy(&built);
+        }
+    }
+    vm::destroy(&machine);
+}

@@ -25,6 +25,7 @@ static const test::case_t CASES[] = {
     {"fib_30_is_timed", fib_30_is_timed},
     {"an_entry_is_timed", an_entry_is_timed},
     {"entries_run_in_pycos_float_environment", entries_run_in_pycos_float_environment},
+    {"step_costs_are_measured_when_asked", step_costs_are_measured_when_asked},
 };
 
 int main(int argument_count, char **arguments)
@@ -34,5 +35,20 @@ int main(int argument_count, char **arguments)
     {
         return deliberate_vm_assert(arguments[1] + strlen(deliberate));
     }
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    // `--step-costs`: step_costs_are_measured_when_asked measures each engine's worst cost of a step; the rest left to
+    // the framework.
+    const char *passed[64] = {};
+    int32_t count = 0;
+    for (int32_t index = 0; index < argument_count && count < 63; index++)
+    {
+        if (index > 0 && strcmp(arguments[index], "--step-costs") == 0)
+        {
+            step_costs_asked = true;
+        }
+        else
+        {
+            passed[count++] = arguments[index];
+        }
+    }
+    return test::run(CASES, PYCO_COUNT_OF(CASES), count, passed);
 }

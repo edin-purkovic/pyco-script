@@ -985,7 +985,7 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
     }
     if (!sound || !accounted)
     {
-        printf("the source target: the checker %s on main.pyco:\n%.*s\n", what, static_cast<int>(file.text.length), file.text.data);
+        printf("fuzz failure: the source target: the checker %s\nmain.pyco:\n%.*s\n", what, static_cast<int>(file.text.length), file.text.data);
     }
     return sound && accounted;
 }
@@ -1067,17 +1067,19 @@ void sources_fuzzed_by_coverage(test::context_t *context)
         PYCO_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(text.data), .size = text.length}));
     }
     core::array_t<core::array_t<char>> corpus = {.allocator = context->allocator};
-    const char *names = PYCO_GENERATOR_CORPUS_FILES;
-    for (const char *at = names; *at != '\0';)
+    // The generator's corpus, listed at run time (test::list_files), so a file added to it changes no binary.
+    test::file_names_t names = {};
+    PYCO_REQUIRE(context, test::list_files(context->allocator, PYCO_GENERATOR_CORPUS_DIRECTORY, ".pyco", &names));
+    bool read = true;
+    const char *at = names.bytes;
+    for (uint32_t index = 0; index < names.count && read; index++, at += strlen(at) + 1)
     {
-        const char *end = strchr(at, ' ');
-        size_t length = end ? static_cast<size_t>(end - at) : strlen(at);
         char path[1024];
-        snprintf(path, sizeof(path), "%s/%.*s", PYCO_GENERATOR_CORPUS_DIRECTORY, static_cast<int>(length), at);
-        PYCO_REQUIRE(context, core::push(&corpus, core::array_t<char>{.allocator = context->allocator}));
-        PYCO_REQUIRE(context, _read_corpus_file(path, &corpus.data[corpus.count - 1]));
-        at = end ? end + 1 : at + length;
+        snprintf(path, sizeof(path), "%s/%s", PYCO_GENERATOR_CORPUS_DIRECTORY, at);
+        read = core::push(&corpus, core::array_t<char>{.allocator = context->allocator}) && _read_corpus_file(path, &corpus.data[corpus.count - 1]);
     }
+    test::destroy(&names);
+    PYCO_REQUIRE(context, read);
     for (uint32_t index = 0; index < corpus.count; index++)
     {
         PYCO_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(corpus.data[index].data), .size = corpus.data[index].count}));
@@ -1096,11 +1098,9 @@ void sources_fuzzed_by_coverage(test::context_t *context)
                                  .mapped_path = nullptr,
                                  .input_milliseconds = SOURCE_INPUT_MILLISECONDS,
                                  .progress_every = 0,
-                                 .name = "the source target"};
-    fuzzer::result_t result = {};
-    PYCO_REQUIRE(context, fuzzer::run(context->allocator, fuzz_source, context, {seeds.data, seeds.count}, options, &result));
-    PYCO_CHECK(context, !result.failed);
-    core::destroy(&result.failing);
+                                 .name = "the source target",
+                                 .corpus_path = nullptr};
+    run_coverage_target(context, "sources_fuzzed_by_coverage", fuzz_source, options, {seeds.data, seeds.count});
     for (uint32_t index = 0; index < corpus.count; index++)
     {
         core::destroy(&corpus.data[index]);

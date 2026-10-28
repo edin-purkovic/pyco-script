@@ -56,7 +56,8 @@ namespace
                 .mapped_path = nullptr,
                 .input_milliseconds = 0,
                 .progress_every = 0,
-                .name = planted.name};
+                .name = planted.name,
+                .corpus_path = nullptr};
     }
 
     // Runs a planted target on each seed: how many reached it, and the most inputs one needed.
@@ -207,7 +208,8 @@ void the_dictionary_is_the_token_tables(test::context_t *context)
 void a_merge_keeps_what_adds_coverage(test::context_t *context)
 {
     // Three entries of the planted target, the second a copy of the first: the merge keeps the first and the third,
-    // which reaches a byte further, and drops the copy, which adds nothing once the first is in.
+    // which reaches a byte further, and drops the copy, which adds nothing once the first is in; and the counters it
+    // says they reach are more than the first's alone, which reaches some (R21's merge across processes reports them).
     if (_skipped("a_merge_keeps_what_adds_coverage"))
     {
         return;
@@ -217,9 +219,55 @@ void a_merge_keeps_what_adds_coverage(test::context_t *context)
     const uint8_t further[9] = {'P', 'y', 0, 0, 0, 0, 0, 0, 0};
     const fuzzer::seed_t entries[] = {{.data = first, .size = sizeof(first)}, {.data = copy, .size = sizeof(copy)}, {.data = further, .size = sizeof(further)}};
     core::array_t<uint32_t> kept = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, fuzzer::merge(context->allocator, planted::planted_magic, nullptr, {entries, 3}, &kept));
+    uint32_t reached = 0;
+    PYCO_REQUIRE(context, fuzzer::merge(context->allocator, planted::planted_magic, nullptr, {entries, 3}, &kept, &reached));
     PYCO_CHECK(context, kept.count == 2 && kept.data[0] == 0 && kept.data[1] == 2);
+    core::array_t<uint32_t> alone = {.allocator = context->allocator};
+    uint32_t reached_alone = 0;
+    PYCO_REQUIRE(context, fuzzer::merge(context->allocator, planted::planted_magic, nullptr, {entries, 1}, &alone, &reached_alone));
+    PYCO_CHECK(context, reached_alone > 0 && reached > reached_alone);
+    core::destroy(&alone);
     core::destroy(&kept);
+}
+
+void a_corpus_file_reads_back(test::context_t *context)
+{
+    // A corpus written as a file (R21) reads back entry for entry, an empty entry among them; a file cut inside a
+    // length or inside an entry is refused, not read short. No instrumentation needed, so on every preset.
+    const char path[] = PYCO_FUZZER_SCRATCH "/a_corpus_file_reads_back.corpus";
+    const uint8_t first[3] = {1, 2, 3};
+    const uint8_t last[5] = {'P', 'y', 'c', 'o', 0};
+    const fuzzer::seed_t entries[] = {{.data = first, .size = sizeof(first)}, {.data = nullptr, .size = 0}, {.data = last, .size = sizeof(last)}};
+    PYCO_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));
+    core::array_t<uint8_t> bytes = {.allocator = context->allocator};
+    core::array_t<uint32_t> sizes = {.allocator = context->allocator};
+    PYCO_CHECK(context, fuzzer::read_corpus(path, &bytes, &sizes));
+    PYCO_CHECK(context, sizes.count == 3 && sizes.data[0] == 3 && sizes.data[1] == 0 && sizes.data[2] == 5);
+    PYCO_CHECK(context, bytes.count == 8 && memcmp(bytes.data, first, 3) == 0 && memcmp(bytes.data + 3, last, 5) == 0);
+    // Cut: of the file's 20 bytes (4 + 3, 4 + 0, 4 + 5), the first 6 kept, inside the first entry, then the first 2,
+    // inside its length.
+    const uint32_t cuts[] = {6, 2};
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(cuts); index++)
+    {
+        FILE *file = fopen(path, "rb");
+        PYCO_REQUIRE(context, file != nullptr);
+        uint8_t whole[20] = {};
+        bool read = fread(whole, 1, sizeof(whole), file) == sizeof(whole);
+        fclose(file);
+        PYCO_REQUIRE(context, read);
+        file = fopen(path, "wb");
+        PYCO_REQUIRE(context, file != nullptr);
+        bool written = fwrite(whole, 1, cuts[index], file) == cuts[index];
+        fclose(file);
+        PYCO_REQUIRE(context, written);
+        core::clear(&bytes);
+        core::clear(&sizes);
+        PYCO_CHECK(context, !fuzzer::read_corpus(path, &bytes, &sizes));
+        PYCO_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));
+    }
+    remove(path);
+    core::destroy(&bytes);
+    core::destroy(&sizes);
 }
 
 namespace
@@ -286,4 +334,191 @@ int calibrate_planted(uint32_t seeds, bool keyword)
     printf("pyco-fuzzer-tests: calibration of %s over %u seeds: median %u, most %u, so %s = 5 * %u = %u (now %u)\n", planted.name, seeds, median, most, constant, most, 5 * most, planted.inputs);
     core::destroy(&needed);
     return 0;
+}
+
+namespace
+{
+    // The signature of `output`, lines a replay printed, as reduce_in_processes reads them.
+    void _signature_of(const char *output, char *signature)
+    {
+        fuzzer::signature_reader_t reader = {};
+        char line[1024];
+        for (const char *at = output; *at != '\0';)
+        {
+            size_t length = strcspn(at, "\n");
+            snprintf(line, sizeof(line), "%.*s\n", static_cast<int>(length), at);
+            fuzzer::read_signature_line(&reader, line);
+            at += length + (at[length] == '\n' ? 1 : 0);
+        }
+        fuzzer::failure_signature(&reader, signature, fuzzer::SIGNATURE_CAPACITY);
+    }
+} // namespace
+
+void a_failure_signature_names_one_failure(test::context_t *context)
+{
+    // A reduction keeps a candidate only when its replay fails as the input's did (fuzzer.h): the signature names a
+    // trap by its reason and its first frame in the library, past the sanitizer's frames and the tests', and never by
+    // an address; a reported failure by its line, the lines after it no part of it; a hang by the watchdog's line;
+    // and nothing when the replay passed.
+    const char *trapped = "Process 7 stopped\n"
+                          "* thread #1, queue = 'com.apple.main-thread', stop reason = EXC_BAD_ACCESS (code=1, address=0x10)\n"
+                          "  * frame #0: 0x0000000100a01000 libclang_rt.asan_osx_dynamic.dylib`__asan::ReportGenericError(unsigned long) + 120\n"
+                          "    frame #1: 0x0000000100002000 pyco-spec-tests`pyco::test::check(pyco::test::context_t*, bool) at test.cpp:40\n"
+                          "    frame #2: 0x0000000100003000 pyco-spec-tests`pyco::vm::run(pyco::vm::context_t*, unsigned int) at vm.cpp:812\n"
+                          "    frame #3: 0x0000000100004000 pyco-spec-tests`pyco::bytecode::verify(pyco::allocator_t const*) at bytecode_verifier.cpp:10\n";
+    const char *elsewhere = "* thread #1, queue = 'com.apple.main-thread', stop reason = EXC_BAD_ACCESS (code=1, address=0x7ff0)\n"
+                            "  * frame #0: 0x0000000100003100 pyco-spec-tests`pyco::vm::run(pyco::vm::context_t*, unsigned int) at vm.cpp:812\n";
+    const char *another_frame = "* thread #1, queue = 'com.apple.main-thread', stop reason = EXC_BAD_ACCESS (code=1, address=0x10)\n"
+                                "  * frame #0: 0x0000000100004000 pyco-spec-tests`pyco::bytecode::verify(pyco::allocator_t const*) at bytecode_verifier.cpp:10\n";
+    const char *outside = "* thread #1, queue = 'com.apple.main-thread', stop reason = Heap buffer overflow\n"
+                          "  * frame #0: 0x0000000100005000 pyco-spec-tests`fuzz_block(void*, unsigned char const*, unsigned long) at bytecode_fuzz.cpp:1750\n"
+                          "    frame #1: 0x0000000100006000 pyco-spec-tests`pyco::fuzzer::run(pyco::allocator_t const*) at engine.cpp:700\n";
+    const char *reported = "pyco-spec-tests: the block target's seeds: 144 blocks, the largest 6016 bytes\n"
+                           "fuzz failure: the block target: the evaluator and the VM ended unlike\n"
+                           "the block, 120 bytes\n";
+    const char *reported_shorter = "fuzz failure: the block target: the evaluator and the VM ended unlike\nthe block, 12 bytes\n";
+    const char *reported_other = "fuzz failure: the block target: its copy was refused on the heap\nthe block, 12 bytes\n";
+    const char *hang = "pyco-fuzzer: the block target: input 1793837 passed its 1000 ms bound of processor time, so the process ends; the mapped file holds it\n";
+    const char *passed = "pyco-spec-tests: the block target: replayed 1 entries of x.corpus: each passed\npyco-spec-tests: 1 cases, 148 checks, 0 failed\n";
+    char first[fuzzer::SIGNATURE_CAPACITY];
+    char second[fuzzer::SIGNATURE_CAPACITY];
+    _signature_of(trapped, first);
+    PYCO_CHECK(context, strcmp(first, "a trap: EXC_BAD_ACCESS, in pyco::vm::run") == 0);
+    _signature_of(elsewhere, second);
+    PYCO_CHECK(context, strcmp(first, second) == 0);
+    _signature_of(another_frame, second);
+    PYCO_CHECK(context, strcmp(second, "a trap: EXC_BAD_ACCESS, in pyco::bytecode::verify") == 0);
+    _signature_of(outside, second);
+    PYCO_CHECK(context, strcmp(second, "a trap: Heap buffer overflow, in no frame of the library") == 0);
+    _signature_of(reported, first);
+    PYCO_CHECK(context, strcmp(first, "reported: the block target: the evaluator and the VM ended unlike") == 0);
+    _signature_of(reported_shorter, second);
+    PYCO_CHECK(context, strcmp(first, second) == 0);
+    _signature_of(reported_other, second);
+    PYCO_CHECK(context, strcmp(second, "reported: the block target: its copy was refused on the heap") == 0);
+    _signature_of(hang, second);
+    PYCO_CHECK(context, strcmp(second, "a hang: the watchdog ended it") == 0);
+    _signature_of(passed, second);
+    PYCO_CHECK(context, second[0] == '\0');
+}
+
+namespace
+{
+    // An input that sleeps twice the bound and spins not at all, as a process the machine stalls does.
+    bool _sleeps(void *user_data, const uint8_t *data, size_t size)
+    {
+        static_cast<void>(user_data);
+        static_cast<void>(data);
+        static_cast<void>(size);
+        test::sleep_microseconds(400000);
+        return true;
+    }
+
+    // An input that returns at once, so a run of them begins an input every few microseconds.
+    bool _returns(void *user_data, const uint8_t *data, size_t size)
+    {
+        static_cast<void>(user_data);
+        static_cast<void>(data);
+        static_cast<void>(size);
+        return true;
+    }
+
+    // An input that spins 100 ms of its thread's processor time, as read on that thread, and returns.
+    bool _spins_a_while(void *user_data, const uint8_t *data, size_t size)
+    {
+        static_cast<void>(user_data);
+        static_cast<void>(data);
+        static_cast<void>(size);
+        test::thread_clock_t clock = test::this_thread_clock();
+        uint64_t started = test::thread_nanoseconds(clock);
+        volatile uint64_t spun = 0;
+        while (test::thread_nanoseconds(clock) - started < 100000000)
+        {
+            spun = spun + 1;
+        }
+        test::release_thread_clock(clock);
+        return true;
+    }
+} // namespace
+
+void a_sleeping_input_is_not_ended(test::context_t *context)
+{
+    // The hang bound is the input thread's processor time (fuzzer.h, pyco-62's ruling at 10-3-2): two inputs that each
+    // sleep 400 ms under a 200 ms bound run to their end, where the wall clock would have ended the process, as it
+    // ended three of 10-3-2's first long runs on a machine that stalled them. The planted hang, which spins, is still
+    // ended (pyco-fuzzer-hang-ends-its-input). No instrumentation needed, so on every preset.
+    const uint8_t napping[4] = {'n', 'a', 'p', '!'};
+    const fuzzer::seed_t seeds[] = {{.data = napping, .size = sizeof(napping)}};
+    fuzzer::options_t options = {.seed = 1,
+                                 .inputs = 2,
+                                 .maximum_size = 16,
+                                 .feedback = true,
+                                 .compares = true,
+                                 .dictionary = nullptr,
+                                 .dictionary_count = 0,
+                                 .structured = nullptr,
+                                 .mapped_path = nullptr,
+                                 .input_milliseconds = 200,
+                                 .progress_every = 0,
+                                 .name = "the sleeping target",
+                                 .corpus_path = nullptr};
+    fuzzer::result_t result = {};
+    PYCO_REQUIRE(context, fuzzer::run(context->allocator, _sleeps, nullptr, {seeds, 1}, options, &result));
+    PYCO_CHECK(context, result.inputs == 2 && !result.failed);
+    core::destroy(&result.failing);
+}
+
+void a_quick_input_is_never_ended(test::context_t *context)
+{
+    // 300,000 inputs that return at once, under a 200 ms bound, all run to their end. The watch once read the input
+    // thread's clock and then the start the input thread had stored: an input begun between the two had stored a later
+    // start, the difference wrapped, and the input was ended at once, as five of 10-3-2's redo's eight processes were
+    // within 35 s. A new input every few microseconds gives each of the watch's polls that chance. If the watch ends
+    // one, the process ends with its line and the suite fails.
+    const uint8_t quick[4] = {'q', 'u', 'i', 'k'};
+    const fuzzer::seed_t seeds[] = {{.data = quick, .size = sizeof(quick)}};
+    fuzzer::options_t options = {.seed = 1,
+                                 .inputs = 300000,
+                                 .maximum_size = 16,
+                                 .feedback = true,
+                                 .compares = true,
+                                 .dictionary = nullptr,
+                                 .dictionary_count = 0,
+                                 .structured = nullptr,
+                                 .mapped_path = nullptr,
+                                 .input_milliseconds = 200,
+                                 .progress_every = 0,
+                                 .name = "the quick target",
+                                 .corpus_path = nullptr};
+    fuzzer::result_t result = {};
+    PYCO_REQUIRE(context, fuzzer::run(context->allocator, _returns, nullptr, {seeds, 1}, options, &result));
+    PYCO_CHECK(context, result.inputs == 300000 && !result.failed);
+    core::destroy(&result.failing);
+}
+
+void a_spinning_input_under_its_bound_is_not_ended(test::context_t *context)
+{
+    // Ten inputs that each spin 100 ms of processor time under a 400 ms bound, each across some ten of the watch's
+    // polls, all run to their end: the watch's time for an input is its own reads' difference within that input, never
+    // the input before it (engine.cpp). If the watch ends one, the process ends with its line and the suite fails.
+    const uint8_t spinning[4] = {'s', 'p', 'i', 'n'};
+    const fuzzer::seed_t seeds[] = {{.data = spinning, .size = sizeof(spinning)}};
+    fuzzer::options_t options = {.seed = 1,
+                                 .inputs = 10,
+                                 .maximum_size = 16,
+                                 .feedback = true,
+                                 .compares = true,
+                                 .dictionary = nullptr,
+                                 .dictionary_count = 0,
+                                 .structured = nullptr,
+                                 .mapped_path = nullptr,
+                                 .input_milliseconds = 400,
+                                 .progress_every = 0,
+                                 .name = "the spinning target",
+                                 .corpus_path = nullptr};
+    fuzzer::result_t result = {};
+    PYCO_REQUIRE(context, fuzzer::run(context->allocator, _spins_a_while, nullptr, {seeds, 1}, options, &result));
+    PYCO_CHECK(context, result.inputs == 10 && !result.failed);
+    PYCO_CHECK(context, result.slowest_processor_nanoseconds >= 100000000 && result.slowest_processor_nanoseconds < 400000000);
+    core::destroy(&result.failing);
 }

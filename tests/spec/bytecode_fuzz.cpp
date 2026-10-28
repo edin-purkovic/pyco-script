@@ -1760,7 +1760,7 @@ bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
     }
     if (what != nullptr)
     {
-        printf("the block target, %u bytes: %s\n", static_cast<uint32_t>(size), what);
+        printf("fuzz failure: the block target: %s\nthe block, %u bytes\n", what, static_cast<uint32_t>(size));
     }
     core::destroy(&difference.bytes);
     bytecode::destroy(&verified_program);
@@ -1837,11 +1837,9 @@ void blocks_fuzzed_by_coverage(test::context_t *context)
                                  .mapped_path = nullptr,
                                  .input_milliseconds = BLOCK_INPUT_MILLISECONDS,
                                  .progress_every = 0,
-                                 .name = "the block target"};
-    fuzzer::result_t result = {};
-    PYCO_REQUIRE(context, fuzzer::run(context->allocator, fuzz_block, context, {seeds.data, seeds.count}, options, &result));
-    PYCO_CHECK(context, !result.failed);
-    core::destroy(&result.failing);
+                                 .name = "the block target",
+                                 .corpus_path = nullptr};
+    run_coverage_target(context, "blocks_fuzzed_by_coverage", fuzz_block, options, {seeds.data, seeds.count});
     core::destroy(&seeds);
     core::destroy(&spread.bytes);
     for (uint32_t index = 0; index < blocks.count; index++)

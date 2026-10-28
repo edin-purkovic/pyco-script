@@ -3,7 +3,8 @@
 #
 # The planted crash's target traps on its first input, under lldb, so no crash report is written. The mapped file must
 # then hold that input, whatever ended the process. The reducer reads it and shrinks it, each candidate replayed under
-# lldb in a process of its own, to "PYCO!" alone, the five bytes the target traps on.
+# lldb in a process of its own and kept only while it traps as the input did, to "PYCO!" alone, the five bytes the
+# target traps on, whose signature is the input's.
 
 if(NOT BINARY OR NOT WORK OR NOT DEBUGGER)
     message(FATAL_ERROR "pyco_fuzzer_crash.cmake needs -DBINARY, -DWORK and -DDEBUGGER")
@@ -42,6 +43,20 @@ if(NOT result EQUAL 0 OR NOT reduction MATCHES "the mapped file holds [0-9]+ byt
 endif()
 if(NOT reduction MATCHES "reduced to 5 bytes in [0-9]+ candidates: PYCO!")
     message(FATAL_ERROR "pyco fuzzer crash: the input was not reduced to the pattern alone:\n${reduction}")
+endif()
+# In at most the 17 candidates a pass stepping on by its run takes here (10-3-2), the reduction being the same on every
+# run (pyco_fuzzer_reduction.cmake says why).
+string(REGEX MATCH "reduced to 5 bytes in ([0-9]+) candidates" ignored "${reduction}")
+set(candidates "${CMAKE_MATCH_1}")
+if(candidates GREATER 17)
+    message(FATAL_ERROR "pyco fuzzer crash: ${candidates} candidates, past the 17 a run-by-run pass takes:\n${reduction}")
+endif()
+string(REGEX MATCH "the input fails: ([^\n]*)" ignored "${reduction}")
+set(original "${CMAKE_MATCH_1}")
+string(REGEX MATCH "the reduced input fails: ([^\n]*)" ignored "${reduction}")
+set(reduced "${CMAKE_MATCH_1}")
+if(NOT original MATCHES "^a trap: " OR NOT original STREQUAL reduced)
+    message(FATAL_ERROR "pyco fuzzer crash: the input and the reduced input do not trap alike:\n${reduction}")
 endif()
 string(REGEX MATCH "reduced to [^\n]*" line "${reduction}")
 message(STATUS "pyco fuzzer crash: the mapped file held the trapping input, ${line}")

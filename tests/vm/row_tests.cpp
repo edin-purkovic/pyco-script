@@ -43,6 +43,11 @@ static const evaluator::limits_t LIMITS = {.recursion_limit = 4, .step_budget = 
 // The most samples a parameter of a three-parameter row takes, so clamp's runs are 12 cubed.
 constexpr uint32_t TERNARY_SAMPLES = 12;
 
+// `--step-costs` (step_costs_are_measured_when_asked): each row program's whole run timed on this thread's processor
+// clock, a run's setup and its return included, the most of each engine's kept. Null when not asked.
+static step_costs_t *_costs = nullptr;
+constexpr uint32_t _TIMED_RUNS = 200;
+
 struct _rows_t
 {
     test::context_t *context;
@@ -133,6 +138,29 @@ static void _run(_rows_t *rows, const char *row, const type_t *parameters, uint3
                 evaluator::destroy(&outcome);
             }
         }
+    }
+    // The row's cost: one argument tuple's whole run, each engine's, over _TIMED_RUNS runs.
+    if (_costs && rows->alike)
+    {
+        const uint64_t arguments[3] = {samples[0][0], samples[1][0], samples[2][0]};
+        test::thread_clock_t clock = test::this_thread_clock();
+        uint64_t started = test::thread_nanoseconds(clock);
+        for (uint32_t run = 0; run < _TIMED_RUNS; run++)
+        {
+            evaluator::outcome_t outcome = {.allocator = rows->context->allocator};
+            PYCO_UNUSED(evaluator::run(bytecode::program(&program), 0, {arguments, parameter_count}, LIMITS, &outcome, evaluator::mode_t::trusting));
+            evaluator::destroy(&outcome);
+        }
+        uint64_t evaluated = test::thread_nanoseconds(clock);
+        for (uint32_t run = 0; run < _TIMED_RUNS; run++)
+        {
+            uint64_t results[1] = {};
+            PYCO_UNUSED(vm::run(&rows->vm, &program, 0, {arguments, parameter_count}, results));
+        }
+        uint64_t ended = test::thread_nanoseconds(clock);
+        test::release_thread_clock(clock);
+        keep_step_cost(&_costs->evaluator, static_cast<double>(evaluated - started) / _TIMED_RUNS, row);
+        keep_step_cost(&_costs->vm, static_cast<double>(ended - evaluated) / _TIMED_RUNS, row);
     }
     core::destroy(&difference.bytes);
     bytecode::destroy(&program);
@@ -353,4 +381,37 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
     vm::destroy(&rows.vm);
     PYCO_CHECK(context, rows.alike);
     printf("%u rows of %u, in %u programs, %llu runs alike\n", value_rows, bytecode::opcode_count(), rows.programs, static_cast<unsigned long long>(rows.runs));
+}
+
+bool step_costs_asked = false;
+
+void keep_step_cost(step_cost_t *cost, double nanoseconds, const char *what)
+{
+    if (nanoseconds > cost->nanoseconds)
+    {
+        *cost = {.nanoseconds = nanoseconds, .what = what};
+    }
+}
+
+void step_costs_are_measured_when_asked(test::context_t *context)
+{
+    // `--step-costs` (10-3-2): each engine's worst cost of a step on this build, an informative figure, not the block
+    // target's hang bound's source (tests/spec/cases.h). A row that computes a value, loads one or branches is timed as
+    // a whole run of its one-instruction program, so its figure is a run's setup and return as much as a step; the
+    // control rows (jump, the table's jump, call, return, step and trap) per step over the limit cases' loops and
+    // calls, and the widest windows and frames, whose one-step runs are a run's setup, under the block target's limits
+    // (calls_and_steps_cost). Printed, never asserted; without the option nothing is measured.
+    if (!step_costs_asked)
+    {
+        printf("pyco-vm-tests: step costs: not asked (--step-costs)\n");
+        return;
+    }
+    step_costs_t costs = {};
+    _costs = &costs;
+    every_row_runs_as_the_evaluator_runs_it(context);
+    _costs = nullptr;
+    step_costs_t rows = costs;
+    calls_and_steps_cost(context, &costs);
+    printf("pyco-vm-tests: step costs, the rows' whole runs: the evaluator's most %.0f ns (%s), the VM's %.0f ns (%s)\n", rows.evaluator.nanoseconds, rows.evaluator.what, rows.vm.nanoseconds, rows.vm.what);
+    printf("pyco-vm-tests: step costs, a step of each engine at most: the evaluator %.0f ns (%s), the VM %.0f ns (%s)\n", costs.evaluator.nanoseconds, costs.evaluator.what, costs.vm.nanoseconds, costs.vm.what);
 }

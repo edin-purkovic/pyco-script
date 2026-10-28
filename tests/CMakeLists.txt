@@ -51,9 +51,12 @@ if(PYCO_FUZZ)
 endif()
 # pyco-fuzzer: the coverage-guided fuzzer's engine and Pyco's dictionary (fuzzer/fuzzer.h, plans/003 10-3), outside
 # libpyco.a as the oracles are; built uninstrumented on every preset, a plain mutator where nothing is instrumented.
-add_library(pyco-fuzzer STATIC fuzzer/engine.cpp fuzzer/dictionary.cpp)
+add_library(pyco-fuzzer STATIC fuzzer/engine.cpp fuzzer/dictionary.cpp fuzzer/reduction.cpp)
 target_include_directories(pyco-fuzzer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-fuzzer PUBLIC pyco-fuzzer-callbacks pyco-test pyco)
+# The library's modules, by which a reduction's signature finds a trap's first frame in the library (fuzzer.h).
+list(JOIN PYCO_MODULES " " PYCO_MODULES_SPACED)
+target_compile_definitions(pyco-fuzzer PRIVATE "PYCO_LIBRARY_MODULES=\"${PYCO_MODULES_SPACED}\"")
 pyco_configure_target(pyco-fuzzer)
 # The self-tests' planted targets, the one test file built with the coverage flags on the fuzz preset, since feedback
 # reads instrumented code's counters alone (fuzzer/planted.cpp, R22).
@@ -83,6 +86,10 @@ function(pyco_add_suite suite)
 endfunction()
 
 pyco_add_suite(runner)
+# test::list_files's case lists two directories of the build's, one with a directory inside named like a file it wants
+# and one left empty; the case writes and removes its own files there.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/listing/sub.block" "${CMAKE_CURRENT_BINARY_DIR}/listing_empty")
+target_compile_definitions(pyco-runner-tests PRIVATE "PYCO_RUNNER_SCRATCH=\"${CMAKE_CURRENT_BINARY_DIR}\"")
 pyco_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp)
 pyco_add_suite(source)
 pyco_add_suite(diagnostics)
@@ -105,17 +112,11 @@ pyco_add_suite(generator oracle.cpp generator_tests.cpp ../ir/programs.cpp LIBRA
 # that trap), since its target ends the process.
 pyco_add_suite(fuzzer self_tests.cpp LIBRARIES pyco-fuzzer)
 target_sources(pyco-fuzzer-tests PRIVATE $<TARGET_OBJECTS:pyco-fuzzer-planted>)
+# Where a case writes the files it reads back: the build's tests directory.
+target_compile_definitions(pyco-fuzzer-tests PRIVATE "PYCO_FUZZER_SCRATCH=\"${CMAKE_CURRENT_BINARY_DIR}\"")
 
-file(GLOB PYCO_CORPUS_PATHS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator/*.pyco")
-set(PYCO_CORPUS_FILES "")
-foreach(path IN LISTS PYCO_CORPUS_PATHS)
-    get_filename_component(name "${path}" NAME)
-    string(APPEND PYCO_CORPUS_FILES " ${name}")
-endforeach()
-string(STRIP "${PYCO_CORPUS_FILES}" PYCO_CORPUS_FILES)
-target_compile_definitions(pyco-generator-tests PRIVATE
-    "PYCO_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator\""
-    "PYCO_CORPUS_FILES=\"${PYCO_CORPUS_FILES}\"")
+# The generator's corpus, its files listed at run time (test::list_files), so a file added changes no binary.
+target_compile_definitions(pyco-generator-tests PRIVATE "PYCO_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator\"")
 # Every fuzz on its standing seed (plans/003 10 R3), beside each suite's own run on a fresh one: the lexer's and the
 # parser's, the spec suite's mutators, the bytecode fuzz and the coverage-guided targets (10-3, R20; a plain mutator
 # off the fuzz preset), the generator's, and the API's (R9). A failure on one is the same every time, and its line
@@ -127,7 +128,16 @@ add_test(NAME pyco-api-fuzz-standing-seed COMMAND pyco-api-tests api_operations_
 # One input alone, as a failure's line says to repeat it (R3): at 003-10-1, input 404 of seed 20261025 traps with
 # integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
 add_test(NAME pyco-generator-one-input COMMAND pyco-generator-tests generated_programs_run_alike --seed=20261025 --input=404)
-pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp LIBRARIES pyco-generator pyco-differential pyco-interpreter pyco-evaluator pyco-fuzzer)
+# The generator's hang bound (R10) held: input 3, made to spin past it on the processor, must fail as V3's hang
+# (`--planted-slow-input`, tests/generator/cases.h).
+add_test(NAME pyco-generator-hang-is-bounded
+    COMMAND "${CMAKE_COMMAND}"
+        "-DBINARY=$<TARGET_FILE:pyco-generator-tests>"
+        -DARGUMENT=--planted-slow-input=3
+        -DEXPECTED_EXIT=1
+        "-DEXPECTED_OUTPUT_1=input 3 \\(--seed=[0-9]+ --input=3\\): [0-9]+ ms of processor time, past the bound of 10000 ms \\(a hang, V3\\)"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp coverage_runs.cpp LIBRARIES pyco-generator pyco-differential pyco-interpreter pyco-evaluator pyco-fuzzer)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit
 # needs no rebuild (R1). The directory's .md files, globbed again at each build, are checked against the README's
@@ -143,9 +153,12 @@ target_compile_definitions(pyco-spec-tests PRIVATE
     "PYCO_DOCS_DIRECTORY=\"${PROJECT_SOURCE_DIR}/docs/language\""
     "PYCO_DOCS_FILES=\"${PYCO_DOCS_FILES}\""
     "PYCO_SPEC_MANIFEST=\"${CMAKE_CURRENT_SOURCE_DIR}/spec/unsupported.txt\""
-    # The generator's corpus, which seeds the source target (plans/003 10 Q17).
+    # The generator's corpus, which seeds the source target (plans/003 10 Q17), and the coverage-guided targets'
+    # corpora of past findings (R4, R20): directories only, their files listed at run time (test::list_files), so a
+    # finding added is data and changes no binary (pyco-62's ruling at 10-3-2).
     "PYCO_GENERATOR_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator\""
-    "PYCO_GENERATOR_CORPUS_FILES=\"${PYCO_CORPUS_FILES}\"")
+    "PYCO_BLOCK_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/block\""
+    "PYCO_SOURCE_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/source\"")
 
 # The assert setting a build type implies, worked out here independently of the PYCO_ASSERTS option, so the core suite
 # can tell when a preset sets that option wrongly.
@@ -188,11 +201,30 @@ add_test(NAME pyco-fuzzer-hang-ends-its-input
         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/fuzzer-hang"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fuzzer_hang.cmake")
 # R17: a run is a function of its seed and the binary alone, three processes printing alike input for input, one under
-# lldb where there is one, whose layout is unrandomized (cmake/pyco_fuzzer_seeded.cmake). Only the fuzz preset's engine
-# has the feedback a load address could steer.
+# lldb where there is one, whose layout is unrandomized: the planted targets, and the spec suite's two over the library
+# (cmake/pyco_fuzzer_seeded.cmake). Only the fuzz preset's engine has the feedback a load address could steer.
+# The long runs' modes end to end (R21): two short runs writing their corpora, merged across them and replayed
+# (cmake/pyco_fuzz_long_runs.cmake). On the fuzz preset, where the merge has the coverage to keep by.
+if(PYCO_FUZZ)
+    add_test(NAME pyco-spec-long-run-modes
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-spec-tests>"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/long-run-modes"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fuzz_long_runs.cmake")
+endif()
 if(PYCO_FUZZ)
     add_test(NAME pyco-fuzzer-runs-are-the-seeds
-        COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-fuzzer-tests>" "-DDEBUGGER=${PYCO_LLDB}" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fuzzer_seeded.cmake")
+        COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-fuzzer-tests>" "-DSPEC=$<TARGET_FILE:pyco-spec-tests>" "-DDEBUGGER=${PYCO_LLDB}" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fuzzer_seeded.cmake")
+endif()
+# The reducer keeps a failure's own signature: the planted two-way target's input, which fails as A, reduced to the 20
+# bytes that still fail as A, not to the one that fails as B (cmake/pyco_fuzzer_reduction.cmake).
+if(PYCO_LLDB)
+    add_test(NAME pyco-fuzzer-reduction-keeps-its-failure
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-fuzzer-tests>"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/fuzzer-reduction"
+            "-DDEBUGGER=${PYCO_LLDB}"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fuzzer_reduction.cmake")
 endif()
 # The fuzzer's mapped file, end to end (R19): the planted crash's target traps on its first input under lldb, the
 # mapped file holds that input, and the reducer, each candidate replayed under lldb in a process of its own, shrinks it

@@ -586,6 +586,55 @@ static void growth_fails_at_the_first_size_past_linear(test::context_t *context)
     PYCO_CHECK(context, _contains(passed, "nested: the whole run grew "));
 }
 
+// ---- a directory's files --------------------------------------------------------------------------------------------
+
+static bool _write_file(const char *directory, const char *name)
+{
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", directory, name);
+    FILE *opened = fopen(path, "wb");
+    bool written = opened != nullptr && fputs("x", opened) >= 0;
+    return opened != nullptr && fclose(opened) == 0 && written;
+}
+
+static void _remove_file(const char *directory, const char *name)
+{
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", directory, name);
+    PYCO_UNUSED(remove(path));
+}
+
+static void a_directory_is_listed_by_extension_in_order(test::context_t *context)
+{
+    // test::list_files, which the corpora are read by (pyco-62's ruling at 10-3-2): only names ending in the extension,
+    // so not README.md, a longer extension, a dot file or the directory sub.block; in byte order whatever the order
+    // they were made in; an empty directory lists none; a missing one can't be listed.
+    const char *directory = PYCO_RUNNER_SCRATCH "/listing";
+    const char *files[] = {"b.block", "a.block", "c.pyco", "README.md", "a.blockx", ".hidden.block", "Z.block"};
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(files); index++)
+    {
+        PYCO_REQUIRE(context, _write_file(directory, files[index]));
+    }
+    test::file_names_t names = {};
+    PYCO_CHECK(context, test::list_files(context->allocator, directory, ".block", &names));
+    const char blocks[] = "Z.block\0a.block\0b.block";
+    PYCO_CHECK_EQUAL(context, names.count, 3u);
+    PYCO_CHECK(context, names.size == sizeof(blocks) && memcmp(names.bytes, blocks, sizeof(blocks)) == 0);
+    test::destroy(&names);
+    PYCO_CHECK(context, test::list_files(context->allocator, directory, ".pyco", &names));
+    PYCO_CHECK(context, names.count == 1 && strcmp(names.bytes, "c.pyco") == 0);
+    test::destroy(&names);
+    PYCO_CHECK(context, test::list_files(context->allocator, PYCO_RUNNER_SCRATCH "/listing_empty", ".block", &names));
+    PYCO_CHECK_EQUAL(context, names.count, 0u);
+    test::destroy(&names);
+    PYCO_CHECK(context, !test::list_files(context->allocator, PYCO_RUNNER_SCRATCH "/listing_missing", ".block", &names));
+    PYCO_CHECK_EQUAL(context, names.count, 0u);
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(files); index++)
+    {
+        _remove_file(directory, files[index]);
+    }
+}
+
 // ---- the table ------------------------------------------------------------------------------------------------------
 
 static const test::case_t CASES[] = {
@@ -611,6 +660,7 @@ static const test::case_t CASES[] = {
     {"case_seconds_and_case_times_are_read", case_seconds_and_case_times_are_read},
     {"without_growth_leaves_out_long_input_cases", without_growth_leaves_out_long_input_cases},
     {"growth_fails_at_the_first_size_past_linear", growth_fails_at_the_first_size_past_linear},
+    {"a_directory_is_listed_by_extension_in_order", a_directory_is_listed_by_extension_in_order},
 };
 
 // What `--deliberate-failure` runs: one check that fails, so the real process's exit code and report can be checked.

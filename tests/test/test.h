@@ -132,10 +132,39 @@ namespace pyco
         // performance counter on Windows), and the process's processor time, every thread's.
         uint64_t wall_nanoseconds();
         uint64_t process_nanoseconds();
+        // One thread's processor time, user and system, which another thread can read: a hang bound measured so ends
+        // an input that spins, as every hang in Pyco's code does, and never one the machine stalled, paging or not
+        // scheduling it (pyco-62's ruling at 10-3-2, after long runs sharing the machine lost three processes so). On
+        // macOS the thread's Mach port and thread_info, on Linux its processor clock, on Windows its handle and
+        // GetThreadTimes (unbuilt here, by hand). Released when no longer read. 0 when it can't be read.
+        struct thread_clock_t
+        {
+            uintptr_t _handle; // a mach_port_t, a clockid_t or a HANDLE
+        };
+        thread_clock_t this_thread_clock();
+        uint64_t thread_nanoseconds(thread_clock_t clock);
+        void release_thread_clock(thread_clock_t clock);
         // Asks that this thread run on the performance cores, for a run that times itself: under load, macOS moves a
         // process between performance and efficiency cores, and a time taken on each compares with nothing (003-06-2's
         // false failure). Nothing elsewhere.
         void prefer_performance_cores();
+
+        // The files of `directory` whose names end in `extension` (".block", ".pyco"), so a README.md is never one, in
+        // the byte order of their names, the same on every filesystem: a corpus is read so at run time (pyco-62's
+        // ruling at 10-3-2), and a finding added to it is data, changing no binary. Each name is in `bytes` with its
+        // terminator, one after another, `count` of them; directories and names that begin with a dot are left out.
+        // False when the directory can't be read or memory runs out; an empty directory gives none. On POSIX opendir
+        // and readdir, on Windows FindFirstFileA (unbuilt here, by hand). Destroyed by destroy().
+        struct file_names_t
+        {
+            const allocator_t *allocator;
+            char *bytes;
+            uint32_t size;     // the bytes the names take, terminators included
+            uint32_t capacity; // the bytes held
+            uint32_t count;
+        };
+        [[nodiscard]] bool list_files(const allocator_t *allocator, const char *directory, const char *extension, file_names_t *names);
+        void destroy(file_names_t *names);
 
         using case_function_t = void (*)(context_t *context);
 

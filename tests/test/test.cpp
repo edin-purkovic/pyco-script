@@ -25,6 +25,14 @@
 #include <pthread.h>
 #include <sys/random.h>
 #endif
+// A thread's processor clock (test.h).
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
+// A directory's files (test.h, list_files): FindFirstFileA is in <windows.h>.
+#if !defined(_WIN32)
+#include <dirent.h>
+#endif
 
 namespace pyco
 {
@@ -400,6 +408,160 @@ namespace pyco
             clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
             return static_cast<uint64_t>(now.tv_sec) * 1000000000 + static_cast<uint64_t>(now.tv_nsec);
 #endif
+        }
+
+        thread_clock_t this_thread_clock()
+        {
+#if defined(_WIN32)
+            HANDLE handle = nullptr;
+            DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle, THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0);
+            return {._handle = reinterpret_cast<uintptr_t>(handle)};
+#elif defined(__APPLE__)
+            return {._handle = static_cast<uintptr_t>(mach_thread_self())};
+#else
+            clockid_t clock = {};
+            pthread_getcpuclockid(pthread_self(), &clock);
+            return {._handle = static_cast<uintptr_t>(clock)};
+#endif
+        }
+
+        uint64_t thread_nanoseconds(thread_clock_t clock)
+        {
+#if defined(_WIN32)
+            // FILETIME counts 100 ns intervals.
+            FILETIME created = {};
+            FILETIME exited = {};
+            FILETIME kernel = {};
+            FILETIME user = {};
+            GetThreadTimes(reinterpret_cast<HANDLE>(clock._handle), &created, &exited, &kernel, &user);
+            uint64_t kernel_ticks = static_cast<uint64_t>(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime;
+            uint64_t user_ticks = static_cast<uint64_t>(user.dwHighDateTime) << 32 | user.dwLowDateTime;
+            return (kernel_ticks + user_ticks) * 100;
+#elif defined(__APPLE__)
+            thread_basic_info_data_t info = {};
+            mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+            if (thread_info(static_cast<mach_port_t>(clock._handle), THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS)
+            {
+                return 0;
+            }
+            uint64_t seconds = static_cast<uint64_t>(info.user_time.seconds) + static_cast<uint64_t>(info.system_time.seconds);
+            uint64_t microseconds = static_cast<uint64_t>(info.user_time.microseconds) + static_cast<uint64_t>(info.system_time.microseconds);
+            return seconds * 1000000000 + microseconds * 1000;
+#else
+            struct timespec now = {};
+            clock_gettime(static_cast<clockid_t>(clock._handle), &now);
+            return static_cast<uint64_t>(now.tv_sec) * 1000000000 + static_cast<uint64_t>(now.tv_nsec);
+#endif
+        }
+
+        void release_thread_clock(thread_clock_t clock)
+        {
+#if defined(_WIN32)
+            CloseHandle(reinterpret_cast<HANDLE>(clock._handle));
+#elif defined(__APPLE__)
+            mach_port_deallocate(mach_task_self(), static_cast<mach_port_t>(clock._handle));
+#else
+            static_cast<void>(clock);
+#endif
+        }
+
+        namespace
+        {
+            bool _wanted(const char *name, const char *extension)
+            {
+                size_t length = strlen(name);
+                size_t tail = strlen(extension);
+                return name[0] != '.' && length > tail && strcmp(name + length - tail, extension) == 0;
+            }
+
+            // `name` and its terminator onto `bytes`.
+            bool _append_name(core::array_t<char> *bytes, const char *name)
+            {
+                bool kept = true;
+                for (const char *at = name; kept; at++)
+                {
+                    kept = core::push(bytes, *at);
+                    if (*at == '\0')
+                    {
+                        break;
+                    }
+                }
+                return kept;
+            }
+
+            bool _keep_name(core::array_t<char> *found, core::array_t<uint32_t> *starts, const char *name)
+            {
+                return core::push(starts, found->count) && _append_name(found, name);
+            }
+
+            bool _name_before(const uint32_t &first, const uint32_t &second, void *user_data)
+            {
+                const char *found = static_cast<const char *>(user_data);
+                return strcmp(found + first, found + second) < 0;
+            }
+        } // namespace
+
+        bool list_files(const allocator_t *allocator, const char *directory, const char *extension, file_names_t *names)
+        {
+            *names = {.allocator = allocator, .bytes = nullptr, .size = 0, .capacity = 0, .count = 0};
+            core::array_t<char> found = {.allocator = allocator};
+            core::array_t<uint32_t> starts = {.allocator = allocator};
+#if defined(_WIN32)
+            char pattern[1024];
+            snprintf(pattern, sizeof(pattern), "%s\\*", directory);
+            WIN32_FIND_DATAA entry = {};
+            HANDLE search = FindFirstFileA(pattern, &entry);
+            bool read = search != INVALID_HANDLE_VALUE;
+            for (bool more = read; more && read; more = FindNextFileA(search, &entry) != 0)
+            {
+                if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && _wanted(entry.cFileName, extension))
+                {
+                    read = _keep_name(&found, &starts, entry.cFileName);
+                }
+            }
+            if (search != INVALID_HANDLE_VALUE)
+            {
+                FindClose(search);
+            }
+#else
+            DIR *opened = opendir(directory);
+            bool read = opened != nullptr;
+            for (struct dirent *entry = read ? readdir(opened) : nullptr; entry != nullptr && read; entry = readdir(opened))
+            {
+                if (entry->d_type != DT_DIR && _wanted(entry->d_name, extension))
+                {
+                    read = _keep_name(&found, &starts, entry->d_name);
+                }
+            }
+            if (opened != nullptr)
+            {
+                closedir(opened);
+            }
+#endif
+            // The names in byte order, copied out in it, so the listing never depends on the order the system gives.
+            core::array_t<char> sorted = {.allocator = allocator};
+            read = read && core::stable_sort(core::view_t<uint32_t>{starts.data, starts.count}, _name_before, found.data, allocator) && core::reserve(&sorted, found.count);
+            for (uint32_t index = 0; index < starts.count && read; index++)
+            {
+                read = _append_name(&sorted, found.data + starts.data[index]);
+            }
+            uint32_t count = starts.count;
+            core::destroy(&found);
+            core::destroy(&starts);
+            if (!read)
+            {
+                core::destroy(&sorted);
+                return false;
+            }
+            *names = {.allocator = allocator, .bytes = sorted.data, .size = sorted.count, .capacity = sorted.capacity, .count = count};
+            return true;
+        }
+
+        void destroy(file_names_t *names)
+        {
+            core::array_t<char> bytes = {.allocator = names->allocator, .data = names->bytes, .count = names->size, .capacity = names->capacity};
+            core::destroy(&bytes);
+            *names = {.allocator = names->allocator, .bytes = nullptr, .size = 0, .capacity = 0, .count = 0};
         }
 
 #if PYCO_COVERAGE

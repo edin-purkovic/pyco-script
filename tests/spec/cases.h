@@ -4,6 +4,8 @@
 
 #include "spec.h"
 
+#include "fuzzer/fuzzer.h"
+
 // run_tests.cpp: docs/language as CMake names it (PYCO_DOCS_DIRECTORY and its glob, PYCO_DOCS_FILES). False when a file
 // can't be read.
 bool read_docs(pyco::test::context_t *context, pyco::spec::specification_t *specification);
@@ -57,12 +59,18 @@ void ir_survives_mutated_programs(pyco::test::context_t *context);
 // The source target of the coverage-guided fuzzer (plans/003 10 R20), a fuzzer::target_t whose `user_data` is the
 // case's test::context_t, and its structured mutator, a fuzzer::mutator_t of the same; the case runs the engine on it.
 bool fuzz_source(void *user_data, const uint8_t *data, size_t size);
-// Each target's hang bound (plans/003 10 R19), as R10's: three times the slowest input of a calibration under the long
-// run's conditions, four processes at once on the fuzz preset, each on a seed of its own, and at least 1 s. At 10-3-1:
-// the source target's slowest of 4 x 25,000 and 4 x 100,000 inputs 356.9 ms, so 1,071 ms, rounded up; the block
-// target's of 4 x 100,000 51.4 ms, so 1 s.
-constexpr uint32_t SOURCE_INPUT_MILLISECONDS = 1100;
-constexpr uint32_t BLOCK_INPUT_MILLISECONDS = 1000;
+// Each target's hang bound (plans/003 10 R19), as R10's, on the input thread's processor time: three times the slowest
+// input of a calibration under the long run's conditions, and at least 1 s. A bound built up from parts was tried at
+// 10-3-2 and dropped (pyco-62's ruling): the block target's from each engine's cost of a step times 2,000 steps times
+// its functions counted a run's setup into every step, and the source target's ten shapes built to the compiler's
+// limits (at most 97.7 ms, --fuzz-source-cost) did not bound it, a fuzzed input taking 159.7 ms alone. The calibration
+// is 10-3-2's step 2, the long run's conditions: eight processes at once on the fuzz preset, four a target, on a shared
+// machine. Its slowest inputs are wall time, which processor time never passes: the block target's 540.9 ms of
+// 54,000,000 inputs (seed 2959577450903466556), so 1,622.7 ms, rounded up to 1,700; the source target's 574.6 ms of
+// 3,150,000 (seed 13211787200927124914), so 1,723.8 ms, rounded up to 1,800. The next calibration is M4a stage 11's,
+// when the block target's bound is redone (plans/005-data).
+constexpr uint32_t SOURCE_INPUT_MILLISECONDS = 1800;
+constexpr uint32_t BLOCK_INPUT_MILLISECONDS = 1700;
 size_t mutate_source(void *user_data, pyco::test::random_t *random, uint8_t *data, size_t size, size_t capacity);
 void sources_fuzzed_by_coverage(pyco::test::context_t *context);
 // bytecode_fuzz.cpp: the bytecode fuzz, and the block target of the coverage-guided fuzzer (plans/003 10 R20), a
@@ -71,4 +79,31 @@ void sources_fuzzed_by_coverage(pyco::test::context_t *context);
 void bytecode_survives_mutated_programs(pyco::test::context_t *context);
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size);
 size_t mutate_block(void *user_data, pyco::test::random_t *random, uint8_t *data, size_t size, size_t capacity);
+
+// coverage_runs.cpp: the coverage-guided targets' long runs (plans/003 10 R21), by options the suite's main takes
+// before the framework reads the rest (coverage_option, true when `argument` was one):
+//   --fuzz-mapped=<file>      each input written to <file> before it runs, so whatever ends the process leaves it
+//   --fuzz-progress=<n>       the engine's progress line every n inputs
+//   --fuzz-corpus=<file>      the corpus at the end written to <file> (fuzzer::write_corpus)
+//   --fuzz-merge=<file>,...   no run: those corpora merged through the target, the kept entries and the counters they
+//                             reach printed, and the kept written to --fuzz-corpus when it is given
+//   --fuzz-replay=<file>      no run: each entry of the corpus <file> run once, in order, under the case's hang bound
+//   --fuzz-reduce=<file>      no run: the mapped <file>'s input replayed alone, so a failure is confirmed, then
+//                             reduced, each candidate replayed by --fuzz-replay in a process of its own under the
+//                             debugger --debugger=<lldb> names and kept only while it fails as the input did
+//                             (fuzzer::reduce_in_processes), the result written to <file>.reduced as a corpus of one
+//   --fuzz-verify-cost        no run: the verifier's processor time on blocks of the target's maximum size shaped to
+//                             load it most, printed, never asserted, and not the hang bound's source
+//                             (blocks_fuzzed_by_coverage)
+//   --fuzz-source-cost        no run: the target's processor time on main.pyco texts of its maximum size built to each
+//                             of the compiler's limits, printed, never asserted, and not the hang bound's source
+//                             (sources_fuzzed_by_coverage)
+// Each target's case builds its seeds and options and runs them through run_coverage_target, which does what those
+// options ask, or else the case's run, with the mapped file, the progress lines and the corpus as given.
+bool coverage_option(const char *program, const char *argument);
+// The targets' corpora of past findings, reduced (tests/corpus/block/*.block, tests/corpus/source/*.pyco, R4), each
+// file run through its target every time.
+void the_block_corpus_still_holds(pyco::test::context_t *context);
+void the_source_corpus_still_holds(pyco::test::context_t *context);
+void run_coverage_target(pyco::test::context_t *context, const char *case_name, pyco::fuzzer::target_t target, pyco::fuzzer::options_t options, pyco::core::view_t<const pyco::fuzzer::seed_t> seeds);
 void blocks_fuzzed_by_coverage(pyco::test::context_t *context);

@@ -65,10 +65,6 @@ set(fuzz_pattern "^(__sanitizer_cov_|section\\$(start|end)\\$__DATA\\$__sancov_(
 set(owned_pattern "^_Z[A-Z]*NK?4pyco")
 # ASan's `___asan_globals_registered`, three underscores in C.
 set(sanitizer_defined_pattern "^_*__asan_")
-# The one exception, named exactly so a strchr or strstr overload is still refused: libc++'s const overload of
-# memchr, which source.cpp's call emits at -O0. It is C++ standard library code, which D8 rules out of the archive;
-# 10-3-2 calls the C function by its builtin and removes this exception, and M3 does not end with it in place (AQ49).
-set(defined_outside "_Z6memchrB8nn200100Ua9enable_ifIXLb1EEEPKvim")
 set(coverage_defined_pattern "^(__covrec_|__profc_|__profd_|__llvm_)")
 
 string(REPLACE "\n" ";" lines "${listing}")
@@ -99,7 +95,7 @@ foreach(line IN LISTS lines)
         list(APPEND violations "${member} ${symbol} (forbidden)")
     elseif(NOT type MATCHES "^[Uwv]$" AND symbol MATCHES "${fuzz_pattern}")
         list(APPEND violations "${member} ${symbol} (defined: the fuzzer's own, which the library never holds)")
-    elseif(NOT type MATCHES "^[Uwv]$" AND NOT symbol MATCHES "${owned_pattern}" AND NOT symbol IN_LIST defined_outside
+    elseif(NOT type MATCHES "^[Uwv]$" AND NOT symbol MATCHES "${owned_pattern}"
            AND NOT (SANITIZE AND symbol MATCHES "${sanitizer_defined_pattern}") AND NOT (COVERAGE AND symbol MATCHES "${coverage_defined_pattern}"))
         list(APPEND violations "${member} ${symbol} (defined, and not in namespace pyco)")
     # `U` is undefined. GNU nm marks a weak undefined symbol `w` or `v` (a weak defined one is `W` or `V`), and a weak

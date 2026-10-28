@@ -2,9 +2,14 @@
 // R10, R12, R15): the generator's productions held to the IR's table and 03's conversions, every production
 // compiling, generated programs run alike on every engine at both levels on a ladder of limits, with their census and
 // their folded twins, the pressure function's E9909, the reducer, and the corpus of past failures. Each case's table
-// row is here; the cases themselves are in the files cases.h names.
+// row is here; the cases themselves are in the files cases.h names. `--planted-slow-input=K` runs the fuzz on input K
+// alone, made to spin past the hang bound (cases.h), for the bound's ctest entry.
 
 #include "cases.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 using namespace pyco;
 
@@ -23,5 +28,23 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    const char *passed[64] = {};
+    int32_t count = 0;
+    static char input[32] = {};
+    for (int32_t index = 0; index < argument_count && count < 61; index++)
+    {
+        const char *planted = "--planted-slow-input=";
+        if (index > 0 && strncmp(arguments[index], planted, strlen(planted)) == 0)
+        {
+            planted_slow_input = static_cast<uint32_t>(strtoul(arguments[index] + strlen(planted), nullptr, 10));
+            snprintf(input, sizeof(input), "--input=%u", planted_slow_input);
+            passed[count++] = "generated_programs_run_alike";
+            passed[count++] = input;
+        }
+        else
+        {
+            passed[count++] = arguments[index];
+        }
+    }
+    return test::run(CASES, PYCO_COUNT_OF(CASES), count, passed);
 }

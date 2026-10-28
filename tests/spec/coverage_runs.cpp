@@ -1,0 +1,539 @@
+// spec/coverage_runs.cpp - the coverage-guided targets' long runs (plans/003 10 R21): the options run_tests.cpp's main
+// takes before the framework reads the rest, and the one function both targets' cases run the engine through, as a run,
+// a merge of several processes' corpora, a replay of a corpus or a mapped file, or a reduction (cases.h lists them).
+
+#include "cases.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+using namespace pyco;
+
+namespace
+{
+    struct _long_run_t
+    {
+        const char *program;
+        const char *mapped;
+        uint32_t progress_every;
+        const char *corpus;
+        const char *merge;
+        const char *replay;
+        const char *reduce;
+        const char *debugger;
+        bool verify_cost;
+        bool source_cost;
+    };
+
+    _long_run_t _long_run = {};
+
+    // The corpora of the comma-separated `paths`, each a file write_corpus wrote, into one list of entries.
+    bool _read_corpora(const char *paths, core::array_t<uint8_t> *bytes, core::array_t<uint32_t> *sizes)
+    {
+        for (const char *at = paths; *at != '\0';)
+        {
+            const char *end = strchr(at, ',');
+            size_t length = end ? static_cast<size_t>(end - at) : strlen(at);
+            char path[1024];
+            snprintf(path, sizeof(path), "%.*s", static_cast<int>(length), at);
+            if (!fuzzer::read_corpus(path, bytes, sizes))
+            {
+                printf("pyco-spec-tests: the corpus %s can't be read\n", path);
+                return false;
+            }
+            at = end ? end + 1 : at + length;
+        }
+        return true;
+    }
+
+    bool _views(const core::array_t<uint8_t> &bytes, const core::array_t<uint32_t> &sizes, core::array_t<fuzzer::seed_t> *views)
+    {
+        uint32_t first = 0;
+        for (uint32_t index = 0; index < sizes.count; index++)
+        {
+            if (!core::push(views, {.data = bytes.data + first, .size = sizes.data[index]}))
+            {
+                return false;
+            }
+            first += sizes.data[index];
+        }
+        return true;
+    }
+
+    // Each entry run once, in order, under the case's hang bound and mapped file, with nothing kept or mutated: the
+    // engine's own run over exactly the entries, so a replay ends as the long run that found the input did.
+    void _replay(test::context_t *context, fuzzer::target_t target, fuzzer::options_t options)
+    {
+        core::array_t<uint8_t> bytes = {.allocator = context->allocator};
+        core::array_t<uint32_t> sizes = {.allocator = context->allocator};
+        core::array_t<fuzzer::seed_t> views = {.allocator = context->allocator};
+        bool read = fuzzer::read_corpus(_long_run.replay, &bytes, &sizes) && _views(bytes, sizes, &views);
+        PYCO_CHECK(context, read && views.count > 0);
+        if (!read || views.count == 0)
+        {
+            printf("pyco-spec-tests: %s: the corpus %s can't be read whole, or holds nothing\n", options.name, _long_run.replay);
+        }
+        fuzzer::result_t result = {};
+        if (read && views.count > 0)
+        {
+            options.inputs = views.count;
+            options.feedback = false;
+            options.compares = false;
+            options.structured = nullptr;
+            options.progress_every = 0;
+            options.corpus_path = nullptr;
+            bool ran = fuzzer::run(context->allocator, target, context, {views.data, views.count}, options, &result);
+            PYCO_CHECK(context, ran && !result.failed);
+            if (ran)
+            {
+                printf("pyco-spec-tests: %s: replayed %u entries of %s: %s\n", options.name, result.inputs, _long_run.replay, result.failed ? "a failure" : "each passed");
+            }
+            if (ran && result.failed)
+            {
+                printf("pyco-spec-tests: %s: entry %u failed\n", options.name, result.found_at);
+            }
+        }
+        core::destroy(&result.failing);
+        core::destroy(&views);
+        core::destroy(&sizes);
+        core::destroy(&bytes);
+    }
+
+    void _merge(test::context_t *context, fuzzer::target_t target, const fuzzer::options_t &options)
+    {
+        core::array_t<uint8_t> bytes = {.allocator = context->allocator};
+        core::array_t<uint32_t> sizes = {.allocator = context->allocator};
+        core::array_t<fuzzer::seed_t> views = {.allocator = context->allocator};
+        core::array_t<uint32_t> kept = {.allocator = context->allocator};
+        core::array_t<fuzzer::seed_t> chosen = {.allocator = context->allocator};
+        uint32_t reached = 0;
+        bool made = _read_corpora(_long_run.merge, &bytes, &sizes) && _views(bytes, sizes, &views) &&
+                    fuzzer::merge(context->allocator, target, context, {views.data, views.count}, &kept, &reached);
+        for (uint32_t index = 0; index < kept.count && made; index++)
+        {
+            made = core::push(&chosen, views.data[kept.data[index]]);
+        }
+        PYCO_CHECK(context, made);
+        if (made)
+        {
+            printf("pyco-spec-tests: %s: the merge kept %u of %u entries, digest %016llx, counters reached %u of %u\n", options.name, chosen.count, views.count, static_cast<unsigned long long>(fuzzer::corpus_digest({chosen.data, chosen.count})), reached, fuzzer::counter_count());
+        }
+        if (made && _long_run.corpus)
+        {
+            made = fuzzer::write_corpus(_long_run.corpus, {chosen.data, chosen.count});
+            PYCO_CHECK(context, made);
+        }
+        core::destroy(&chosen);
+        core::destroy(&kept);
+        core::destroy(&views);
+        core::destroy(&sizes);
+        core::destroy(&bytes);
+    }
+
+    // The mapped input replayed alone and reduced, each candidate replayed by --fuzz-replay in a process of its own
+    // under the debugger, kept only while it fails as the input did (fuzzer::reduce_in_processes).
+    void _reduce(test::context_t *context, const char *case_name, const fuzzer::options_t &options)
+    {
+        core::array_t<uint8_t> input = {.allocator = context->allocator};
+        core::array_t<uint8_t> reduced = {.allocator = context->allocator};
+        bool read = _long_run.debugger && fuzzer::read_mapped(_long_run.reduce, &input);
+        PYCO_CHECK(context, read);
+        if (!read)
+        {
+            printf("pyco-spec-tests: %s: the mapped file %s can't be read, or no --debugger was given\n", options.name, _long_run.reduce);
+        }
+        char candidate[1024];
+        snprintf(candidate, sizeof(candidate), "%s.candidate", _long_run.reduce);
+        char written[1024];
+        snprintf(written, sizeof(written), "%s.reduced", _long_run.reduce);
+        char command[4096];
+        snprintf(command, sizeof(command), "'%s' --batch -o 'process launch -X false' -k 'bt 32' -k quit -- '%s' %s --fuzz-replay=", _long_run.debugger, _long_run.program, case_name);
+        fuzzer::reduction_result_t result = {};
+        bool made = read && fuzzer::reduce_in_processes(context->allocator, input.data, input.count, command, candidate, &reduced, &result);
+        const fuzzer::seed_t kept = {.data = reduced.data, .size = reduced.count};
+        made = made && fuzzer::write_corpus(written, {&kept, 1});
+        if (read)
+        {
+            printf("pyco-spec-tests: %s: the mapped input, %u bytes, %s%s\n", options.name, input.count, result.fails ? "fails: " : "does not fail when replayed", result.original);
+        }
+        if (made)
+        {
+            printf("pyco-spec-tests: %s: reduced to %u bytes in %u candidates, written to %s; it fails: %s\n", options.name, reduced.count, result.candidates, written, result.reduced);
+        }
+        else if (result.fails)
+        {
+            printf("pyco-spec-tests: %s: the reduction was refused, or the reduced input fails otherwise: %s\n", options.name, result.reduced);
+        }
+        PYCO_CHECK(context, made);
+        core::destroy(&reduced);
+        core::destroy(&input);
+    }
+} // namespace
+
+namespace
+{
+    // `--fuzz-verify-cost`, an informative figure, not the hang bound's source (cases.h): a block of `functions`
+    // functions, each `branches` short branches to the instruction after them, so each is a branch target, and a
+    // return, laid out by the library's builder. False when it was refused or limited.
+    bool _shaped(const allocator_t *allocator, uint32_t functions, uint32_t branches, bytecode::program_t *program)
+    {
+        bytecode::builder_t builder = {.allocator = allocator,
+                                       .debug = false,
+                                       .function_words_maximum = 0,
+                                       .program_bytes_maximum = 0,
+                                       .functions = {.allocator = allocator},
+                                       .types = {.allocator = allocator},
+                                       .modes = {.allocator = allocator},
+                                       .constants = {.allocator = allocator},
+                                       .code = {.allocator = allocator},
+                                       .table_directory = {.allocator = allocator},
+                                       .tables = {.allocator = allocator},
+                                       .names = {.allocator = allocator},
+                                       .entries = {.allocator = allocator},
+                                       .callable = {.allocator = allocator},
+                                       ._pool = {.allocator = allocator},
+                                       ._open = false};
+        const bytecode::type_t int32[1] = {bytecode::type_t::int32};
+        bool made = true;
+        for (uint32_t function = 0; function < functions && made; function++)
+        {
+            // None callable, so no name need be unique: the block is only verified.
+            // With no branch, no parameter or result either, so the most functions fit: a function's smallest.
+            uint32_t typed = branches > 0 ? 1 : 0;
+            made = bytecode::begin_function(&builder, core::text("f"), {}, {int32, typed}, {}, {int32, typed}, 0, false) == bytecode::built_t::kept;
+            for (uint32_t branch = 0; branch < branches && made; branch++)
+            {
+                made = bytecode::emit(&builder, {.opcode = bytecode::opcode_t::branch_equal_signed_short, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept;
+            }
+            made = made && bytecode::emit(&builder, {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = static_cast<uint8_t>(typed), .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept;
+            made = made && bytecode::end_function(&builder, typed) == bytecode::built_t::kept;
+        }
+        made = made && bytecode::finish(&builder, program) == bytecode::built_t::kept;
+        bytecode::destroy(&builder);
+        return made;
+    }
+
+    // The most functions of `branches` branches each that fit in `maximum_size` bytes, built into `program`; 0 when
+    // not even one does. A step from 2,048 covers every block the target's sizes allow (its records are 92 bytes, its
+    // branches 8).
+    uint32_t _fitted(const allocator_t *allocator, uint32_t maximum_size, uint32_t branches, bytecode::program_t *program)
+    {
+        uint32_t functions = 0;
+        for (uint32_t step = 2048; step > 0; step >>= 1)
+        {
+            bytecode::program_t trial = {};
+            if (_shaped(allocator, functions + step, branches, &trial) && trial.size <= maximum_size)
+            {
+                functions += step;
+            }
+            bytecode::destroy(&trial);
+        }
+        if (functions > 0 && !_shaped(allocator, functions, branches, program))
+        {
+            return 0;
+        }
+        return functions;
+    }
+
+    // The verifier's processor time at `maximum_size` on the shapes that load it most: the most functions, the longest
+    // code, and between; every instruction a branch target, the worst a block of that size can hold of each. Printed:
+    // the most of them goes into the block target's bound by hand (cases.h), not read by the run.
+    void _verify_cost(test::context_t *context, const fuzzer::options_t &options)
+    {
+        const uint32_t shapes[] = {0, 8, 64, 512, UINT32_MAX};
+        double most = 0;
+        for (uint32_t index = 0; index < PYCO_COUNT_OF(shapes); index++)
+        {
+            // The longest code: one function's branches, as many as fit.
+            uint32_t branches = shapes[index];
+            bytecode::program_t program = {};
+            uint32_t functions = 0;
+            if (branches == UINT32_MAX)
+            {
+                branches = 0;
+                for (uint32_t step = 2048; step > 0; step >>= 1)
+                {
+                    bytecode::program_t trial = {};
+                    if (_shaped(context->allocator, 1, branches + step, &trial) && trial.size <= options.maximum_size)
+                    {
+                        branches += step;
+                    }
+                    bytecode::destroy(&trial);
+                }
+                functions = _shaped(context->allocator, 1, branches, &program) ? 1 : 0;
+            }
+            else
+            {
+                functions = _fitted(context->allocator, options.maximum_size, branches, &program);
+            }
+            PYCO_CHECK(context, functions > 0);
+            if (functions == 0)
+            {
+                continue;
+            }
+            bytecode::rejection_t rejection = {};
+            bool accepted = bytecode::verify(nullptr, &program, &rejection) == bytecode::verified_t::accepted;
+            PYCO_CHECK(context, accepted);
+            constexpr uint32_t RUNS = 20;
+            test::thread_clock_t clock = test::this_thread_clock();
+            uint64_t started = test::thread_nanoseconds(clock);
+            for (uint32_t run = 0; run < RUNS && accepted; run++)
+            {
+                PYCO_UNUSED(bytecode::verify(nullptr, &program, &rejection));
+            }
+            double each = static_cast<double>(test::thread_nanoseconds(clock) - started) / RUNS;
+            test::release_thread_clock(clock);
+            most = accepted && each > most ? each : most;
+            printf("pyco-spec-tests: the verifier's cost: %u functions of %u branches, %u bytes of %u: %s, %.0f us\n", functions, branches, program.size, options.maximum_size, accepted ? "accepted" : "REJECTED", each / 1000);
+            bytecode::destroy(&program);
+        }
+        printf("pyco-spec-tests: the verifier's cost at %u bytes: at most %.0f us\n", options.maximum_size, most / 1000);
+    }
+
+    // `--fuzz-source-cost`, an informative figure, not the hang bound's source (cases.h): main.pyco texts of the
+    // target's maximum size built to each of the compiler's limits, each run through the target, its processor time
+    // printed a byte and whole, never asserted. A fuzzed input has taken longer than the most of them. A shape is a
+    // head, a part repeated until the size is reached, and a tail; a nesting shape's part is a statement nested to the
+    // parser's limit.
+    struct _source_shape_t
+    {
+        const char *name;
+        const char *head;
+        const char *open; // nested `depth` times, or repeated when `depth` is 0
+        const char *middle;
+        const char *close;
+        uint32_t depth;
+        const char *tail;
+    };
+
+    void _source_cost(test::context_t *context, fuzzer::target_t target, const fuzzer::options_t &options)
+    {
+        const _source_shape_t shapes[] = {
+            {"nested ifs", "f :: function(y int, c bool) {\n", "if c {\n", "x := y\n", "}\n", 254, "}\n"},
+            {"nested whiles", "f :: function(y int, c bool) {\n", "while c {\n", "break\n", "}\n", 254, "}\n"},
+            {"nested loops", "f :: function(y int, c bool) {\n", "for _ in 0 ..< y {\n", "x := y\n", "}\n", 254, "}\n"},
+            {"nested brackets", "f :: function(y int, c bool) {\n", "x := (", "y", ")\n", 250, "}\n"},
+            {"nested sums", "f :: function(y int, c bool) {\n", "x := y + (", "y", ")\n", 250, "}\n"},
+            {"nested conditionals", "f :: function(y int, c bool) {\n", "x := if c then (", "y", ") else y\n", 125, "}\n"},
+            {"nested calls", "g :: function(y int) int {\n    return y\n}\n\nf :: function(y int, c bool) {\n", "x := g(", "y", ")\n", 250, "}\n"},
+            {"functions", "", "h :: function(y int) int {\n    return y * 3 + 1\n}\n", "", "", 0, ""},
+            {"values live", "f :: function(y int) int {\n", "x := y * 3 + 1\ny = x + y\n", "", "", 0, "return y\n}\n"},
+            {"one expression", "f :: function(y int) int {\n    return y", " + y * 3", "", "", 0, "\n}\n"},
+        };
+        core::string_builder_t built = {.bytes = {.allocator = context->allocator}};
+        core::array_t<char> &text = built.bytes;
+        double most = 0;
+        const char *costliest = "";
+        for (uint32_t index = 0; index < PYCO_COUNT_OF(shapes); index++)
+        {
+            const _source_shape_t &shape = shapes[index];
+            core::clear(&text);
+            size_t room = options.maximum_size - strlen(shape.tail) - 1;
+            bool made = core::append(&built, core::text(shape.head));
+            while (made && text.count < room)
+            {
+                // One part: a statement nested to the limit, or the part repeated once.
+                size_t part = shape.depth > 0 ? shape.depth * (strlen(shape.open) + strlen(shape.close)) + strlen(shape.middle) : strlen(shape.open);
+                if (text.count + part > room)
+                {
+                    break;
+                }
+                for (uint32_t level = 0; level < (shape.depth > 0 ? shape.depth : 1) && made; level++)
+                {
+                    made = core::append(&built, core::text(shape.open));
+                }
+                made = made && core::append(&built, core::text(shape.middle));
+                for (uint32_t level = 0; level < shape.depth && made; level++)
+                {
+                    made = core::append(&built, core::text(shape.close));
+                }
+            }
+            made = made && core::append(&built, core::text(shape.tail));
+            PYCO_CHECK(context, made);
+            if (!made)
+            {
+                continue;
+            }
+            test::thread_clock_t clock = test::this_thread_clock();
+            uint64_t started = test::thread_nanoseconds(clock);
+            bool passed = target(context, reinterpret_cast<const uint8_t *>(text.data), text.count);
+            double taken = static_cast<double>(test::thread_nanoseconds(clock) - started);
+            test::release_thread_clock(clock);
+            PYCO_CHECK(context, passed);
+            printf("pyco-spec-tests: the source target's cost: %s, %u bytes: %.1f ms, %.0f ns a byte\n", shape.name, text.count, taken / 1e6, taken / text.count);
+            if (taken > most)
+            {
+                most = taken;
+                costliest = shape.name;
+            }
+        }
+        printf("pyco-spec-tests: the source target's cost at %u bytes: at most %.1f ms (%s)\n", options.maximum_size, most / 1e6, costliest);
+        core::destroy(&built.bytes);
+    }
+} // namespace
+
+bool coverage_option(const char *program, const char *argument)
+{
+    _long_run.program = program;
+    if (strcmp(argument, "--fuzz-source-cost") == 0)
+    {
+        _long_run.source_cost = true;
+        return true;
+    }
+    if (strcmp(argument, "--fuzz-verify-cost") == 0)
+    {
+        _long_run.verify_cost = true;
+        return true;
+    }
+    struct
+    {
+        const char *prefix;
+        const char **value;
+    } const names[] = {{"--fuzz-mapped=", &_long_run.mapped}, {"--fuzz-corpus=", &_long_run.corpus}, {"--fuzz-merge=", &_long_run.merge}, {"--fuzz-replay=", &_long_run.replay}, {"--fuzz-reduce=", &_long_run.reduce}, {"--debugger=", &_long_run.debugger}};
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(names); index++)
+    {
+        size_t length = strlen(names[index].prefix);
+        if (strncmp(argument, names[index].prefix, length) == 0)
+        {
+            *names[index].value = argument + length;
+            return true;
+        }
+    }
+    if (strncmp(argument, "--fuzz-progress=", 16) == 0)
+    {
+        _long_run.progress_every = static_cast<uint32_t>(strtoul(argument + 16, nullptr, 10));
+        return true;
+    }
+    return false;
+}
+
+void run_coverage_target(test::context_t *context, const char *case_name, fuzzer::target_t target, fuzzer::options_t options, core::view_t<const fuzzer::seed_t> seeds)
+{
+    if (_long_run.verify_cost)
+    {
+        _verify_cost(context, options);
+        return;
+    }
+    if (_long_run.source_cost)
+    {
+        _source_cost(context, target, options);
+        return;
+    }
+    if (_long_run.reduce)
+    {
+        _reduce(context, case_name, options);
+        return;
+    }
+    options.mapped_path = _long_run.mapped;
+    if (_long_run.replay)
+    {
+        _replay(context, target, options);
+        return;
+    }
+    if (_long_run.merge)
+    {
+        _merge(context, target, options);
+        return;
+    }
+    options.progress_every = _long_run.progress_every;
+    options.corpus_path = _long_run.corpus;
+    fuzzer::result_t result = {};
+    PYCO_REQUIRE(context, fuzzer::run(context->allocator, target, context, seeds, options, &result));
+    PYCO_CHECK(context, !result.failed);
+    // R4's first line names the seed and the input a finding came from.
+    if (result.failed)
+    {
+        printf("pyco-spec-tests: %s: input %u of seed %llu failed\n", options.name, result.found_at, static_cast<unsigned long long>(options.seed));
+    }
+    core::destroy(&result.failing);
+}
+
+namespace
+{
+    // A corpus directory's files, each a reduced finding of one of the two targets (plans/003 10 R4, R20), listed at
+    // run time by their extension (test::list_files), so a finding added changes no binary: its first line
+    // `# broke: <check> at <snapshot>, <seed>/<input>`, then the input. A source finding is main.pyco whole, that line
+    // a Pyco comment in it; a block finding's input is its bytes in hex after that line, whitespace between them, since
+    // a block is no text. Each is run through its target, which must pass it now.
+    void _replay_directory(test::context_t *context, const char *directory, const char *extension, bool hex, fuzzer::target_t target, const char *what)
+    {
+        test::file_names_t names = {};
+        bool listed = test::list_files(context->allocator, directory, extension, &names);
+        PYCO_CHECK(context, listed);
+        uint32_t files = 0;
+        const char *at = names.bytes;
+        for (uint32_t file = 0; file < names.count; file++, at += strlen(at) + 1)
+        {
+            char path[1024];
+            snprintf(path, sizeof(path), "%s/%s", directory, at);
+            core::array_t<uint8_t> text = {.allocator = context->allocator};
+            core::array_t<uint8_t> input = {.allocator = context->allocator};
+            FILE *opened = fopen(path, "rb");
+            bool kept = opened != nullptr;
+            for (int byte = opened ? fgetc(opened) : EOF; byte != EOF && kept; byte = fgetc(opened))
+            {
+                kept = core::push(&text, static_cast<uint8_t>(byte));
+            }
+            if (opened)
+            {
+                fclose(opened);
+            }
+            const char *broke = "# broke: ";
+            bool opens = kept && text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0;
+            PYCO_CHECK(context, opens);
+            uint32_t first = 0;
+            while (first < text.count && text.data[first] != '\n')
+            {
+                first++;
+            }
+            // The hex: two digits a byte, anything but a digit or whitespace refused, and an odd digit left over too.
+            bool parsed = opens;
+            uint32_t digits = 0;
+            uint8_t value = 0;
+            for (uint32_t index = first; hex && index < text.count && parsed; index++)
+            {
+                uint8_t character = text.data[index];
+                int32_t digit = character >= '0' && character <= '9'   ? character - '0'
+                                : character >= 'a' && character <= 'f' ? character - 'a' + 10
+                                : character >= 'A' && character <= 'F' ? character - 'A' + 10
+                                                                       : -1;
+                if (digit < 0)
+                {
+                    parsed = character == ' ' || character == '\n' || character == '\r' || character == '\t';
+                    continue;
+                }
+                value = static_cast<uint8_t>(value << 4 | digit);
+                parsed = ++digits % 2 != 0 || core::push(&input, value);
+            }
+            parsed = parsed && (!hex || (digits % 2 == 0 && input.count > 0));
+            PYCO_CHECK(context, parsed);
+            const core::array_t<uint8_t> &run = hex ? input : text;
+            bool passed = parsed && target(context, run.data, run.count);
+            PYCO_CHECK(context, !parsed || passed);
+            if (!parsed)
+            {
+                printf("pyco-spec-tests: %s: %s can't be read, or is no corpus file (its first line, or its hex)\n", what, path);
+            }
+            else if (!passed)
+            {
+                printf("pyco-spec-tests: %s: %s no longer passes\n", what, path);
+            }
+            files += parsed ? 1 : 0;
+            core::destroy(&input);
+            core::destroy(&text);
+        }
+        printf("pyco-spec-tests: %s: %u files replayed\n", what, files);
+        test::destroy(&names);
+    }
+} // namespace
+
+void the_block_corpus_still_holds(test::context_t *context)
+{
+    _replay_directory(context, PYCO_BLOCK_CORPUS_DIRECTORY, ".block", true, fuzz_block, "the block corpus");
+}
+
+void the_source_corpus_still_holds(test::context_t *context)
+{
+    _replay_directory(context, PYCO_SOURCE_CORPUS_DIRECTORY, ".pyco", false, fuzz_source, "the source corpus");
+}

@@ -194,10 +194,21 @@ namespace pyco
             // ---- the hang bound (R19) -------------------------------------------------------------------------------
 
             // A thread of its own watches the input running: past the bound it says so and ends the process, as the
-            // generator's bound does, the mapped file holding the input.
+            // generator's bound does, the mapped file holding the input. The bound is the input thread's processor
+            // time, not the wall clock's (pyco-62's ruling at 10-3-2): a hang in Pyco's code spins, and a machine that
+            // stalls a process, paging or not scheduling it, ends no input. The line names the input's number, so two
+            // runs of one seed that end so can be told apart: the same number is one slow input (R17), another is not.
+            // Every time the watch compares is one it read itself. It once read the clock and then the input's start,
+            // which the input thread had stored: an input begun between the two stored a start later than the watch's
+            // read, the difference wrapped, and the input was ended at once, as five of 10-3-2's redo's eight
+            // processes were within 35 s, the block target's inputs of tens of microseconds most. So the watch takes
+            // an input's first read as its start, one poll late at most, an input begun since (`runs`) starting it
+            // again, and a read that goes back or can't be made (0) is passed over.
             struct _watch_t
             {
-                uint64_t started; // the wall clock's at the input's start, relaxed
+                test::thread_clock_t input; // the thread inputs run on, run()'s caller
+                uint32_t runs;              // inputs begun, the merge's replays among them, relaxed: a new one restarts
+                uint32_t index;             // the input's number in the run, as found_at counts it, relaxed
                 uint32_t running;
                 uint32_t stop;
                 uint32_t bound_milliseconds;
@@ -208,17 +219,33 @@ namespace pyco
             void _watch(void *argument)
             {
                 _watch_t *watch = static_cast<_watch_t *>(argument);
+                uint32_t watched = 0;
+                uint64_t started = 0;
+                bool timing = false;
                 while (core::load_relaxed(&watch->stop) == 0)
                 {
                     test::sleep_microseconds(10000);
                     if (core::load_relaxed(&watch->running) == 0)
                     {
+                        timing = false;
                         continue;
                     }
-                    uint64_t elapsed = test::wall_nanoseconds() - core::load_relaxed(&watch->started);
-                    if (elapsed > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000)
+                    uint32_t runs = core::load_relaxed(&watch->runs);
+                    uint64_t now = test::thread_nanoseconds(watch->input);
+                    if (now == 0)
                     {
-                        fprintf(stderr, "pyco-fuzzer: %s: an input passed its %u ms bound, so the process ends; the mapped file holds it\n", watch->name, watch->bound_milliseconds);
+                        continue;
+                    }
+                    if (!timing || runs != watched || now < started)
+                    {
+                        timing = true;
+                        watched = runs;
+                        started = now;
+                        continue;
+                    }
+                    if (now - started > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000)
+                    {
+                        fprintf(stderr, "pyco-fuzzer: %s: input %u passed its %u ms bound of processor time, so the process ends; the mapped file holds it\n", watch->name, core::load_relaxed(&watch->index), watch->bound_milliseconds);
                         fflush(stderr);
                         _Exit(1);
                     }
@@ -254,10 +281,39 @@ namespace pyco
                 core::array_t<uint8_t> input;
                 uint32_t inputs;
                 uint32_t last_new;
-                uint64_t slowest; // the slowest input's wall nanoseconds, reported for R19's bound and read by nothing else
+                uint64_t slowest;           // the slowest input's wall nanoseconds, reported for R19's bound and read by nothing else
+                uint64_t slowest_processor; // its processor nanoseconds on `clock`, the time the bound is held to
+                test::thread_clock_t clock; // the thread inputs run on, run()'s caller
                 _mapped_t mapped;
                 _watch_t *watch;
             };
+
+            // The corpus's digest: FNV-1a over each entry's size, low byte first, and its bytes, in the corpus's order.
+            // Two runs of one seed on one binary print the same (R17); a run that depends on anything else, as AQ50's
+            // did on the load address, shows it here though its counts agree.
+            uint64_t _digest_entry(uint64_t digest, const uint8_t *data, uint32_t size)
+            {
+                for (uint32_t shift = 0; shift < 32; shift += 8)
+                {
+                    digest = (digest ^ ((size >> shift) & 0xffu)) * 1099511628211ull;
+                }
+                for (uint32_t at = 0; at < size; at++)
+                {
+                    digest = (digest ^ data[at]) * 1099511628211ull;
+                }
+                return digest;
+            }
+
+            uint64_t _digest(const _state_t *state)
+            {
+                uint64_t digest = 14695981039346656037ull;
+                for (uint32_t index = 0; index < state->entries.count; index++)
+                {
+                    const _entry_t &entry = state->entries.data[index];
+                    digest = _digest_entry(digest, state->bytes.data + entry.first, entry.size);
+                }
+                return digest;
+            }
 
             bool _add_entry(_state_t *state, const uint8_t *data, size_t size, uint32_t score)
             {
@@ -279,9 +335,11 @@ namespace pyco
             {
                 clear_counters();
                 _write_mapped(&state->mapped, data, size);
+                uint64_t processor_started = test::thread_nanoseconds(state->clock);
                 if (state->watch)
                 {
-                    core::store_relaxed(&state->watch->started, test::wall_nanoseconds());
+                    core::store_relaxed(&state->watch->index, state->inputs);
+                    core::store_relaxed(&state->watch->runs, core::load_relaxed(&state->watch->runs) + 1);
                     core::store_relaxed(&state->watch->running, 1u);
                 }
                 uint64_t started = test::wall_nanoseconds();
@@ -290,6 +348,9 @@ namespace pyco
                 trace_compares(false);
                 uint64_t taken = test::wall_nanoseconds() - started;
                 state->slowest = taken > state->slowest ? taken : state->slowest;
+                uint64_t processor_ended = test::thread_nanoseconds(state->clock);
+                uint64_t processor_taken = processor_started > 0 && processor_ended > processor_started ? processor_ended - processor_started : 0;
+                state->slowest_processor = processor_taken > state->slowest_processor ? processor_taken : state->slowest_processor;
                 if (state->watch)
                 {
                     core::store_relaxed(&state->watch->running, 0u);
@@ -567,7 +628,7 @@ namespace pyco
                 {
                     made = core::push(&views, {.data = state->bytes.data + state->entries.data[index].first, .size = state->entries.data[index].size});
                 }
-                made = made && merge(state->allocator, state->target, state->user_data, {views.data, views.count}, &kept);
+                made = made && merge(state->allocator, state->target, state->user_data, {views.data, views.count}, &kept, nullptr);
                 core::array_t<uint8_t> bytes = {.allocator = state->allocator};
                 core::array_t<_entry_t> entries = {.allocator = state->allocator};
                 for (uint32_t index = 0; index < kept.count && made; index++)
@@ -610,7 +671,7 @@ namespace pyco
             }
         } // namespace
 
-        bool merge(const allocator_t *allocator, target_t target, void *user_data, core::view_t<const seed_t> entries, core::array_t<uint32_t> *kept)
+        bool merge(const allocator_t *allocator, target_t target, void *user_data, core::view_t<const seed_t> entries, core::array_t<uint32_t> *kept, uint32_t *reached)
         {
             _seen_t seen = {};
             core::array_t<uint32_t> order = {.allocator = allocator};
@@ -625,6 +686,10 @@ namespace pyco
                     made = core::push(kept, order.data[index]);
                 }
             }
+            if (reached)
+            {
+                *reached = seen.reached;
+            }
             core::destroy(&order);
             core::destroy(&seen.bits);
             return made;
@@ -632,7 +697,7 @@ namespace pyco
 
         bool run(const allocator_t *allocator, target_t target, void *user_data, core::view_t<const seed_t> seeds, const options_t &options, result_t *result)
         {
-            *result = {.inputs = 0, .corpus = 0, .reached = 0, .found_at = 0, .failed = false, .failing = {.allocator = allocator}, .slowest_nanoseconds = 0};
+            *result = {.inputs = 0, .corpus = 0, .reached = 0, .found_at = 0, .failed = false, .failing = {.allocator = allocator}, .slowest_nanoseconds = 0, .slowest_processor_nanoseconds = 0};
             _state_t state = {.allocator = allocator,
                               .options = &options,
                               .target = target,
@@ -647,6 +712,8 @@ namespace pyco
                               .inputs = 0,
                               .last_new = 0,
                               .slowest = 0,
+                              .slowest_processor = 0,
+                              .clock = test::this_thread_clock(),
                               .mapped = {},
                               .watch = nullptr};
             const char *name = options.name ? options.name : "a target";
@@ -660,9 +727,10 @@ namespace pyco
                     printf("pyco-fuzzer: %s: the mapped file %s can't be made\n", name, options.mapped_path);
                 }
             }
-            _watch_t watch = {.started = 0, .running = 0, .stop = 0, .bound_milliseconds = options.input_milliseconds, .name = name, .thread = {}};
+            _watch_t watch = {.input = {}, .runs = 0, .index = 0, .running = 0, .stop = 0, .bound_milliseconds = options.input_milliseconds, .name = name, .thread = {}};
             if (made && options.input_milliseconds > 0)
             {
+                watch.input = state.clock;
                 made = test::start_thread(&watch.thread, _watch, &watch);
                 state.watch = made ? &watch : nullptr;
             }
@@ -737,6 +805,9 @@ namespace pyco
                     double seconds = static_cast<double>(test::wall_nanoseconds() - started) / 1e9;
                     printf("pyco-fuzzer: %s: %u inputs, %.0f a second, corpus %u, counters reached %u of %u, the last new coverage at input %u\n", name, state.inputs, seconds > 0 ? state.inputs / seconds : 0.0, state.entries.count, state.seen.reached,
                            counter_count(), state.last_new);
+                    // Out now, not when the process ends: a long run's output is a pipe, which stdio buffers whole,
+                    // and its progress log must show each line as it comes (CLAUDE.md, "Nothing waits on stuck work").
+                    fflush(stdout);
                 }
             }
             if (state.watch)
@@ -753,9 +824,23 @@ namespace pyco
             result->corpus = state.entries.count;
             result->reached = state.seen.reached;
             result->slowest_nanoseconds = state.slowest;
-            printf("pyco-fuzzer: %s: ended after %u inputs on seed %llu: corpus %u (merged from %u), counters reached %u of %u, the slowest input %.1f ms%s%s\n", name, state.inputs, static_cast<unsigned long long>(options.seed), state.entries.count, before, state.seen.reached, counter_count(), static_cast<double>(state.slowest) / 1e6,
+            result->slowest_processor_nanoseconds = state.slowest_processor;
+            result->digest = _digest(&state);
+            // The corpus kept, for the merge across processes (R21).
+            if (made && options.corpus_path)
+            {
+                core::array_t<seed_t> views = {.allocator = allocator};
+                for (uint32_t index = 0; index < state.entries.count && made; index++)
+                {
+                    made = core::push(&views, {.data = state.bytes.data + state.entries.data[index].first, .size = state.entries.data[index].size});
+                }
+                made = made && write_corpus(options.corpus_path, {views.data, views.count});
+                core::destroy(&views);
+            }
+            printf("pyco-fuzzer: %s: ended after %u inputs on seed %llu: corpus %u (merged from %u), digest %016llx, counters reached %u of %u, the slowest input %.1f ms (%.1f ms of processor time)%s%s\n", name, state.inputs, static_cast<unsigned long long>(options.seed), state.entries.count, before, static_cast<unsigned long long>(result->digest), state.seen.reached, counter_count(), static_cast<double>(state.slowest) / 1e6, static_cast<double>(state.slowest_processor) / 1e6,
                    instrumented() ? "" : " (not instrumented: a plain mutator)", result->failed ? ", a failure found" : "");
             _unmap(&state.mapped);
+            test::release_thread_clock(state.clock);
             core::destroy(&state.bytes);
             core::destroy(&state.entries);
             core::destroy(&state.cumulative);
@@ -782,22 +867,77 @@ namespace pyco
             return read;
         }
 
+        uint64_t corpus_digest(core::view_t<const seed_t> entries)
+        {
+            uint64_t digest = 14695981039346656037ull;
+            for (uint32_t index = 0; index < entries.count; index++)
+            {
+                digest = _digest_entry(digest, entries.data[index].data, static_cast<uint32_t>(entries.data[index].size));
+            }
+            return digest;
+        }
+
+        bool write_corpus(const char *path, core::view_t<const seed_t> entries)
+        {
+            FILE *file = fopen(path, "wb");
+            if (!file)
+            {
+                return false;
+            }
+            bool written = true;
+            for (uint32_t index = 0; index < entries.count && written; index++)
+            {
+                uint32_t length = static_cast<uint32_t>(entries.data[index].size);
+                written = fwrite(&length, 1, 4, file) == 4 && (length == 0 || fwrite(entries.data[index].data, 1, length, file) == length);
+            }
+            return fclose(file) == 0 && written;
+        }
+
+        bool read_corpus(const char *path, core::array_t<uint8_t> *bytes, core::array_t<uint32_t> *sizes)
+        {
+            FILE *file = fopen(path, "rb");
+            if (!file)
+            {
+                return false;
+            }
+            bool read = true;
+            while (read)
+            {
+                uint32_t length = 0;
+                size_t got = fread(&length, 1, 4, file);
+                if (got == 0 && feof(file))
+                {
+                    break;
+                }
+                // A length or an entry cut short is a file not read whole.
+                read = got == 4;
+                for (uint32_t at = 0; at < length && read; at++)
+                {
+                    int byte = fgetc(file);
+                    read = byte != EOF && core::push(bytes, static_cast<uint8_t>(byte));
+                }
+                read = read && core::push(sizes, length);
+            }
+            read = read && !ferror(file);
+            fclose(file);
+            return read;
+        }
+
         bool replay(const allocator_t *allocator, target_t target, void *user_data, const char *path, bool *read)
         {
-            core::array_t<uint8_t> input = {.allocator = allocator};
-            FILE *file = fopen(path, "rb");
-            *read = file != nullptr;
-            for (int byte = file ? fgetc(file) : EOF; byte != EOF && *read; byte = fgetc(file))
+            core::array_t<uint8_t> bytes = {.allocator = allocator};
+            core::array_t<uint32_t> sizes = {.allocator = allocator};
+            *read = read_corpus(path, &bytes, &sizes);
+            bool ran = *read;
+            uint32_t first = 0;
+            for (uint32_t index = 0; index < sizes.count && ran; index++)
             {
-                *read = core::push(&input, static_cast<uint8_t>(byte));
+                clear_counters();
+                ran = target(user_data, bytes.data + first, sizes.data[index]);
+                first += sizes.data[index];
             }
-            if (file)
-            {
-                fclose(file);
-            }
-            clear_counters();
-            bool ran = *read && target(user_data, input.data, input.count);
-            core::destroy(&input);
+            core::destroy(&sizes);
+            core::destroy(&bytes);
             return ran;
         }
 
@@ -811,7 +951,11 @@ namespace pyco
             }
             core::array_t<uint8_t> candidate = {.allocator = allocator};
             // Runs of the input taken out, from half its length down to a byte; a candidate that still fails is kept,
-            // and the same run tried again where it stands.
+            // and the same run tried again where it stands; one that does not steps on by the run, so a pass of each
+            // length tries each run once, about twice the input's length in candidates in all, where stepping on by a
+            // byte tried about its length times log2 of it (10-3-2: 448 bytes, some 4,000 candidates, at 3.6 s each
+            // under the debugger). The pass of one byte still tries every byte once, as it did; like it, it is not
+            // repeated, so a byte it passed can become removable after a later one goes.
             for (uint32_t run = reduced->count / 2 > 0 ? reduced->count / 2 : 1; run > 0 && made; run /= 2)
             {
                 for (uint32_t at = 0; at + run <= reduced->count && made;)
@@ -831,7 +975,7 @@ namespace pyco
                     }
                     else
                     {
-                        at++;
+                        at += run;
                     }
                 }
             }

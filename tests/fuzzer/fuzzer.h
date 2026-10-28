@@ -89,17 +89,21 @@ namespace pyco
             uint32_t input_milliseconds; // the hang bound: past it the process ends; 0 for none
             uint32_t progress_every;     // inputs between progress lines; 0 for none
             const char *name;            // the run's name in its lines
+            const char *corpus_path;     // the corpus at the end, after the merge, written there (write_corpus); null for
+                                         // none
         };
 
         struct result_t
         {
-            uint32_t inputs;                // run
-            uint32_t corpus;                // entries at the end, after the merge
-            uint32_t reached;               // counters reached at the end
-            uint32_t found_at;              // the input that failed, from 0, when `failed`
-            bool failed;                    // the target returned false
-            core::array_t<uint8_t> failing; // that input's bytes
-            uint64_t slowest_nanoseconds;   // the slowest input's wall time, for R19's hang bound; nothing else reads it
+            uint32_t inputs;                        // run
+            uint32_t corpus;                        // entries at the end, after the merge
+            uint32_t reached;                       // counters reached at the end
+            uint32_t found_at;                      // the input that failed, from 0, when `failed`
+            bool failed;                            // the target returned false
+            core::array_t<uint8_t> failing;         // that input's bytes
+            uint64_t slowest_nanoseconds;           // the slowest input's wall time, for R19's hang bound; nothing else reads it
+            uint64_t slowest_processor_nanoseconds; // the slowest input's processor time, which the bound is held to
+            uint64_t digest;                        // FNV-1a of the corpus's entries in order, sizes and bytes (R17)
         };
 
         // Runs `target` from `seeds` under `options`, into `result`, whose `failing` the caller destroys. False when an
@@ -107,11 +111,12 @@ namespace pyco
         [[nodiscard]] bool run(const allocator_t *allocator, target_t target, void *user_data, core::view_t<const seed_t> seeds, const options_t &options, result_t *result);
 
         // The merge alone (run ends with it too): of `entries`, those that still add coverage when replayed smallest
-        // first, by index into `kept`, in that order. False when refused.
-        [[nodiscard]] bool merge(const allocator_t *allocator, target_t target, void *user_data, core::view_t<const seed_t> entries, core::array_t<uint32_t> *kept);
+        // first, by index into `kept`, in that order, and into `reached`, when not null, the counters they reach. False
+        // when refused.
+        [[nodiscard]] bool merge(const allocator_t *allocator, target_t target, void *user_data, core::view_t<const seed_t> entries, core::array_t<uint32_t> *kept, uint32_t *reached);
 
-        // One input run alone, from a file (`--input-file=`): the target's verdict; false too when the file can't be
-        // read.
+        // Each entry of a corpus file (write_corpus) run once, in order, until one fails: true when every one passed;
+        // false too when the file can't be read whole, which `read` tells.
         bool replay(const allocator_t *allocator, target_t target, void *user_data, const char *path, bool *read);
 
         // A failing input made smaller (R19): runs of its bytes taken out, halving, then single bytes, each candidate
@@ -122,6 +127,56 @@ namespace pyco
         // The mapped file's input: its length, then its bytes, as run() writes them before each input runs. False when
         // the file can't be read.
         bool read_mapped(const char *path, core::array_t<uint8_t> *input);
+
+        // A corpus as a file (R21: each process's corpus kept, then merged across processes): its entries one after
+        // another, each as the mapped file holds an input, its length in 4 bytes and then its bytes. A mapped file is
+        // no corpus: past its input it holds what longer inputs left. read_corpus appends each entry's bytes to
+        // `bytes` and its size to `sizes`. False when the file can't be written or read whole, or an allocation was
+        // refused.
+        [[nodiscard]] bool write_corpus(const char *path, core::view_t<const seed_t> entries);
+        // The digest the end line prints of a corpus (result_t::digest), of `entries` in order: so a replay, which
+        // keeps every input it runs, is shown to have run exactly a corpus's entries.
+        uint64_t corpus_digest(core::view_t<const seed_t> entries);
+        [[nodiscard]] bool read_corpus(const char *path, core::array_t<uint8_t> *bytes, core::array_t<uint32_t> *sizes);
+
+        // ---- reduction in processes of their own (reduction.cpp) ---------------------------------------------------
+
+        // A failure's signature, read from a replay's output line by line, so a reduction keeps only candidates that
+        // fail as the input did (pyco-62's ruling at 10-3-2: an input reduced into another failure pins the wrong
+        // bug, and the original is lost):
+        // - a trap or a sanitizer's report: lldb's stop reason, without what it gives in parentheses, which can be an
+        //   address, and the first frame of the backtrace in a module of the library, by its function's name;
+        // - a target's reported failure: the line it prints, `fuzz failure: <what>`, its input's size or text on the
+        //   lines after it, so they are no part of it;
+        // - a hang: the watchdog's line.
+        // Empty when the replay did not fail.
+        constexpr size_t SIGNATURE_CAPACITY = 1024;
+
+        struct signature_reader_t
+        {
+            char reason[256];
+            char frame[512];
+            char reported[512];
+            bool hang;
+        };
+
+        void read_signature_line(signature_reader_t *reader, const char *line);
+        void failure_signature(const signature_reader_t *reader, char *signature, size_t capacity);
+
+        struct reduction_result_t
+        {
+            bool fails;                        // the input failed when replayed alone
+            char original[SIGNATURE_CAPACITY]; // its signature
+            char reduced[SIGNATURE_CAPACITY];  // the reduced input's, replayed once more
+            uint32_t candidates;               // replays run, the input's and the last one's among them
+        };
+
+        // A failing input reduced (reduce), each candidate written to `candidate_path` as a corpus of one and replayed
+        // by `command`, a shell command the candidate's quoted path ends (a debugger's launch of the suite's replay
+        // option, so a trap writes no crash report and its stop shows its backtrace), kept only when it fails with the
+        // input's signature. True when the input failed, the reduction was made, and the reduced input's signature is
+        // the input's; `result` says which.
+        [[nodiscard]] bool reduce_in_processes(const allocator_t *allocator, const uint8_t *data, size_t size, const char *command, const char *candidate_path, core::array_t<uint8_t> *reduced, reduction_result_t *result);
 
         // ---- the dictionary (dictionary.cpp) ----------------------------------------------------------------------
 

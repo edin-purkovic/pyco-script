@@ -24,6 +24,23 @@ bool vm_runs_alike(pyco::test::context_t *context, const pyco::bytecode::verifie
 // row_tests.cpp: the VM's dispatch against the table, and every row of it held to the evaluator on samples.
 void the_vms_codes_are_the_tables(pyco::test::context_t *context);
 void every_row_runs_as_the_evaluator_runs_it(pyco::test::context_t *context);
+// Each engine's worst cost of a step, `--step-costs` (row_tests.cpp, limit_tests.cpp): the most nanoseconds of this
+// thread's processor time, and what took it.
+struct step_cost_t
+{
+    double nanoseconds;
+    const char *what;
+};
+struct step_costs_t
+{
+    step_cost_t evaluator;
+    step_cost_t vm;
+};
+extern bool step_costs_asked; // set by the suite's main for `--step-costs`
+void keep_step_cost(step_cost_t *cost, double nanoseconds, const char *what);
+void step_costs_are_measured_when_asked(pyco::test::context_t *context);
+// limit_tests.cpp: the control rows' cost of a step, per step over the limit cases' functions and the widest windows.
+void calls_and_steps_cost(pyco::test::context_t *context, step_costs_t *costs);
 
 // limit_tests.cpp: calls, the host's limits and the interrupt, traps as values, the stacks' growth and refusals.
 void calls_and_limits_run_as_the_evaluator_runs_them(pyco::test::context_t *context);

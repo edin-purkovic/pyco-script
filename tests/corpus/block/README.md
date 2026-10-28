@@ -1,0 +1,12 @@
+# The block target's corpus
+
+Past failures of the coverage-guided block target (`blocks_fuzzed_by_coverage`, plans/003 10 R20), each reduced and
+kept here once its fix is in, so it never comes back; and the input that caught a sampled reversion of the verifier
+(10-3-2's step 4), which fails with that reversion's edit and passes without it. `the_block_corpus_still_holds` (the
+spec suite) runs every `.block` file here through `fuzz_block` each time, listing the directory at run time
+(`test::list_files`), so a file added runs with no other change and changes no binary. This file is not one.
+
+- **Its first line,** `# broke: <check> at <snapshot>, <seed>/<input>`: the check that failed (the failure's signature,
+  as `--fuzz-reduce` prints it), the snapshot it failed at, and the long run's seed and input count that found it.
+- **Then the block,** its bytes in hex, two digits a byte, whitespace between them as it falls, since a block is no
+  text. The input is the one `--fuzz-reduce` wrote, so it fails as the run's input did on the code before the fix.

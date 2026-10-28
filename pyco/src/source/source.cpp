@@ -15,7 +15,14 @@ namespace pyco
             {
                 return text.length;
             }
+#if defined(_MSC_VER)
+            // The UCRT's <string.h> declares memchr as the C function alone.
             const void *found = memchr(text.data + from, byte, text.length - from);
+#else
+            // The builtin is C's memchr. libc++'s <string.h> adds a const overload, an inline C++ function that -O0
+            // emits into the archive, which D8 rules out (AQ49).
+            const void *found = __builtin_memchr(text.data + from, byte, text.length - from);
+#endif
             return found ? static_cast<uint32_t>(static_cast<const char *>(found) - text.data) : text.length;
         }
 

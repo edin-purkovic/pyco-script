@@ -6,8 +6,12 @@
 // The longest one generated program's oracle may take, compile and every run, before it counts as a hang (R10): three
 // times the longest input of a calibration run under the long run's own conditions, and at least 1 s. At 003-10-1
 // (AQ23), 500,000 programs on `sanitize` as four processes of 125,000 at once: the longest 3,254 ms, so 9,762 ms,
-// rounded up.
+// rounded up. Measured on the case thread's processor time since 10-3-2 (test::thread_nanoseconds), which is no more
+// than the wall time it was calibrated on.
 constexpr uint64_t GENERATOR_INPUT_MILLISECONDS = 10000;
+// The input `--planted-slow-input=K` makes spin past that bound, on the processor, so the bound's check is held by a
+// ctest entry (pyco-generator-hang-is-bounded); UINT32_MAX when none.
+extern uint32_t planted_slow_input;
 // The fewest programs whose mix the fuzz holds to most returning (R2). About 9 in 100 do not return (003-10-1's 500k,
 // E9909 and the traps), so 20 programs, all guarded, fail it by chance about 3 times in a million.
 constexpr uint32_t MIX_PROGRAMS_LEAST = 20;
@@ -15,8 +19,6 @@ constexpr uint32_t MIX_PROGRAMS_LEAST = 20;
 // do, so 100 of them fail it by chance about twice in 100,000.
 constexpr uint32_t PRESSURE_SAMPLE_LEAST = 100;
 
-// Monotonic milliseconds, for an input's time.
-uint64_t now_milliseconds();
 // The program `text` holds, as a corpus file holds one and print_program() prints it: main.pyco's text, then each
 // module's after a line `# file: <path>`, which is no part of either file. False when the allocator refused, or a path
 // is main.pyco or given twice.

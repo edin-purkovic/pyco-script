@@ -310,9 +310,22 @@ static const test::case_t CASES[] = {
     {"bytecode_survives_mutated_programs", bytecode_survives_mutated_programs},
     {"sources_fuzzed_by_coverage", sources_fuzzed_by_coverage},
     {"blocks_fuzzed_by_coverage", blocks_fuzzed_by_coverage},
+    {"the_block_corpus_still_holds", the_block_corpus_still_holds},
+    {"the_source_corpus_still_holds", the_source_corpus_still_holds},
 };
 
+// The coverage-guided targets' long-run options (cases.h, coverage_runs.cpp) are taken first, the rest left to the
+// framework.
 int main(int argument_count, char **arguments)
 {
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    const char *passed[64] = {};
+    int32_t count = 0;
+    for (int32_t index = 0; index < argument_count && count < 63; index++)
+    {
+        if (index == 0 || !coverage_option(arguments[0], arguments[index]))
+        {
+            passed[count++] = arguments[index];
+        }
+    }
+    return test::run(CASES, PYCO_COUNT_OF(CASES), count, passed);
 }

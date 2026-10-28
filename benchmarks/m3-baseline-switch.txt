@@ -1,0 +1,27 @@
+# The recorded table (plans/003 11 R8): `pyco-benchmark-tests-switch --benchmark`, its own output on release, 11-2's second idle run, 2026-10-28,
+# kept so a later run can be set beside it: `--benchmark --against=benchmarks/m3-baseline-switch.txt`.
+pyco-benchmark-tests: waited 0 s for a quiet machine, load 2.31
+pyco-benchmark-tests: --benchmark on Apple M4 Pro, Darwin 24.6.0 arm64, clang 17.0.0 (clang-1700.3.19.1); the Release build, the VM dispatching by a switch, the switch's library; 5 timed runs after a warm-up, each of 50 ms at least; load 2.31 2.50 2.59
+pyco-benchmark-tests: fib(35): C++ 14.61/14.67 ms (processor 14.61, 4 a measurement) C++ checked 20.62/20.75 ms (processor 20.62, 3 a measurement) C++ both calls 20.18/20.43 ms (processor 20.17, 3 a measurement) Pyco O0 239.02/239.89 ms (processor 239.01, 1 a measurement) Pyco optimized 239.30/239.55 ms (processor 239.29, 1 a measurement); optimized / C++ 16.4x, / C++ checked 11.6x, / C++ both calls 11.9x; result 9227465
+pyco-benchmark-tests: fib's guards: from its guard size to its full, C++ grew 6.8x and Pyco at O0 6.8x; C++ 14.61 ms, Pyco 239.30 ms
+pyco-benchmark-tests: fib_iterative(50000000): C++ 12.15/12.30 ms (processor 12.15, 8 a measurement) C++ checked 11.97/12.33 ms (processor 11.97, 5 a measurement) Pyco O0 275.45/280.48 ms (processor 275.43, 1 a measurement) Pyco optimized 276.77/280.92 ms (processor 276.75, 1 a measurement); optimized / C++ 22.8x, / C++ checked 23.1x; result 8335614471788137157
+pyco-benchmark-tests: fib_iterative's guards: from its guard size to its full, C++ grew 8.2x and Pyco at O0 8.1x; C++ 12.15 ms, Pyco 276.77 ms
+pyco-benchmark-tests: tak(32, 16, 8): C++ 29.92/30.72 ms (processor 29.92, 2 a measurement) C++ checked 48.83/49.88 ms (processor 48.83, 1 a measurement) Pyco O0 477.14/479.56 ms (processor 477.12, 1 a measurement) Pyco optimized 474.76/476.42 ms (processor 474.74, 1 a measurement); optimized / C++ 15.9x, / C++ checked 9.7x; result 9
+pyco-benchmark-tests: tak's guards: from its guard size to its full, C++ grew 8.8x and Pyco at O0 8.9x; C++ 29.92 ms, Pyco 474.76 ms
+pyco-benchmark-tests: loops(5000): C++ 12.09/12.17 ms (processor 12.09, 5 a measurement) C++ checked 20.29/20.35 ms (processor 20.29, 3 a measurement) Pyco O0 107.95/108.70 ms (processor 107.94, 1 a measurement) Pyco optimized 108.20/109.65 ms (processor 108.20, 1 a measurement); optimized / C++ 8.9x, / C++ checked 5.3x; result 64279281
+pyco-benchmark-tests: loops's guards: from its guard size to its full, C++ grew 8.0x and Pyco at O0 7.9x; C++ 12.09 ms, Pyco 108.20 ms
+pyco-benchmark-tests: primes(400000): C++ 11.70/11.87 ms (processor 11.69, 5 a measurement) C++ checked 12.59/13.05 ms (processor 12.59, 4 a measurement) Pyco O0 96.74/97.29 ms (processor 96.73, 1 a measurement) Pyco optimized 96.46/97.74 ms (processor 96.45, 1 a measurement); optimized / C++ 8.2x, / C++ checked 7.7x; result 33860
+pyco-benchmark-tests: primes's guards: from its guard size to its full, C++ grew 6.3x and Pyco at O0 6.4x; C++ 11.70 ms, Pyco 96.46 ms
+pyco-benchmark-tests: collatz(200000): C++ 17.32/17.67 ms (processor 17.32, 3 a measurement) C++ checked 22.88/24.16 ms (processor 22.88, 3 a measurement) Pyco O0 200.79/202.42 ms (processor 200.78, 1 a measurement) Pyco optimized 200.78/204.69 ms (processor 200.77, 1 a measurement); optimized / C++ 11.6x, / C++ checked 8.8x; result 156159
+pyco-benchmark-tests: collatz's guards: from its guard size to its full, C++ grew 9.8x and Pyco at O0 9.8x; C++ 17.32 ms, Pyco 200.78 ms
+pyco-benchmark-tests: hash(20000000): C++ 18.51/19.48 ms (processor 18.51, 3 a measurement) C++ checked 19.08/19.40 ms (processor 19.08, 3 a measurement) Pyco O0 95.14/95.80 ms (processor 95.14, 1 a measurement) Pyco optimized 95.04/95.77 ms (processor 95.04, 1 a measurement); optimized / C++ 5.1x, / C++ checked 5.0x; result 1017871557
+pyco-benchmark-tests: hash's guards: from its guard size to its full, C++ grew 7.8x and Pyco at O0 8.0x; C++ 18.51 ms, Pyco 95.04 ms
+pyco-benchmark-tests: mandelbrot(500): C++ 16.06/16.31 ms (processor 16.06, 4 a measurement) C++ checked 16.23/16.55 ms (processor 16.23, 4 a measurement) Pyco O0 93.68/94.57 ms (processor 93.67, 1 a measurement) Pyco optimized 94.98/95.74 ms (processor 94.97, 1 a measurement); optimized / C++ 5.9x, / C++ checked 5.9x; result 64540
+pyco-benchmark-tests: mandelbrot's guards: from its guard size to its full, C++ grew 8.3x and Pyco at O0 8.0x; C++ 16.06 ms, Pyco 94.98 ms
+pyco-benchmark-tests: the boundary, ns a call (least/median of 5, 1000000 calls each): through pyco.h, no parameters 51.0/51.3, four and two results 55.1/55.8; C++ across translation units 0.7/0.7 and 0.8/0.8 (sum 13235884387680)
+pyco-benchmark-tests: the boundary's guard: a call is under 1% of 8 of the 8 benchmarks' times
+pyco-benchmark-tests: off_by_one: Pyco's result at O0 disagrees with its reference's
+pyco-benchmark-tests: identity: its reference disagrees with the values checked in
+pyco-benchmark-tests: constant: its reference gives one result at both sizes, as one folded on a constant input would
+pyco-benchmark-tests-switch: 10 cases, 53 checks, 0 failed
+pyco-benchmark-tests: load at the end 2.24 2.46 2.57

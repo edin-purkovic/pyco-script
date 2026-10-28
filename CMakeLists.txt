@@ -145,6 +145,29 @@ target_include_directories(pyco PUBLIC
 set_target_properties(pyco PROPERTIES LINKER_LANGUAGE CXX)
 pyco_configure_target(pyco)
 
+# The switch's library (plans/003 11 R6): on `release`, a second VM object library compiled with the switch, D8's
+# fallback, which MSVC always builds, and a second archive of it and every other module's objects, so the benchmarks
+# time a host's switch too. The dependency and member checks hold both archives. Not on MSVC, whose one library is the
+# switch's already, nor where the preset builds the switch itself.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PYCO_VM_SWITCH_DISPATCH AND NOT MSVC)
+    pyco_add_module(vm-switch pyco/src/vm/vm.cpp)
+    target_compile_definitions(pyco-vm-switch PRIVATE PYCO_VM_SWITCH_DISPATCH=1)
+    set(PYCO_SWITCH_OBJECTS)
+    foreach(module IN LISTS PYCO_MODULES)
+        if(module STREQUAL "vm")
+            list(APPEND PYCO_SWITCH_OBJECTS "$<TARGET_OBJECTS:pyco-vm-switch>")
+        else()
+            list(APPEND PYCO_SWITCH_OBJECTS "$<TARGET_OBJECTS:pyco-${module}>")
+        endif()
+    endforeach()
+    add_library(pyco-switch STATIC ${PYCO_SWITCH_OBJECTS})
+    target_include_directories(pyco-switch PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${PYCO_CONFIG_DIRECTORY}")
+    set_target_properties(pyco-switch PROPERTIES LINKER_LANGUAGE CXX)
+    pyco_configure_target(pyco-switch)
+endif()
+
 # ---- the dependency check -------------------------------------------------------------------------------------------
 # Every symbol libpyco.a needs and does not define itself must be on the allowlist in
 # cmake/pyco_dependency_check.cmake (roadmap D8: no dependencies, no C++ standard library). It runs whenever the
@@ -201,7 +224,37 @@ if(CMAKE_NM)
         DEPENDS pyco "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_member_check.cmake"
         COMMENT "Checking that every member of libpyco.a has a name of its own"
         VERBATIM)
-    add_custom_target(pyco-dependency-check ALL DEPENDS "${PYCO_DEPENDENCY_STAMP}" "${PYCO_LAYERING_STAMP}" "${PYCO_MEMBER_STAMP}")
+    set(PYCO_CHECK_STAMPS "${PYCO_DEPENDENCY_STAMP}" "${PYCO_LAYERING_STAMP}" "${PYCO_MEMBER_STAMP}")
+    # The switch's archive, where there is one (R6), held to the same dependency and member checks.
+    if(TARGET pyco-switch)
+        set(PYCO_SWITCH_DEPENDENCY_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_switch_dependency_check.stamp")
+        add_custom_command(
+            OUTPUT "${PYCO_SWITCH_DEPENDENCY_STAMP}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DNM=${CMAKE_NM}"
+                "-DARCHIVE=$<TARGET_FILE:pyco-switch>"
+                "-DSANITIZE=${PYCO_SANITIZE}"
+                "-DCOVERAGE=${PYCO_COVERAGE}"
+                "-DMACHO=$<BOOL:${APPLE}>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_dependency_check.cmake"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${PYCO_SWITCH_DEPENDENCY_STAMP}"
+            DEPENDS pyco-switch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_dependency_check.cmake"
+            COMMENT "Checking the symbols the switch's libpyco-switch.a needs from outside itself"
+            VERBATIM)
+        set(PYCO_SWITCH_MEMBER_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_switch_member_check.stamp")
+        add_custom_command(
+            OUTPUT "${PYCO_SWITCH_MEMBER_STAMP}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DAR=${CMAKE_AR}"
+                "-DARCHIVE=$<TARGET_FILE:pyco-switch>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_member_check.cmake"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${PYCO_SWITCH_MEMBER_STAMP}"
+            DEPENDS pyco-switch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_member_check.cmake"
+            COMMENT "Checking that every member of libpyco-switch.a has a name of its own"
+            VERBATIM)
+        list(APPEND PYCO_CHECK_STAMPS "${PYCO_SWITCH_DEPENDENCY_STAMP}" "${PYCO_SWITCH_MEMBER_STAMP}")
+    endif()
+    add_custom_target(pyco-dependency-check ALL DEPENDS ${PYCO_CHECK_STAMPS})
 else()
     # MSVC has no nm; the check is done by hand there with dumpbin (docs/claude/verification.md).
     message(STATUS "pyco: no nm, so the dependency check is not built; run it by hand")

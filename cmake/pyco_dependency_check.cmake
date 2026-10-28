@@ -35,12 +35,16 @@ set(allowed
     __chkstk_darwin __stack_chk_fail __stack_chk_guard)
 # Prefixes that always fail, needed or defined, whatever the allowlist says: the C++ standard library (_ZSt, _ZNSt,
 # _ZNKSt), operator new and delete (_Znw, _Zna, _Zdl, _Zda), exceptions (__cxa_, __gxx_personality, _Unwind_) and RTTI
-# or virtual tables (_ZTI, _ZTS, _ZTV).
+# or virtual tables (_ZTI, _ZTS, _ZTV). These read a symbol's owner, at its start, which the Itanium ABI never writes
+# as a substitution, and any use of what they name is a needed symbol of its own that starts so, so a mangled name
+# serves; the tests' namespaces below are found anywhere in a name, and are read demangled (AQ46).
 set(forbidden_pattern "^(_ZSt|_ZNSt|_ZNKSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|__gxx_personality|_Unwind_|_ZTI|_ZTS|_ZTV)")
 # The tests' own namespaces, pyco::test, the IR interpreter's pyco::interpreter, the bytecode evaluator's
 # pyco::evaluator, the differential library's and the program generator's, anywhere in a name, needed or defined: the
-# library never holds a test oracle or the generator (plans/003 06 R10, 07 R10, 10 R1).
-set(tests_pattern "4pyco(4test|11interpreter|9evaluator|12differential|9generator)[0-9]")
+# library never holds a test oracle or the generator (plans/003 06 R10, 07 R10, 10 R1). Matched in demangled names
+# (`nm -C`): a second `pyco` in one mangled name is a substitution, so `pyco::ir::planted(pyco::test::probe_t *)` is
+# `_ZN4pyco2ir7plantedEPNS_4test7probe_tE`, with no `4pyco4test` in it (AQ46, as AQ43 found for the runner's check).
+set(tests_pattern "pyco::(test|interpreter|evaluator|differential|generator)::")
 # The sanitizer runtime, allowed only where the sanitizers are built in; the profile runtime, only in the coverage
 # preset (plans/003 10 R5).
 set(sanitizer_pattern "^(__asan_|__ubsan_|__sanitizer_|__lsan_)")
@@ -72,14 +76,36 @@ foreach(line IN LISTS lines)
     endif()
     if(symbol MATCHES "${forbidden_pattern}")
         list(APPEND violations "${member} ${symbol} (forbidden)")
-    elseif(symbol MATCHES "${tests_pattern}")
-        list(APPEND violations "${member} ${symbol} (a test's, which the library never holds)")
     # `U` is undefined. GNU nm marks a weak undefined symbol `w` or `v` (a weak defined one is `W` or `V`), and a weak
     # reference is still a dependency: counted as defined, it would pass unchecked. MATCHES is case-sensitive.
     elseif(type MATCHES "^[Uwv]$")
         list(APPEND needed "${member}|${symbol}")
     else()
         list(APPEND defined "${symbol}")
+    endif()
+endforeach()
+
+# The tests' namespaces, in every symbol's demangled name. Brackets (`[abi:...]`) and `;` swapped first, so each line
+# is one list element.
+execute_process(
+    COMMAND "${NM}" -g -C "${ARCHIVE}"
+    OUTPUT_VARIABLE demangled
+    ERROR_VARIABLE errors
+    RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "pyco dependency check: `${NM} -g -C ${ARCHIVE}` failed (${result}): ${errors}")
+endif()
+string(REPLACE "[" "(" demangled "${demangled}")
+string(REPLACE "]" ")" demangled "${demangled}")
+string(REPLACE ";" "," demangled "${demangled}")
+string(REPLACE "\n" ";" demangled_lines "${demangled}")
+set(member "")
+foreach(line IN LISTS demangled_lines)
+    string(STRIP "${line}" stripped)
+    if(stripped MATCHES "\\.o\\)?:$")
+        set(member "${stripped}")
+    elseif(stripped MATCHES "${tests_pattern}")
+        list(APPEND violations "${member} ${stripped} (a test's, which the library never holds)")
     endif()
 endforeach()
 

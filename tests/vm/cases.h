@@ -38,6 +38,7 @@ void debug_builds_poison_a_new_frame(pyco::test::context_t *context);
 // stack_tests.cpp: the C++ stack a run takes, constant in the script's depth, and fib(30)'s time, printed.
 void the_cpp_stack_is_constant_in_the_depth(pyco::test::context_t *context);
 void fib_30_is_timed(pyco::test::context_t *context);
+void an_entry_is_timed(pyco::test::context_t *context);
 
 // float_tests.cpp: each entry in Pyco's float environment, whatever the host's, and the host's back after it.
 void entries_run_in_pycos_float_environment(pyco::test::context_t *context);

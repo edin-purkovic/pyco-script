@@ -23,6 +23,7 @@ static const test::case_t CASES[] = {
     {"debug_builds_poison_a_new_frame", debug_builds_poison_a_new_frame},
     {"the_cpp_stack_is_constant_in_the_depth", the_cpp_stack_is_constant_in_the_depth},
     {"fib_30_is_timed", fib_30_is_timed},
+    {"an_entry_is_timed", an_entry_is_timed},
     {"entries_run_in_pycos_float_environment", entries_run_in_pycos_float_environment},
 };
 

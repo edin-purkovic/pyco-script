@@ -65,6 +65,57 @@ void the_cpp_stack_is_constant_in_the_depth(test::context_t *context)
     destroy(&built);
 }
 
+static const char NOTHING[] = "nothing :: function() int {\n    return 0\n}\n\nmain :: function() int {\n    return nothing()\n}\n";
+
+// R5 (plans/003 11): the VM's entry alone, a function that returns 0 run through vm::run, Pyco's float environment
+// set at the entry and the host's back at the return (09 R7), the host's here being Pyco's already. Nanoseconds an
+// entry, the least and the median of 5 measurements of 1,000,000 entries on the wall clock, printed for stage 11's
+// boundary to be read against, never asserted (D3): a call through pyco.h is this, its float environment and its
+// handle's and arguments' checks.
+void an_entry_is_timed(test::context_t *context)
+{
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_REQUIRE(context, generate_text(context, NOTHING, true, false, &built, &program));
+    uint32_t nothing = function_named(&program, "nothing");
+    vm::context_t machine = {};
+    bool made = nothing != UINT32_MAX && vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine);
+    PYCO_CHECK(context, made);
+    if (made)
+    {
+        constexpr uint32_t entries = 1000000;
+        double measured[5] = {};
+        bool returned = true;
+        uint64_t sum = 0;
+        for (uint32_t measurement = 0; measurement < 5; measurement++)
+        {
+            uint64_t started = test::wall_nanoseconds();
+            for (uint32_t entry = 0; entry < entries; entry++)
+            {
+                uint64_t result = 1;
+                returned = vm::run(&machine, &program, nothing, {}, &result) == vm::ran_t::returned && returned;
+                sum += result;
+            }
+            measured[measurement] = static_cast<double>(test::wall_nanoseconds() - started) / entries;
+        }
+        for (uint32_t i = 1; i < 5; i++)
+        {
+            for (uint32_t j = i; j > 0 && measured[j - 1] > measured[j]; j--)
+            {
+                double swapped = measured[j];
+                measured[j] = measured[j - 1];
+                measured[j - 1] = swapped;
+            }
+        }
+        core::string_view_t dispatch = vm::dispatch_name();
+        printf("an entry on the VM (%.*s): %.1f ns the least, %.1f the median, of 5 measurements of %u entries\n", static_cast<int>(dispatch.length), dispatch.data, measured[0], measured[2], entries);
+        PYCO_CHECK(context, returned && sum == 0);
+        vm::destroy(&machine);
+    }
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
 void fib_30_is_timed(test::context_t *context)
 {
     // R10: fib(30), at O0 and optimized, on the VM with no budget, its processor time printed for stage 11 to start

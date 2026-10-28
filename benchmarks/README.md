@@ -19,9 +19,47 @@ The runner, `pyco-benchmark-tests` (`runner/`), is a host of `pyco/pyco.h` alone
   - fib's reference that keeps both calls;
   - Pyco at O0 and optimized.
 
-  Then come the ratios and the result. Last comes the boundary's cost of a call through `pyco.h`, in nanoseconds,
-  beside a C++ call across translation units. On another build the header says the times are not comparable.
-  `--benchmark` fails only on a wrong result.
+  Then come the ratios and the result. Each time is wall time with its processor time beside it, and the runs of each
+  measurement. Last comes the boundary's cost of a call through `pyco.h`, in nanoseconds, beside a C++ call across
+  translation units. On another build the header says the times are not comparable. `--benchmark` asks for the
+  performance cores and waits, five minutes at most, for the load to fall under 3, printing how long it waited. It
+  fails only on a wrong result.
+- **The switch:** on `release`, `build/release/bin/pyco-benchmark-tests-switch` is the same runner linked to
+  `libpyco-switch.a`, whose VM dispatches by the switch (D8's fallback, which MSVC always builds), so its table is a
+  host's on that dispatch. Its header names the dispatch, and ctest runs each benchmark on it too
+  (`pyco-benchmark-switch-<name>`).
+- **The figures kept:** `benchmarks/m3-baseline.txt` is a `--benchmark` run's own output, its header naming the
+  machine, the OS, the compiler, the build and the dispatch; `benchmarks/m3-baseline-switch.txt` is the switch
+  runner's, each recorded at 11-2. `--benchmark --against=benchmarks/m3-baseline.txt` sets
+  each benchmark's Pyco optimized and C++ least times beside the recorded ones. It says when the machine or the
+  compiler differs, since the figures then don't compare.
+- **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS
+  ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
+  C++ reference's. Nothing is installed, and nothing is linked into Pyco.
+
+## The guards
+
+Each benchmark's line in `--benchmark` is followed by its guards, printed and never failing on a time (D3, V10):
+- **Growth:** the plain reference and Pyco at O0 are timed again at the benchmark's guard size, about an eighth of
+  the full size's work. The reference's growth must be a quarter of Pyco's at least. Pyco at O0 runs every loop and
+  call as written, in M6 as in M3, so its growth measures the work. A reference the C++ compiler folded, a loop closed
+  into a formula, grows by far less.
+- **The floors:** the plain reference at 10 ms at least, and Pyco optimized at 1 s at most.
+- **The boundary's share:** one call through `pyco.h` under 1% of each benchmark's time, checked once the boundary
+  is timed.
+
+A guard that fails prints a WARNING line, which the stage's note must answer. The self-test checks each guard on
+times given, so no clock decides whether a guard works.
+
+## The boundary's parts
+
+A call through `pyco.h` is the VM's entry, Pyco's float environment around it, and the handle's and arguments'
+checks:
+- the entry alone is `an_entry_is_timed` in `pyco-vm-tests`;
+- the float environment is `entries_run_in_pycos_float_environment`, the host's environment Pyco's and not;
+- the checks are the rest of `the_boundary_is_timed`'s figure.
+
+The note of a stage that measures sets the three side by side.
 
 ## The set
 

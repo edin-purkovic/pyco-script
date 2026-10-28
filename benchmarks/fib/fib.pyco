@@ -1,0 +1,8 @@
+# fib, recursive (plans/003 11): two calls a level, the call-heavy kernel. The C++ references are in fib.cpp.
+
+export fib :: function(n int) int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}

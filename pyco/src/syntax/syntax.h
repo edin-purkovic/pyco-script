@@ -184,7 +184,7 @@ namespace pyco
         [[nodiscard]] bool parse(const source::registry_t *registry, uint32_t file, core::interner_t *interner, diagnostics::list_t *diagnostics, tree_t *tree);
         void destroy(tree_t *tree);
 
-        // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
+        // ---- the dump (syntax_dump.cpp) -----------------------------------------------------------------------------
 
         // What a later stage adds to each node's line: called after the node's range, before its children, with the
         // builder to append to. False when it can't append.

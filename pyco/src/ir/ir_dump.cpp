@@ -1,4 +1,4 @@
-// ir/dump.cpp - the IR as text (ir.h), for golden tests (K6). A function's header line, its regions, then each block
+// ir/ir_dump.cpp - the IR as text (ir.h), for golden tests (K6). A function's header line, its regions, then each block
 // with its parameters and instructions, in the function's order:
 //
 //     function 1 main () -> (int32) @5:1

@@ -1,0 +1,174 @@
+#pragma once
+// benchmarks/runner/benchmarks.h - the C++ references of the benchmarks (plans/003 11): for each, the same algorithm
+// with the same types and widths as its Pyco program, in a translation unit of its own (benchmarks/<name>/<name>.cpp),
+// each kernel noinline, its inputs read at run time and its result returned, so the C++ compiler can't fold the work
+// away. The runner (run_benchmarks.cpp) holds each Pyco result to them.
+//
+// Two references each (R3):
+// - the plain one, idiomatic C++ with no overflow checks, the baseline D3 measures against;
+// - the checked one, every integer operation Pyco checks done by `__builtin_*_overflow` and its kin, so a second
+//   ratio measures the interpreter apart from the checks Pyco's semantics owe. It returns false where Pyco traps.
+// fib has a third, whose calls go through a pointer the runner holds (`fib_self`), so the compiler keeps both of
+// its calls, as Pyco makes them.
+//
+// A reference takes the arguments as the runner read them and gives its result's bits as pyco.h's value holds them:
+// a signed result sign-extended to 64 bits, an unsigned one zero-extended.
+
+#include <stdint.h>
+
+#if defined(_MSC_VER)
+#define BENCHMARK_NOINLINE __declspec(noinline)
+#else
+#define BENCHMARK_NOINLINE __attribute__((noinline))
+#endif
+
+namespace benchmarks
+{
+    // The checked references' arithmetic: true with the result when it fits, false where Pyco traps
+    // (integer_overflow, or division_by_zero for a divisor of 0). clang's and gcc's builtins; MSVC's branch by wider
+    // arithmetic or by bounds, unbuilt here (docs/claude/verification.md, by hand).
+#if defined(_MSC_VER)
+    inline bool add_checked(int32_t a, int32_t b, int32_t *result)
+    {
+        int64_t wide = static_cast<int64_t>(a) + b;
+        *result = static_cast<int32_t>(wide);
+        return wide >= INT32_MIN && wide <= INT32_MAX;
+    }
+    inline bool sub_checked(int32_t a, int32_t b, int32_t *result)
+    {
+        int64_t wide = static_cast<int64_t>(a) - b;
+        *result = static_cast<int32_t>(wide);
+        return wide >= INT32_MIN && wide <= INT32_MAX;
+    }
+    inline bool mul_checked(int32_t a, int32_t b, int32_t *result)
+    {
+        int64_t wide = static_cast<int64_t>(a) * b;
+        *result = static_cast<int32_t>(wide);
+        return wide >= INT32_MIN && wide <= INT32_MAX;
+    }
+    inline bool add_checked(int64_t a, int64_t b, int64_t *result)
+    {
+        if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b))
+        {
+            return false;
+        }
+        *result = a + b;
+        return true;
+    }
+    inline bool mul_checked(int64_t a, int64_t b, int64_t *result)
+    {
+        if (a != 0 && b != 0 && ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN) || (a > 0 ? (b > 0 ? a > INT64_MAX / b : b < INT64_MIN / a) : (b > 0 ? a < INT64_MIN / b : a < INT64_MAX / b))))
+        {
+            return false;
+        }
+        *result = a * b;
+        return true;
+    }
+#else
+    inline bool add_checked(int32_t a, int32_t b, int32_t *result)
+    {
+        return !__builtin_add_overflow(a, b, result);
+    }
+    inline bool sub_checked(int32_t a, int32_t b, int32_t *result)
+    {
+        return !__builtin_sub_overflow(a, b, result);
+    }
+    inline bool mul_checked(int32_t a, int32_t b, int32_t *result)
+    {
+        return !__builtin_mul_overflow(a, b, result);
+    }
+    inline bool add_checked(int64_t a, int64_t b, int64_t *result)
+    {
+        return !__builtin_add_overflow(a, b, result);
+    }
+    inline bool mul_checked(int64_t a, int64_t b, int64_t *result)
+    {
+        return !__builtin_mul_overflow(a, b, result);
+    }
+#endif
+    // `/` and `%` trap on a divisor of 0, and on the smallest value by -1, whose quotient does not fit.
+    inline bool divide_checked(int32_t a, int32_t b, int32_t *result)
+    {
+        if (b == 0 || (a == INT32_MIN && b == -1))
+        {
+            return false;
+        }
+        *result = a / b;
+        return true;
+    }
+    inline bool remainder_checked(int32_t a, int32_t b, int32_t *result)
+    {
+        if (b == 0 || (a == INT32_MIN && b == -1))
+        {
+            return false;
+        }
+        *result = a % b;
+        return true;
+    }
+    inline bool divide_checked(int64_t a, int64_t b, int64_t *result)
+    {
+        if (b == 0 || (a == INT64_MIN && b == -1))
+        {
+            return false;
+        }
+        *result = a / b;
+        return true;
+    }
+    inline bool remainder_checked(int64_t a, int64_t b, int64_t *result)
+    {
+        if (b == 0 || (a == INT64_MIN && b == -1))
+        {
+            return false;
+        }
+        *result = a % b;
+        return true;
+    }
+
+    // A signed result's bits, sign-extended, as pyco.h's value of a signed type holds them.
+    inline uint64_t bits_of(int32_t value)
+    {
+        return static_cast<uint64_t>(static_cast<int64_t>(value));
+    }
+    inline uint64_t bits_of(int64_t value)
+    {
+        return static_cast<uint64_t>(value);
+    }
+
+    using plain_t = uint64_t (*)(const int32_t *arguments);
+    using checked_t = bool (*)(const int32_t *arguments, uint64_t *result);
+
+    uint64_t fib(const int32_t *arguments);
+    bool fib_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t fib_both_calls(const int32_t *arguments);
+    // The pointer fib_both_calls recurses through. Volatile, so every call loads it and calls what it holds: the
+    // compiler can't see the callee, and so can't turn either call into a loop, even with link-time optimization,
+    // which would see the pointer written once (pyco-62). One load a call is noise beside the call.
+    extern int32_t (*volatile fib_self)(int32_t n);
+    int32_t fib_both_calls_of(int32_t n);
+
+    uint64_t fib_iterative(const int32_t *arguments);
+    bool fib_iterative_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t tak(const int32_t *arguments);
+    bool tak_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t loops(const int32_t *arguments);
+    bool loops_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t primes(const int32_t *arguments);
+    bool primes_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t collatz(const int32_t *arguments);
+    bool collatz_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t hash(const int32_t *arguments);
+    bool hash_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t mandelbrot(const int32_t *arguments);
+    bool mandelbrot_checked(const int32_t *arguments, uint64_t *result);
+
+    // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
+    uint64_t identity(const int32_t *arguments);
+    bool identity_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t constant(const int32_t *arguments);
+    bool constant_checked(const int32_t *arguments, uint64_t *result);
+
+    // The boundary's C++ counterparts (boundary/boundary.cpp): a call across translation units of a function that
+    // returns 0, and of one of four parameters and two results.
+    int32_t nothing();
+    void four(int32_t a, int32_t b, int32_t c, int32_t d, int32_t *first, int32_t *second);
+} // namespace benchmarks

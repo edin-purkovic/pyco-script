@@ -349,7 +349,7 @@ namespace pyco
 
         void registers_of(const instruction_t &instruction, registers_t *registers);
 
-        // ---- programs (program.cpp) ---------------------------------------------------------------------------------
+        // ---- programs (bytecode_program.cpp) ------------------------------------------------------------------------
 
         // The sections of a program's block, in their order: the functions' records, the signatures' types, the
         // constant pools, the code, the jump tables' directory and the tables, the names, the callable functions by
@@ -445,6 +445,9 @@ namespace pyco
         // The callable function named `name`, a root module's, by a binary search of their sorted names, each unique
         // (V8's handle is its index). Another module's function is never found, whatever its name.
         bool find(const program_t *program, core::string_view_t name, uint32_t *index);
+        // The callable functions, by their sorted names, each an index: the name index `find` searches, which a host's
+        // handle checks against once, when its program is made (plans/003 11 AQ22).
+        core::view_t<const uint32_t> callable_functions(const program_t *program);
         bool has_debug(const program_t *program);
         // The range of the instruction at `offset` of the function at `function`: false without debug info, or when it
         // has no entry, which an instruction that can't trap never has.
@@ -456,7 +459,7 @@ namespace pyco
         core::string_view_t debug_path(const program_t *program, uint32_t file); // file < debug_path_count
         void destroy(program_t *program);
 
-        // ---- building (program.cpp) ---------------------------------------------------------------------------------
+        // ---- building (bytecode_program.cpp) ------------------------------------------------------------------------
 
         // What building a part of a program gave: it is kept, the allocator refused, which is no fault of the input
         // (D8), or it passes one of the limits above, which the caller reports as its E99xx at the function's name.
@@ -521,7 +524,7 @@ namespace pyco
         // parameter by value, the `&mutable` ones `write_back_count`. Limited past PARAMETERS_MAXIMUM or
         // RESULTS_MAXIMUM.
         [[nodiscard]] built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, core::view_t<const type_t> results,
-                               uint32_t write_back_count, bool callable);
+                                             uint32_t write_back_count, bool callable);
         // The open function's next instruction's word offset, where a branch to it points.
         uint32_t here(const builder_t *builder);
         // Appends an instruction, and with debug info its range when it can trap or is a `step` or a `call`. Limited
@@ -543,14 +546,14 @@ namespace pyco
         uint64_t program_bytes_maximum(const builder_t *builder);
         void destroy(builder_t *builder);
 
-        // ---- types as canonical sets (verifier.cpp) -----------------------------------------------------------------
+        // ---- types as canonical sets (bytecode_verifier.cpp) --------------------------------------------------------
 
         // What the verifier knows of a register's bits (plans/003 08 R25): that they are in a set of canonical values,
         // one of eight that the types' canonical bits make. Several types share one: a signed type's are its
         // sign-extended bits, an unsigned type's and bool's its zero-extended ones, float32's uint32's, and int64's,
         // uint64's and float64's every 64 bits. So a free conversion (07's R1) reads a register of one type as another
-        // with nothing to do. verifier.cpp gives their order, the join and the transfer, which the evaluator and the
-        // table's cases use too.
+        // with nothing to do. bytecode_verifier.cpp gives their order, the join and the transfer, which the evaluator
+        // and the table's cases use too.
         enum class type_set_t : uint8_t
         {
             boolean = 0, // 0 and 1
@@ -581,7 +584,7 @@ namespace pyco
         // operands' join; false when none does, or for a load of no type.
         bool result_set(const instruction_t &instruction, const type_set_t *operands, uint32_t count, type_set_t *result);
 
-        // ---- the verifier (verifier.cpp) ----------------------------------------------------------------------------
+        // ---- the verifier (bytecode_verifier.cpp) -------------------------------------------------------------------
 
         // The verifier's rules (rules.inc), in the order it checks them.
         enum class rule_t : uint16_t

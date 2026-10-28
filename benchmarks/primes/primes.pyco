@@ -1,0 +1,20 @@
+# Primes by trial division (plans/003 11): the primes below `limit`. The C++ references are in primes.cpp.
+
+export primes :: function(limit int) int {
+    count := 0
+    for candidate in 2 ..< limit {
+        prime := true
+        divisor := 2
+        while divisor * divisor <= candidate {
+            if candidate % divisor == 0 {
+                prime = false
+                break
+            }
+            divisor++
+        }
+        if prime {
+            count++
+        }
+    }
+    return count
+}

@@ -1,6 +1,6 @@
-// semantic/program.cpp - what the checker reads and what it gives (semantic.h): programs built by hand and their
-// lifetime (resolver.cpp builds them from a source), the model's accessors and its lifetime, and the list of features
-// beyond M3's subset (features.inc).
+// semantic/semantic_program.cpp - what the checker reads and what it gives (semantic.h): programs built by hand and
+// their lifetime (resolver.cpp builds them from a source), the model's accessors and its lifetime, and the list of
+// features beyond M3's subset (features.inc).
 
 #include "semantic.h"
 

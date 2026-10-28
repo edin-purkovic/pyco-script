@@ -1,0 +1,10 @@
+# The boundary's cost (plans/003 11): calls a host makes that do nearly nothing, so a call through pyco.h is what is
+# timed. The C++ counterparts are in boundary.cpp.
+
+export nothing :: function() int {
+    return 0
+}
+
+export four :: function(a int, b int, c int, d int) (int, int) {
+    return a + b, c + d
+}

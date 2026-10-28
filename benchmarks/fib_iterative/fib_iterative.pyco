@@ -1,0 +1,13 @@
+# fib, iterative (plans/003 11 R2): a loop of n steps over uint64 by wrapping_add, so no size overflows. The C++
+# references are in fib_iterative.cpp.
+
+export fib_iterative :: function(n int) uint64 {
+    a := uint64(0)
+    b := uint64(1)
+    for _ in 0 ..< n {
+        next := wrapping_add(a, b)
+        a = b
+        b = next
+    }
+    return a
+}

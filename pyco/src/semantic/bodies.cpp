@@ -1,7 +1,8 @@
 // semantic/bodies.cpp - function bodies (plans/003 05 R1, R2): each walked once, in program order, its blocks scopes
 // of their own and its statements checked by 02's, 04's and 05's rules, every expression in them by the expression
-// checker (expressions.cpp, calls.cpp). A body's scope is one map from name to symbol, since the shadowing ban lets at
-// most one symbol of a name be visible (D12), with the names each open block declared, which its end removes.
+// checker (expressions.cpp, semantic_calls.cpp). A body's scope is one map from name to symbol, since the shadowing
+// ban lets at most one symbol of a name be visible (D12), with the names each open block declared, which its end
+// removes.
 //
 // Flow is decided in the same walk (R4): each statement's check answers whether the code after it can run, by 04's and
 // 05's structural rules alone, so what can never run (W0401) and a function that can reach its end (E0501) come from

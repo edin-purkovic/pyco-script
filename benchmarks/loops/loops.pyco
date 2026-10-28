@@ -1,0 +1,12 @@
+# Nested integer loops (plans/003 11): n squared steps of a multiply, an add and a remainder. The C++ references are in
+# loops.cpp.
+
+export loops :: function(n int) int64 {
+    total := int64(0)
+    for i in 0 ..< n {
+        for j in 0 ..< n {
+            total += int64((i * j + i) % 7)
+        }
+    }
+    return total
+}

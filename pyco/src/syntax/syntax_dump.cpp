@@ -1,8 +1,8 @@
-// syntax/dump.cpp - the syntax tree as text (syntax.h, plans/003 02 K5), for golden tests and for reading a parse.
-// Each node is a line, indented two spaces a level: `(kind text line:column-line:column`, then its children, then the
-// `)` that closes it at the end of its last line. The text is the source's own: a name's or a literal's token, an
-// operator, a member's `.name`, a definition's name. A chain's operands after the first begin with the operator before
-// them, as `+ (name b ...)`. The dump recurses once per level of the tree, whose depth the parser bounds (R4).
+// syntax/syntax_dump.cpp - the syntax tree as text (syntax.h, plans/003 02 K5), for golden tests and for reading a
+// parse. Each node is a line, indented two spaces a level: `(kind text line:column-line:column`, then its children,
+// then the `)` that closes it at the end of its last line. The text is the source's own: a name's or a literal's token,
+// an operator, a member's `.name`, a definition's name. A chain's operands after the first begin with the operator
+// before them, as `+ (name b ...)`. The dump recurses once per level of the tree, whose depth the parser bounds (R4).
 
 #include "syntax.h"
 

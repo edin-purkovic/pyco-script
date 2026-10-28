@@ -8,15 +8,12 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 using namespace pyco;
 
 uint64_t now_milliseconds()
 {
-    struct timespec now = {};
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return static_cast<uint64_t>(now.tv_sec) * 1000 + static_cast<uint64_t>(now.tv_nsec) / 1000000;
+    return test::wall_nanoseconds() / 1000000;
 }
 
 // Appends one file, `path` and `text`, to `program`.

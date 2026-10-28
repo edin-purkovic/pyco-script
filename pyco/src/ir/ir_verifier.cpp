@@ -1,4 +1,4 @@
-// ir/verifier.cpp - the IR's consistency verifier (ir.h, plans/003 06 R6): the compiler's check on itself, after the
+// ir/ir_verifier.cpp - the IR's consistency verifier (ir.h, plans/003 06 R6): the compiler's check on itself, after the
 // builder and after every pass, in every build. It is not the bytecode verifier (V7), which checks what a host loads.
 //
 // It checks, in this order, and stops at the first violation:

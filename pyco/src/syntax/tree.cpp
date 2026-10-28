@@ -1,6 +1,6 @@
 // syntax/tree.cpp - the syntax tree's node table and its reading (syntax.h): a node's children through its layout, its
 // range through its tokens, and whether a finished tree keeps the invariants walks rely on. The parser (parser.cpp)
-// builds trees; the dump (dump.cpp) and every later stage read them only through these.
+// builds trees; the dump (syntax_dump.cpp) and every later stage read them only through these.
 
 #include "syntax.h"
 

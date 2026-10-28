@@ -84,9 +84,9 @@ pyco_add_module(diagnostics
     pyco/src/diagnostics/render_text.cpp)
 pyco_add_module(bytecode
     pyco/src/bytecode/opcodes.cpp
-    pyco/src/bytecode/program.cpp
+    pyco/src/bytecode/bytecode_program.cpp
     pyco/src/bytecode/disassembler.cpp
-    pyco/src/bytecode/verifier.cpp)
+    pyco/src/bytecode/bytecode_verifier.cpp)
 pyco_add_module(vm
     pyco/src/vm/vm.cpp)
 # The VM dispatches by computed goto, labels as values being a GNU extension that clang and gcc have and MSVC lacks;
@@ -102,10 +102,10 @@ pyco_add_module(syntax
     pyco/src/syntax/lexer.cpp
     pyco/src/syntax/tree.cpp
     pyco/src/syntax/parser.cpp
-    pyco/src/syntax/dump.cpp)
+    pyco/src/syntax/syntax_dump.cpp)
 pyco_add_module(semantic
     pyco/src/semantic/types.cpp
-    pyco/src/semantic/program.cpp
+    pyco/src/semantic/semantic_program.cpp
     pyco/src/semantic/resolver.cpp
     pyco/src/semantic/universe.cpp
     pyco/src/semantic/declarations.cpp
@@ -113,16 +113,16 @@ pyco_add_module(semantic
     pyco/src/semantic/uses.cpp
     pyco/src/semantic/constants.cpp
     pyco/src/semantic/expressions.cpp
-    pyco/src/semantic/calls.cpp
+    pyco/src/semantic/semantic_calls.cpp
     pyco/src/semantic/folding.cpp
-    pyco/src/semantic/dump.cpp)
+    pyco/src/semantic/semantic_dump.cpp)
 pyco_add_module(ir
     pyco/src/ir/ir.cpp
     pyco/src/ir/builder.cpp
-    pyco/src/ir/verifier.cpp
+    pyco/src/ir/ir_verifier.cpp
     pyco/src/ir/passes.cpp
     pyco/src/ir/capabilities.cpp
-    pyco/src/ir/dump.cpp)
+    pyco/src/ir/ir_dump.cpp)
 pyco_add_module(codegen
     pyco/src/codegen/selection.cpp
     pyco/src/codegen/allocation.cpp
@@ -131,7 +131,7 @@ pyco_add_module(codegen
     pyco/src/codegen/codegen.cpp)
 pyco_add_module(api
     pyco/src/api/compiler.cpp
-    pyco/src/api/calls.cpp)
+    pyco/src/api/api_calls.cpp)
 
 set(PYCO_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_MODULES)
@@ -152,7 +152,8 @@ pyco_configure_target(pyco)
 # the test suites are built only after it has passed.
 #
 # The layering check runs beside it: each module's objects may reference only their own namespace and those of the
-# modules below them (cmake/pyco_layering_check.cmake, plans/003 01 R9).
+# modules below them (cmake/pyco_layering_check.cmake, plans/003 01 R9). So does the member check: every member of the
+# archive has a name of its own (cmake/pyco_member_check.cmake, plans/003 11 AQ40).
 if(CMAKE_NM)
     set(PYCO_DEPENDENCY_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_dependency_check.stamp")
     add_custom_command(
@@ -188,7 +189,19 @@ if(CMAKE_NM)
         DEPENDS ${PYCO_LAYERING_DEPENDS} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_layering_check.cmake"
         COMMENT "Checking that each module of libpyco.a uses only the modules below it"
         VERBATIM)
-    add_custom_target(pyco-dependency-check ALL DEPENDS "${PYCO_DEPENDENCY_STAMP}" "${PYCO_LAYERING_STAMP}")
+    # The member check (AQ40): every member of the archive a name of its own, so a host that unpacks it loses none.
+    set(PYCO_MEMBER_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_member_check.stamp")
+    add_custom_command(
+        OUTPUT "${PYCO_MEMBER_STAMP}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DAR=${CMAKE_AR}"
+            "-DARCHIVE=$<TARGET_FILE:pyco>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_member_check.cmake"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${PYCO_MEMBER_STAMP}"
+        DEPENDS pyco "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_member_check.cmake"
+        COMMENT "Checking that every member of libpyco.a has a name of its own"
+        VERBATIM)
+    add_custom_target(pyco-dependency-check ALL DEPENDS "${PYCO_DEPENDENCY_STAMP}" "${PYCO_LAYERING_STAMP}" "${PYCO_MEMBER_STAMP}")
 else()
     # MSVC has no nm; the check is done by hand there with dumpbin (docs/claude/verification.md).
     message(STATUS "pyco: no nm, so the dependency check is not built; run it by hand")
@@ -229,4 +242,6 @@ endif()
 if(PYCO_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    # The benchmarks against C++ (plans/003 11), whose runner is a suite of the test framework.
+    add_subdirectory(benchmarks)
 endif()

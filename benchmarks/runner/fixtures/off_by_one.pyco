@@ -1,0 +1,5 @@
+# A fixture of the runner's self-test: a program whose result its reference (identity's) does not give.
+
+export off_by_one :: function(n int) int {
+    return n + 1
+}

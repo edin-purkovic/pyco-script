@@ -1,9 +1,9 @@
-// bytecode/verifier.cpp - verify (bytecode.h, plans/003 08): every rule of rules.inc, in the order rules.inc gives,
-// over a block the builder made or a host gave. It reads the block by bounds it checks itself until the block's own
-// rules hold, and then through the views those rules make safe. Each function's code is walked with explicit worklists
-// (K3): a pass that marks each instruction's first word, one that checks each instruction's operands and lists its
-// successors, a walk from the function's first instruction, Kahn's algorithm over the instruction graph with every
-// `step` and `call` taken out (R3), each linear in the function's code, and the type dataflow over its blocks
+// bytecode/bytecode_verifier.cpp - verify (bytecode.h, plans/003 08): every rule of rules.inc, in the order rules.inc
+// gives, over a block the builder made or a host gave. It reads the block by bounds it checks itself until the block's
+// own rules hold, and then through the views those rules make safe. Each function's code is walked with explicit
+// worklists (K3): a pass that marks each instruction's first word, one that checks each instruction's operands and
+// lists its successors, a walk from the function's first instruction, Kahn's algorithm over the instruction graph with
+// every `step` and `call` taken out (R3), each linear in the function's code, and the type dataflow over its blocks
 // (R17-R19). Every array is sized exactly before it is filled, never grown by doubling, so `verify`'s scratch has the
 // bound bytecode.h gives (R19).
 

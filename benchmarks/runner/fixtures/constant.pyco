@@ -1,0 +1,6 @@
+# A fixture of the runner's self-test: a program and a reference that give one result at every size, as a reference
+# folded on a constant input would.
+
+export constant :: function(n int) int {
+    return n - n + 7
+}

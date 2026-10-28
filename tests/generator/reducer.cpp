@@ -3,7 +3,6 @@
 
 #include "generator.h"
 
-#include <time.h>
 
 namespace pyco
 {
@@ -11,9 +10,7 @@ namespace pyco
     {
         static uint64_t _milliseconds()
         {
-            struct timespec now = {};
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            return static_cast<uint64_t>(now.tv_sec) * 1000 + static_cast<uint64_t>(now.tv_nsec) / 1000000;
+            return test::wall_nanoseconds() / 1000000;
         }
 
         bool copy(const program_t *program, program_t *copied)

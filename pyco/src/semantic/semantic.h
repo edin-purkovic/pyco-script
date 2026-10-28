@@ -429,7 +429,7 @@ namespace pyco
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol);
         const constant_t &constant(const model_t *model, value_t value);
 
-        // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
+        // ---- the dump (semantic_dump.cpp) ---------------------------------------------------------------------------
 
         // The model as text, for golden tests (K6): the declared symbols in id order, each with its kind, name, place,
         // type and value; each file's tree as syntax::dump writes it, each node's line followed by what the checker

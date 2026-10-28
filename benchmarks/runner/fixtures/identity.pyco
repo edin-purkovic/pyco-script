@@ -1,0 +1,6 @@
+# A fixture of the runner's self-test (run_benchmarks.cpp, the_runner_reports_a_wrong_benchmark): a program and a
+# reference that agree, so the self-test's planted disagreements are the only ones.
+
+export identity :: function(n int) int {
+    return n
+}

@@ -18,7 +18,9 @@ function(pyco_column_files root out)
         "${root}/tests/*.h" "${root}/tests/*.cpp" "${root}/tests/*.inc"
         "${root}/cmake/*.h" "${root}/cmake/*.cpp" "${root}/cmake/*.cmake"
         "${root}/tools/*.h" "${root}/tools/*.cpp"
-        "${root}/pyco/*CMakeLists.txt" "${root}/tests/*CMakeLists.txt" "${root}/cmake/*CMakeLists.txt")
+        "${root}/benchmarks/*.h" "${root}/benchmarks/*.cpp"
+        "${root}/pyco/*CMakeLists.txt" "${root}/tests/*CMakeLists.txt" "${root}/cmake/*CMakeLists.txt"
+        "${root}/benchmarks/*CMakeLists.txt")
     list(APPEND files CMakeLists.txt)
     list(SORT files)
     set(${out} "${files}" PARENT_SCOPE)

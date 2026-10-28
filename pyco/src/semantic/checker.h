@@ -2,23 +2,23 @@
 // semantic/checker.h - the seams between the checker's files, which no other module sees: the checker's state, and the
 // functions each file gives the others.
 //
-//   declarations.cpp  check(): the module-level pass, its collection of definitions and of each file's imports, names,
-//                     the shadowing ban, qualified names, module-level statements (E0213), signatures and the entry
-//                     point (E2006, E2007)
-//   bodies.cpp        function bodies: their scopes and blocks, locals and local constants, every statement, and
-//                     their flow: what can never run (W0401) and a function that can reach its end (E0501)
-//   uses.cpp          what needs every use, once every body is checked: the warnings, and the fixes made from
-//                     every use (E0206's and E0207's renames, E1706's for an import under a name of its own)
-//   constants.cpp     constants resolved in dependency order on the resolution's own stack, E0210's cycles, typed
-//                     definitions (E0211), and untyped float constants nothing uses
-//   expressions.cpp   the expression checker: every form a constant or a body holds, typed by 03's rules and folded
-//   calls.cpp         the postfix forms: calls of script functions, conversions, limits, built-in functions and
-//                     deliberate conversions
-//   folding.cpp       values: making them, and 03's operations on them through core/scalars.h
-//   universe.cpp      the universe scope
-//   types.cpp         the type table
-//   program.cpp       programs, models and the feature list
-//   dump.cpp          the model as text
+//   declarations.cpp      check(): the module-level pass, its collection of definitions and of each file's imports,
+//                         names, the shadowing ban, qualified names, module-level statements (E0213), signatures and
+//                         the entry point (E2006, E2007)
+//   bodies.cpp            function bodies: their scopes and blocks, locals and local constants, every statement, and
+//                         their flow: what can never run (W0401) and a function that can reach its end (E0501)
+//   uses.cpp              what needs every use, once every body is checked: the warnings, and the fixes made from every
+//                         use (E0206's and E0207's renames, E1706's for an import under a name of its own)
+//   constants.cpp         constants resolved in dependency order on the resolution's own stack, E0210's cycles, typed
+//                         definitions (E0211), and untyped float constants nothing uses
+//   expressions.cpp       the expression checker: every form a constant or a body holds, typed by 03's rules and folded
+//   semantic_calls.cpp    the postfix forms: calls of script functions, conversions, limits, built-in functions and
+//                         deliberate conversions
+//   folding.cpp           values: making them, and 03's operations on them through core/scalars.h
+//   universe.cpp          the universe scope
+//   types.cpp             the type table
+//   semantic_program.cpp  programs, models and the feature list
+//   semantic_dump.cpp     the model as text
 //
 // resolver.cpp, which finds a program from its root file, is public API of its own and needs none of these seams.
 
@@ -431,7 +431,7 @@ namespace pyco
         // the types beyond M3's subset.
         type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node);
 
-        // ---- calls.cpp ----------------------------------------------------------------------------------------------
+        // ---- semantic_calls.cpp -------------------------------------------------------------------------------------
 
         _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
         // `T(x)` of an operand already checked (03 "Conversions"), each error at `call`: E0310 for a number to `bool`,

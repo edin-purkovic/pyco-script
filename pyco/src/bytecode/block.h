@@ -1,7 +1,7 @@
 #pragma once
 // bytecode/block.h - a program's block as it lies in memory (plans/003 07 R6, 08 R11): the header and the sections in
-// their order, which program.cpp builds and reads in place and verifier.cpp checks, and M8's loader will share. It is
-// the bytecode module's own: no other module includes it.
+// their order, which bytecode_program.cpp builds and reads in place and bytecode_verifier.cpp checks, and M8's loader
+// will share. It is the bytecode module's own: no other module includes it.
 
 #include "bytecode.h"
 

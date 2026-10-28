@@ -1,6 +1,6 @@
-// semantic/dump.cpp - the model as text (semantic.h, plans/003 04 K6), for golden tests: the program's symbols, then
-// each file's tree as syntax::dump writes it with what the checker learned of each node after its range, then the
-// status. Everything comes out in id order or source order, so the dump is the same on every run (V13).
+// semantic/semantic_dump.cpp - the model as text (semantic.h, plans/003 04 K6), for golden tests: the program's
+// symbols, then each file's tree as syntax::dump writes it with what the checker learned of each node after its range,
+// then the status. Everything comes out in id order or source order, so the dump is the same on every run (V13).
 //
 //   symbols
 //     #57 constant LIMIT main.pyco 3:1-3:6 : untyped integer = 21 used 1

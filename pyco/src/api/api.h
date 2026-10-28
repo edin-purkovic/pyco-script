@@ -1,6 +1,6 @@
 #pragma once
 // api/api.h - the public API's own types (pyco/pyco.h, plans/003 09 R6), which the header names and does not define:
-// the compiler context, the program and the execution context, which compiler.cpp and calls.cpp share, with the
+// the compiler context, the program and the execution context, which compiler.cpp and api_calls.cpp share, with the
 // conversions between the header's types and the library's. This module is the top of the layers: it uses every one
 // below it, and none uses it.
 
@@ -31,11 +31,15 @@ namespace pyco
     };
 
     // A program: its verified block (bytecode::verified_program_t, the proof the VM takes), whose debug info holds the
-    // positions and paths a trap renders with (plans/003 09 R15).
+    // positions and paths a trap renders with (plans/003 09 R15), and whether each of its functions is one a host can
+    // call, a byte each, from the block's name index when the program is made, so a call checks its handle in O(1)
+    // and compares no name (plans/003 11 AQ22, D10).
     struct program_t
     {
         const allocator_t *allocator;
         bytecode::verified_program_t verified;
+        uint8_t *callable;       // one for each function: 1 when a host can call it
+        uint32_t function_count; // `callable`'s
     };
 
     // An execution context: the VM's, and the program its last call ran, whose names and positions its trap reads.
@@ -49,6 +53,11 @@ namespace pyco
 
     namespace api
     {
+        // A program made from a verified block, which it takes over, its callable bytes filled from the block's name
+        // index: the one way a program is made, by a compile now and by a loader of a block later (D18). Null when an
+        // allocation is refused, the block then destroyed.
+        [[nodiscard]] program_t *make_program(const allocator_t *allocator, bytecode::verified_program_t *verified);
+
         inline core::string_view_t view(text_t text)
         {
             return {.data = text.data, .length = text.length};

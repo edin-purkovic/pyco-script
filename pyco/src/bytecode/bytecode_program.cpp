@@ -1,7 +1,7 @@
-// bytecode/program.cpp - a program's block and its builder (bytecode.h). The block is a header and its sections, each
-// at an offset a multiple of 8 from the block's start, which the allocator aligns to 8, so every section's elements are
-// read in place. Its integers are the host's own byte order, little-endian on every target M3 builds; the M8 file
-// format writes the sections as they are (D18).
+// bytecode/bytecode_program.cpp - a program's block and its builder (bytecode.h). The block is a header and its
+// sections, each at an offset a multiple of 8 from the block's start, which the allocator aligns to 8, so every
+// section's elements are read in place. Its integers are the host's own byte order, little-endian on every target M3
+// builds; the M8 file format writes the sections as they are (D18).
 //
 // The sections, in this order: the functions' records; the signatures' types, a byte each; the constant pools, 64-bit
 // slots; the code, 32-bit words; the jump tables' directory and the tables; the names' bytes; the callable functions
@@ -69,6 +69,11 @@ namespace pyco
                 .default_offset = static_cast<int32_t>(words[3]),
                 .offsets = reinterpret_cast<const int32_t *>(words + 4),
             };
+        }
+
+        core::view_t<const uint32_t> callable_functions(const program_t *program)
+        {
+            return {.data = _section<uint32_t>(program, _section_t::name_index), .count = _header(program)->sections[static_cast<uint32_t>(_section_t::name_index)].size / static_cast<uint32_t>(sizeof(uint32_t))};
         }
 
         bool find(const program_t *program, core::string_view_t name, uint32_t *index)

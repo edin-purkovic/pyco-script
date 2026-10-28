@@ -356,7 +356,7 @@ namespace pyco
         // The index of a function symbol's function; false when it has none.
         bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index);
 
-        // ---- verifying (verifier.cpp) -------------------------------------------------------------------------------
+        // ---- verifying (ir_verifier.cpp) ----------------------------------------------------------------------------
 
         // What a check of a function found: every invariant held, a violation, which a caller makes an internal error
         // and never a diagnostic, or an allocator's refusal, which is no fault of the IR, so a caller reports it as the
@@ -434,7 +434,7 @@ namespace pyco
         // and the passes only remove what a program uses. False when an allocator refused.
         [[nodiscard]] bool check_capabilities(const program_t *program, uint32_t declared, capabilities_t *result);
 
-        // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
+        // ---- the dump (ir_dump.cpp) ---------------------------------------------------------------------------------
 
         // The program as text, for golden tests (K6): each function's index, name and signature, then a built one's
         // regions and its blocks with their parameters, instructions and edges, each position as `@line:column`. The

@@ -1,0 +1,10 @@
+# An integer hash (plans/003 11): FNV-1a over `count` bytes, its multiply by wrapping_mul. The C++ references are in
+# hash.cpp.
+
+export hash :: function(count int) uint32 {
+    h := uint32(2166136261)
+    for index in 0 ..< count {
+        h = wrapping_mul(h ^ uint32(index & 255), uint32(16777619))
+    }
+    return h
+}

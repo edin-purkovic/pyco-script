@@ -1,0 +1,25 @@
+# A scalar mandelbrot (plans/003 11): the points of a size by size grid inside after 100 iterations, in float64. The C++
+# references are in mandelbrot.cpp.
+
+export mandelbrot :: function(size int) int {
+    inside := 0
+    for y in 0 ..< size {
+        for x in 0 ..< size {
+            cr := float64(x) * 3.0 / float64(size) - 2.0
+            ci := float64(y) * 2.0 / float64(size) - 1.0
+            zr := float64(0)
+            zi := float64(0)
+            iteration := 0
+            while iteration < 100 && zr * zr + zi * zi <= 4.0 {
+                next := zr * zr - zi * zi + cr
+                zi = 2.0 * zr * zi + ci
+                zr = next
+                iteration++
+            }
+            if iteration == 100 {
+                inside++
+            }
+        }
+    }
+    return inside
+}

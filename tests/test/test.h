@@ -126,6 +126,16 @@ namespace pyco
         // on every platform Pyco runs on. 0 when no thread or stack could be had.
         size_t stack_used(thread_function_t function, void *argument, size_t size);
         void sleep_microseconds(uint32_t microseconds); // at least that long; on Windows, to the millisecond above
+        // Clocks, POSIX's or Win32's (unbuilt here, by hand), in nanoseconds from an origin of each clock's own, so
+        // only the difference of two readings means anything (plans/003 11 R4): the wall clock, monotonic and not
+        // stopped or slewed by the system's time (CLOCK_UPTIME_RAW on macOS, CLOCK_MONOTONIC elsewhere, the
+        // performance counter on Windows), and the process's processor time, every thread's.
+        uint64_t wall_nanoseconds();
+        uint64_t process_nanoseconds();
+        // Asks that this thread run on the performance cores, for a run that times itself: under load, macOS moves a
+        // process between performance and efficiency cores, and a time taken on each compares with nothing (003-06-2's
+        // false failure). Nothing elsewhere.
+        void prefer_performance_cores();
 
         using case_function_t = void (*)(context_t *context);
 

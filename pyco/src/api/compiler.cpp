@@ -1,6 +1,6 @@
 // api/compiler.cpp - the compiler context of the public API (pyco/pyco.h, plans/003 09 R6, R13): a program compiled
 // from the host's files through every stage, the resolver and the checker, the IR, its passes and codegen, in Pyco's
-// float environment, and the compile's diagnostics, read as structs or rendered. calls.cpp runs what it compiles.
+// float environment, and the compile's diagnostics, read as structs or rendered. api_calls.cpp runs what it compiles.
 
 #include "api.h"
 
@@ -154,20 +154,17 @@ namespace pyco
         {
             compiled = compiled_t::failed;
         }
-        program_t *made = compiled == compiled_t::compiled ? static_cast<program_t *>(core::allocate(allocator, sizeof(program_t), alignof(program_t))) : nullptr;
-        if (compiled == compiled_t::compiled && !made)
-        {
-            compiled = compiled_t::refused;
-        }
-        if (made)
-        {
-            *made = {.allocator = allocator, .verified = verified};
-            *program = made;
-        }
-        else
+        if (compiled != compiled_t::compiled)
         {
             bytecode::destroy(&verified);
+            return compiled;
         }
+        program_t *made = api::make_program(allocator, &verified);
+        if (!made)
+        {
+            return compiled_t::refused;
+        }
+        *program = made;
         return compiled;
     }
 
@@ -317,11 +314,35 @@ namespace pyco
         return api::text(core::view(&compiler->fault));
     }
 
+    program_t *api::make_program(const allocator_t *allocator, bytecode::verified_program_t *verified)
+    {
+        const bytecode::program_t *block = bytecode::program(verified);
+        uint32_t count = bytecode::function_count(block);
+        program_t *made = static_cast<program_t *>(core::allocate(allocator, sizeof(program_t), alignof(program_t)));
+        uint8_t *callable = made && count > 0 ? static_cast<uint8_t *>(core::allocate(allocator, count, 1)) : nullptr;
+        if (!made || (count > 0 && !callable))
+        {
+            core::free(allocator, made, sizeof(program_t), alignof(program_t));
+            bytecode::destroy(verified);
+            return nullptr;
+        }
+        memset(callable, 0, count);
+        core::view_t<const uint32_t> listed = bytecode::callable_functions(block);
+        for (uint32_t at = 0; at < listed.count; at++)
+        {
+            callable[listed.data[at]] = 1;
+        }
+        *made = {.allocator = allocator, .verified = *verified, .callable = callable, .function_count = count};
+        *verified = {};
+        return made;
+    }
+
     void destroy(program_t *program)
     {
         if (program)
         {
             bytecode::destroy(&program->verified);
+            core::free(program->allocator, program->callable, program->function_count, 1);
             core::free(program->allocator, program, sizeof(program_t), alignof(program_t));
         }
     }

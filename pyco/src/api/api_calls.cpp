@@ -1,6 +1,6 @@
-// api/calls.cpp - calling a program through the public API (pyco/pyco.h, plans/003 09 R6, R9): a function found once
-// by name and signature, an execution context, and a call by handle with scalar values, checked at the boundary (V8)
-// and run by the VM, whose trap is read back with its call stack and positions from the block's debug info (R15).
+// api/api_calls.cpp - calling a program through the public API (pyco/pyco.h, plans/003 09 R6, R9): a function found
+// once by name and signature, an execution context, and a call by handle with scalar values, checked at the boundary
+// (V8) and run by the VM, whose trap is read back with its call stack and positions from the block's debug info (R15).
 
 #include "api.h"
 
@@ -88,21 +88,18 @@ namespace pyco
         return {};
     }
 
-    // The program a handle names and its function there, a function a host can call; false for any other handle.
+    // The program a handle names and its function there, a function a host can call; false for any other handle. The
+    // program says which are callable, a byte each, filled when it was made, so no name is compared (AQ22).
     static bool _callable(function_t function, const bytecode::program_t **block, bytecode::function_t *found)
     {
-        if (!function._program)
+        const program_t *program = function._program;
+        if (!program || function._index >= program->function_count || !program->callable[function._index])
         {
             return false;
         }
-        *block = bytecode::program(&function._program->verified);
-        uint32_t index = 0;
-        if (function._index >= bytecode::function_count(*block))
-        {
-            return false;
-        }
+        *block = bytecode::program(&program->verified);
         *found = bytecode::function(*block, function._index);
-        return bytecode::find(*block, found->name, &index) && index == function._index;
+        return true;
     }
 
     function_t find(const program_t *program, text_t name, const signature_t &signature)

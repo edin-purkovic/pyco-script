@@ -341,6 +341,53 @@ namespace pyco
 #endif
         }
 
+        uint64_t wall_nanoseconds()
+        {
+#if defined(_WIN32)
+            LARGE_INTEGER count = {};
+            LARGE_INTEGER frequency = {};
+            QueryPerformanceCounter(&count);
+            QueryPerformanceFrequency(&frequency);
+            uint64_t ticks = static_cast<uint64_t>(count.QuadPart);
+            uint64_t second = static_cast<uint64_t>(frequency.QuadPart);
+            return ticks / second * 1000000000 + ticks % second * 1000000000 / second;
+#else
+            struct timespec now = {};
+#if defined(__APPLE__)
+            clock_gettime(CLOCK_UPTIME_RAW, &now);
+#else
+            clock_gettime(CLOCK_MONOTONIC, &now);
+#endif
+            return static_cast<uint64_t>(now.tv_sec) * 1000000000 + static_cast<uint64_t>(now.tv_nsec);
+#endif
+        }
+
+        void prefer_performance_cores()
+        {
+#if defined(__APPLE__)
+            PYCO_UNUSED(pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0));
+#endif
+        }
+
+        uint64_t process_nanoseconds()
+        {
+#if defined(_WIN32)
+            // FILETIME counts 100 ns intervals.
+            FILETIME created = {};
+            FILETIME exited = {};
+            FILETIME kernel = {};
+            FILETIME user = {};
+            GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+            uint64_t kernel_ticks = static_cast<uint64_t>(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime;
+            uint64_t user_ticks = static_cast<uint64_t>(user.dwHighDateTime) << 32 | user.dwLowDateTime;
+            return (kernel_ticks + user_ticks) * 100;
+#else
+            struct timespec now = {};
+            clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
+            return static_cast<uint64_t>(now.tv_sec) * 1000000000 + static_cast<uint64_t>(now.tv_nsec);
+#endif
+        }
+
 #if PYCO_COVERAGE
         // The coverage preset's (plans/003 10 R5): the VM's count of each row's dispatches in this process, a line of
         // each row's name and count, to the file PYCO_CODE_COUNTS names, which the coverage run gives each process its
@@ -770,11 +817,7 @@ namespace pyco
                 fail_at(context, __FILE__, __LINE__, "a growth case times from 1 to GROWTH_PHASES phases");
                 return false;
             }
-#if defined(__APPLE__)
-            // The performance cores: under load, macOS moves a process between performance and efficiency cores, and a
-            // size timed on each is no comparison (003-06-2's false failure).
-            PYCO_UNUSED(pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0));
-#endif
+            prefer_performance_cores();
             const uint32_t sizes[4] = {count / 512, count / 64, count / 8, count};
             const double floor = 0.002;
             char line[_LINE_SIZE];

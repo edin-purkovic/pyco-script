@@ -6,7 +6,10 @@
 #include "cases.h"
 
 #include "differential/differential.h"
+#include "fuzzer/fuzzer.h"
 #include "generator/generator.h"
+
+#include <pyco/pyco.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -652,6 +655,35 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
     spec::destroy(&specification);
 }
 
+// The checker's fuzz's step (K7, plans/003 10 R18), which the source target shares (fuzz_source): the program `source`
+// gives from `root` resolved and checked whole, `main` required, as the suite compiles every example. It must end in a
+// model that dumps (`*sound`), with no crash, no hang and no assert, and whose errors are accounted for
+// (spec::errors_accounted_for, `*accounted`). One that compiles (`*compiled`) is carried through the IR and bytecode
+// (_built_and_run). `*what` says why it failed.
+static void _check_one(test::context_t *context, semantic::resolver_source_t source, core::string_view_t root, bool *sound, bool *accounted, bool *compiled, const char **what)
+{
+    source::registry_t registry = {.allocator = context->allocator};
+    core::interner_t interner = {.allocator = context->allocator};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    semantic::program_t program = {.allocator = context->allocator};
+    semantic::model_t model = {.allocator = context->allocator};
+    ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    *sound = semantic::resolve(source, root, &registry, &interner, &list, &program) && semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
+    *compiled = *sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
+    *sound = *sound && (!*compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
+    *what = !*sound ? "failed" : "left an error unreported";
+    *accounted = !*sound || spec::errors_accounted_for(&model);
+    *sound = *sound && (!*compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, what));
+    ir::destroy(&built_ir);
+    core::destroy(&out);
+    semantic::destroy(&model);
+    semantic::destroy(&program);
+    diagnostics::destroy(&list);
+    core::destroy(&interner);
+    source::destroy(&registry);
+}
+
 void checker_survives_mutated_examples(test::context_t *context)
 {
     // K7: an example of docs/language, or a generated program (plans/003 10 R1), with one of its files mutated
@@ -683,20 +715,13 @@ void checker_survives_mutated_examples(test::context_t *context)
         bool built = _mutate(context->allocator, &random, specification.files.data[file].text, &mutated);
         _mutated_example_t files = {.specification = &specification, .example = &example, .mutated_file = file, .mutated_text = {.data = mutated.data, .length = mutated.count}};
         semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
-        source::registry_t registry = {.allocator = context->allocator};
-        core::interner_t interner = {.allocator = context->allocator};
-        diagnostics::list_t list = {.allocator = context->allocator};
-        semantic::program_t program = {.allocator = context->allocator};
-        semantic::model_t model = {.allocator = context->allocator};
-        ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
-        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-        sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
-                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
-        bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
-        sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
-        const char *what = !sound ? "failed" : "left an error unreported";
-        accounted = !sound || spec::errors_accounted_for(&model);
-        sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, &what));
+        const char *what = "failed";
+        bool compiled = false;
+        sound = built;
+        if (built)
+        {
+            _check_one(context, source, specification.files.data[example.first_file].path, &sound, &accounted, &compiled, &what);
+        }
         carried += compiled ? 1 : 0;
         if (sound && !_refused_once(context->allocator, &files, test::next(&random), endings))
         {
@@ -707,13 +732,6 @@ void checker_survives_mutated_examples(test::context_t *context)
         {
             printf("the checker %s on %.*s, mutated to:\n%.*s\n", what, static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
         }
-        ir::destroy(&built_ir);
-        core::destroy(&out);
-        semantic::destroy(&model);
-        semantic::destroy(&program);
-        diagnostics::destroy(&list);
-        core::destroy(&interner);
-        source::destroy(&registry);
     }
     printf("pyco-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR and bytecode\n", count, carried);
     printf("pyco-spec-tests: the checker's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
@@ -905,5 +923,190 @@ void ir_survives_mutated_programs(test::context_t *context)
     core::destroy(&mutated);
     core::destroy(&running);
     _destroy_generated(&generated);
+    spec::destroy(&specification);
+}
+
+// ---- the source target (plans/003 10 R18, R20) ----------------------------------------------------------------------
+
+// One file's text as the resolver's source: `main.pyco`, alone.
+struct _one_file_t
+{
+    core::string_view_t text;
+};
+
+static bool _one_file_list(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths)
+{
+    PYCO_UNUSED(user_data);
+    return directory.length > 0 || core::push(paths, core::text("main.pyco"));
+}
+
+static bool _one_file_read(void *user_data, core::string_view_t path, core::string_view_t *text)
+{
+    *text = static_cast<const _one_file_t *>(user_data)->text;
+    return core::equal(path, core::text("main.pyco"));
+}
+
+// How a host's compile of `text` ended at one level.
+static pyco::compiled_t _compiled_by_the_api(core::string_view_t text, bool unoptimized)
+{
+    pyco::compiler_t *compiler = pyco::create_compiler();
+    if (compiler == nullptr)
+    {
+        return pyco::compiled_t::refused;
+    }
+    pyco::program_t *program = nullptr;
+    pyco::compiled_t compiled = pyco::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .required_entry = {.data = "main", .length = 4}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    if (program != nullptr)
+    {
+        pyco::destroy(program);
+    }
+    pyco::destroy(compiler);
+    return compiled;
+}
+
+bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
+{
+    // The bytes are main.pyco, alone: the checker's fuzz's step (_check_one), and then a host's compile through pyco.h
+    // at O0 and optimized, neither refused nor faulted and the two ending alike. False with the failure printed.
+    test::context_t *context = static_cast<test::context_t *>(user_data);
+    _one_file_t file = {.text = {.data = reinterpret_cast<const char *>(data), .length = static_cast<uint32_t>(size)}};
+    semantic::resolver_source_t source = {.user_data = &file, .list = _one_file_list, .read = _one_file_read, .is_host_module = _example_host};
+    bool sound = false;
+    bool accounted = false;
+    bool compiled = false;
+    const char *what = "failed";
+    _check_one(context, source, core::text("main.pyco"), &sound, &accounted, &compiled, &what);
+    if (sound && accounted)
+    {
+        pyco::compiled_t unoptimized = _compiled_by_the_api(file.text, true);
+        pyco::compiled_t optimized = _compiled_by_the_api(file.text, false);
+        sound = unoptimized == optimized && unoptimized != pyco::compiled_t::refused && unoptimized != pyco::compiled_t::faulted;
+        what = unoptimized != optimized ? "compiled through pyco.h unlike at the two levels" : "was refused or faulted through pyco.h";
+    }
+    if (!sound || !accounted)
+    {
+        printf("the source target: the checker %s on main.pyco:\n%.*s\n", what, static_cast<int>(file.text.length), file.text.data);
+    }
+    return sound && accounted;
+}
+
+size_t mutate_source(void *user_data, test::random_t *random, uint8_t *data, size_t size, size_t capacity)
+{
+    // One of the checker's fuzz's mutations (_mutate) or the IR fuzz's (_mutate_values), drawn by the engine's
+    // generator, in place; 0 when it made nothing that fits.
+    test::context_t *context = static_cast<test::context_t *>(user_data);
+    core::string_view_t original = {.data = reinterpret_cast<const char *>(data), .length = static_cast<uint32_t>(size)};
+    core::array_t<char> mutated = {.allocator = context->allocator};
+    bool built = test::below(random, 2) == 0 ? _mutate(context->allocator, random, original, &mutated) : _mutate_values(context->allocator, random, original, &mutated);
+    size_t made = built && mutated.count <= capacity ? mutated.count : 0;
+    if (made > 0)
+    {
+        memmove(data, mutated.data, made);
+    }
+    core::destroy(&mutated);
+    return made;
+}
+
+// The source target's seeds: every example of one file, GENERATED_SEEDS programs of one file generated at the case's
+// seed, and tests/corpus/generator's files (plans/003 10 Q17).
+constexpr uint32_t GENERATED_SEEDS = 500;
+// An input's bytes at most: past the largest seed, which is cut to it otherwise.
+constexpr uint32_t SOURCE_MAXIMUM_SIZE = 32768;
+// The case's inputs on the fuzz preset, sized to under 30 s as R3's ctest runs are (plans/003 10 Q18): at 10-3-1,
+// 20,000 took 52.3 s on the standing seed under lldb, so 8,000.
+constexpr uint32_t SOURCE_INPUTS = 8000;
+
+static bool _read_corpus_file(const char *path, core::array_t<char> *text)
+{
+    FILE *opened = fopen(path, "rb");
+    if (opened == nullptr)
+    {
+        return false;
+    }
+    char buffer[4096];
+    size_t read = 0;
+    bool kept = true;
+    while ((read = fread(buffer, 1, sizeof(buffer), opened)) > 0 && kept)
+    {
+        for (size_t index = 0; index < read && kept; index++)
+        {
+            kept = core::push(text, buffer[index]);
+        }
+    }
+    fclose(opened);
+    return kept;
+}
+
+void sources_fuzzed_by_coverage(test::context_t *context)
+{
+    // R20: the source target run by the coverage-guided engine (tests/fuzzer), its corpus grown from the seeds, with
+    // feedback, the compares, Pyco's dictionary and the structured mutator, for a fixed number of inputs on the case's
+    // seed: no input may fail. Without the instrumentation the engine runs as a plain mutator (R23).
+    spec::specification_t specification = {};
+    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    core::array_t<fuzzer::seed_t> seeds = {.allocator = context->allocator};
+    for (uint32_t example = 0; example < specification.examples.count; example++)
+    {
+        const spec::example_t &shown = specification.examples.data[example];
+        core::string_view_t text = shown.file_count == 1 ? specification.files.data[shown.first_file].text : core::string_view_t{};
+        PYCO_REQUIRE(context, text.length == 0 || core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(text.data), .size = text.length}));
+    }
+    uint32_t from_examples = seeds.count;
+    test::random_t random = {.state = test::seed(context)};
+    generator::options_t one_file = generator::DEFAULT_OPTIONS;
+    one_file.module_most = 1;
+    core::array_t<generator::program_t> generated = {.allocator = context->allocator};
+    for (uint32_t index = 0; index < GENERATED_SEEDS; index++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_REQUIRE(context, generator::generate(&random, one_file, &program) && core::push(&generated, program));
+    }
+    for (uint32_t index = 0; index < generated.count; index++)
+    {
+        core::string_view_t text = generator::text(&generated.data[index], 0);
+        PYCO_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(text.data), .size = text.length}));
+    }
+    core::array_t<core::array_t<char>> corpus = {.allocator = context->allocator};
+    const char *names = PYCO_GENERATOR_CORPUS_FILES;
+    for (const char *at = names; *at != '\0';)
+    {
+        const char *end = strchr(at, ' ');
+        size_t length = end ? static_cast<size_t>(end - at) : strlen(at);
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%.*s", PYCO_GENERATOR_CORPUS_DIRECTORY, static_cast<int>(length), at);
+        PYCO_REQUIRE(context, core::push(&corpus, core::array_t<char>{.allocator = context->allocator}));
+        PYCO_REQUIRE(context, _read_corpus_file(path, &corpus.data[corpus.count - 1]));
+        at = end ? end + 1 : at + length;
+    }
+    for (uint32_t index = 0; index < corpus.count; index++)
+    {
+        PYCO_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(corpus.data[index].data), .size = corpus.data[index].count}));
+    }
+    printf("pyco-spec-tests: the source target's seeds: %u examples of one file, %u generated programs, %u from the generator's corpus\n", from_examples, generated.count, corpus.count);
+    uint32_t dictionary_count = 0;
+    const core::string_view_t *dictionary = fuzzer::pyco_dictionary(&dictionary_count);
+    fuzzer::options_t options = {.seed = test::seed(context),
+                                 .inputs = test::iterations(context, fuzzer::instrumented() ? SOURCE_INPUTS : 2000),
+                                 .maximum_size = SOURCE_MAXIMUM_SIZE,
+                                 .feedback = true,
+                                 .compares = true,
+                                 .dictionary = dictionary,
+                                 .dictionary_count = dictionary_count,
+                                 .structured = mutate_source,
+                                 .mapped_path = nullptr,
+                                 .input_milliseconds = SOURCE_INPUT_MILLISECONDS,
+                                 .progress_every = 0,
+                                 .name = "the source target"};
+    fuzzer::result_t result = {};
+    PYCO_REQUIRE(context, fuzzer::run(context->allocator, fuzz_source, context, {seeds.data, seeds.count}, options, &result));
+    PYCO_CHECK(context, !result.failed);
+    core::destroy(&result.failing);
+    for (uint32_t index = 0; index < corpus.count; index++)
+    {
+        core::destroy(&corpus.data[index]);
+    }
+    core::destroy(&corpus);
+    _destroy_generated(&generated);
+    core::destroy(&seeds);
     spec::destroy(&specification);
 }

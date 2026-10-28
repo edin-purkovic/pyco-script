@@ -5,6 +5,10 @@
 add_library(pyco-test STATIC test/test.cpp)
 target_include_directories(pyco-test PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-test PUBLIC pyco)
+# A fresh seed from the system's entropy (AQ48): BCryptGenRandom is bcrypt's on Windows.
+if(WIN32)
+    target_link_libraries(pyco-test PRIVATE bcrypt)
+endif()
 pyco_configure_target(pyco-test)
 
 # pyco-interpreter: the IR interpreter (plans/003 06 R10), a test oracle the spec and IR suites share, never part of the
@@ -34,6 +38,30 @@ add_library(pyco-generator STATIC generator/generator.cpp generator/reducer.cpp)
 target_include_directories(pyco-generator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-generator PUBLIC pyco-test pyco)
 pyco_configure_target(pyco-generator)
+
+# pyco-fuzzer-callbacks: the coverage instrumentation's callbacks (fuzzer/callbacks.cpp, plans/003 10 R16). On the
+# fuzz preset the library's modules are instrumented, so every binary that links libpyco.a needs them: they are an
+# interface dependency of `pyco` there, outside the archive, which holds no test's code.
+add_library(pyco-fuzzer-callbacks STATIC fuzzer/callbacks.cpp)
+target_include_directories(pyco-fuzzer-callbacks PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(pyco-fuzzer-callbacks PRIVATE "${PROJECT_SOURCE_DIR}" "${PYCO_CONFIG_DIRECTORY}")
+pyco_configure_target(pyco-fuzzer-callbacks)
+if(PYCO_FUZZ)
+    target_link_libraries(pyco INTERFACE pyco-fuzzer-callbacks)
+endif()
+# pyco-fuzzer: the coverage-guided fuzzer's engine and Pyco's dictionary (fuzzer/fuzzer.h, plans/003 10-3), outside
+# libpyco.a as the oracles are; built uninstrumented on every preset, a plain mutator where nothing is instrumented.
+add_library(pyco-fuzzer STATIC fuzzer/engine.cpp fuzzer/dictionary.cpp)
+target_include_directories(pyco-fuzzer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pyco-fuzzer PUBLIC pyco-fuzzer-callbacks pyco-test pyco)
+pyco_configure_target(pyco-fuzzer)
+# The self-tests' planted targets, the one test file built with the coverage flags on the fuzz preset, since feedback
+# reads instrumented code's counters alone (fuzzer/planted.cpp, R22).
+add_library(pyco-fuzzer-planted OBJECT fuzzer/planted.cpp)
+pyco_configure_target(pyco-fuzzer-planted)
+if(PYCO_FUZZ)
+    target_compile_options(pyco-fuzzer-planted PRIVATE -fsanitize-coverage=inline-8bit-counters,pc-table,trace-cmp)
+endif()
 
 # pyco_add_suite(<suite> [more sources] [LIBRARIES <libraries>]): tests/<suite>/run_tests.cpp, which holds the
 # suite's table and main, and the suite's other source files, named relative to its folder, linked with the test
@@ -72,6 +100,12 @@ pyco_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp fuzz_tests.cpp)
 # the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
 # is read where it lies, so a new entry needs no rebuild but the glob's.
 pyco_add_suite(generator oracle.cpp generator_tests.cpp ../ir/programs.cpp LIBRARIES pyco-generator pyco-differential pyco-interpreter pyco-evaluator)
+# The fuzzer's suite (plans/003 10-3): its engine held to the planted targets, the dictionary, the merge and the
+# reducer. The mapped file's case is a ctest entry (pyco-fuzzer-crash-leaves-its-input, below, beside the other entries
+# that trap), since its target ends the process.
+pyco_add_suite(fuzzer self_tests.cpp LIBRARIES pyco-fuzzer)
+target_sources(pyco-fuzzer-tests PRIVATE $<TARGET_OBJECTS:pyco-fuzzer-planted>)
+
 file(GLOB PYCO_CORPUS_PATHS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator/*.pyco")
 set(PYCO_CORPUS_FILES "")
 foreach(path IN LISTS PYCO_CORPUS_PATHS)
@@ -83,16 +117,17 @@ target_compile_definitions(pyco-generator-tests PRIVATE
     "PYCO_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator\""
     "PYCO_CORPUS_FILES=\"${PYCO_CORPUS_FILES}\"")
 # Every fuzz on its standing seed (plans/003 10 R3), beside each suite's own run on a fresh one: the lexer's and the
-# parser's, the spec suite's mutators and the bytecode fuzz, the generator's, and the API's (R9). A failure on one is
-# the same every time, and its line names the seed and the input.
+# parser's, the spec suite's mutators, the bytecode fuzz and the coverage-guided targets (10-3, R20; a plain mutator
+# off the fuzz preset), the generator's, and the API's (R9). A failure on one is the same every time, and its line
+# names the seed and the input.
 add_test(NAME pyco-syntax-fuzzes-standing-seed COMMAND pyco-syntax-tests lexer_survives_random_input parser_survives_random_expressions --seed=20261027)
-add_test(NAME pyco-spec-fuzzes-standing-seed COMMAND pyco-spec-tests parser_survives_mutated_examples checker_survives_mutated_examples ir_survives_mutated_programs bytecode_survives_mutated_programs --seed=20261027)
+add_test(NAME pyco-spec-fuzzes-standing-seed COMMAND pyco-spec-tests parser_survives_mutated_examples checker_survives_mutated_examples ir_survives_mutated_programs bytecode_survives_mutated_programs sources_fuzzed_by_coverage blocks_fuzzed_by_coverage --seed=20261027)
 add_test(NAME pyco-generator-standing-seed COMMAND pyco-generator-tests generated_programs_run_alike --seed=20261027)
 add_test(NAME pyco-api-fuzz-standing-seed COMMAND pyco-api-tests api_operations_fuzzed --seed=20261027)
 # One input alone, as a failure's line says to repeat it (R3): at 003-10-1, input 404 of seed 20261025 traps with
 # integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
 add_test(NAME pyco-generator-one-input COMMAND pyco-generator-tests generated_programs_run_alike --seed=20261025 --input=404)
-pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp LIBRARIES pyco-generator pyco-differential pyco-interpreter pyco-evaluator)
+pyco_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp LIBRARIES pyco-generator pyco-differential pyco-interpreter pyco-evaluator pyco-fuzzer)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit
 # needs no rebuild (R1). The directory's .md files, globbed again at each build, are checked against the README's
@@ -107,7 +142,10 @@ string(STRIP "${PYCO_DOCS_FILES}" PYCO_DOCS_FILES)
 target_compile_definitions(pyco-spec-tests PRIVATE
     "PYCO_DOCS_DIRECTORY=\"${PROJECT_SOURCE_DIR}/docs/language\""
     "PYCO_DOCS_FILES=\"${PYCO_DOCS_FILES}\""
-    "PYCO_SPEC_MANIFEST=\"${CMAKE_CURRENT_SOURCE_DIR}/spec/unsupported.txt\"")
+    "PYCO_SPEC_MANIFEST=\"${CMAKE_CURRENT_SOURCE_DIR}/spec/unsupported.txt\""
+    # The generator's corpus, which seeds the source target (plans/003 10 Q17).
+    "PYCO_GENERATOR_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator\""
+    "PYCO_GENERATOR_CORPUS_FILES=\"${PYCO_CORPUS_FILES}\"")
 
 # The assert setting a build type implies, worked out here independently of the PYCO_ASSERTS option, so the core suite
 # can tell when a preset sets that option wrongly.
@@ -137,13 +175,43 @@ add_test(NAME pyco-runner-ends-a-case-past-its-limit
         "-DFORBIDDEN_OUTPUT=cases, [0-9]+ checks"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
 
-# A failing PYCO_ASSERT, end to end, in the builds that compile asserts in: one line naming the file, the line, the
-# condition and the message, then a trap, with the backtrace lldb prints after it reaching the assert's caller. It
-# traps, so it runs under lldb (CLAUDE.md), which macOS has; elsewhere this row is done by hand
+# lldb, for the entries whose program traps: it runs them (CLAUDE.md), which macOS has; elsewhere they are done by hand
 # (docs/claude/verification.md).
 if(APPLE)
     find_program(PYCO_LLDB lldb)
 endif()
+# The fuzzer's hang bound (plans/003 10 R19): the planted hang never returns, the watchdog ends the process past its
+# bound, and the mapped file holds the input (cmake/pyco_fuzzer_hang.cmake). Nothing traps, so it runs on every preset.
+add_test(NAME pyco-fuzzer-hang-ends-its-input
+    COMMAND "${CMAKE_COMMAND}"
+        "-DBINARY=$<TARGET_FILE:pyco-fuzzer-tests>"
+        "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/fuzzer-hang"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fuzzer_hang.cmake")
+# R17: a run is a function of its seed and the binary alone, three processes printing alike input for input, one under
+# lldb where there is one, whose layout is unrandomized (cmake/pyco_fuzzer_seeded.cmake). Only the fuzz preset's engine
+# has the feedback a load address could steer.
+if(PYCO_FUZZ)
+    add_test(NAME pyco-fuzzer-runs-are-the-seeds
+        COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-fuzzer-tests>" "-DDEBUGGER=${PYCO_LLDB}" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fuzzer_seeded.cmake")
+endif()
+# The fuzzer's mapped file, end to end (R19): the planted crash's target traps on its first input under lldb, the
+# mapped file holds that input, and the reducer, each candidate replayed under lldb in a process of its own, shrinks it
+# to the pattern alone (cmake/pyco_fuzzer_crash.cmake).
+if(PYCO_LLDB)
+    add_test(NAME pyco-fuzzer-crash-leaves-its-input
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-fuzzer-tests>"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/fuzzer-crash"
+            "-DDEBUGGER=${PYCO_LLDB}"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fuzzer_crash.cmake")
+endif()
+# The runner's fresh seeds, end to end (AQ48): four processes started one after another within milliseconds each draw a
+# seed of their own (cmake/pyco_fresh_seeds.cmake).
+add_test(NAME pyco-runner-draws-fresh-seeds
+    COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-runner-tests>" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_fresh_seeds.cmake")
+
+# A failing PYCO_ASSERT, end to end, in the builds that compile asserts in: one line naming the file, the line, the
+# condition and the message, then a trap, with the backtrace lldb prints after it reaching the assert's caller.
 if(PYCO_ASSERTS AND PYCO_LLDB)
     add_test(NAME pyco-assert-reports-and-traps
         COMMAND "${CMAKE_COMMAND}"

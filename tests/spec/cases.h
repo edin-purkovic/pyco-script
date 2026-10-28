@@ -54,5 +54,21 @@ void parser_survives_mutated_examples(pyco::test::context_t *context);
 void checker_survives_mutated_examples(pyco::test::context_t *context);
 void compilations_are_the_same_under_any_map_seed(pyco::test::context_t *context);
 void ir_survives_mutated_programs(pyco::test::context_t *context);
-// bytecode_fuzz.cpp: the bytecode fuzz.
+// The source target of the coverage-guided fuzzer (plans/003 10 R20), a fuzzer::target_t whose `user_data` is the
+// case's test::context_t, and its structured mutator, a fuzzer::mutator_t of the same; the case runs the engine on it.
+bool fuzz_source(void *user_data, const uint8_t *data, size_t size);
+// Each target's hang bound (plans/003 10 R19), as R10's: three times the slowest input of a calibration under the long
+// run's conditions, four processes at once on the fuzz preset, each on a seed of its own, and at least 1 s. At 10-3-1:
+// the source target's slowest of 4 x 25,000 and 4 x 100,000 inputs 356.9 ms, so 1,071 ms, rounded up; the block
+// target's of 4 x 100,000 51.4 ms, so 1 s.
+constexpr uint32_t SOURCE_INPUT_MILLISECONDS = 1100;
+constexpr uint32_t BLOCK_INPUT_MILLISECONDS = 1000;
+size_t mutate_source(void *user_data, pyco::test::random_t *random, uint8_t *data, size_t size, size_t capacity);
+void sources_fuzzed_by_coverage(pyco::test::context_t *context);
+// bytecode_fuzz.cpp: the bytecode fuzz, and the block target of the coverage-guided fuzzer (plans/003 10 R20), a
+// fuzzer::target_t whose `user_data` is the case's test::context_t, with its structured mutator; the case runs the
+// engine on it.
 void bytecode_survives_mutated_programs(pyco::test::context_t *context);
+bool fuzz_block(void *user_data, const uint8_t *data, size_t size);
+size_t mutate_block(void *user_data, pyco::test::random_t *random, uint8_t *data, size_t size, size_t capacity);
+void blocks_fuzzed_by_coverage(pyco::test::context_t *context);

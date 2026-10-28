@@ -106,6 +106,26 @@ static void _close(_calls_t *calls)
     destroy(calls->compiler);
 }
 
+// AQ44: a program of no function, a module of constants alone, compiles and is made, its callable bytes none, so
+// nothing is found in it; the program is destroyed clean. make_program's fill of those bytes once ran memset on a null
+// pointer for it, undefined by the standard though it writes nothing. No preset here sees that (Darwin's memset is not
+// declared nonnull, so UBSan has no check of it, measured at 10-3-1), so the case holds the program's making and the
+// guard holds the rest.
+void a_program_of_no_function_is_made(test::context_t *context)
+{
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_REQUIRE(context, compiler != nullptr);
+    program_t *program = compile_printed(compiler, "export LIMIT :: 1\n");
+    PYCO_CHECK(context, program != nullptr);
+    if (program)
+    {
+        PYCO_CHECK(context, find(program, text_of("LIMIT"), _signature(nullptr, 0, INT32))._program == nullptr);
+        PYCO_CHECK(context, find(program, text_of("main"), _signature(nullptr, 0, INT32))._program == nullptr);
+    }
+    destroy(program);
+    destroy(compiler);
+}
+
 void a_lookup_checks_the_signature(test::context_t *context)
 {
     // Found only by its name and its exact signature, each parameter's mode included (R14), and none for a name no

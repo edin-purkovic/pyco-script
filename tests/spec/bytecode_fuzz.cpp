@@ -21,6 +21,7 @@
 
 #include "differential/differential.h"
 #include "evaluator/evaluator.h"
+#include "fuzzer/fuzzer.h"
 
 #include <pyco/src/bytecode/block.h>
 #include <pyco/src/codegen/codegen.h>
@@ -1450,30 +1451,122 @@ static bool _computes_alike(const allocator_t *allocator, const bytecode::progra
     return kept;
 }
 
-void bytecode_survives_mutated_programs(test::context_t *context)
+// What the runs of accepted mutants came to, for the fuzz's lines.
+struct _tally_t
 {
-    spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
-    core::array_t<_corpus_block_t> blocks = {.allocator = context->allocator};
-    core::string_builder_t spread = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, _write_spread(&spread));
+    uint64_t runs;
+    uint64_t vm_runs;
+    uint64_t api_reads;  // R11's reads, summed so none is skipped
+    uint64_t held;       // the runs of mutants that keep a program valid held to the original's, which ended within its budget
+    uint64_t unheld;     // and those whose original ran out of it
+    uint32_t traps_read; // the trapping runs whose position and path were read
+};
+
+// An accepted mutant's runs, which the fuzz and the block target share (plans/003 10 R18): each function, its
+// arguments canonical bits of their types, run in the evaluator's trusting mode, where a broken assumption is the
+// verifier's gap, read as the API reads it (R11), and run on the VM, held to the evaluator's run (09 R8). With
+// `original`, the mutant keeps the program valid and must also compute what `original` computes (BF3's oracle). What
+// went wrong, or null.
+static const char *_run_accepted(const allocator_t *allocator, const bytecode::verified_program_t *verified_program, const bytecode::program_t *original, test::random_t *random, _tally_t *tally, core::string_builder_t *difference)
+{
+    const char *what = nullptr;
+    const bytecode::program_t *mutant = bytecode::program(verified_program);
+    for (uint32_t function = 0; function < bytecode::function_count(mutant) && what == nullptr; function++)
+    {
+        bytecode::function_t running = bytecode::function(mutant, function);
+        uint64_t arguments[bytecode::PARAMETERS_MAXIMUM] = {};
+        for (uint32_t parameter = 0; parameter < running.parameters.count; parameter++)
+        {
+            arguments[parameter] = _canonical(running.parameters.data[parameter], random);
+        }
+        evaluator::outcome_t outcome = {.allocator = allocator};
+        const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 2000};
+        evaluator::ran_t ran = evaluator::run(mutant, function, {arguments, running.parameters.count}, limits, &outcome, evaluator::mode_t::trusting);
+        tally->runs++;
+        if (ran == evaluator::ran_t::gap)
+        {
+            core::string_view_t broken = evaluator::assumption_name(outcome.broken);
+            printf("the verifier's gap: function %u broke %.*s\n", function, static_cast<int>(broken.length), broken.data);
+            what = "an accepted mutant broke an assumption";
+        }
+        else if (ran != evaluator::ran_t::ran)
+        {
+            what = "an accepted mutant's run was refused";
+        }
+        else
+        {
+            tally->api_reads += _read_as_the_api_does(mutant, &outcome);
+            tally->traps_read += outcome.trap != bytecode::trap_t::none ? 1 : 0;
+            differential::compared_t compared = differential::vm_alike(allocator, verified_program, function, {arguments, running.parameters.count}, limits, &outcome, difference);
+            tally->vm_runs++;
+            if (compared == differential::compared_t::refused)
+            {
+                what = "an accepted mutant's VM run was refused";
+            }
+            else if (compared != differential::compared_t::alike)
+            {
+                printf("the VM's run of function %u: %.*s\n", function, static_cast<int>(difference->bytes.count), difference->bytes.data);
+                what = "an accepted mutant ran on the VM unlike the evaluator";
+            }
+            else if (original != nullptr)
+            {
+                bool compared_to = false;
+                bool alike = false;
+                if (!_computes_alike(allocator, original, mutant, function, {arguments, running.parameters.count}, limits, &compared_to, &alike))
+                {
+                    what = "a run held to the original's was refused";
+                }
+                else if (!alike)
+                {
+                    printf("function %u computes otherwise than its unmutated block\n", function);
+                    what = "a mutant that keeps the program valid computes otherwise";
+                }
+                tally->held += compared_to ? 1 : 0;
+                tally->unheld += compared_to ? 0 : 1;
+            }
+        }
+        evaluator::destroy(&outcome);
+    }
+    return what;
+}
+
+// The fuzz's corpus, which the block target's seeds are too: docs/language's examples and the fuzz's own programs,
+// `spread`'s among them, each that compiles at O0 and optimized (_gather), each of the fuzz's own at both levels, which
+// the context checks. False when the docs can't be read or an allocator refused.
+static bool _corpus(test::context_t *context, spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks, core::string_builder_t *spread)
+{
+    if (!read_docs(context, specification) || specification->examples.count <= 400 || !_write_spread(spread))
+    {
+        return false;
+    }
     constexpr uint32_t own_count = PYCO_COUNT_OF(_OWN_PROGRAMS) + 1;
     core::string_view_t own[own_count] = {};
     for (uint32_t index = 0; index + 1 < own_count; index++)
     {
         own[index] = core::text(_OWN_PROGRAMS[index]);
     }
-    own[own_count - 1] = {.data = spread.bytes.data, .length = spread.bytes.count};
-    uint32_t first_own = specification.examples.count;
-    PYCO_REQUIRE(context, _add_own(&specification, own, own_count));
-    PYCO_REQUIRE(context, _gather(context, &specification, &blocks) && blocks.count > 100);
+    own[own_count - 1] = {.data = spread->bytes.data, .length = spread->bytes.count};
+    uint32_t first_own = specification->examples.count;
+    if (!_add_own(specification, own, own_count) || !_gather(context, specification, blocks) || blocks->count <= 100)
+    {
+        return false;
+    }
     // Each of the fuzz's own programs compiled, at both levels.
     uint32_t own_blocks = 0;
-    for (uint32_t index = 0; index < blocks.count; index++)
+    for (uint32_t index = 0; index < blocks->count; index++)
     {
-        own_blocks += blocks.data[index].example >= first_own ? 1 : 0;
+        own_blocks += blocks->data[index].example >= first_own ? 1 : 0;
     }
     PYCO_CHECK(context, own_blocks == 2 * own_count);
+    return true;
+}
+
+void bytecode_survives_mutated_programs(test::context_t *context)
+{
+    spec::specification_t specification = {};
+    core::array_t<_corpus_block_t> blocks = {.allocator = context->allocator};
+    core::string_builder_t spread = {.bytes = {.allocator = context->allocator}};
+    PYCO_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
     _print_census(&blocks);
     // The blocks a duplicate is drawn from, so it is made rather than falling back to a bit.
     core::array_t<uint32_t> calling = {.allocator = context->allocator};
@@ -1498,14 +1591,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::array_t<uint32_t> rejected = {.allocator = context->allocator};
     PYCO_REQUIRE(context, core::resize(&rejected, bytecode::rule_count()));
     uint32_t accepted = 0;
-    uint64_t runs = 0;
-    uint64_t vm_runs = 0;
-    uint64_t api_reads = 0;      // R11's reads, summed so none is skipped
+    _tally_t tally = {};
     uint32_t kept_valid = 0;     // the mutants that keep a program valid, each accepted
-    uint64_t held = 0;           // their runs held to the original's, which ended within its budget
-    uint64_t unheld = 0;         // and those whose original ran out of it
     uint64_t trapping_pairs = 0; // the independent pairs the swaps turned away, both able to trap
-    uint32_t traps_read = 0;     // the trapping runs whose position and path were read
     uint32_t far_entries = 0;    // the table directory's entries moved far past the tables
     uint32_t moved_indices = 0;  // the switches' indices moved past their functions' tables
     // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
@@ -1567,63 +1655,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         {
             accepted++;
             kept_valid += _keeps_valid(change.mutation) ? 1 : 0;
-            const bytecode::program_t *mutant = bytecode::program(&verified_program);
-            for (uint32_t function = 0; function < bytecode::function_count(mutant) && what == nullptr; function++)
-            {
-                bytecode::function_t running = bytecode::function(mutant, function);
-                uint64_t arguments[bytecode::PARAMETERS_MAXIMUM] = {};
-                for (uint32_t parameter = 0; parameter < running.parameters.count; parameter++)
-                {
-                    arguments[parameter] = _canonical(running.parameters.data[parameter], &random);
-                }
-                evaluator::outcome_t outcome = {.allocator = context->allocator};
-                const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 2000};
-                evaluator::ran_t ran = evaluator::run(mutant, function, {arguments, running.parameters.count}, limits, &outcome, evaluator::mode_t::trusting);
-                runs++;
-                if (ran == evaluator::ran_t::gap)
-                {
-                    core::string_view_t broken = evaluator::assumption_name(outcome.broken);
-                    printf("the verifier's gap: function %u broke %.*s\n", function, static_cast<int>(broken.length), broken.data);
-                    what = "an accepted mutant broke an assumption";
-                }
-                else if (ran != evaluator::ran_t::ran)
-                {
-                    what = "an accepted mutant's run was refused";
-                }
-                else
-                {
-                    api_reads += _read_as_the_api_does(mutant, &outcome);
-                    traps_read += outcome.trap != bytecode::trap_t::none ? 1 : 0;
-                    differential::compared_t compared = differential::vm_alike(context->allocator, &verified_program, function, {arguments, running.parameters.count}, limits, &outcome, &difference);
-                    vm_runs++;
-                    if (compared == differential::compared_t::refused)
-                    {
-                        what = "an accepted mutant's VM run was refused";
-                    }
-                    else if (compared != differential::compared_t::alike)
-                    {
-                        printf("the VM's run of function %u: %.*s\n", function, static_cast<int>(difference.bytes.count), difference.bytes.data);
-                        what = "an accepted mutant ran on the VM unlike the evaluator";
-                    }
-                    else if (_keeps_valid(change.mutation))
-                    {
-                        bool compared_to = false;
-                        bool alike = false;
-                        if (!_computes_alike(context->allocator, original, mutant, function, {arguments, running.parameters.count}, limits, &compared_to, &alike))
-                        {
-                            what = "a run held to the original's was refused";
-                        }
-                        else if (!alike)
-                        {
-                            printf("function %u computes otherwise than its unmutated block\n", function);
-                            what = "a mutant that keeps the program valid computes otherwise";
-                        }
-                        held += compared_to ? 1 : 0;
-                        unheld += compared_to ? 0 : 1;
-                    }
-                }
-                evaluator::destroy(&outcome);
-            }
+            what = _run_accepted(context->allocator, &verified_program, _keeps_valid(change.mutation) ? original : nullptr, &random, &tally, &difference);
         }
         if (what != nullptr)
         {
@@ -1636,9 +1668,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         bytecode::destroy(&verified_program);
         _free_copy(&copy);
     }
-    printf("pyco-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM\n", count, blocks.count, accepted, static_cast<unsigned long long>(runs), static_cast<unsigned long long>(vm_runs));
-    printf("pyco-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(held),
-           static_cast<unsigned long long>(unheld), traps_read, static_cast<unsigned long long>(api_reads % 1000));
+    printf("pyco-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM\n", count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs), static_cast<unsigned long long>(tally.vm_runs));
+    printf("pyco-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(tally.held),
+           static_cast<unsigned long long>(tally.unheld), tally.traps_read, static_cast<unsigned long long>(tally.api_reads % 1000));
     printf("pyco-spec-tests: the bytecode fuzz's swaps: %u made, %llu independent pairs turned away as both able to trap; its duplicates: %u made, from the %u blocks with a call without arguments\n", applied[static_cast<uint32_t>(_mutation_t::swapped)], static_cast<unsigned long long>(trapping_pairs),
            applied[static_cast<uint32_t>(_mutation_t::call_duplicated)], calling.count);
     printf("pyco-spec-tests: the bytecode fuzz's aimed mutations: table directory entries %u moved, %u of them far past the tables, each rejected by table_extent; switches' indices %u moved past their functions' tables, each rejected by table_index; drawn from the %u blocks with a table, and a trap's code from the %u with a trap\n",
@@ -1680,6 +1712,138 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::destroy(&calling);
     core::destroy(&tabled);
     core::destroy(&trapping);
+    for (uint32_t index = 0; index < blocks.count; index++)
+    {
+        bytecode::destroy(&blocks.data[index].program);
+    }
+    core::destroy(&blocks);
+    spec::destroy(&specification);
+}
+
+// ---- the block target (plans/003 10 R18, R20) -----------------------------------------------------------------------
+
+bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
+{
+    // The bytes are the block, copied to an allocation of exactly their size and verified on the heap, whose verdict
+    // is accepted or rejected and never refused; an accepted block is run as the fuzz runs an accepted mutant
+    // (_run_accepted), its arguments drawn from a generator seeded by the block's own bytes, so an input runs alike
+    // every time. False with the failure printed.
+    test::context_t *context = static_cast<test::context_t *>(user_data);
+    _copy_t copy = {};
+    const char *what = nullptr;
+    bytecode::verified_program_t verified_program = {};
+    core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+    if (size == 0 || !_copy(data, static_cast<uint32_t>(size), 0, &copy))
+    {
+        what = size == 0 ? nullptr : "its copy was refused on the heap";
+    }
+    else
+    {
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(nullptr, &copy.program, &rejection, &verified_program);
+        if (verified == bytecode::verified_t::refused)
+        {
+            what = "verifying it was refused on the heap";
+        }
+        else if (verified == bytecode::verified_t::accepted)
+        {
+            copy = {}; // the block is the verified program's now
+            uint64_t hash = 0xCBF29CE484222325ull;
+            for (size_t at = 0; at < size; at++)
+            {
+                hash = (hash ^ data[at]) * 0x100000001B3ull;
+            }
+            test::random_t random = {.state = hash};
+            _tally_t tally = {};
+            what = _run_accepted(context->allocator, &verified_program, nullptr, &random, &tally, &difference);
+        }
+    }
+    if (what != nullptr)
+    {
+        printf("the block target, %u bytes: %s\n", static_cast<uint32_t>(size), what);
+    }
+    core::destroy(&difference.bytes);
+    bytecode::destroy(&verified_program);
+    _free_copy(&copy);
+    return what == nullptr;
+}
+
+size_t mutate_block(void *user_data, test::random_t *random, uint8_t *data, size_t size, size_t capacity)
+{
+    // One of the fuzz's mutations (_mutate_copy), drawn by the engine's generator, of a block the verifier accepts,
+    // since the structured ones read its header and functions as valid; 0 for any other block, and for a mutant that
+    // does not fit. The block misaligned is no mutation of bytes, which the target copies to an allocation of their
+    // own, so it is cut short instead.
+    PYCO_UNUSED(user_data);
+    _copy_t copy = {};
+    if (size == 0 || !_copy(data, static_cast<uint32_t>(size), 0, &copy))
+    {
+        return 0;
+    }
+    bytecode::verified_program_t verified_program = {};
+    bytecode::rejection_t rejection = {};
+    if (bytecode::verify(nullptr, &copy.program, &rejection, &verified_program) != bytecode::verified_t::accepted)
+    {
+        _free_copy(&copy);
+        return 0;
+    }
+    copy = {};
+    const bytecode::program_t *original = bytecode::program(&verified_program);
+    _copy_t mutant = {};
+    size_t made = 0;
+    if (_copy(original->block, original->size, 0, &mutant))
+    {
+        _mutation_t mutation = static_cast<_mutation_t>(test::below(random, static_cast<uint32_t>(_mutation_t::count)));
+        mutation = mutation == _mutation_t::misaligned ? _mutation_t::cut : mutation;
+        _change_t change = {};
+        if (_mutate_copy(original, mutation, &mutant, random, &change) && mutant.program.size <= capacity)
+        {
+            memcpy(data, mutant.program.block, mutant.program.size);
+            made = mutant.program.size;
+        }
+    }
+    _free_copy(&mutant);
+    bytecode::destroy(&verified_program);
+    return made;
+}
+
+void blocks_fuzzed_by_coverage(test::context_t *context)
+{
+    // R20: the block target run by the coverage-guided engine (tests/fuzzer), its corpus grown from the fuzz's own,
+    // every block at O0 and optimized, with feedback, the compares and the structured mutator, for a fixed number of
+    // inputs on the case's seed: no input may fail. Without the instrumentation the engine runs as a plain mutator
+    // (R23).
+    spec::specification_t specification = {};
+    core::array_t<_corpus_block_t> blocks = {.allocator = context->allocator};
+    core::string_builder_t spread = {.bytes = {.allocator = context->allocator}};
+    PYCO_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
+    core::array_t<fuzzer::seed_t> seeds = {.allocator = context->allocator};
+    uint32_t largest = 0;
+    for (uint32_t index = 0; index < blocks.count; index++)
+    {
+        const bytecode::program_t *program = bytecode::program(&blocks.data[index].program);
+        largest = program->size > largest ? program->size : largest;
+        PYCO_REQUIRE(context, core::push(&seeds, {.data = program->block, .size = program->size}));
+    }
+    printf("pyco-spec-tests: the block target's seeds: %u blocks, the largest %u bytes\n", seeds.count, largest);
+    fuzzer::options_t options = {.seed = test::seed(context),
+                                 .inputs = test::iterations(context, fuzzer::instrumented() ? 20000 : 2000),
+                                 .maximum_size = 2 * largest,
+                                 .feedback = true,
+                                 .compares = true,
+                                 .dictionary = nullptr,
+                                 .dictionary_count = 0,
+                                 .structured = mutate_block,
+                                 .mapped_path = nullptr,
+                                 .input_milliseconds = BLOCK_INPUT_MILLISECONDS,
+                                 .progress_every = 0,
+                                 .name = "the block target"};
+    fuzzer::result_t result = {};
+    PYCO_REQUIRE(context, fuzzer::run(context->allocator, fuzz_block, context, {seeds.data, seeds.count}, options, &result));
+    PYCO_CHECK(context, !result.failed);
+    core::destroy(&result.failing);
+    core::destroy(&seeds);
+    core::destroy(&spread.bytes);
     for (uint32_t index = 0; index < blocks.count; index++)
     {
         bytecode::destroy(&blocks.data[index].program);

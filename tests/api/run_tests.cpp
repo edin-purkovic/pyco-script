@@ -13,6 +13,7 @@ static const test::case_t CASES[] = {
     {"diagnostics_read_back_as_structs_text_and_json", diagnostics_read_back_as_structs_text_and_json},
     {"an_unsupported_construct_is_named", an_unsupported_construct_is_named},
     {"compiling_runs_in_pycos_float_environment", compiling_runs_in_pycos_float_environment},
+    {"a_program_of_no_function_is_made", a_program_of_no_function_is_made},
     {"a_lookup_checks_the_signature", a_lookup_checks_the_signature},
     {"a_call_runs_and_writes_back", a_call_runs_and_writes_back},
     {"a_call_checks_its_arguments", a_call_checks_its_arguments},

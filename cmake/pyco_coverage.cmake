@@ -31,6 +31,8 @@ set(runs
     "pyco-syntax-tests|lexer_survives_random_input parser_survives_random_expressions|"
     "pyco-spec-tests|parser_survives_mutated_examples checker_survives_mutated_examples ir_survives_mutated_programs|"
     "pyco-spec-tests|bytecode_survives_mutated_programs|--iterations=20000"
+    # The coverage-guided fuzzer's targets (plans/003 10 R20), plain mutators here, which has no coverage hooks.
+    "pyco-spec-tests|sources_fuzzed_by_coverage blocks_fuzzed_by_coverage|"
     "pyco-generator-tests|generated_programs_run_alike|--iterations=5000"
     "pyco-api-tests|api_operations_fuzzed|")
 

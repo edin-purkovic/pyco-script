@@ -313,8 +313,10 @@ namespace
     struct _measured_t
     {
         const char *name;
-        double plain;
-        double pyco; // optimized
+        double plain; // the least
+        double pyco;  // optimized's least
+        double plain_median;
+        double pyco_median;
         bool timed;
     };
 
@@ -377,7 +379,7 @@ namespace
                floors ? "" : ", WARNING: outside the floors, C++ 10 ms at least and Pyco 1 s at most");
         if (_measured_count < sizeof(_measured) / sizeof(_measured[0]))
         {
-            _measured[_measured_count++] = {.name = benchmark.name, .plain = plain.least, .pyco = best.least, .timed = true};
+            _measured[_measured_count++] = {.name = benchmark.name, .plain = plain.least, .pyco = best.least, .plain_median = plain.median, .pyco_median = best.median, .timed = true};
         }
     }
 
@@ -702,8 +704,9 @@ static const char *const _COMPILER = "gcc " __VERSION__;
 #endif
 
 // R8: this run's table beside a recorded one, `--against=<file>` (benchmarks/m3-baseline.txt, the runner's own
-// output): each benchmark's Pyco optimized and C++ least times then and now. The recorded header's machine and
-// compiler are compared first, and a difference said, since the figures then don't compare.
+// output): each benchmark's Pyco optimized and C++ times then and now, the least and the median, since a least alone
+// can mislead where a run spreads (fib_iterative on computed goto, plan 11's audit; AQ47). The recorded header's
+// machine and compiler are compared first, and a difference said, since the figures then don't compare.
 static void _compare_against(const char *path)
 {
     FILE *file = fopen(path, "rb");
@@ -735,10 +738,16 @@ static void _compare_against(const char *path)
             {
                 continue;
             }
-            double plain_then = strtod(plain + strlen(" C++ "), nullptr) * 1e6;
-            double pyco_then = strtod(pyco + strlen(" Pyco optimized "), nullptr) * 1e6;
-            printf("pyco-benchmark-tests: against %s: %s Pyco optimized %.2f ms then, %.2f now (%+.1f%%); C++ %.2f then, %.2f now\n", path, _measured[index].name, pyco_then / 1e6, _measured[index].pyco / 1e6, (_measured[index].pyco / pyco_then - 1) * 100,
-                   plain_then / 1e6, _measured[index].plain / 1e6);
+            // Each is "least/median ms".
+            char *after = nullptr;
+            double plain_then = strtod(plain + strlen(" C++ "), &after) * 1e6;
+            double plain_median_then = after && *after == '/' ? strtod(after + 1, nullptr) * 1e6 : 0;
+            double pyco_then = strtod(pyco + strlen(" Pyco optimized "), &after) * 1e6;
+            double pyco_median_then = after && *after == '/' ? strtod(after + 1, nullptr) * 1e6 : 0;
+            const _measured_t &now = _measured[index];
+            printf("pyco-benchmark-tests: against %s: %s Pyco optimized least %.2f ms then, %.2f now (%+.1f%%), median %.2f then, %.2f now (%+.1f%%); C++ least %.2f then, %.2f now, median %.2f then, %.2f now\n", path, now.name, pyco_then / 1e6,
+                   now.pyco / 1e6, (now.pyco / pyco_then - 1) * 100, pyco_median_then / 1e6, now.pyco_median / 1e6, pyco_median_then > 0 ? (now.pyco_median / pyco_median_then - 1) * 100 : 0.0, plain_then / 1e6, now.plain / 1e6, plain_median_then / 1e6,
+                   now.plain_median / 1e6);
         }
     }
     fclose(file);

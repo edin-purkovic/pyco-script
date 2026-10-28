@@ -308,6 +308,8 @@ static const test::case_t CASES[] = {
     {"compilations_are_the_same_under_any_map_seed", compilations_are_the_same_under_any_map_seed},
     {"ir_survives_mutated_programs", ir_survives_mutated_programs},
     {"bytecode_survives_mutated_programs", bytecode_survives_mutated_programs},
+    {"sources_fuzzed_by_coverage", sources_fuzzed_by_coverage},
+    {"blocks_fuzzed_by_coverage", blocks_fuzzed_by_coverage},
 };
 
 int main(int argument_count, char **arguments)

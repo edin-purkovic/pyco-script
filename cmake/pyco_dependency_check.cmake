@@ -1,15 +1,17 @@
 # The dependency check: run as
-#   cmake -DNM=<nm> -DARCHIVE=<libpyco.a> -DSANITIZE=<ON|OFF> -DCOVERAGE=<ON|OFF> -DMACHO=<ON|OFF>
-#         -P pyco_dependency_check.cmake
-# where MACHO says the archive holds Mach-O objects, whose symbols carry one extra leading underscore.
+#   cmake -DNM=<nm> -DARCHIVE=<libpyco.a> -DMODULES=<core;source;...> -DSANITIZE=<ON|OFF> -DCOVERAGE=<ON|OFF>
+#         -DFUZZ=<ON|OFF> -DMACHO=<ON|OFF> -P pyco_dependency_check.cmake
+# where MODULES is the library's modules, PYCO_MODULES, passed whole as the layering check's is (no
+# COMMAND_EXPAND_LISTS, which split AQ45's list), and MACHO says the archive holds Mach-O objects, whose symbols carry
+# one extra leading underscore.
 #
 # Embedding Pyco costs one static library with no dependencies (roadmap D8): no C++ standard library, no exceptions,
 # no RTTI, nothing but the C functions listed below. This reads every symbol the archive needs and does not define
 # itself, and fails when one is outside that list, so a stray `new`, a `std::` call or a `throw` breaks the build where
 # it is written.
 
-if(NOT NM OR NOT ARCHIVE)
-    message(FATAL_ERROR "pyco_dependency_check.cmake needs -DNM=<nm> and -DARCHIVE=<archive>")
+if(NOT NM OR NOT ARCHIVE OR NOT MODULES)
+    message(FATAL_ERROR "pyco_dependency_check.cmake needs -DNM=<nm>, -DARCHIVE=<archive> and -DMODULES=<modules>")
 endif()
 
 # `nm -g` lists every external symbol of every member: `address type name` for one a member defines, `U name` for one
@@ -37,18 +39,37 @@ set(allowed
 # _ZNKSt), operator new and delete (_Znw, _Zna, _Zdl, _Zda), exceptions (__cxa_, __gxx_personality, _Unwind_) and RTTI
 # or virtual tables (_ZTI, _ZTS, _ZTV). These read a symbol's owner, at its start, which the Itanium ABI never writes
 # as a substitution, and any use of what they name is a needed symbol of its own that starts so, so a mangled name
-# serves; the tests' namespaces below are found anywhere in a name, and are read demangled (AQ46).
+# serves; the namespaces below are found anywhere in a name, and are read demangled (AQ46).
 set(forbidden_pattern "^(_ZSt|_ZNSt|_ZNKSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|__gxx_personality|_Unwind_|_ZTI|_ZTS|_ZTV)")
-# The tests' own namespaces, pyco::test, the IR interpreter's pyco::interpreter, the bytecode evaluator's
-# pyco::evaluator, the differential library's and the program generator's, anywhere in a name, needed or defined: the
-# library never holds a test oracle or the generator (plans/003 06 R10, 07 R10, 10 R1). Matched in demangled names
-# (`nm -C`): a second `pyco` in one mangled name is a substitution, so `pyco::ir::planted(pyco::test::probe_t *)` is
+# Every namespace under pyco, anywhere in a name, needed or defined, is one of the library's modules: the library
+# never holds a test oracle, the generator, the fuzzer or any other test library (plans/003 06 R10, 07 R10, 10 R1,
+# AQ49), and a test library added later is refused with no list to keep. Matched in demangled names (`nm -C`): a
+# second `pyco` in one mangled name is a substitution, so `pyco::ir::planted(pyco::test::probe_t *)` is
 # `_ZN4pyco2ir7plantedEPNS_4test7probe_tE`, with no `4pyco4test` in it (AQ46, as AQ43 found for the runner's check).
-set(tests_pattern "pyco::(test|interpreter|evaluator|differential|generator)::")
+set(namespace_pattern "pyco::[A-Za-z_][A-Za-z0-9_]*::")
 # The sanitizer runtime, allowed only where the sanitizers are built in; the profile runtime, only in the coverage
 # preset (plans/003 10 R5).
 set(sanitizer_pattern "^(__asan_|__ubsan_|__sanitizer_|__lsan_)")
 set(coverage_pattern "^__llvm_profile_")
+# The compiler's coverage callbacks, which the fuzzer's library defines (tests/fuzzer/callbacks.cpp), and on Mach-O the
+# bounds of the counters' and the PC table's sections, which the linker makes, needed only in the fuzz preset
+# (plans/003 10 R16): checked before the sanitizers' pattern, which the callbacks would match too. Defined, on any
+# preset, they are refused: the callbacks are the test's, and in an embedder's binary they would clash with its own
+# fuzzer's (AQ49).
+set(fuzz_pattern "^(__sanitizer_cov_|section\\$(start|end)\\$__DATA\\$__sancov_(cntrs|pcs)$)")
+# What a member defines is the library's own, in namespace pyco, read from the mangled name (a template function's
+# demangled name begins with its return type): `_ZN4pyco`, and the forms that nest it, a local static's `_ZZN4pyco`, a
+# guard's `_ZGVZN4pyco`, a const member's `_ZNK4pyco`. A test library outside pyco, as the benchmarks' `benchmarks`
+# is, defines names outside it (AQ49). Besides, the sanitizer instruments each object with a definition of its own
+# where the sanitizers are built in, and the profile runtime's records where coverage is.
+set(owned_pattern "^_Z[A-Z]*NK?4pyco")
+# ASan's `___asan_globals_registered`, three underscores in C.
+set(sanitizer_defined_pattern "^_*__asan_")
+# The one exception, named exactly so a strchr or strstr overload is still refused: libc++'s const overload of
+# memchr, which source.cpp's call emits at -O0. It is C++ standard library code, which D8 rules out of the archive;
+# 10-3-2 calls the C function by its builtin and removes this exception, and M3 does not end with it in place (AQ49).
+set(defined_outside "_Z6memchrB8nn200100Ua9enable_ifIXLb1EEEPKvim")
+set(coverage_defined_pattern "^(__covrec_|__profc_|__profd_|__llvm_)")
 
 string(REPLACE "\n" ";" lines "${listing}")
 set(defined "")
@@ -76,6 +97,11 @@ foreach(line IN LISTS lines)
     endif()
     if(symbol MATCHES "${forbidden_pattern}")
         list(APPEND violations "${member} ${symbol} (forbidden)")
+    elseif(NOT type MATCHES "^[Uwv]$" AND symbol MATCHES "${fuzz_pattern}")
+        list(APPEND violations "${member} ${symbol} (defined: the fuzzer's own, which the library never holds)")
+    elseif(NOT type MATCHES "^[Uwv]$" AND NOT symbol MATCHES "${owned_pattern}" AND NOT symbol IN_LIST defined_outside
+           AND NOT (SANITIZE AND symbol MATCHES "${sanitizer_defined_pattern}") AND NOT (COVERAGE AND symbol MATCHES "${coverage_defined_pattern}"))
+        list(APPEND violations "${member} ${symbol} (defined, and not in namespace pyco)")
     # `U` is undefined. GNU nm marks a weak undefined symbol `w` or `v` (a weak defined one is `W` or `V`), and a weak
     # reference is still a dependency: counted as defined, it would pass unchecked. MATCHES is case-sensitive.
     elseif(type MATCHES "^[Uwv]$")
@@ -85,8 +111,8 @@ foreach(line IN LISTS lines)
     endif()
 endforeach()
 
-# The tests' namespaces, in every symbol's demangled name. Brackets (`[abi:...]`) and `;` swapped first, so each line
-# is one list element.
+# The namespaces under pyco, in every symbol's demangled name. Brackets (`[abi:...]`) and `;` swapped first, so each
+# line is one list element.
 execute_process(
     COMMAND "${NM}" -g -C "${ARCHIVE}"
     OUTPUT_VARIABLE demangled
@@ -104,8 +130,15 @@ foreach(line IN LISTS demangled_lines)
     string(STRIP "${line}" stripped)
     if(stripped MATCHES "\\.o\\)?:$")
         set(member "${stripped}")
-    elseif(stripped MATCHES "${tests_pattern}")
-        list(APPEND violations "${member} ${stripped} (a test's, which the library never holds)")
+    else()
+        string(REGEX MATCHALL "${namespace_pattern}" found "${stripped}")
+        foreach(name IN LISTS found)
+            string(REGEX REPLACE "^pyco::(.*)::$" "\\1" name "${name}")
+            if(NOT name IN_LIST MODULES)
+                list(APPEND violations "${member} ${stripped} (pyco::${name}, no module of the library's: a test's, which the library never holds)")
+                break()
+            endif()
+        endforeach()
     endif()
 endforeach()
 
@@ -116,7 +149,11 @@ foreach(entry IN LISTS needed)
     if(symbol IN_LIST defined OR symbol IN_LIST allowed)
         continue()
     endif()
-    if(SANITIZE AND symbol MATCHES "${sanitizer_pattern}")
+    if(symbol MATCHES "${fuzz_pattern}")
+        if(FUZZ)
+            continue()
+        endif()
+    elseif(SANITIZE AND symbol MATCHES "${sanitizer_pattern}")
         continue()
     endif()
     if(COVERAGE AND symbol MATCHES "${coverage_pattern}")

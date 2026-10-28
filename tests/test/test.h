@@ -35,10 +35,10 @@
 // what made it (docs/claude/verification.md).
 //
 // A randomized case draws from `random_t`, seeded with `seed(context)`: the run's seed, `--seed=N` or else a fresh one
-// from the clock. When such a case fails, the runner prints the seed with it, and `--seed=N` repeats the run exactly.
-// `iterations(context, default_count)` is how long it runs: `--iterations=N` when given, else its default. A fuzz that
-// prints the index of a failing input takes `--input=K` (`input(context)`) to run that input alone, after drawing the
-// ones before it, so `--seed=N --input=K` repeats one failure without the run around it.
+// from the system's entropy. When such a case fails, the runner prints the seed with it, and `--seed=N` repeats the run
+// exactly. `iterations(context, default_count)` is how long it runs: `--iterations=N` when given, else its default. A
+// fuzz that prints the index of a failing input takes `--input=K` (`input(context)`) to run that input alone, after
+// drawing the ones before it, so `--seed=N --input=K` repeats one failure without the run around it.
 //
 // Checks take the case's context first, like every function of a module takes its context:
 //

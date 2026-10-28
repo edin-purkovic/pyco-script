@@ -1,0 +1,43 @@
+// tests/fuzzer/dictionary.cpp - Pyco's words for the source target (fuzzer.h, plans/003 10 R18): every token the
+// lexer's table (pyco/src/syntax/tokens.inc) spells in backquotes, a keyword, an operator or a piece of punctuation,
+// without the backquotes. The table is read through its own macro, so a token the table gains is a word here, and the
+// fuzzer suite's case holds the words to the syntax module's `token_spelling` of every kind.
+
+#include "fuzzer.h"
+
+namespace pyco
+{
+    namespace fuzzer
+    {
+        namespace
+        {
+            const char *const _SPELLINGS[] = {
+#define PYCO_TOKEN(name, spelling, flags) spelling,
+#include <pyco/src/syntax/tokens.inc>
+#undef PYCO_TOKEN
+            };
+
+            core::string_view_t _words[PYCO_COUNT_OF(_SPELLINGS)];
+            uint32_t _word_count = 0;
+            bool _made = false;
+        } // namespace
+
+        const core::string_view_t *pyco_dictionary(uint32_t *count)
+        {
+            if (!_made)
+            {
+                for (uint32_t index = 0; index < PYCO_COUNT_OF(_SPELLINGS); index++)
+                {
+                    core::string_view_t spelling = core::text(_SPELLINGS[index]);
+                    if (spelling.length >= 3 && spelling.data[0] == '`' && spelling.data[spelling.length - 1] == '`')
+                    {
+                        _words[_word_count++] = {.data = spelling.data + 1, .length = spelling.length - 2};
+                    }
+                }
+                _made = true;
+            }
+            *count = _word_count;
+            return _words;
+        }
+    } // namespace fuzzer
+} // namespace pyco

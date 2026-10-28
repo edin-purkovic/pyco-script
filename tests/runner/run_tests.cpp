@@ -1,7 +1,8 @@
 // runner/run_tests.cpp - pyco-runner-tests: the test runner (tests/test/) tested on tables of its own. Each case runs
 // a small table through pyco::test::run with an output that captures the report, then checks the exit code and the
-// lines. `pyco-runner-tests --deliberate-failure` runs one failing case for real, and `--deliberate-hang` one that
-// never ends under a limit of 1 s, which ctest entries check end to end (tests/CMakeLists.txt).
+// lines. `pyco-runner-tests --deliberate-failure` runs one failing case for real, `--deliberate-hang` one that never
+// ends under a limit of 1 s, and `--deliberate-seed` one that asks for a fresh seed, which ctest entries check end to
+// end (tests/CMakeLists.txt).
 
 #include "test/test.h"
 
@@ -630,11 +631,23 @@ static void deliberate_hang(test::context_t *context)
     }
 }
 
+// What `--deliberate-seed` runs: a case that asks for the run's seed, so the runner prints the fresh seed it drew and
+// processes started at once can be held to drawing their own (AQ48).
+static void deliberate_seed(test::context_t *context)
+{
+    PYCO_CHECK(context, test::seed(context) == test::seed(context));
+}
+
 int main(int argument_count, char **arguments)
 {
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-failure") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_failure", deliberate_failure}};
+        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 1, arguments);
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-seed") == 0)
+    {
+        static const test::case_t deliberate[] = {{"deliberate_seed", deliberate_seed}};
         return test::run(deliberate, PYCO_COUNT_OF(deliberate), 1, arguments);
     }
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-hang") == 0)

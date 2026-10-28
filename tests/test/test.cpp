@@ -14,14 +14,16 @@
 #include <string.h>
 #include <time.h>
 
-// The watchdog's thread, lock and condition (CASE_SECONDS), and the cases' threads (test.h, AQ38). The Windows branch
-// is unbuilt here, in docs/claude/verification.md's by-hand list.
+// The watchdog's thread, lock and condition (CASE_SECONDS), the cases' threads (test.h, AQ38), and the OS's entropy for
+// a fresh seed (AQ48). The Windows branch is unbuilt here, in docs/claude/verification.md's by-hand list.
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
 #else
 #include <pthread.h>
+#include <sys/random.h>
 #endif
 
 namespace pyco
@@ -47,6 +49,18 @@ namespace pyco
             {
                 _write_standard_output(line);
             }
+        }
+
+        // A fresh seed from the OS's entropy, so processes started at once each draw their own (AQ48: a seed of the
+        // clock's second was shared by all four of a long fuzz's processes started together). False when the OS gave
+        // none, which the run reports rather than fall back on the clock.
+        static bool _fresh_seed(uint64_t *seed)
+        {
+#if defined(_WIN32)
+            return BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(seed), sizeof(*seed), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#else
+            return getentropy(seed, sizeof(*seed)) == 0;
+#endif
         }
 
         // ---- the per-case time limit ------------------------------------------------------------------------------
@@ -690,9 +704,11 @@ namespace pyco
                 return 0;
             }
 
-            if (!seeded)
+            if (!seeded && !_fresh_seed(&seed))
             {
-                seed = core::mix64(static_cast<uint64_t>(time(nullptr)));
+                snprintf(line, sizeof(line), "%s: no fresh seed could be drawn from the system; give one with --seed=N", program);
+                _write(output, line);
+                return 2;
             }
             _watchdog_t watchdog = {.output = &output, .program = program, .seconds = static_cast<uint32_t>(case_seconds), .case_name = nullptr, .deadline = 0, .quit = false};
             if (case_seconds > 0 && !_start_watchdog(&watchdog))

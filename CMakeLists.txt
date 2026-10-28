@@ -26,6 +26,7 @@ option(PYCO_ASSERTS "Compile PYCO_ASSERT's checks in (they always type-check)" $
 option(PYCO_SANITIZE "Build with the address and undefined-behavior sanitizers, at -O1 (the sanitize preset)" OFF)
 option(PYCO_VM_SWITCH_DISPATCH "Dispatch the VM by a switch, not computed goto (the debug-switch preset; always on MSVC)" OFF)
 option(PYCO_COVERAGE "Instrument the library for coverage and count the VM's dispatches by code (the coverage preset)" OFF)
+option(PYCO_FUZZ "Instrument the library's modules for the fuzzer of Pyco's own: 8-bit counters, the PC table and compares (the fuzz preset)" OFF)
 set(PYCO_CONFIG_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/pyco/config" CACHE PATH
     "The directory holding pyco_config.h: point it at a copy of your own to change Pyco's constants")
 
@@ -61,6 +62,11 @@ function(pyco_add_module module)
     if(PYCO_COVERAGE)
         target_compile_options(pyco-${module} PRIVATE -fprofile-instr-generate -fcoverage-mapping)
     endif()
+    # The fuzzer's feedback, the library alone (plans/003 10 R16): the tests, the engine and its harnesses are built
+    # without it, so the coverage is Pyco's. The callbacks are the fuzzer's library's (tests/fuzzer/callbacks.cpp).
+    if(PYCO_FUZZ)
+        target_compile_options(pyco-${module} PRIVATE -fsanitize-coverage=inline-8bit-counters,pc-table,trace-cmp)
+    endif()
 endfunction()
 
 pyco_add_module(core
@@ -75,6 +81,14 @@ pyco_add_module(core
     pyco/src/core/scalars.cpp
     pyco/src/core/text.cpp
     pyco/src/core/tracking_allocator.cpp)
+# The tracking allocator, which the tests' allocations go through, finds a block by hashing its address, which the
+# load address moves, so its probe loops' counters would differ between two runs of one seed and make a fuzz run
+# depend on more than its seed and binary (plans/003 10 R17, AQ50). It is the harnesses' bookkeeping, not a
+# target's behavior, so it is built without the feedback.
+if(PYCO_FUZZ)
+    set_source_files_properties(pyco/src/core/tracking_allocator.cpp PROPERTIES
+        COMPILE_OPTIONS -fno-sanitize-coverage=inline-8bit-counters,pc-table,trace-cmp)
+endif()
 pyco_add_module(source
     pyco/src/source/source.cpp)
 pyco_add_module(diagnostics
@@ -184,8 +198,10 @@ if(CMAKE_NM)
         COMMAND "${CMAKE_COMMAND}"
             "-DNM=${CMAKE_NM}"
             "-DARCHIVE=$<TARGET_FILE:pyco>"
+            "-DMODULES=${PYCO_MODULES}"
             "-DSANITIZE=${PYCO_SANITIZE}"
             "-DCOVERAGE=${PYCO_COVERAGE}"
+            "-DFUZZ=${PYCO_FUZZ}"
             "-DMACHO=$<BOOL:${APPLE}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_dependency_check.cmake"
         COMMAND "${CMAKE_COMMAND}" -E touch "${PYCO_DEPENDENCY_STAMP}"
@@ -233,8 +249,10 @@ if(CMAKE_NM)
             COMMAND "${CMAKE_COMMAND}"
                 "-DNM=${CMAKE_NM}"
                 "-DARCHIVE=$<TARGET_FILE:pyco-switch>"
+                "-DMODULES=${PYCO_MODULES}"
                 "-DSANITIZE=${PYCO_SANITIZE}"
                 "-DCOVERAGE=${PYCO_COVERAGE}"
+                "-DFUZZ=${PYCO_FUZZ}"
                 "-DMACHO=$<BOOL:${APPLE}>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_dependency_check.cmake"
             COMMAND "${CMAKE_COMMAND}" -E touch "${PYCO_SWITCH_DEPENDENCY_STAMP}"

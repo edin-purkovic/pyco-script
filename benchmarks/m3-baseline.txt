@@ -1,5 +1,7 @@
 # The recorded table (plans/003 11 R8): `pyco-benchmark-tests --benchmark`, its own output on release, 11-2's second idle run, 2026-10-28,
 # kept so a later run can be set beside it: `--benchmark --against=benchmarks/m3-baseline.txt`.
+# fib_iterative's least on computed goto is no stable figure: its least spread over 259.6-363.6 ms in 12 runs, the
+# switch's over 274.6-277.1 in 4 (plan 11's audit of 003-11-2); compare its median, which --against prints beside its least (AQ47).
 pyco-benchmark-tests: waited 0 s for a quiet machine, load 2.32
 pyco-benchmark-tests: --benchmark on Apple M4 Pro, Darwin 24.6.0 arm64, clang 17.0.0 (clang-1700.3.19.1); the Release build, the VM dispatching by computed goto; 5 timed runs after a warm-up, each of 50 ms at least; load 2.32 2.53 2.61
 pyco-benchmark-tests: fib(35): C++ 14.60/14.85 ms (processor 14.60, 4 a measurement) C++ checked 20.63/20.88 ms (processor 20.63, 3 a measurement) C++ both calls 20.32/20.61 ms (processor 20.32, 3 a measurement) Pyco O0 217.23/218.27 ms (processor 217.23, 1 a measurement) Pyco optimized 218.13/219.18 ms (processor 218.13, 1 a measurement); optimized / C++ 14.9x, / C++ checked 10.6x, / C++ both calls 10.7x; result 9227465

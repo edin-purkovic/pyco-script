@@ -38,6 +38,7 @@ void compiling_runs_in_pycos_float_environment(pyco::test::context_t *context);
 
 // call_tests.cpp: lookup and calls, the boundary, write-backs, traps with their stacks and positions (R15), the
 // interrupt, the limits between entries, and a refusal anywhere in the API.
+void a_program_of_no_function_is_made(pyco::test::context_t *context);
 void a_lookup_checks_the_signature(pyco::test::context_t *context);
 void a_call_runs_and_writes_back(pyco::test::context_t *context);
 void a_call_checks_its_arguments(pyco::test::context_t *context);

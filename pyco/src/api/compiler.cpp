@@ -326,7 +326,10 @@ namespace pyco
             bytecode::destroy(verified);
             return nullptr;
         }
-        memset(callable, 0, count);
+        if (count > 0)
+        {
+            memset(callable, 0, count); // a program of no function has no bytes, and memset of a null pointer is undefined (AQ44)
+        }
         core::view_t<const uint32_t> listed = bytecode::callable_functions(block);
         for (uint32_t at = 0; at < listed.count; at++)
         {

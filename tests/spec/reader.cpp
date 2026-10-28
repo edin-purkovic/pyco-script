@@ -328,6 +328,17 @@ namespace pyco
         }
 
         // A diagnostic tag's place (README "Quoted text", `at column N`, `at end`), resolved to its range in the file:
+        // False, with `problem` the text of what is malformed, or empty when a part of that text was refused, which the
+        // caller reads as a refusal.
+        static bool _malformed(core::string_builder_t *problem, bool written)
+        {
+            if (!written)
+            {
+                core::clear(problem);
+            }
+            return false;
+        }
+
         // `source` is the tag's line before the tag, starting at `line_start`. False, with `problem` set, when it names
         // nothing there.
         static bool _place(core::string_view_t place, core::string_view_t source, uint32_t line_start, uint32_t file_length, tag_t *tag, core::string_builder_t *problem)
@@ -358,12 +369,7 @@ namespace pyco
                     }
                     at += width;
                 }
-                core::append(problem, core::text("column "));
-                core::append_unsigned(problem, column);
-                core::append(problem, core::text(" is past the line's source, which has "));
-                core::append_unsigned(problem, characters);
-                core::append(problem, core::text(" characters"));
-                return false;
+                return _malformed(problem, core::append(problem, core::text("column ")) && core::append_unsigned(problem, column) && core::append(problem, core::text(" is past the line's source, which has ")) && core::append_unsigned(problem, characters) && core::append(problem, core::text(" characters")));
             }
             char quote = place.length ? place.data[0] : 0;
             core::string_view_t quoted = place;
@@ -379,23 +385,14 @@ namespace pyco
             }
             if ((quote != '"' && quote != '\'') || quoted.length < 3 || quoted.data[quoted.length - 1] != quote || occurrence == 0)
             {
-                core::append(problem, core::text("malformed place: `at "));
-                core::append(problem, place);
-                core::append(problem, core::text("`"));
-                return false;
+                return _malformed(problem, core::append(problem, core::text("malformed place: `at ")) && core::append(problem, place) && core::append(problem, core::text("`")));
             }
             core::string_view_t needle = core::slice(quoted, 1, quoted.length - 1);
             uint32_t offset = 0;
             uint32_t count = 0;
             if (!_occurrence(source, needle, occurrence, &offset, &count))
             {
-                core::append(problem, core::text("`"));
-                core::append(problem, needle);
-                core::append(problem, core::text("` occurs "));
-                core::append_unsigned(problem, count);
-                core::append(problem, core::text(" times in the line's source, and the tag names occurrence "));
-                core::append_unsigned(problem, occurrence);
-                return false;
+                return _malformed(problem, core::append(problem, core::text("`")) && core::append(problem, needle) && core::append(problem, core::text("` occurs ")) && core::append_unsigned(problem, count) && core::append(problem, core::text(" times in the line's source, and the tag names occurrence ")) && core::append_unsigned(problem, occurrence));
             }
             tag->start = line_start + offset;
             tag->end = tag->start + needle.length;
@@ -451,25 +448,16 @@ namespace pyco
             core::string_view_t after = core::slice(rest, kind_length, rest.length);
             if ((!error && !warning) || after.length < 10 || !core::starts_with(core::slice(after, 5, after.length), core::text(" at ")))
             {
-                core::append(problem, core::text("malformed tag: `# expect"));
-                core::append(problem, rest);
-                core::append(problem, core::text("`"));
-                return false;
+                return _malformed(problem, core::append(problem, core::text("malformed tag: `# expect")) && core::append(problem, rest) && core::append(problem, core::text("`")));
             }
             core::string_view_t code = core::slice(after, 0, 5);
             if (!diagnostics::code_from_text(code, &tag->code))
             {
-                core::append(problem, core::text("`"));
-                core::append(problem, code);
-                core::append(problem, core::text("` is no code of the compiler's table (diagnostics.md)"));
-                return false;
+                return _malformed(problem, core::append(problem, core::text("`")) && core::append(problem, code) && core::append(problem, core::text("` is no code of the compiler's table (diagnostics.md)")));
             }
             if (error != (diagnostics::code_severity(tag->code) == diagnostics::severity_t::error))
             {
-                core::append(problem, core::text(error ? "an `error` tag with the warning code `" : "a `warning` tag with the error code `"));
-                core::append(problem, code);
-                core::append(problem, core::text("`"));
-                return false;
+                return _malformed(problem, core::append(problem, core::text(error ? "an `error` tag with the warning code `" : "a `warning` tag with the error code `")) && core::append(problem, code) && core::append(problem, core::text("`")));
             }
             tag->kind = error ? tag_kind_t::error : tag_kind_t::warning;
             return _place(core::slice(after, 9, after.length), source, line_start, file_length, tag, problem);
@@ -499,7 +487,8 @@ namespace pyco
                     }
                     else
                     {
-                        kept = add_problem(&specification->problems, &specification->_text, path, markdown_line(specification, shown.example, shown.offset + start), shown.example + 1, core::view(&problem));
+                        // An empty problem is one whose text was refused (`_malformed`).
+                        kept = problem.bytes.count > 0 && add_problem(&specification->problems, &specification->_text, path, markdown_line(specification, shown.example, shown.offset + start), shown.example + 1, core::view(&problem));
                     }
                     core::destroy(&problem);
                 }

@@ -15,13 +15,10 @@
 
 #include "vm.h"
 
+#include <pyco/src/core/atomic.h>
 #include <pyco/src/core/float_environment.h>
 
 #include <string.h>
-
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
 
 #if !defined(PYCO_VM_SWITCH_DISPATCH)
 #error "PYCO_VM_SWITCH_DISPATCH must be defined to 0 or 1 by the build (CMakeLists.txt)"
@@ -785,24 +782,16 @@ namespace pyco
 
         // ---- the interrupt (R9) -------------------------------------------------------------------------------------
 
-        // Read relaxed at every `step` and call: it needs no order with anything else the run does, only to be seen.
-        // MSVC's branch is written from the reading and not yet built (docs/claude/verification.md).
+        // Read relaxed at every `step` and call (core/atomic.h): it needs no order with anything else the run does,
+        // only to be seen.
         static inline bool _interrupted(const context_t *context)
         {
-#if defined(_MSC_VER)
-            return *reinterpret_cast<const volatile long *>(&context->_interrupted) != 0;
-#else
-            return __atomic_load_n(&context->_interrupted, __ATOMIC_RELAXED) != 0;
-#endif
+            return core::load_relaxed(&context->_interrupted) != 0;
         }
 
         static void _set_interrupt(context_t *context, uint32_t value)
         {
-#if defined(_MSC_VER)
-            _InterlockedExchange(reinterpret_cast<volatile long *>(&context->_interrupted), static_cast<long>(value));
-#else
-            __atomic_store_n(&context->_interrupted, value, __ATOMIC_RELAXED);
-#endif
+            core::store_relaxed(&context->_interrupted, value);
         }
 
         void interrupt(context_t *context)
@@ -850,6 +839,20 @@ namespace pyco
 #define PYCO_VM_ENTRY_extended(name)
 #define PYCO_VM_EXTENDED_ENTRY_primary(name)
 #define PYCO_VM_EXTENDED_ENTRY_extended(name) __extension__ &&_handler_##name,
+#endif
+
+        // Each row's dispatches counted, in the coverage preset alone (plans/003 10 R5): every context's, bumped
+        // relaxed (core/atomic.h), since contexts may run on several threads; built otherwise, the count is no code.
+#if PYCO_COVERAGE
+        static uint64_t _code_counts[PYCO_COUNT_OF(bytecode::_PAGES)];
+
+        core::view_t<const uint64_t> code_counts()
+        {
+            return {.data = _code_counts, .count = PYCO_COUNT_OF(_code_counts)};
+        }
+#define PYCO_VM_COUNT(name) PYCO_UNUSED(core::add_relaxed(&_code_counts[static_cast<uint32_t>(opcode_t::name)], uint64_t{1}));
+#else
+#define PYCO_VM_COUNT(name)
 #endif
 
         // A row's handler, by its format: a value-writing row's _value, a branch's _branch, and the control rows' own
@@ -948,7 +951,7 @@ namespace pyco
         _redispatch:
             switch (code)
             {
-#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) PYCO_VM_HANDLER(name) PYCO_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
+#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) PYCO_VM_HANDLER(name) PYCO_VM_COUNT(name) PYCO_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_OPCODE
             default:
@@ -960,7 +963,7 @@ namespace pyco
             }
 #else
             PYCO_VM_NEXT();
-#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) PYCO_VM_HANDLER(name) PYCO_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
+#define PYCO_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) PYCO_VM_HANDLER(name) PYCO_VM_COUNT(name) PYCO_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_OPCODE
 #endif
@@ -1087,6 +1090,7 @@ namespace pyco
         }
 
 #undef PYCO_VM_HANDLER
+#undef PYCO_VM_COUNT
 #undef PYCO_VM_NEXT
 #undef PYCO_VM_EXTENDED
 #undef PYCO_VM_VALUE

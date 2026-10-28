@@ -82,7 +82,7 @@ namespace pyco
 
         // Gives the array room for `capacity` elements in all, by exactly that much.
         template <typename T>
-        bool _set_capacity(array_t<T> *array, uint32_t capacity)
+        [[nodiscard]] bool _set_capacity(array_t<T> *array, uint32_t capacity)
         {
             static_assert(__is_trivially_copyable(T), "containers hold trivially copyable elements");
             static_assert(alignof(T) <= MAXIMUM_ALIGNMENT, "an element's alignment is one an allocator gives");
@@ -104,7 +104,7 @@ namespace pyco
 
         // Room for one more element than the array holds, doubling.
         template <typename T>
-        bool _grow_by_one(array_t<T> *array)
+        [[nodiscard]] bool _grow_by_one(array_t<T> *array)
         {
             if (array->count < array->capacity)
             {
@@ -142,7 +142,7 @@ namespace pyco
 
         // Room for `capacity` elements in all, so that pushing up to it allocates nothing. Never shrinks.
         template <typename T>
-        bool reserve(array_t<T> *array, uint32_t capacity)
+        [[nodiscard]] bool reserve(array_t<T> *array, uint32_t capacity)
         {
             return capacity <= array->capacity || _set_capacity(array, capacity);
         }
@@ -150,7 +150,7 @@ namespace pyco
         // Makes the count `count`. New elements are zero, every type's default here; growing past the capacity
         // allocates exactly what is needed. Shrinking keeps the capacity.
         template <typename T>
-        bool resize(array_t<T> *array, uint32_t count)
+        [[nodiscard]] bool resize(array_t<T> *array, uint32_t count)
         {
             if (!reserve(array, count))
             {
@@ -166,7 +166,7 @@ namespace pyco
 
         // `value` is copied before the array grows, so pushing one of the array's own elements is safe.
         template <typename T>
-        bool push(array_t<T> *array, const T &value)
+        [[nodiscard]] bool push(array_t<T> *array, const T &value)
         {
             T copy = value;
             if (!_grow_by_one(array))
@@ -186,7 +186,7 @@ namespace pyco
 
         // Puts `value` at `index` (at most the count), moving the elements from there up by one.
         template <typename T>
-        bool insert(array_t<T> *array, uint32_t index, const T &value)
+        [[nodiscard]] bool insert(array_t<T> *array, uint32_t index, const T &value)
         {
             PYCO_ASSERT(index <= array->count, "an insertion point inside the array or at its end");
             T copy = value;
@@ -243,7 +243,7 @@ namespace pyco
         // copy of the elements taken from `scratch` (0 = the heap) and given back before it returns. False, with the
         // elements as they were, when the scratch can't be had.
         template <typename T>
-        bool stable_sort(view_t<T> elements, less_function_t<T> less, void *user_data, const allocator_t *scratch)
+        [[nodiscard]] bool stable_sort(view_t<T> elements, less_function_t<T> less, void *user_data, const allocator_t *scratch)
         {
             static_assert(__is_trivially_copyable(T), "a sort moves trivially copyable elements");
             if (elements.count < 2)
@@ -445,7 +445,7 @@ namespace pyco
 
         // Moves every entry into a block of `capacity` slots. On failure the map is as it was.
         template <typename K, typename V>
-        bool _rehash(hash_map_t<K, V> *map, uint32_t capacity)
+        [[nodiscard]] bool _rehash(hash_map_t<K, V> *map, uint32_t capacity)
         {
             static_assert(__is_trivially_copyable(K) && __is_trivially_copyable(V), "a hash map holds trivially copyable keys and values");
             size_t keys_offset = 0;
@@ -502,7 +502,7 @@ namespace pyco
 
         // Room for `count` entries in all, so that inserting up to it allocates nothing.
         template <typename K, typename V>
-        bool reserve(hash_map_t<K, V> *map, uint32_t count)
+        [[nodiscard]] bool reserve(hash_map_t<K, V> *map, uint32_t count)
         {
             if (count <= hash_map_load_limit(map->_capacity))
             {
@@ -557,7 +557,7 @@ namespace pyco
         // Stores `value` for `key`, replacing the value of a key already there (which moves nothing). False when the
         // map had to grow and its allocator refused, with nothing changed.
         template <typename K, typename V>
-        bool insert(hash_map_t<K, V> *map, const K &key, const V &value)
+        [[nodiscard]] bool insert(hash_map_t<K, V> *map, const K &key, const V &value)
         {
             if (V *existing = find(map, key))
             {

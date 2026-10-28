@@ -37,11 +37,22 @@ namespace pyco
         return true;
     }
 
+    // A listed path, kept. A refusal is the compiler's as well as `found`'s answer, so a host that goes on listing past
+    // a false still has the compile refused, never a module missing from its directory (plans/003 10, AQ34's class).
     static bool _found(void *list, text_t path)
     {
         _reading_t *reading = static_cast<_reading_t *>(list);
         core::string_view_t copy = {};
-        return _copy(reading->compiler, path, &copy) && core::push(reading->paths, copy);
+        if (!_copy(reading->compiler, path, &copy))
+        {
+            return false;
+        }
+        if (!core::push(reading->paths, copy))
+        {
+            reading->compiler->refused = true;
+            return false;
+        }
+        return true;
     }
 
     static bool _list(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths)
@@ -102,10 +113,13 @@ namespace pyco
         semantic::resolver_source_t source = {.user_data = &reading, .list = _list, .read = _read, .is_host_module = _is_host_module};
         bool kept = semantic::resolve(source, api::view(options.root), &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->program);
         kept = kept && semantic::check(&compiler->program, &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->model, {.required_entry = api::view(options.required_entry)});
-        bool clean = kept && compiler->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&compiler->diagnostics);
+        // An error the list could not keep still counts (`has_errors`, AQ31). The early stop is `out_of_memory`: any
+        // refusal the list remembers, a warning's or an addition's, so nothing is built past a list that is short, and
+        // the compile is refused below (plans/003 10 R7).
+        bool clean = kept && compiler->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&compiler->diagnostics) && !diagnostics::out_of_memory(&compiler->diagnostics);
         // E9908 is the builder's, and E9909 to E9913 codegen's, each reported before the list is finished.
         kept = kept && (!clean || ir::build_program(&compiler->model, &compiler->program, &compiler->registry, &compiler->diagnostics, &compiler->ir));
-        clean = clean && kept && !diagnostics::has_errors(&compiler->diagnostics);
+        clean = clean && kept && !diagnostics::has_errors(&compiler->diagnostics) && !diagnostics::out_of_memory(&compiler->diagnostics);
         // Each function verified as built, then optimized, its passes verifying it after each (plans/003 06).
         ir::verified_t held = ir::verified_t::held;
         for (uint32_t function = 0; clean && held == ir::verified_t::held && function < compiler->ir.functions.count; function++)

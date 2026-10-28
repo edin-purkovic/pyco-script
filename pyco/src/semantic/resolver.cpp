@@ -64,6 +64,7 @@ namespace pyco
             diagnostics::list_t *diagnostics;
             program_t *program;
             const allocator_t *allocator;
+            uint64_t map_seed; // each map's (V13)
             bool refused;
             core::array_t<_found_t> found; // the root first
             core::array_t<_read_t> reads;
@@ -488,7 +489,7 @@ namespace pyco
         static void _list_siblings(_resolver_t *resolver)
         {
             program_t *program = resolver->program;
-            core::hash_map_t<core::string_view_t, uint32_t> directories = {.allocator = resolver->allocator}; // to its module_t::siblings
+            core::hash_map_t<core::string_view_t, uint32_t> directories = {.allocator = resolver->allocator, .seed = resolver->map_seed}; // to its module_t::siblings
             for (uint32_t module = 1; module < program->modules.count && !resolver->refused; module++)
             {
                 module_t &described = core::at(&program->modules, module);
@@ -774,7 +775,7 @@ namespace pyco
 
         // ---- resolve() ----------------------------------------------------------------------------------------------
 
-        bool resolve(const resolver_source_t &source, core::string_view_t root, source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, program_t *program)
+        bool resolve(const resolver_source_t &source, core::string_view_t root, source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, program_t *program, const resolve_options_t &options)
         {
             const allocator_t *allocator = program->allocator;
             program->modules.allocator = allocator;
@@ -792,14 +793,15 @@ namespace pyco
                 .diagnostics = diagnostics,
                 .program = program,
                 .allocator = allocator,
+                .map_seed = options.map_seed,
                 .refused = false,
                 .found = {.allocator = allocator},
                 .reads = {.allocator = allocator},
                 .answers = {.allocator = allocator},
                 .imports = {.allocator = allocator},
-                .by_path = {.allocator = allocator},
-                .by_file = {.allocator = allocator},
-                .listings = {.allocator = allocator},
+                .by_path = {.allocator = allocator, .seed = options.map_seed},
+                .by_file = {.allocator = allocator, .seed = options.map_seed},
+                .listings = {.allocator = allocator, .seed = options.map_seed},
                 .listed = {.allocator = allocator},
                 .dotted = {.bytes = {.allocator = allocator}},
                 .text = {.bytes = {.allocator = allocator}},

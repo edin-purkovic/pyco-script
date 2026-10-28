@@ -52,6 +52,7 @@ void codes_match_the_catalogue(pyco::test::context_t *context);
 void json_is_the_readmes_example(pyco::test::context_t *context);
 void parser_survives_mutated_examples(pyco::test::context_t *context);
 void checker_survives_mutated_examples(pyco::test::context_t *context);
+void compilations_are_the_same_under_any_map_seed(pyco::test::context_t *context);
 void ir_survives_mutated_programs(pyco::test::context_t *context);
 // bytecode_fuzz.cpp: the bytecode fuzz.
 void bytecode_survives_mutated_programs(pyco::test::context_t *context);

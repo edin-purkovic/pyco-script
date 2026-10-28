@@ -1,5 +1,6 @@
 # The dependency check: run as
-#   cmake -DNM=<nm> -DARCHIVE=<libpyco.a> -DSANITIZE=<ON|OFF> -DMACHO=<ON|OFF> -P pyco_dependency_check.cmake
+#   cmake -DNM=<nm> -DARCHIVE=<libpyco.a> -DSANITIZE=<ON|OFF> -DCOVERAGE=<ON|OFF> -DMACHO=<ON|OFF>
+#         -P pyco_dependency_check.cmake
 # where MACHO says the archive holds Mach-O objects, whose symbols carry one extra leading underscore.
 #
 # Embedding Pyco costs one static library with no dependencies (roadmap D8): no C++ standard library, no exceptions,
@@ -40,8 +41,10 @@ set(forbidden_pattern "^(_ZSt|_ZNSt|_ZNKSt|_Znw|_Zna|_Zdl|_Zda|__cxa_|__gxx_pers
 # pyco::evaluator, the differential library's and the program generator's, anywhere in a name, needed or defined: the
 # library never holds a test oracle or the generator (plans/003 06 R10, 07 R10, 10 R1).
 set(tests_pattern "4pyco(4test|11interpreter|9evaluator|12differential|9generator)[0-9]")
-# The sanitizer runtime, allowed only where the sanitizers are built in.
+# The sanitizer runtime, allowed only where the sanitizers are built in; the profile runtime, only in the coverage
+# preset (plans/003 10 R5).
 set(sanitizer_pattern "^(__asan_|__ubsan_|__sanitizer_|__lsan_)")
+set(coverage_pattern "^__llvm_profile_")
 
 string(REPLACE "\n" ";" lines "${listing}")
 set(defined "")
@@ -88,6 +91,9 @@ foreach(entry IN LISTS needed)
         continue()
     endif()
     if(SANITIZE AND symbol MATCHES "${sanitizer_pattern}")
+        continue()
+    endif()
+    if(COVERAGE AND symbol MATCHES "${coverage_pattern}")
         continue()
     endif()
     list(APPEND violations "${member} ${symbol}")

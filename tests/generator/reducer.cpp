@@ -24,7 +24,10 @@ namespace pyco
             copied->files = {.allocator = allocator};
             copied->ranges = {.allocator = allocator};
             copied->pressure = {.allocator = allocator};
-            bool kept = core::resize(&copied->bytes, program->bytes.count) && core::resize(&copied->files, program->files.count) && core::resize(&copied->ranges, program->ranges.count) && core::resize(&copied->pressure, program->pressure.count);
+            copied->twins = {.allocator = allocator};
+            copied->twin_bytes = {.allocator = allocator};
+            bool kept = core::resize(&copied->bytes, program->bytes.count) && core::resize(&copied->files, program->files.count) && core::resize(&copied->ranges, program->ranges.count) && core::resize(&copied->pressure, program->pressure.count) && core::resize(&copied->twins, program->twins.count) &&
+                        core::resize(&copied->twin_bytes, program->twin_bytes.count);
             for (uint32_t at = 0; kept && at < program->bytes.count; at++)
             {
                 copied->bytes.data[at] = program->bytes.data[at];
@@ -40,6 +43,14 @@ namespace pyco
             for (uint32_t at = 0; kept && at < program->pressure.count; at++)
             {
                 copied->pressure.data[at] = program->pressure.data[at];
+            }
+            for (uint32_t at = 0; kept && at < program->twins.count; at++)
+            {
+                copied->twins.data[at] = program->twins.data[at];
+            }
+            for (uint32_t at = 0; kept && at < program->twin_bytes.count; at++)
+            {
+                copied->twin_bytes.data[at] = program->twin_bytes.data[at];
             }
             if (!kept)
             {
@@ -73,6 +84,10 @@ namespace pyco
             candidate->files = {.allocator = allocator};
             candidate->ranges = {.allocator = allocator};
             candidate->pressure = {.allocator = allocator};
+            // No twins: a twin's failure is never reduced (it is its own reduction), so a candidate's failure is the
+            // program's, and its twins would only cost each judgment their side programs.
+            candidate->twins = {.allocator = allocator};
+            candidate->twin_bytes = {.allocator = allocator};
             bool kept = true;
             int64_t delta = static_cast<int64_t>(replacement.length) - static_cast<int64_t>(range.end - range.first);
             // Every file's path and text again, the chosen one's with the range replaced.

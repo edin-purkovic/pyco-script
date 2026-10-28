@@ -11,7 +11,8 @@
 // bounded by a counter or a range of literals; `break`, `continue` and `return` end the block they are in; calls go
 // only to functions drawn before, so recursion is only the planted, bounded kind. A pressure function keeps up to
 // `pressure_most` values live across a call, so its program may meet E9909, the one diagnostic the oracle allows, and
-// only at that function's name (R12).
+// only at that function's name (R12). With FEATURE_TWINS, folded twins are drawn beside the program, after it, each an
+// expression of typed literals written twice, for the oracle to judge as side programs of their own (R15).
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -45,7 +46,8 @@ namespace pyco
         constexpr uint32_t FEATURE_RECURSION = 1u << 16;      // a recursive function, bounded by its argument
         constexpr uint32_t FEATURE_PRESSURE = 1u << 17;       // a function keeping many values live across a call
         constexpr uint32_t FEATURE_TRAPS = 1u << 18;          // traps planted where a guard would be
-        constexpr uint32_t FEATURE_ALL = (1u << 19) - 1;
+        constexpr uint32_t FEATURE_TWINS = 1u << 19;          // folded twins beside the program (R15)
+        constexpr uint32_t FEATURE_ALL = (1u << 20) - 1;
 
         struct options_t
         {
@@ -183,6 +185,22 @@ namespace pyco
         // The IR's operations, `trap` its table's last row.
         constexpr uint32_t OPCODE_SLOTS = static_cast<uint32_t>(ir::opcode_t::trap) + 1;
 
+        // The most results `main` has.
+        constexpr uint32_t MAIN_RESULTS_MOST = 3;
+
+        // A folded twin (plans/003 10 R15): one expression drawn twice from the same draws, its leaves typed literals,
+        // written once as drawn (`literal`), which the checker folds, and once with each leaf passed through
+        // `_opaque_T` (`opaque`), which the runs compute. It is judged as a side program of its own
+        // (write_twin_program), never inside the program.
+        struct twin_t
+        {
+            ir::type_t type;
+            uint32_t literal_first; // bytes into the program's `twin_bytes`
+            uint32_t literal_length;
+            uint32_t opaque_first;
+            uint32_t opaque_length;
+        };
+
         struct program_t
         {
             const allocator_t *allocator;
@@ -192,10 +210,14 @@ namespace pyco
             core::array_t<char> pressure;  // the pressure functions' names, each followed by a NUL
             uint32_t features;             // the mask it was drawn under
             uint64_t constructs[CONSTRUCT_COUNT];
-            uint64_t operations[OPCODE_SLOTS]; // by ir::opcode_t, each production written
-            uint64_t types[ir::TYPE_COUNT];    // each value declared, by its type
-            uint64_t planted[TRAP_KINDS];      // each trap planted, by its kind
-            uint32_t most_live;                // the most values a pressure function keeps live
+            uint64_t operations[OPCODE_SLOTS];          // by ir::opcode_t, each production written
+            uint64_t types[ir::TYPE_COUNT];             // each value declared, by its type
+            uint64_t planted[TRAP_KINDS];               // each trap planted, by its kind
+            uint32_t most_live;                         // the most values a pressure function keeps live
+            ir::type_t main_results[MAIN_RESULTS_MOST]; // `main`'s results, which a host's signature for it names
+            uint32_t main_result_count;
+            core::array_t<twin_t> twins; // with FEATURE_TWINS
+            core::array_t<char> twin_bytes;
         };
 
         // Draws a program into `program`, which the caller destroys; false when its allocator refused.
@@ -209,6 +231,30 @@ namespace pyco
         core::string_view_t construct_name(construct_t construct);
         // `program` copied into `copy`, which the caller destroys; false when the allocator refused.
         bool copy(const program_t *program, program_t *copy);
+
+        // ---- the twins' side programs (R15) -------------------------------------------------------------------------
+
+        core::string_view_t twin_literal(const program_t *program, uint32_t twin);
+        core::string_view_t twin_opaque(const program_t *program, uint32_t twin);
+
+        // Where a folded side program holds its two literal copies, bytes into its text.
+        struct twin_spans_t
+        {
+            uint32_t constant_first; // `X :: <literal>`'s
+            uint32_t local_first;    // `folded := <literal>`'s, in `main`
+            uint32_t length;         // the literal twin's, the same at both
+        };
+
+        // The side program of a twin of `type`, into `side` (one file, main.pyco, after a line `# twins: T`), which the
+        // caller destroys, with `_opaque_T` for each type its opaque twin passes through:
+        // - folded: `X :: <literal>` and `main` returning X, the literal twin again as a local and the opaque twin, so
+        //   the module constant's folding and the body's are each held to what the run computes;
+        // - else `main` returning the opaque twin alone, which a twin that errs runs to the trap its error pairs with.
+        // False when its allocator refused.
+        bool write_twin_program(ir::type_t type, core::string_view_t literal, core::string_view_t opaque, bool folded, program_t *side, twin_spans_t *spans);
+        // A side program's text read back, as the corpus holds one (`# twins: T`): its type from the mark, its twins
+        // from the lines `X :: ` and `    computed := `. False when the text holds no such program.
+        bool twin_of_text(core::string_view_t text, ir::type_t *type, core::string_view_t *literal, core::string_view_t *opaque);
 
         // ---- reduction (reducer.cpp, R4) ----------------------------------------------------------------------------
 

@@ -3,10 +3,7 @@
 
 #include "cases.h"
 
-#include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <time.h>
 
 using namespace pyco;
@@ -25,42 +22,18 @@ struct _stack_run_t
     vm::ran_t ran;
 };
 
-static void *_run_on_its_own_stack(void *argument)
+static void _run_on_its_own_stack(void *argument)
 {
     _stack_run_t *run = static_cast<_stack_run_t *>(argument);
     run->ran = vm::run(run->machine, run->program, run->function, {&run->argument, 1}, &run->result);
-    return nullptr;
 }
 
-// How many bytes of stack the run takes: it runs on a thread whose stack is painted first, and what it wrote over is
-// what it used, as codegen's case measures its own. 0 when it could not be measured or did not return.
+// How many bytes of stack the run takes, measured on a painted stack (test::stack_used), as codegen's case measures its
+// own. 0 when it could not be measured or did not return.
 static size_t _stack_used(_stack_run_t *run)
 {
-    const size_t size = 1u << 20;
-    const size_t page = 16384;
-    unsigned char *stack = static_cast<unsigned char *>(aligned_alloc(page, size));
-    size_t used = 0;
-    if (stack)
-    {
-        memset(stack, 0xA5, size);
-        pthread_attr_t attributes;
-        pthread_attr_init(&attributes);
-        pthread_attr_setstack(&attributes, stack, size);
-        pthread_t thread;
-        if (pthread_create(&thread, &attributes, _run_on_its_own_stack, run) == 0)
-        {
-            pthread_join(thread, nullptr);
-            size_t untouched = 0;
-            while (untouched < size && stack[untouched] == 0xA5)
-            {
-                untouched++;
-            }
-            used = run->ran == vm::ran_t::returned ? size - untouched : 0;
-        }
-        pthread_attr_destroy(&attributes);
-        free(stack);
-    }
-    return used;
+    size_t used = test::stack_used(_run_on_its_own_stack, run, 1u << 20);
+    return run->ran == vm::ran_t::returned ? used : 0;
 }
 
 void the_cpp_stack_is_constant_in_the_depth(test::context_t *context)

@@ -36,5 +36,6 @@ void a_pressure_function_meets_e9909_or_compiles(pyco::test::context_t *context)
 void the_reducer_keeps_the_failure(pyco::test::context_t *context);
 void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(pyco::test::context_t *context);
 void the_corpus_still_holds(pyco::test::context_t *context);
+void a_twins_entry_replays_as_a_side_pair(pyco::test::context_t *context);
 void a_corpus_file_holds_every_file_of_its_program(pyco::test::context_t *context);
 void the_oracle_reports_each_fault(pyco::test::context_t *context);

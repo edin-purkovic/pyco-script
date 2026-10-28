@@ -40,6 +40,12 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_ASSERTS": "ON", "PYCO_VM_SWITCH_DISPATCH": "ON" }
     },
     {
+      "name": "coverage",
+      "inherits": "base",
+      "displayName": "Coverage: Debug with the library instrumented and the VM's dispatches counted by code (plans/003 10 R5)",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_ASSERTS": "ON", "PYCO_COVERAGE": "ON" }
+    },
+    {
       "name": "gcc",
       "inherits": "base",
       "displayName": "gcc: Debug built with g++-15 (unverified: gcc is not installed here, see docs/claude/verification.md)",
@@ -52,6 +58,7 @@
     { "name": "release", "configurePreset": "release", "jobs": 4 },
     { "name": "sanitize", "configurePreset": "sanitize", "jobs": 4 },
     { "name": "debug-switch", "configurePreset": "debug-switch", "jobs": 4 },
+    { "name": "coverage", "configurePreset": "coverage", "jobs": 4 },
     { "name": "gcc", "configurePreset": "gcc", "jobs": 4 }
   ],
   "testPresets": [
@@ -60,6 +67,7 @@
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } },
     { "name": "sanitize", "configurePreset": "sanitize", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } },
     { "name": "debug-switch", "configurePreset": "debug-switch", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } },
+    { "name": "coverage", "configurePreset": "coverage", "output": { "outputOnFailure": true, "verbosity": "verbose" }, "filter": { "include": { "name": "^pyco-coverage$" } }, "execution": { "jobs": 1, "timeout": 7200 } },
     { "name": "gcc", "configurePreset": "gcc", "output": { "outputOnFailure": true }, "execution": { "jobs": 1, "timeout": 300 } }
   ]
 }

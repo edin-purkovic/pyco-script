@@ -89,7 +89,7 @@ namespace pyco
         // (docs/language 01: E0103's lone carriage return is read as a line ending). The module is what diagnostics'
         // rules about a module, such as "a module that has an error reports no warnings", go by: the files of a module
         // of several share it.
-        add_result_t add_file(registry_t *registry, core::string_view_t path, core::string_view_t text, uint32_t module, uint32_t *file);
+        [[nodiscard]] add_result_t add_file(registry_t *registry, core::string_view_t path, core::string_view_t text, uint32_t module, uint32_t *file);
         // Gives a registered file to another module. A resolver knows a file's module only once its program is
         // assembled, after the file was read and parsed; diagnostics read the module when they finish.
         void set_module(registry_t *registry, uint32_t file, uint32_t module);

@@ -67,10 +67,10 @@ namespace pyco
             array_t<char> bytes; // set `bytes.allocator` to choose where the text lives (0 = the heap)
         };
 
-        bool append(string_builder_t *builder, string_view_t text);
-        bool append_byte(string_builder_t *builder, char byte);
-        bool append_repeated(string_builder_t *builder, char byte, uint32_t count); // `count` copies of `byte`
-        bool append_code_point(string_builder_t *builder, uint32_t code_point);     // a scalar value, else false
+        [[nodiscard]] bool append(string_builder_t *builder, string_view_t text);
+        [[nodiscard]] bool append_byte(string_builder_t *builder, char byte);
+        [[nodiscard]] bool append_repeated(string_builder_t *builder, char byte, uint32_t count); // `count` copies of `byte`
+        [[nodiscard]] bool append_code_point(string_builder_t *builder, uint32_t code_point);     // a scalar value, else false
         string_view_t view(const string_builder_t *builder);
         // The text with a NUL after it, not counted, for C functions such as fprintf; 0 when the allocator refuses.
         const char *c_string(string_builder_t *builder);
@@ -101,6 +101,7 @@ namespace pyco
         struct interner_t
         {
             const allocator_t *allocator; // 0 = the heap
+            uint64_t map_seed;            // its map's seed, taken when the map is first used (plan 003's V13, 10 R8)
             arena_t _bytes;
             hash_map_t<string_view_t, name_t> _ids;
             array_t<string_view_t> _texts; // [id - 1]
@@ -108,7 +109,7 @@ namespace pyco
 
         // The name of `text`, interning it if it is new. False when the allocator refuses, with nothing changed. The
         // empty text is name 0, and interning it allocates nothing.
-        bool intern(interner_t *interner, string_view_t text, name_t *name);
+        [[nodiscard]] bool intern(interner_t *interner, string_view_t text, name_t *name);
         // The text of a name this interner gave.
         string_view_t text_of(const interner_t *interner, name_t name);
         uint32_t name_count(const interner_t *interner); // not counting the empty name

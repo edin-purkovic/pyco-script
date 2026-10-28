@@ -241,7 +241,7 @@ namespace pyco
 
         // One function's state, every array empty and from `allocator`, and its release (codegen.cpp). generate() runs
         // each function through it, and the codegen suite's check case drives one through the same steps.
-        _function_state_t _make_state(const allocator_t *allocator);
+        _function_state_t _make_state(const allocator_t *allocator, uint64_t map_seed);
         void _destroy_state(_function_state_t *state);
 
         bool _value_is_constant(const _function_state_t *state, uint32_t value);
@@ -259,13 +259,13 @@ namespace pyco
         // Lays the function out, plans its operands and allocates its registers, hoisting constants or not as
         // `state->hoisting` says. False when an allocator refused; `out_of_registers` says the allocation needed r255
         // or past it, and `live_past_registers` that it would however the constants were loaded.
-        bool _allocate(_function_state_t *state);
+        [[nodiscard]] bool _allocate(_function_state_t *state);
 
         // ---- emission (emission.cpp) --------------------------------------------------------------------------------
 
         // Emits the allocated function into the builder's open function. False when an allocator refused or the
         // builder limited it (`state->limited`).
-        bool _emit(_function_state_t *state);
+        [[nodiscard]] bool _emit(_function_state_t *state);
         // The scratch a parallel move needs, made once for a whole program.
         _moves_t *_make_moves(const allocator_t *allocator);
         void _destroy_moves(const allocator_t *allocator, _moves_t *moves);
@@ -274,7 +274,7 @@ namespace pyco
 
         // R5's structural check of the emitted function (AQ3): held, violated with its text in `state->message`, or
         // refused.
-        ir::verified_t _check(_function_state_t *state);
+        [[nodiscard]] ir::verified_t _check(_function_state_t *state);
 
         template <typename T>
         bool _fill(core::array_t<T> *array, uint32_t count, const T &value)

@@ -367,6 +367,48 @@ static void list_refusal_changes_nothing(test::context_t *context)
     source::destroy(&registry);
 }
 
+// AQ31: an error the list refused still counts, so a compile can never pass for clean with its only error lost. The
+// report's first allocation is its message's, in the arena, and its second its entry's; a warning refused counts as
+// no error, and both leave the list out of memory.
+static void a_refused_error_still_counts(test::context_t *context)
+{
+    source::registry_t registry = {.allocator = context->allocator};
+    uint32_t file = 0;
+    PYCO_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text("max_health\n"), 0, &file) == source::add_result_t::added);
+    struct _refusal_t
+    {
+        diagnostics::code_t code;
+        uint64_t fail_at;
+        bool error;
+    };
+    static const _refusal_t REFUSALS[] = {
+        {diagnostics::code_t::e0202, 1, true},  // at its message
+        {diagnostics::code_t::e0202, 2, true},  // at its entry
+        {diagnostics::code_t::w0201, 1, false}, // a warning, at its message
+        {diagnostics::code_t::w0201, 2, false}, // a warning, at its entry
+    };
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(REFUSALS); index++)
+    {
+        const _refusal_t &refusal = REFUSALS[index];
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refusal.fail_at};
+        diagnostics::list_t list = {.allocator = core::allocator_of(&tracking)};
+        bool kept = diagnostics::report(&list, refusal.code, _range(&registry, file, 0, 10), core::text("max_health"));
+        PYCO_CHECK(context, !kept && diagnostics::count(&list) == 0 && core::allocation_count(&tracking) == refusal.fail_at);
+        PYCO_CHECK(context, diagnostics::has_errors(&list) == refusal.error && diagnostics::out_of_memory(&list));
+        diagnostics::destroy(&list);
+        PYCO_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        core::destroy(&tracking);
+    }
+    // One allocation past them, the report is kept: the two refused were its message's and its entry's.
+    core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = 3};
+    diagnostics::list_t list = {.allocator = core::allocator_of(&tracking)};
+    PYCO_CHECK(context, diagnostics::report(&list, diagnostics::code_t::e0202, _range(&registry, file, 0, 10), core::text("max_health")) && diagnostics::count(&list) == 1);
+    PYCO_CHECK(context, diagnostics::has_errors(&list) && !diagnostics::out_of_memory(&list));
+    diagnostics::destroy(&list);
+    core::destroy(&tracking);
+    source::destroy(&registry);
+}
+
 // ---- rendering ------------------------------------------------------------------------------------------------------
 
 static void json_escapes_and_lays_out_every_field(test::context_t *context)
@@ -551,15 +593,18 @@ static int32_t _deliberate_overlapping_edits()
     source::registry_t registry = {};
     diagnostics::list_t list = {};
     uint32_t file = 0;
-    source::add_file(&registry, core::text("overlap.pyco"), core::text("abcdef"), 0, &file);
-    diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, file, 1, 2));
-    diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("two edits"));
-    diagnostics::edit(&list, _range(&registry, file, 1, 4), core::text("x"));
-    diagnostics::edit(&list, _range(&registry, file, 3, 5), core::text("y"));
-    diagnostics::finish(&list, &registry); // where the edits are checked, once, against each other
+    bool added = source::add_file(&registry, core::text("overlap.pyco"), core::text("abcdef"), 0, &file) == source::add_result_t::added;
+    if (added)
+    {
+        diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, file, 1, 2));
+        diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("two edits"));
+        diagnostics::edit(&list, _range(&registry, file, 1, 4), core::text("x"));
+        diagnostics::edit(&list, _range(&registry, file, 3, 5), core::text("y"));
+    }
+    bool finished = added && diagnostics::finish(&list, &registry); // where the edits are checked, once, against each other
     diagnostics::destroy(&list);
     source::destroy(&registry);
-    return 0;
+    return finished ? 0 : 1;
 }
 
 static const test::case_t CASES[] = {
@@ -573,6 +618,7 @@ static const test::case_t CASES[] = {
     {"warnings_past_the_limit_are_dropped", warnings_past_the_limit_are_dropped},
     {"an_error_past_the_limit_is_e9905", an_error_past_the_limit_is_e9905},
     {"list_refusal_changes_nothing", list_refusal_changes_nothing},
+    {"a_refused_error_still_counts", a_refused_error_still_counts},
     {"json_escapes_and_lays_out_every_field", json_escapes_and_lays_out_every_field},
     {"text_shows_the_source_and_carets", text_shows_the_source_and_carets},
     {"text_shows_a_window_of_a_long_line", text_shows_a_window_of_a_long_line},

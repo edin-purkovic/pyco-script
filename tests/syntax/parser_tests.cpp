@@ -4,7 +4,6 @@
 
 #include "cases.h"
 
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2228,7 +2227,7 @@ struct _stack_run_t
     uint32_t diagnostics;
 };
 
-static void *_parse_on_its_own_stack(void *argument)
+static void _parse_on_its_own_stack(void *argument)
 {
     _stack_run_t *run = static_cast<_stack_run_t *>(argument);
     _parsed_t parsed = {};
@@ -2236,41 +2235,15 @@ static void *_parse_on_its_own_stack(void *argument)
     run->parsed = parsed.parsed;
     run->diagnostics = diagnostics::count(&parsed.diagnostics);
     _destroy(&parsed);
-    return nullptr;
 }
 
-// How many bytes of stack parsing `source` takes: it runs on a thread whose stack is painted first, and what the
-// parse wrote over is what it used. Grows downward, as every platform Pyco runs on does.
+// How many bytes of stack parsing `source` takes, measured on a painted stack (test::stack_used).
 static size_t _stack_used(test::context_t *context, const char *source, uint32_t *diagnostics_count)
 {
-    const size_t size = 16u << 20;
-    const size_t page = 16384;
-    unsigned char *stack = static_cast<unsigned char *>(aligned_alloc(page, size));
-    if (!stack)
-    {
-        return 0;
-    }
-    memset(stack, 0xA5, size);
-    pthread_attr_t attributes;
-    pthread_attr_init(&attributes);
-    pthread_attr_setstack(&attributes, stack, size);
     _stack_run_t run = {.source = source, .allocator = context->allocator, .parsed = false, .diagnostics = 0};
-    pthread_t thread;
-    size_t used = 0;
-    if (pthread_create(&thread, &attributes, _parse_on_its_own_stack, &run) == 0)
-    {
-        pthread_join(thread, nullptr);
-        size_t untouched = 0;
-        while (untouched < size && stack[untouched] == 0xA5)
-        {
-            untouched++;
-        }
-        used = run.parsed ? size - untouched : 0;
-    }
-    pthread_attr_destroy(&attributes);
-    free(stack);
+    size_t used = test::stack_used(_parse_on_its_own_stack, &run, 16u << 20);
     *diagnostics_count = run.diagnostics;
-    return used;
+    return run.parsed ? used : 0;
 }
 
 void parser_stack_at_the_nesting_limit(test::context_t *context)
@@ -2340,38 +2313,77 @@ static bool _same_tree(const syntax::tree_t *tree, const syntax::tree_t *other)
     return nodes && (tree->extra.count == 0 || memcmp(tree->extra.data, other->extra.data, tree->extra.count * sizeof(uint32_t)) == 0);
 }
 
-void parser_refusal_is_reported(test::context_t *context)
+// Under a refusal sweep, `source` parses either whole, with the same tree, or says it was refused, and leaks nothing.
+// The diagnostics list shares the allocator: when it is the one refused, the tree is whole and the list says it is
+// out of memory. A refusal reached never ends whole, so one swallowed shows (AQ34); past the last allocation the parse
+// is whole, and the sweep ends.
+static bool _parser_sweep(test::context_t *context, const char *source)
 {
-    // Under a refusal sweep, parse either succeeds with the same tree or says it was refused, and leaks nothing. The
-    // diagnostics list shares the allocator: when it is the one refused, the tree is whole and the list says it is
-    // out of memory. The sweep goes on until both are whole.
-    const char *source = "import geometry { point }\n@test_note\nmain :: function(value int) int {\n    total := 0\n    for index in 0 ..< value { total += index }\n    if total > 3 { return 1 } else if ready { return 2 }\n    return match total {\n        0 => 1\n        _ => 2\n    }\n}\nX :: [a.b(c)[0] + 2 * d, \"e {f:3}\", point { .x = 1 } ?? g]\nY :: ready && armed || forced\nZ :: a or b and c";
     _parsed_t reference = {};
     _parse(context, source, &reference);
-    PYCO_REQUIRE(context, reference.parsed);
-    bool clean = true;
+    bool clean = reference.parsed;
+    PYCO_CHECK(context, clean);
     uint64_t fail_at = 1;
-    for (; fail_at < 4000; fail_at++)
+    for (; fail_at < 4000 && clean; fail_at++)
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = fail_at};
         _parsed_t parsed = {};
         _parse(core::allocator_of(&tracking), core::text(source), &parsed);
+        bool reached = fail_at <= core::allocation_count(&tracking);
         bool whole = parsed.parsed && !diagnostics::out_of_memory(&parsed.diagnostics);
         if (parsed.parsed)
         {
             bool listed = diagnostics::count(&parsed.diagnostics) == diagnostics::count(&reference.diagnostics);
-            clean = clean && _same_tree(&parsed.tree, &reference.tree) && (listed || diagnostics::out_of_memory(&parsed.diagnostics));
+            clean = _same_tree(&parsed.tree, &reference.tree) && (listed || diagnostics::out_of_memory(&parsed.diagnostics));
+        }
+        clean = clean && whole != reached;
+        if (!clean)
+        {
+            printf("refusing allocation %llu of the parse: %s, %s\n", static_cast<unsigned long long>(fail_at), reached ? "reached" : "not reached", whole ? "whole" : "refused");
         }
         _destroy(&parsed);
         clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
         core::destroy(&tracking);
-        if (whole)
+        if (!reached)
         {
             break;
         }
     }
-    PYCO_CHECK(context, clean && fail_at > 10 && fail_at < 4000);
     _destroy(&reference);
+    return clean && fail_at > 10 && fail_at < 4000;
+}
+
+void parser_refusal_is_reported(test::context_t *context)
+{
+    PYCO_CHECK(context, _parser_sweep(context, "import geometry { point }\n@test_note\nmain :: function(value int) int {\n    total := 0\n    for index in 0 ..< value { total += index }\n"
+                                               "    if total > 3 { return 1 } else if ready { return 2 }\n    return match total {\n        0 => 1\n        _ => 2\n    }\n}\n"
+                                               "X :: [a.b(c)[0] + 2 * d, \"e {f:3}\", point { .x = 1 } ?? g]\nY :: ready && armed || forced\nZ :: a or b and c"));
+    // E0311's and E0411's machine fixes, whose walks for a call and a write allocate (AQ34): a refusal there ends
+    // the parse refused, never as a fix made manual.
+    PYCO_CHECK(context, _parser_sweep(context, "main :: function(count int) bool {\n    total := 0\n    for index := 0; index < count + 1; index++ {\n        total += index\n    }\n"
+                                               "    return 1 < total + count * 2 < 3\n}\n"));
+    // A `-1` pattern after 0 to 7 definitions and 0 to 7 arms, so across them its integer's push is one that grows
+    // the nodes: the unary made from its refused leaf is no node, never one whose child is the module (AQ36).
+    bool clean = true;
+    for (uint32_t definitions = 0; definitions < 8 && clean; definitions++)
+    {
+        for (uint32_t arms = 0; arms < 8 && clean; arms++)
+        {
+            char text[1024] = "";
+            for (uint32_t definition = 0; definition < definitions; definition++)
+            {
+                strcat(text, "A :: 0\n");
+            }
+            strcat(text, "X :: match v {\n");
+            for (uint32_t arm = 0; arm < arms; arm++)
+            {
+                strcat(text, "    0 => 0\n");
+            }
+            strcat(text, "    -1 => 1\n    _ => 2\n}\n");
+            clean = _parser_sweep(context, text);
+        }
+    }
+    PYCO_CHECK(context, clean);
 }
 
 // ---- fuzz smoke ---------------------------------------------------------------------------------------------------

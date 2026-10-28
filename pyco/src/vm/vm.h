@@ -81,7 +81,7 @@ namespace pyco
         };
 
         // A context with its first stacks; false when the allocator refused them, the context then holding nothing.
-        bool create(const options_t &options, context_t *context);
+        [[nodiscard]] bool create(const options_t &options, context_t *context);
         void destroy(context_t *context);
         // The limits of the context's next entries, each 0 its default as create reads it, between entries. Its stacks
         // keep what they hold, and grow to the new limit's bound when a run needs them to.
@@ -90,6 +90,12 @@ namespace pyco
         // traps with budget_exhausted there (R9). The one function another thread may call on a context; the trap
         // consumes the interrupt.
         void interrupt(context_t *context);
+
+#if PYCO_COVERAGE
+        // How many times each row of the opcode table was dispatched, by every context of the process, by
+        // bytecode::opcode_t (plans/003 10 R5): the coverage preset's alone, which the test runner writes out at exit.
+        core::view_t<const uint64_t> code_counts();
+#endif
 
         enum class ran_t : uint32_t
         {
@@ -102,7 +108,7 @@ namespace pyco
         // results. The entry counts one level, then one step, as a call does. An allocation refused in the run, the
         // register stack's or the frame records' growth, traps with out_of_memory at the call that needed it, or at the
         // entry.
-        ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results);
+        [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results);
 
         // The word offset in its caller's code of the call that made the frame at `frame` of the last entry's, which a
         // trap leaves standing: NO_OFFSET for the entry's.

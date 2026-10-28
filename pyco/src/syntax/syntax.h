@@ -93,7 +93,7 @@ namespace pyco
         // E0101 to E0105, E0107 to E0118, E0120, E9901 and E9906. A `;` is a token: E0106 is the parser's, since in a
         // C-style `for` header the error is E0411 instead. False when an allocator refuses, with `tokens` incomplete;
         // the diagnostics list then says it is out of memory too, or the lexer's own allocation failed.
-        bool lex(const source::registry_t *registry, uint32_t file, core::interner_t *interner, diagnostics::list_t *diagnostics, tokens_t *tokens);
+        [[nodiscard]] bool lex(const source::registry_t *registry, uint32_t file, core::interner_t *interner, diagnostics::list_t *diagnostics, tokens_t *tokens);
         void destroy(tokens_t *tokens);
 
         // ---- the syntax tree (nodes.inc) ----------------------------------------------------------------------------
@@ -181,7 +181,7 @@ namespace pyco
 
         // Lexes one file of `registry` into `tree->tokens`, as `lex` does, then parses it into `tree`, reporting each
         // syntax error once (R3). False when an allocator refuses, with the tree incomplete.
-        bool parse(const source::registry_t *registry, uint32_t file, core::interner_t *interner, diagnostics::list_t *diagnostics, tree_t *tree);
+        [[nodiscard]] bool parse(const source::registry_t *registry, uint32_t file, core::interner_t *interner, diagnostics::list_t *diagnostics, tree_t *tree);
         void destroy(tree_t *tree);
 
         // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
@@ -199,6 +199,6 @@ namespace pyco
         // The tree as text, one node per line indented by its depth: its kind, its text for a name, a literal, an
         // operator or a member, and its range as `line:column-line:column` (K5). The format is stable: golden tests
         // compare it byte for byte. False when `out` can't grow.
-        bool dump(const tree_t *tree, const source::registry_t *registry, core::string_builder_t *out, const dump_options_t &options = {});
+        [[nodiscard]] bool dump(const tree_t *tree, const source::registry_t *registry, core::string_builder_t *out, const dump_options_t &options = {});
     } // namespace syntax
 } // namespace pyco

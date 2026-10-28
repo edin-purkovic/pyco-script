@@ -32,7 +32,7 @@ struct _checked_t
 
 // The files are given in path order, as the resolver will give them. `model_allocator` is the checker's, which the
 // refusal case fails.
-static void _check_files(const allocator_t *allocator, const allocator_t *model_allocator, const _source_t *sources, uint32_t count, _checked_t *checked)
+static void _check_files(const allocator_t *allocator, const allocator_t *model_allocator, const _source_t *sources, uint32_t count, _checked_t *checked, const semantic::check_options_t &options = {})
 {
     *checked = {
         .registry = {.allocator = allocator},
@@ -51,7 +51,8 @@ static void _check_files(const allocator_t *allocator, const allocator_t *model_
         built = source::add_file(&checked->registry, core::text(sources[index].path), core::text(sources[index].text), module, &file) == source::add_result_t::added &&
                 syntax::parse(&checked->registry, file, &checked->interner, &checked->diagnostics, &checked->trees[index]) && semantic::add_file(&checked->program, &checked->trees[index]);
     }
-    checked->checked = built && semantic::check(&checked->program, &checked->registry, &checked->interner, &checked->diagnostics, &checked->model) && diagnostics::finish(&checked->diagnostics, &checked->registry);
+    checked->checked = built && semantic::check(&checked->program, &checked->registry, &checked->interner, &checked->diagnostics, &checked->model, options) &&
+                       diagnostics::finish(&checked->diagnostics, &checked->registry);
 }
 
 static void _check(test::context_t *context, const char *text, _checked_t *checked)
@@ -972,39 +973,59 @@ void checking_is_deterministic(test::context_t *context)
 
 // ---- refusal --------------------------------------------------------------------------------------------------------
 
-void checker_refusal_is_reported(test::context_t *context)
+// Under a refusal sweep of the checker's allocator, `text` checks either whole with the same dump or says it was
+// refused, and leaks nothing. A refusal reached never ends checked, so one swallowed shows (AQ34's class); the sweep
+// ends past the last allocation.
+static bool _refusal_sweep(test::context_t *context, const char *text, const semantic::check_options_t &options)
 {
-    // Under a refusal sweep of the checker's allocator, check either succeeds with the same dump or says it was
-    // refused, and leaks nothing. The sweep goes on until a check is whole.
-    _source_t source = {.path = "main.pyco", .text = "A :: B * 2\nB :: int8(3) + 4\nC :: 1.0 / 3.0\nD :: E\nE :: D\nf :: function(&mutable x int, y float) (int, bool) {\n}\nmax :: 2\nX :: \"text\"\n"};
+    _source_t source = {.path = "main.pyco", .text = text};
     _checked_t reference = {};
-    _check_files(context->allocator, context->allocator, &source, 1, &reference);
-    PYCO_REQUIRE(context, reference.checked);
+    _check_files(context->allocator, context->allocator, &source, 1, &reference, options);
     core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, semantic::dump(&reference.model, &reference.program, &reference.registry, &reference.interner, &expected));
-    bool clean = true;
+    bool clean = reference.checked && semantic::dump(&reference.model, &reference.program, &reference.registry, &reference.interner, &expected);
+    PYCO_CHECK(context, clean);
     uint64_t fail_at = 1;
-    for (; fail_at < 4000; fail_at++)
+    for (; fail_at < 4000 && clean; fail_at++)
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = fail_at};
         _checked_t checked = {};
-        _check_files(context->allocator, core::allocator_of(&tracking), &source, 1, &checked);
+        _check_files(context->allocator, core::allocator_of(&tracking), &source, 1, &checked, options);
         if (checked.checked)
         {
             core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-            clean = clean && semantic::dump(&checked.model, &checked.program, &checked.registry, &checked.interner, &out) && core::equal(core::view(&out), core::view(&expected));
+            clean = semantic::dump(&checked.model, &checked.program, &checked.registry, &checked.interner, &out) && core::equal(core::view(&out), core::view(&expected));
             core::destroy(&out);
         }
-        bool whole = checked.checked;
+        bool reached = fail_at <= core::allocation_count(&tracking);
+        clean = clean && checked.checked != reached;
         _destroy(&checked);
         clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
         core::destroy(&tracking);
-        if (whole)
+        if (!reached)
         {
             break;
         }
     }
-    PYCO_CHECK(context, clean && fail_at > 10 && fail_at < 4000);
     core::destroy(&expected);
     _destroy(&reference);
+    return clean && fail_at > 10 && fail_at < 4000;
+}
+
+void checker_refusal_is_reported(test::context_t *context)
+{
+    PYCO_CHECK(context, _refusal_sweep(context, "A :: B * 2\nB :: int8(3) + 4\nC :: 1.0 / 3.0\nD :: E\nE :: D\nf :: function(&mutable x int, y float) (int, bool) {\n}\nmax :: 2\nX :: \"text\"\n", {}));
+    // With an entry to find (AQ32): a refusal inside a signature leaves that function's type unmade, and the entry's
+    // check, the next phase, must not read it. `main` comes first and takes a parameter, so the signatures' first
+    // push, which allocates, is inside its own list; the entry is E2007's.
+    PYCO_CHECK(context, _refusal_sweep(context,
+                                       "main :: function(seed int) int {\n    total := seed\n    s, t := scale(1.0, 2.0, 3.0)\n    return add(LIMIT, STEP, &mutable total) + int(s + t)\n}\n"
+                                       "LIMIT :: 10\nSTEP :: LIMIT / 5\nadd :: function(a int, b int, &mutable total int) int {\n    total += a\n    return a + b + STEP\n}\n"
+                                       "scale :: function(x float64, y float64, z float64) (float64, float64) {\n    return x * y, z\n}\n",
+                                       {.required_entry = core::text("main")}));
+    // Constants read before they are declared, so resolving the first resolves the rest first, and a body's use of
+    // each: a refusal inside a dependency's resolution is never read as resolved (K2).
+    PYCO_CHECK(context, _refusal_sweep(context,
+                                       "A :: B + C * D\nB :: C + int8(1)\nC :: int8(2) * D\nD :: int8(3)\nE :: 1.5 * F\nF :: G / 2.0\nG :: float64(9.0)\n"
+                                       "main :: function() int {\n    return int(A + B) + int(E + F + G)\n}\n",
+                                       {.required_entry = core::text("main")}));
 }

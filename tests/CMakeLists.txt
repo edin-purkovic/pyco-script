@@ -23,7 +23,7 @@ pyco_configure_target(pyco-evaluator)
 
 # pyco-differential: bytecode held to the IR (plans/003 07 R7, R8, R10), codegen's output run by the evaluator against
 # the interpreter, which the spec and codegen suites share; refused in libpyco.a as the oracles are.
-add_library(pyco-differential STATIC differential/differential.cpp)
+add_library(pyco-differential STATIC differential/differential.cpp differential/refusals.cpp)
 target_include_directories(pyco-differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-differential PUBLIC pyco-interpreter pyco-evaluator)
 pyco_configure_target(pyco-differential)
@@ -67,7 +67,7 @@ pyco_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp dif
 # suite's generated ones, so it builds both suites' helpers.
 pyco_add_suite(vm programs.cpp row_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-differential pyco-interpreter pyco-evaluator)
 # The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through pyco/pyco.h.
-pyco_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp)
+pyco_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp fuzz_tests.cpp)
 # The generator's suite (plans/003 10): its oracle compiles through the IR suite's in-memory resolver and runs through
 # the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
 # is read where it lies, so a new entry needs no rebuild but the glob's.
@@ -83,11 +83,12 @@ target_compile_definitions(pyco-generator-tests PRIVATE
     "PYCO_CORPUS_DIRECTORY=\"${CMAKE_CURRENT_SOURCE_DIR}/corpus/generator\""
     "PYCO_CORPUS_FILES=\"${PYCO_CORPUS_FILES}\"")
 # Every fuzz on its standing seed (plans/003 10 R3), beside each suite's own run on a fresh one: the lexer's and the
-# parser's, the spec suite's mutators and the bytecode fuzz, and the generator's. A failure on one is the same every
-# time, and its line names the seed and the input.
+# parser's, the spec suite's mutators and the bytecode fuzz, the generator's, and the API's (R9). A failure on one is
+# the same every time, and its line names the seed and the input.
 add_test(NAME pyco-syntax-fuzzes-standing-seed COMMAND pyco-syntax-tests lexer_survives_random_input parser_survives_random_expressions --seed=20261027)
 add_test(NAME pyco-spec-fuzzes-standing-seed COMMAND pyco-spec-tests parser_survives_mutated_examples checker_survives_mutated_examples ir_survives_mutated_programs bytecode_survives_mutated_programs --seed=20261027)
 add_test(NAME pyco-generator-standing-seed COMMAND pyco-generator-tests generated_programs_run_alike --seed=20261027)
+add_test(NAME pyco-api-fuzz-standing-seed COMMAND pyco-api-tests api_operations_fuzzed --seed=20261027)
 # One input alone, as a failure's line says to repeat it (R3): at 003-10-1, input 404 of seed 20261025 traps with
 # integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
 add_test(NAME pyco-generator-one-input COMMAND pyco-generator-tests generated_programs_run_alike --seed=20261025 --input=404)
@@ -269,3 +270,41 @@ add_executable(pyco-config-override-check config/override_check.cpp)
 target_include_directories(pyco-config-override-check PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/config/override")
 pyco_configure_target(pyco-config-override-check)
 add_test(NAME pyco-config-override-check COMMAND pyco-config-override-check)
+
+# The coverage run (plans/003 10 R5), in the coverage preset alone: its tool, which sums the VM's count per row that
+# each process writes at exit and names the rows never dispatched, and `pyco-coverage`, which runs every fuzz on its
+# standing seed with the library instrumented and prints a line per module (cmake/pyco_coverage.cmake). Apple's own
+# llvm-profdata and llvm-cov do the merging and the report, found through xcrun; elsewhere on the path.
+if(PYCO_COVERAGE)
+    add_executable(pyco-coverage-codes coverage/codes.cpp)
+    target_link_libraries(pyco-coverage-codes PRIVATE pyco)
+    pyco_configure_target(pyco-coverage-codes)
+    foreach(tool IN ITEMS llvm-profdata llvm-cov)
+        string(MAKE_C_IDENTIFIER "PYCO_${tool}" variable)
+        string(TOUPPER "${variable}" variable)
+        if(APPLE)
+            execute_process(COMMAND xcrun --find ${tool} OUTPUT_VARIABLE found OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE result)
+            if(result EQUAL 0)
+                set(${variable} "${found}")
+            endif()
+        else()
+            find_program(${variable} ${tool})
+        endif()
+        if(NOT ${variable})
+            message(FATAL_ERROR "pyco: the coverage preset needs ${tool}")
+        endif()
+    endforeach()
+    find_program(PYCO_LLDB lldb)
+    add_test(NAME pyco-coverage
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBIN=$<TARGET_FILE_DIR:pyco-spec-tests>"
+            "-DWORK=${CMAKE_BINARY_DIR}/coverage"
+            "-DROOT=${PROJECT_SOURCE_DIR}"
+            -DSEED=20261027
+            "-DPROFDATA=${PYCO_LLVM_PROFDATA}"
+            "-DCOV=${PYCO_LLVM_COV}"
+            "-DCODES=$<TARGET_FILE:pyco-coverage-codes>"
+            "-DDEBUGGER=${PYCO_LLDB}"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_coverage.cmake")
+    set_tests_properties(pyco-coverage PROPERTIES TIMEOUT 7200)
+endif()

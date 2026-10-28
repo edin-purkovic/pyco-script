@@ -12,12 +12,25 @@
 
 using namespace pyco;
 
-static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "refused"};
+static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "refused"};
 static_assert(PYCO_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::refused) + 1, "a name for each check");
+
+static const char *const _TWIN_OUTCOME_NAMES[] = {"alike", "E0308 integer_overflow", "E0304 conversion_out_of_range", "E0306 division_by_zero", "E0307 shift_out_of_range", "E0309 an infinity or NaN", "E0309 inside"};
+static_assert(PYCO_COUNT_OF(_TWIN_OUTCOME_NAMES) == TWIN_OUTCOMES, "a name for each twin outcome");
 
 const char *oracle_check_name(oracle_check_t check)
 {
     return _CHECK_NAMES[static_cast<uint32_t>(check)];
+}
+
+const char *twin_outcome_name(twin_outcome_t outcome)
+{
+    return _TWIN_OUTCOME_NAMES[static_cast<uint32_t>(outcome)];
+}
+
+oracle_report_t empty_report(const allocator_t *allocator)
+{
+    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .runs = 0, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -165,36 +178,41 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
     return going;
 }
 
-void judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault)
+// Each file's path and text with a NUL after it, as the IR suite's resolver reads them, into `texts`, kept while the
+// registry views them, and the files that view them into `files`. False when the allocator refused.
+static bool _files_of(const generator::program_t *program, core::array_t<char> *texts, core::array_t<ir_file_t> *files)
 {
-    *report = {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .runs = 0, .detail = {.bytes = {.allocator = allocator}}};
-    // Each file's path and text with a NUL after it, as the IR suite's resolver reads them, kept while the registry
-    // views them.
-    core::array_t<char> texts = {.allocator = allocator};
-    core::array_t<ir_file_t> files = {.allocator = allocator};
-    core::array_t<uint32_t> offsets = {.allocator = allocator};
+    core::array_t<uint32_t> offsets = {.allocator = texts->allocator};
     bool kept = true;
     for (uint32_t file = 0; file < program->files.count && kept; file++)
     {
         core::string_view_t parts[2] = {generator::path(program, file), generator::text(program, file)};
         for (uint32_t part = 0; part < 2 && kept; part++)
         {
-            kept = core::push(&offsets, texts.count);
+            kept = core::push(&offsets, texts->count);
             for (uint32_t at = 0; at < parts[part].length && kept; at++)
             {
-                kept = core::push(&texts, parts[part].data[at]);
+                kept = core::push(texts, parts[part].data[at]);
             }
-            kept = kept && core::push(&texts, '\0');
+            kept = kept && core::push(texts, '\0');
         }
     }
     for (uint32_t file = 0; file < program->files.count && kept; file++)
     {
-        kept = core::push(&files, ir_file_t{.path = texts.data + offsets.data[2 * file], .text = texts.data + offsets.data[2 * file + 1]});
+        kept = core::push(files, ir_file_t{.path = texts->data + offsets.data[2 * file], .text = texts->data + offsets.data[2 * file + 1]});
     }
-    if (!kept)
+    core::destroy(&offsets);
+    return kept;
+}
+
+void judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault)
+{
+    *report = empty_report(allocator);
+    core::array_t<char> texts = {.allocator = allocator};
+    core::array_t<ir_file_t> files = {.allocator = allocator};
+    if (!_files_of(program, &texts, &files))
     {
         _fail(report, oracle_check_t::refused, core::text("the oracle's copy of the files"));
-        core::destroy(&offsets);
         core::destroy(&files);
         core::destroy(&texts);
         return;
@@ -232,6 +250,15 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
         report->trap = built_run.trap;
         report->steps = built_run.steps;
         report->deepest = built_run.deepest;
+        bool copied = true;
+        for (uint32_t result = 0; result < built_run.results.count && copied; result++)
+        {
+            copied = core::push(&report->results, built_run.results.data[result]);
+        }
+        if (!copied)
+        {
+            _fail(report, oracle_check_t::refused, core::text("the O0 run's results"));
+        }
         core::string_builder_t difference = {.bytes = {.allocator = allocator}};
         if (!optimize_program(&built))
         {
@@ -257,14 +284,309 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
     interpreter::destroy(&optimized_run);
     interpreter::destroy(&built_run);
     destroy(&built);
-    core::destroy(&offsets);
     core::destroy(&files);
     core::destroy(&texts);
+    // R15: then each folded twin, beside the program.
+    for (uint32_t twin = 0; twin < program->twins.count && report->check == oracle_check_t::none; twin++)
+    {
+        judge_twin(allocator, program->twins.data[twin].type, generator::twin_literal(program, twin), generator::twin_opaque(program, twin), report);
+    }
 }
 
 void destroy(oracle_report_t *report)
 {
+    core::destroy(&report->results);
     core::destroy(&report->detail.bytes);
+}
+
+// ---- the twins (R15) ------------------------------------------------------------------------------------------------
+
+// Whether bits of `type` are a float's infinity or NaN, and whether they are a NaN.
+static bool _non_finite(ir::type_t type, uint64_t bits)
+{
+    if (ir::same(type, ir::TYPE_FLOAT32))
+    {
+        return (bits & 0x7F800000u) == 0x7F800000u;
+    }
+    return ir::same(type, ir::TYPE_FLOAT64) && (bits & 0x7FF0000000000000ull) == 0x7FF0000000000000ull;
+}
+
+static bool _nan(ir::type_t type, uint64_t bits)
+{
+    uint64_t fraction = ir::same(type, ir::TYPE_FLOAT32) ? bits & 0x007FFFFFu : bits & 0x000FFFFFFFFFFFFFull;
+    return _non_finite(type, bits) && fraction != 0;
+}
+
+// Two values of `type` as bit_cast reads them (03): bit for bit, so the signed zeros differ, and every NaN is the
+// canonical NaN, whose bits are no part of a value.
+static bool _same_value(ir::type_t type, uint64_t first, uint64_t second)
+{
+    return first == second || (_nan(type, first) && _nan(type, second));
+}
+
+// The trap a folding error pairs with (R15, diagnostics.md and 03's "Constant expressions"), as the outcome counts it;
+// `alike` for a code no trap pairs with.
+static twin_outcome_t _paired(diagnostics::code_t code, ir::trap_t *trap)
+{
+    switch (code)
+    {
+    case diagnostics::code_t::e0308:
+        *trap = ir::trap_t::integer_overflow;
+        return twin_outcome_t::integer_overflow;
+    case diagnostics::code_t::e0304:
+        *trap = ir::trap_t::conversion_out_of_range;
+        return twin_outcome_t::conversion_out_of_range;
+    case diagnostics::code_t::e0306:
+        *trap = ir::trap_t::division_by_zero;
+        return twin_outcome_t::division_by_zero;
+    case diagnostics::code_t::e0307:
+        *trap = ir::trap_t::shift_out_of_range;
+        return twin_outcome_t::shift_out_of_range;
+    default:
+        *trap = ir::trap_t::none;
+        return twin_outcome_t::alike;
+    }
+}
+
+// An error of a literal copy: its code and where it is, from the copy's first byte.
+struct _twin_error_t
+{
+    diagnostics::code_t code;
+    uint32_t first;
+    uint32_t end;
+};
+
+constexpr uint32_t _TWIN_ERRORS_MOST = 16;
+
+struct _twin_errors_t
+{
+    _twin_error_t errors[_TWIN_ERRORS_MOST];
+    uint32_t count;
+};
+
+static void _add_error(_twin_errors_t *errors, diagnostics::code_t code, uint32_t first, uint32_t end)
+{
+    if (errors->count < _TWIN_ERRORS_MOST)
+    {
+        errors->errors[errors->count++] = {.code = code, .first = first, .end = end};
+    }
+}
+
+static bool _append_text(core::string_builder_t *out, const char *text)
+{
+    return core::append(out, core::text(text));
+}
+
+// The folded side program's errors, each at one of its two literal copies, into `constant` and `local`; false, with
+// why in `why`, when one is anywhere else.
+static bool _twin_errors(const built_program_t *built, const generator::twin_spans_t &spans, _twin_errors_t *constant, _twin_errors_t *local, core::string_builder_t *why)
+{
+    for (uint32_t index = 0; index < diagnostics::count(&built->diagnostics); index++)
+    {
+        diagnostics::diagnostic_t shown = diagnostics::diagnostic(&built->diagnostics, index);
+        if (shown.severity != diagnostics::severity_t::error)
+        {
+            continue;
+        }
+        uint32_t first = source::position(&built->registry, shown.range.start).offset;
+        uint32_t end = source::position(&built->registry, shown.range.end).offset;
+        if (first >= spans.constant_first && end <= spans.constant_first + spans.length)
+        {
+            _add_error(constant, shown.code, first - spans.constant_first, end - spans.constant_first);
+        }
+        else if (first >= spans.local_first && end <= spans.local_first + spans.length)
+        {
+            _add_error(local, shown.code, first - spans.local_first, end - spans.local_first);
+        }
+        else
+        {
+            PYCO_UNUSED(_append_text(why, "an error outside the literal copies: ") && core::append(why, diagnostics::code_text(shown.code)) && _append_text(why, " at `") && core::append(why, source::text(&built->registry, shown.range)) && _append_text(why, "`"));
+            return false;
+        }
+    }
+    return true;
+}
+
+// The twin's root operation, its text without the parentheses that enclose all of it, as the checker's range gives an
+// operation: `[first, end)` of `literal`.
+static void _root(core::string_view_t literal, uint32_t *first, uint32_t *end)
+{
+    *first = 0;
+    *end = literal.length;
+    bool enclosed = true;
+    while (enclosed && *end - *first >= 2 && literal.data[*first] == '(' && literal.data[*end - 1] == ')')
+    {
+        uint32_t depth = 0;
+        for (uint32_t at = *first; at < *end && enclosed; at++)
+        {
+            depth += literal.data[at] == '(' ? 1 : 0;
+            depth -= literal.data[at] == ')' ? 1 : 0;
+            enclosed = depth > 0 || at == *end - 1;
+        }
+        *first += enclosed ? 1 : 0;
+        *end -= enclosed ? 1 : 0;
+    }
+}
+
+// What a twin that erred must run to: the first error that pairs with a trap, its trap; else, every error E0309, an
+// infinity or NaN when one is at the twin's root, and nothing more when they are all inside it, since a run carries an
+// infinity on. False, with why, for an error no trap pairs with.
+static bool _expected(const _twin_errors_t *errors, core::string_view_t literal, twin_outcome_t *outcome, ir::trap_t *trap, core::string_builder_t *why)
+{
+    *outcome = twin_outcome_t::non_finite_inside;
+    *trap = ir::trap_t::none;
+    uint32_t root_first = 0;
+    uint32_t root_end = 0;
+    _root(literal, &root_first, &root_end);
+    for (uint32_t index = 0; index < errors->count; index++)
+    {
+        const _twin_error_t &error = errors->errors[index];
+        if (error.code == diagnostics::code_t::e0309)
+        {
+            bool at_root = (error.first == 0 && error.end == literal.length) || (error.first == root_first && error.end == root_end);
+            *outcome = at_root ? twin_outcome_t::non_finite : *outcome;
+            continue;
+        }
+        *outcome = _paired(error.code, trap);
+        if (*outcome == twin_outcome_t::alike)
+        {
+            PYCO_UNUSED(_append_text(why, "an error no trap pairs with: ") && core::append(why, diagnostics::code_text(error.code)));
+            return false;
+        }
+        return true;
+    }
+    return true;
+}
+
+static bool _same_errors(const _twin_errors_t *first, const _twin_errors_t *second)
+{
+    bool same = first->count == second->count;
+    for (uint32_t index = 0; index < first->count && same; index++)
+    {
+        same = first->errors[index].code == second->errors[index].code && first->errors[index].first == second->errors[index].first && first->errors[index].end == second->errors[index].end;
+    }
+    return same;
+}
+
+static bool _append_value(core::string_builder_t *out, uint64_t bits)
+{
+    char text[32];
+    snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(bits));
+    return core::append(out, core::text(text));
+}
+
+// The first error that is not E0309 is the trap the run meets first: the checker computes nothing past an operation
+// that erred, so a twin's errors are of disjoint subtrees; finish() puts them in the order of their places; and a run
+// evaluates left to right, so the first by place is the first it reaches. The generator plants no trap where a run may
+// not reach it (generator.cpp, _planted).
+void judge_twin(const allocator_t *allocator, ir::type_t type, core::string_view_t literal, core::string_view_t opaque, oracle_report_t *report)
+{
+    generator::program_t folded = {.allocator = allocator};
+    generator::program_t alone = {.allocator = allocator};
+    generator::twin_spans_t spans = {};
+    generator::twin_spans_t alone_spans = {};
+    core::array_t<char> texts = {.allocator = allocator};
+    core::array_t<ir_file_t> files = {.allocator = allocator};
+    core::string_builder_t why = {.bytes = {.allocator = allocator}};
+    oracle_report_t run = empty_report(allocator);
+    built_program_t built = {};
+    twin_outcome_t outcome = twin_outcome_t::alike;
+    bool written = generator::write_twin_program(type, literal, opaque, true, &folded, &spans);
+    bool kept = written && _files_of(&folded, &texts, &files);
+    if (kept)
+    {
+        build_program(allocator, files.data, files.count, true, &built);
+    }
+    if (!kept)
+    {
+        _fail(report, oracle_check_t::refused, core::text("a twin's side program"));
+    }
+    else if (built.compiled)
+    {
+        // It folded: X, the local and the opaque twin's run are one value, on every engine and level the oracle holds
+        // the program to.
+        judge(allocator, &folded, &run);
+        report->runs += run.runs;
+        if (run.check == oracle_check_t::refused)
+        {
+            _fail(report, oracle_check_t::refused, core::text("a twin's side program"));
+        }
+        else if (run.check != oracle_check_t::none)
+        {
+            PYCO_UNUSED(_append_text(&why, "its side program failed the oracle's ") && _append_text(&why, oracle_check_name(run.check)) && _append_text(&why, ": ") && core::append(&why, core::view(&run.detail)));
+        }
+        else if (run.trap != ir::trap_t::none)
+        {
+            PYCO_UNUSED(_append_text(&why, "it folded, but its run trapped with ") && core::append(&why, ir::trap_name(run.trap)));
+        }
+        else if (run.results.count != 3 || !_same_value(type, run.results.data[0], run.results.data[2]) || !_same_value(type, run.results.data[1], run.results.data[2]))
+        {
+            PYCO_UNUSED(_append_text(&why, "X, the folded local and the run differ:"));
+            for (uint32_t result = 0; result < run.results.count; result++)
+            {
+                PYCO_UNUSED(_append_text(&why, " ") && _append_value(&why, run.results.data[result]));
+            }
+        }
+    }
+    else
+    {
+        // It erred: at both literal copies alike, and the opaque twin alone runs to the trap the first error pairs
+        // with (or, for E0309, to an infinity or NaN).
+        _twin_errors_t constant = {};
+        _twin_errors_t local = {};
+        ir::trap_t trap = ir::trap_t::none;
+        bool judged = _twin_errors(&built, spans, &constant, &local, &why);
+        if (judged && (constant.count == 0 || !_same_errors(&constant, &local)))
+        {
+            PYCO_UNUSED(_append_text(&why, constant.count == 0 ? "it did not compile, and no error is at X" : "X and the folded local erred unlike"));
+            judged = false;
+        }
+        judged = judged && _expected(&constant, literal, &outcome, &trap, &why);
+        if (judged)
+        {
+            judged = generator::write_twin_program(type, literal, opaque, false, &alone, &alone_spans);
+            destroy(&run);
+            if (judged)
+            {
+                judge(allocator, &alone, &run);
+                report->runs += run.runs;
+            }
+            if (!judged || run.check == oracle_check_t::refused)
+            {
+                _fail(report, oracle_check_t::refused, core::text("a twin's side program"));
+            }
+            else if (run.check != oracle_check_t::none)
+            {
+                PYCO_UNUSED(_append_text(&why, "the opaque twin alone failed the oracle's ") && _append_text(&why, oracle_check_name(run.check)) && _append_text(&why, ": ") && core::append(&why, core::view(&run.detail)));
+            }
+            else if (trap != ir::trap_t::none && run.trap != trap)
+            {
+                PYCO_UNUSED(_append_text(&why, "it erred with ") && core::append(&why, diagnostics::code_text(constant.errors[0].code)) && _append_text(&why, ", but the opaque twin's run ended with ") && core::append(&why, run.trap == ir::trap_t::none ? core::text("a return") : ir::trap_name(run.trap)));
+            }
+            else if (outcome == twin_outcome_t::non_finite && (run.trap != ir::trap_t::none || run.results.count != 1 || !_non_finite(type, run.results.data[0])))
+            {
+                PYCO_UNUSED(_append_text(&why, "it erred with E0309 at its root, but the opaque twin's run gave no infinity or NaN"));
+            }
+        }
+    }
+    if (why.bytes.count > 0)
+    {
+        core::string_view_t side = written ? generator::text(&folded, 0) : core::string_view_t{};
+        PYCO_UNUSED(_append_text(&why, "\n--- the twins\n") && core::append(&why, side) && _append_text(&why, "---"));
+        _fail(report, oracle_check_t::twins, core::view(&why));
+    }
+    else if (report->check == oracle_check_t::none)
+    {
+        report->twin_types[type._value]++;
+        report->twin_outcomes[static_cast<uint32_t>(outcome)]++;
+    }
+    destroy(&run);
+    destroy(&built);
+    generator::destroy(&alone);
+    generator::destroy(&folded);
+    core::destroy(&files);
+    core::destroy(&texts);
+    core::destroy(&why.bytes);
 }
 
 bool fuzz_one(const allocator_t *allocator, const uint8_t *data, size_t size, generator::program_t *program, oracle_report_t *report)
@@ -277,7 +599,7 @@ bool fuzz_one(const allocator_t *allocator, const uint8_t *data, size_t size, ge
     }
     test::random_t random = {.state = seed};
     *program = {.allocator = allocator};
-    *report = {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .runs = 0, .detail = {.bytes = {.allocator = allocator}}};
+    *report = empty_report(allocator);
     if (!generator::generate(&random, generator::DEFAULT_OPTIONS, program))
     {
         return false;

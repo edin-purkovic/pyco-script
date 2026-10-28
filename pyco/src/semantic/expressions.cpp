@@ -224,6 +224,10 @@ namespace pyco
             case symbol_kind_t::constant:
             {
                 _declared_t &declared = core::at(&checker->declared, symbol._value);
+                if (checker->refused)
+                {
+                    return ERROR_OPERAND; // a resolution refused may have left this one, or its walk, unfinished (AQ32)
+                }
                 if (declared.state == _resolution_state_t::unresolved)
                 {
                     // A constant expression's names were resolved first, by the dependency walk; this is a body's
@@ -231,6 +235,10 @@ namespace pyco
                     // started from inside another would recurse on the compiler's stack, which K3 rules out.
                     PYCO_ASSERT(checker->frames.count == 0 && checker->components.count == 0, "a constant resolved outside another's resolution");
                     _resolve_constant(checker, symbol);
+                    if (checker->refused)
+                    {
+                        return ERROR_OPERAND;
+                    }
                 }
                 const symbol_row_t &resolved = _row(checker, symbol);
                 if (resolved.flags & SYMBOL_ERRONEOUS)

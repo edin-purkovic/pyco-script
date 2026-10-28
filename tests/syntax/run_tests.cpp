@@ -783,7 +783,8 @@ static void the_ten_thousand_first_lexical_error_is_e9905(test::context_t *conte
 
 static void lexer_refusal_is_reported(test::context_t *context)
 {
-    // Under a refusal sweep, lex either succeeds with the same tokens or says it was refused, and leaks nothing.
+    // Under a refusal sweep, lex either succeeds with the same tokens or says it was refused, and leaks nothing. A
+    // refusal reached never ends lexed, so one swallowed shows (plans/003 10, AQ34's class).
     const char *source = "main :: function() string {\n    # doc\n    return \"a {b:.2} c {\"d {e}\"}\" + 'x' + 1.5\n}\n";
     _lexed_t reference = {};
     _lex(context, source, &reference);
@@ -801,17 +802,15 @@ static void lexer_refusal_is_reported(test::context_t *context)
         diagnostics::list_t list = {};
         syntax::tokens_t tokens = {.allocator = allocator};
         bool lexed = syntax::lex(&registry, file, &interner, &list, &tokens);
-        if (lexed)
-        {
-            clean = clean && tokens.tokens.count == reference.tokens.tokens.count;
-        }
+        bool reached = fail_at <= core::allocation_count(&tracking);
+        clean = clean && lexed != reached && (!lexed || tokens.tokens.count == reference.tokens.tokens.count);
         syntax::destroy(&tokens);
         core::destroy(&interner);
         diagnostics::destroy(&list);
         source::destroy(&registry);
         clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
         core::destroy(&tracking);
-        if (lexed)
+        if (!reached || !clean)
         {
             break;
         }

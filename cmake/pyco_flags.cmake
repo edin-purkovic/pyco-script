@@ -5,6 +5,9 @@
 #   -ffp-contract=off  no fused multiply-add anywhere: the specification promises the same float results on every
 #                      machine (docs/language/03), and clang fuses a*b+c by default on arm64.
 #   PYCO_ASSERTS       0 or 1, the build's assert setting, which PYCO_ASSERT (pyco/src/internal.h) compiles against.
+#
+# And PYCO_COVERAGE, 0 or 1: the coverage preset's VM counts its dispatches by code and the test runner writes them out
+# (plans/003 10 R5); every program it links takes the profile runtime, which the library's instrumented modules need.
 
 function(pyco_configure_target target)
     set_target_properties(${target} PROPERTIES
@@ -37,5 +40,8 @@ function(pyco_configure_target target)
             target_link_options(${target} PRIVATE -fsanitize=address,undefined)
         endif()
     endif()
-    target_compile_definitions(${target} PRIVATE PYCO_ASSERTS=$<BOOL:${PYCO_ASSERTS}>)
+    target_compile_definitions(${target} PRIVATE PYCO_ASSERTS=$<BOOL:${PYCO_ASSERTS}> PYCO_COVERAGE=$<BOOL:${PYCO_COVERAGE}>)
+    if(PYCO_COVERAGE)
+        target_link_options(${target} PRIVATE -fprofile-instr-generate)
+    endif()
 endfunction()

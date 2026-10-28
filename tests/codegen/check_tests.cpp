@@ -62,7 +62,7 @@ static ir::verified_t _checked(test::context_t *context, built_program_t *built,
         modes[slot] = static_cast<bytecode::parameter_mode_t>(static_cast<uint32_t>(ir->modes.data[function->signature.first_mode + slot]));
     }
     codegen::_lookup_t lookup = {.rows = {.allocator = allocator}};
-    codegen::_function_state_t state = codegen::_make_state(allocator);
+    codegen::_function_state_t state = codegen::_make_state(allocator, 0);
     state.ir = ir;
     state.function = function;
     state.index = index;

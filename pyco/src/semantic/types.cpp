@@ -33,8 +33,10 @@ namespace pyco
             }
             for (uint32_t kind = 0; kind < BUILT_IN_TYPE_COUNT; kind++)
             {
-                core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0});
-                core::push(&table->_same_hash, 0u);
+                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0}) || !core::push(&table->_same_hash, 0u))
+                {
+                    return false; // reserved above, so never
+                }
             }
             return true;
         }
@@ -73,10 +75,15 @@ namespace pyco
             }
             for (uint32_t index = 0; index < operands.count; index++)
             {
-                core::push(&table->operands, operands.data[index]);
+                if (!core::push(&table->operands, operands.data[index]))
+                {
+                    return false; // reserved above, so never
+                }
             }
-            core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count});
-            core::push(&table->_same_hash, previous);
+            if (!core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count}) || !core::push(&table->_same_hash, previous))
+            {
+                return false; // reserved above, so never
+            }
             *type = {handle};
             return true;
         }

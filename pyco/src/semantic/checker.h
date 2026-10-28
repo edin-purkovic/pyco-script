@@ -211,7 +211,10 @@ namespace pyco
             model_t *model;
             const check_options_t *options;
             const allocator_t *allocator;
-            bool refused; // an allocation was refused, so the model is incomplete
+            // An allocation was refused, so the model is incomplete. From then on what the checker does need only be
+            // safe, not right: check() stops at the next phase and returns false, and the compile discards the model.
+            // Within a phase, a result a refused call left unmade is never read as made (plans/003 10, AQ32).
+            bool refused;
             core::hash_map_t<core::name_t, symbol_t> universe;
             core::array_t<_module_scope_t> scopes;    // per module
             core::array_t<_file_scope_t> file_scopes; // per file
@@ -331,6 +334,8 @@ namespace pyco
         // E0202 at a name nothing declares, once per name at the module level and once per name of a body (V3); in a
         // body, E0203 when the name is declared further down (bodies.cpp).
         void _undefined(_checker_t *checker, const _context_t &context, uint32_t name_node);
+        // Records a refusal on the checker. Its helpers are void and record their refusals here, so none returns a
+        // result to drop: the flag is the result, which check() reads at each phase (`refused`'s comment).
         void _refused(_checker_t *checker);
         // The scratch text, cleared, for building one argument.
         core::string_builder_t *_scratch(_checker_t *checker);
@@ -378,7 +383,7 @@ namespace pyco
 
         // ---- universe.cpp -------------------------------------------------------------------------------------------
 
-        bool _build_universe(_checker_t *checker);
+        [[nodiscard]] bool _build_universe(_checker_t *checker);
 
         // ---- constants.cpp ------------------------------------------------------------------------------------------
 

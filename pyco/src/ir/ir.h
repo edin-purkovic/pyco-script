@@ -308,7 +308,7 @@ namespace pyco
         // A function's body, listed once (plans/003 08 AQ10): `_empty_body` gives `function` new empty arrays from
         // `allocator` and leaves the rest of it as it is, so a function made anew from another, copied whole, keeps all
         // that it is; `_destroy_body` frees them.
-        void _empty_body(function_t *function, const allocator_t *allocator);
+        void _empty_body(function_t *function, const allocator_t *allocator, uint64_t map_seed);
         void _destroy_body(function_t *function);
 
         // A program: every function of every module, in symbol id order, each called by its index here (R1). A
@@ -323,6 +323,7 @@ namespace pyco
             core::array_t<char> module_paths;                // every module's dotted path but the root's, once each
             core::hash_map_t<uint32_t, uint32_t> _by_symbol; // a function symbol's id to its index
             int32_t entry;                                   // the model's entry's index, or -1
+            uint64_t map_seed;                               // every map built into it, as `declare` was given (V13)
         };
 
         // ---- building (builder.cpp) ---------------------------------------------------------------------------------
@@ -335,15 +336,22 @@ namespace pyco
         constexpr uint32_t FUNCTION_OPERANDS_BASE = 4096;
         constexpr uint32_t FUNCTION_OPERANDS_PER_BYTE = 32;
 
+        // The builder's options: the seed of every map built into the program and of the builder's own (V13, plans/003
+        // 10 R8), 0 by default.
+        struct build_options_t
+        {
+            uint64_t map_seed;
+        };
+
         // Lists every function of a compiled model, with its signature, and builds none. False when the allocator
         // refuses.
-        bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir);
+        [[nodiscard]] bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options = {});
         // Builds the function at `index` of a declared program from the model (R4), and reports E9908 at its name into
         // `diagnostics` when its IR would pass the limit, leaving it unbuilt. Its builder recurses over the tree's
         // nesting alone (R11). False when an allocator refuses.
-        bool build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index);
+        [[nodiscard]] bool build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index);
         // Declares the program, then builds every function in order.
-        bool build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir);
+        [[nodiscard]] bool build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, const build_options_t &options = {});
         void destroy(program_t *program);
         // The index of a function symbol's function; false when it has none.
         bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index);
@@ -364,7 +372,7 @@ namespace pyco
         // positions, regions and counts. It is the compiler's check on itself, run after the builder and after every
         // pass in every build. On a violation it appends the first one's text to `message`, naming the function, the
         // block, the instruction and the rule. It needs no recursion. Refused when its scratch can't grow.
-        verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message);
+        [[nodiscard]] verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message);
 
         // ---- passes (passes.cpp) ------------------------------------------------------------------------------------
 
@@ -387,11 +395,11 @@ namespace pyco
         // Runs one pass on a built function, which is then compacted and renumbered (R9): its blocks in reverse
         // postorder from the entry, a block's successors in its edges' order, and its values in that walk, each
         // constant at its first use. False when an allocator refused, the function then as it was.
-        bool run_pass(program_t *program, uint32_t function, pass_t pass);
+        [[nodiscard]] bool run_pass(program_t *program, uint32_t function, pass_t pass);
         // Runs R7's passes in order on a built function, verifying it after each (R6). On a violation it appends the
         // pass's name and the verifier's text to `message`; a function not built is one too. Refused when a pass or
         // the verifier was, the function then as the passes before it left it, which still verifies.
-        verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message);
+        [[nodiscard]] verified_t optimize(program_t *program, uint32_t function, core::string_builder_t *message);
 
         // ---- capabilities (capabilities.cpp) ------------------------------------------------------------------------
 
@@ -424,14 +432,14 @@ namespace pyco
         // connected components, found without recursion. In M3 it is a result, not a catalogue code, since no target
         // lacks anything. It is checked on the IR as built, so what it finds never depends on the optimization level,
         // and the passes only remove what a program uses. False when an allocator refused.
-        bool check_capabilities(const program_t *program, uint32_t declared, capabilities_t *result);
+        [[nodiscard]] bool check_capabilities(const program_t *program, uint32_t declared, capabilities_t *result);
 
         // ---- the dump (dump.cpp) ------------------------------------------------------------------------------------
 
         // The program as text, for golden tests (K6): each function's index, name and signature, then a built one's
         // regions and its blocks with their parameters, instructions and edges, each position as `@line:column`. The
         // format is stable: tests compare it byte for byte. False when `out` can't grow.
-        bool dump(const program_t *program, const semantic::model_t *model, const core::interner_t *interner, const source::registry_t *registry, core::string_builder_t *out);
-        bool dump_function(const program_t *program, const semantic::model_t *model, const core::interner_t *interner, const source::registry_t *registry, uint32_t function, core::string_builder_t *out);
+        [[nodiscard]] bool dump(const program_t *program, const semantic::model_t *model, const core::interner_t *interner, const source::registry_t *registry, core::string_builder_t *out);
+        [[nodiscard]] bool dump_function(const program_t *program, const semantic::model_t *model, const core::interner_t *interner, const source::registry_t *registry, uint32_t function, core::string_builder_t *out);
     } // namespace ir
 } // namespace pyco

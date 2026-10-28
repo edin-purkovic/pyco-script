@@ -6,5 +6,8 @@ time, and the build globs them again at each build, so a file added runs with no
 
 - **One program a file,** as the fuzz prints it between `--- the program` and `---`: main.pyco's text, then each
   module's after a line `# file: m_<k>.pyco`, which is no part of either file.
+- **Or one folded twin a file** (plans/003 10 R15), as the fuzz prints a `twins` failure between `--- the twins` and
+  `---`: its side program after a line `# twins: T`, under which replay judges the side pair (`judge_twin`), not a
+  plain program, so its folded X is held to the run.
 - **Its first line,** a Pyco comment: `# broke: <check> at <snapshot>, <seed>/<input>`, the oracle's check that failed,
   the snapshot it failed at, and the `--seed=N --input=K` that drew it.

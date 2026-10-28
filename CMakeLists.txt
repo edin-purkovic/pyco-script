@@ -25,6 +25,7 @@ option(PYCO_BUILD_TESTS "Build Pyco's test suites" ${PYCO_MAIN_PROJECT})
 option(PYCO_ASSERTS "Compile PYCO_ASSERT's checks in (they always type-check)" ${PYCO_ASSERTS_DEFAULT})
 option(PYCO_SANITIZE "Build with the address and undefined-behavior sanitizers, at -O1 (the sanitize preset)" OFF)
 option(PYCO_VM_SWITCH_DISPATCH "Dispatch the VM by a switch, not computed goto (the debug-switch preset; always on MSVC)" OFF)
+option(PYCO_COVERAGE "Instrument the library for coverage and count the VM's dispatches by code (the coverage preset)" OFF)
 set(PYCO_CONFIG_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/pyco/config" CACHE PATH
     "The directory holding pyco_config.h: point it at a copy of your own to change Pyco's constants")
 
@@ -55,6 +56,11 @@ function(pyco_add_module module)
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
     pyco_configure_target(pyco-${module})
+    # The library alone is measured (plans/003 10 R5): its modules carry the profile's counters and the coverage
+    # mapping, and the tests, built without them, are not counted.
+    if(PYCO_COVERAGE)
+        target_compile_options(pyco-${module} PRIVATE -fprofile-instr-generate -fcoverage-mapping)
+    endif()
 endfunction()
 
 pyco_add_module(core
@@ -155,6 +161,7 @@ if(CMAKE_NM)
             "-DNM=${CMAKE_NM}"
             "-DARCHIVE=$<TARGET_FILE:pyco>"
             "-DSANITIZE=${PYCO_SANITIZE}"
+            "-DCOVERAGE=${PYCO_COVERAGE}"
             "-DMACHO=$<BOOL:${APPLE}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_dependency_check.cmake"
         COMMAND "${CMAKE_COMMAND}" -E touch "${PYCO_DEPENDENCY_STAMP}"
@@ -195,15 +202,9 @@ endif()
 # reruns whenever one of them changes, and leaves a stamp only when it passes, as the dependency check does. The
 # library depends on it, and every target on the library, so a long comment fails the build of any target.
 if(PYCO_MAIN_PROJECT)
-    file(GLOB_RECURSE PYCO_COLUMN_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES false RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/pyco/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/pyco/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/pyco/*.inc"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.inc"
-        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*.cmake"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/tools/*.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/pyco/*CMakeLists.txt" "${CMAKE_CURRENT_SOURCE_DIR}/tests/*CMakeLists.txt"
-        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/*CMakeLists.txt")
-    list(APPEND PYCO_COLUMN_FILES CMakeLists.txt)
-    list(SORT PYCO_COLUMN_FILES)
+    # The list is cmake/pyco_column_files.cmake's, which the check run by itself on a tree reads too.
+    include(cmake/pyco_column_files.cmake)
+    pyco_column_files("${CMAKE_CURRENT_SOURCE_DIR}" PYCO_COLUMN_FILES)
     set(PYCO_COLUMN_LIST "${CMAKE_CURRENT_BINARY_DIR}/pyco_column_files.txt")
     list(JOIN PYCO_COLUMN_FILES "\n" PYCO_COLUMN_TEXT)
     file(WRITE "${PYCO_COLUMN_LIST}" "${PYCO_COLUMN_TEXT}\n")

@@ -3,12 +3,19 @@
 // way, then verified on the heap, whose verdict is accepted or rejected and never refused. A rejection is counted by
 // its rule. An accepted mutant runs each of its functions in the evaluator's trusting mode, where a broken assumption
 // is the verifier's gap, then on the VM, held to the evaluator's run (plans/003 09 R8), whose debug net asserts what
-// the verifier proved; on `sanitize` ASan and UBSan watch the verifier and the runs alike. The mutations are
-// blind (a bit, a byte, a word) and structured, each found in the unmutated block, so the structured ones reach the
-// code's rules: an instruction's register, opcode or second word, a record's field, a section's extent, a table's word,
-// a debug entry, a switch's table named by a second switch or by none (AQ14), a load's type, a trap's code and a
-// parameter's mode (plans/003 09 R14); and the block itself cut short or misaligned, each copied to an allocation of
-// exactly its bytes (R23).
+// the verifier proved, and is read as the API reads it, its names and modes and a trapping run's position and path
+// (plans/003 10 R11); on `sanitize` ASan and UBSan watch the verifier and the runs alike. The mutations are blind (a
+// bit, a byte, a word) and structured, each found in the unmutated block, so the structured ones reach the code's
+// rules: an instruction's register, opcode or second word, a record's field, a section's extent, a table's word, a
+// table directory's entry, near or far past the tables, which table_extent must reject, a debug entry, a switch's table
+// named by a second switch or by none (AQ14), or its index moved past its function's tables, which table_index must
+// reject, a load's type, a trap's code, a parameter's mode (plans/003 09 R14), a read after a call moved into its
+// clobber (DV2's, plans/003 10 R12); the mutations of a table and of a trap drawn from the blocks that have one, so
+// each rule is reached by aim, not by chance (AQ39); the block itself cut short or misaligned, each copied to an
+// allocation of exactly its bytes (R23); and three that keep the program valid, which the verifier must accept: two
+// independent instructions swapped, two registers exchanged over a function, and a call without arguments run twice.
+// Such a mutant must also compute what its unmutated block computes (BF3's oracle): a mutation the verifier can't tell
+// from a valid one, such as a branch moved by one instruction, is caught by what it computes.
 
 #include "cases.h"
 
@@ -45,17 +52,22 @@ enum class _mutation_t : uint32_t
     record_field,
     section,
     table_word,
+    directory_entry,
     debug_entry,
     table_use,
     load_type,
     trap_code,
     parameter_mode,
+    clobbered_read,
+    swapped,
+    renamed,
     cut,
     misaligned,
+    call_duplicated,
     count,
 };
 
-static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "the block cut short", "the block misaligned"};
+static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated"};
 static_assert(PYCO_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
@@ -83,6 +95,15 @@ static bool _copy(const uint8_t *block, uint32_t size, uint32_t offset, _copy_t 
     return copy->allocation != nullptr;
 }
 
+// An allocation of exactly `size` bytes for a block built in it, nothing copied; false when the heap refused.
+static bool _blank(uint32_t size, _copy_t *copy)
+{
+    copy->allocated = size;
+    copy->allocation = static_cast<uint8_t *>(core::allocate(HEAP, size, 8));
+    copy->program = {.allocator = nullptr, .block = copy->allocation, .size = size};
+    return copy->allocation != nullptr;
+}
+
 static void _free_copy(_copy_t *copy)
 {
     core::free(HEAP, copy->allocation, copy->allocated, 8);
@@ -96,6 +117,9 @@ struct _change_t
     uint32_t offset; // in the block, in bytes
     uint64_t before; // the word, or an instruction's two, the second in the high half
     uint64_t after;
+    uint32_t trapping_pairs; // a swap's: the independent pairs it turned away, both able to trap
+    bool expects;            // an aimed mutation's: the verifier must reject it by `expected` (AQ39)
+    bytecode::rule_t expected;
 };
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
@@ -113,6 +137,10 @@ static void _set_word(uint8_t *block, uint32_t offset, uint32_t word, _change_t 
     change->after = word;
     memcpy(block + offset, &word, sizeof(word));
 }
+
+// A table directory's entry far past the tables, from it to twice it: the table it names lies 4 to 8 GiB past them,
+// where a read faults, so a verifier that reads a table before it checks where the table begins is seen.
+static constexpr uint32_t _FAR_ENTRY = 1u << 30;
 
 // A small value or any: the structured mutations mostly move a value by a little, so they meet the rules' edges.
 static uint32_t _nudged(test::random_t *random, uint32_t value)
@@ -193,7 +221,8 @@ static void _set_instruction(uint8_t *block, uint32_t offset, const instruction_
 
 // A switch of the unmutated block, at random, its table named by a second switch, another two-word instruction of its
 // function made one, or by none, the switch made a jump to its default (AQ14), so table_use is reached whether or not
-// any function has two switches. False when the block has no switch.
+// any function has two switches; or the switch's index moved past its function's tables, a little or far, which
+// table_index must reject (AQ39). False when the block has no switch.
 static bool _misuse_a_table(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
     instruction_t instruction = {};
@@ -212,7 +241,8 @@ static bool _misuse_a_table(const bytecode::program_t *program, uint8_t *block, 
         return false;
     }
     uint32_t pick = test::below(random, switches);
-    bool twice = test::below(random, 2) == 0;
+    uint32_t shape = test::below(random, 3);
+    bool twice = shape == 0;
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
         bytecode::function_t chosen = bytecode::function(program, function);
@@ -221,6 +251,15 @@ static bool _misuse_a_table(const bytecode::program_t *program, uint8_t *block, 
             if (bytecode::opcode_info(instruction.opcode).format != format_t::switch_table || pick-- != 0)
             {
                 continue;
+            }
+            if (shape == 2)
+            {
+                uint32_t past = chosen.table_count + (test::below(random, 2) == 0 ? test::below(random, 4) : test::below(random, _FAR_ENTRY));
+                instruction_t moved = {.opcode = instruction.opcode, .a = instruction.a, .b = 0, .c = 0, .d = 0, .word = past};
+                _set_instruction(block, static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(chosen.code.data + at) - program->block), moved, change);
+                change->expects = true;
+                change->expected = bytecode::rule_t::table_index;
+                return true;
             }
             instruction_t other = {};
             uint32_t other_words = 0;
@@ -296,6 +335,597 @@ static void _set_byte(uint8_t *block, uint32_t offset, uint32_t index, uint32_t 
 }
 
 // The mutation `change` names, of `block`, the unmutated `program`'s copy, in place.
+// ---- the mutations that keep a program valid, and DV2's (plans/003 10 R12) ---------------------------------------
+
+// Whether a mutation keeps the program valid, so the verifier must accept it: shapes codegen never makes, which the
+// evaluator and the VM must still run alike.
+static bool _keeps_valid(_mutation_t mutation)
+{
+    return mutation == _mutation_t::swapped || mutation == _mutation_t::renamed || mutation == _mutation_t::call_duplicated;
+}
+
+// The fields of an instruction that name a register it reads or writes, by its format; a call's window and a return's
+// run are positional, and none of them.
+struct _register_fields_t
+{
+    uint8_t *fields[4];
+    uint32_t count;
+    uint32_t reads_from; // the first field read: those before it are written
+};
+
+static _register_fields_t _register_fields(instruction_t *instruction)
+{
+    switch (bytecode::opcode_info(instruction->opcode).format)
+    {
+    case format_t::abc:
+    case format_t::abc_count:
+        return {.fields = {&instruction->a, &instruction->b, &instruction->c}, .count = 3, .reads_from = 1};
+    case format_t::abcd:
+        return {.fields = {&instruction->a, &instruction->b, &instruction->c, &instruction->d}, .count = 4, .reads_from = 1};
+    case format_t::ab:
+    case format_t::ab_immediate:
+        return {.fields = {&instruction->a, &instruction->b}, .count = 2, .reads_from = 1};
+    case format_t::a_type_immediate:
+    case format_t::a_type_constant:
+        return {.fields = {&instruction->a}, .count = 1, .reads_from = 1};
+    case format_t::branch_registers:
+    case format_t::branch_registers_unless:
+        return {.fields = {&instruction->a, &instruction->b}, .count = 2, .reads_from = 0};
+    case format_t::branch_short:
+    case format_t::branch_bool:
+    case format_t::branch_bool_unless:
+    case format_t::switch_table:
+        return {.fields = {&instruction->a}, .count = 1, .reads_from = 0};
+    default:
+        return {.count = 0};
+    }
+}
+
+// The function's instructions' word offsets, decoded, into `offsets`; false when one does not decode.
+static bool _offsets(const bytecode::function_t &function, core::array_t<uint32_t> *offsets)
+{
+    instruction_t instruction = {};
+    uint32_t words = 0;
+    core::clear(offsets);
+    for (uint32_t at = 0; at < function.code.count; at += words)
+    {
+        if (!bytecode::decode(function.code.data, function.code.count, at, &instruction, &words) || !core::push(offsets, at))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool _ends_flow(format_t format)
+{
+    return format == format_t::jump || format == format_t::switch_table || format == format_t::return_values || format == format_t::trap;
+}
+
+// DV2's mutation (08's ruling): a register a later instruction reads moved into what a call clobbers, past its results,
+// the read reached from the call with nothing writing it between, so the read is of a register the call left unset
+// whatever the paths join, and only the call's clobber rejects it. False when no function has such a call and read.
+static bool _clobbered_read(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    core::array_t<uint32_t> offsets = {.allocator = HEAP};
+    uint32_t count = bytecode::function_count(program);
+    uint32_t first = count == 0 ? 0 : test::below(random, count);
+    bool done = false;
+    for (uint32_t tried = 0; tried < count && !done; tried++)
+    {
+        uint32_t function = (first + tried) % count;
+        bytecode::function_t shown = bytecode::function(program, function);
+        if (!_offsets(shown, &offsets))
+        {
+            break;
+        }
+        for (uint32_t index = 0; index < offsets.count && !done; index++)
+        {
+            instruction_t call = {};
+            uint32_t words = 0;
+            PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &call, &words));
+            uint32_t clobbered = static_cast<uint32_t>(call.a) + call.c;
+            if (bytecode::opcode_info(call.opcode).format != format_t::call || clobbered >= shown.frame_size || test::below(random, 2) == 0)
+            {
+                continue;
+            }
+            uint32_t moved = clobbered + test::below(random, shown.frame_size - clobbered);
+            for (uint32_t next = index + 1; next < offsets.count && !done; next++)
+            {
+                instruction_t read = {};
+                PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[next], &read, &words));
+                _register_fields_t fields = _register_fields(&read);
+                if (fields.reads_from < fields.count)
+                {
+                    *fields.fields[fields.reads_from + test::below(random, fields.count - fields.reads_from)] = static_cast<uint8_t>(moved);
+                    uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + offsets.data[next]) - program->block);
+                    uint32_t encoded[2] = {};
+                    PYCO_UNUSED(bytecode::encode(read, encoded));
+                    _set_word(block, at, encoded[0], change);
+                    if (words == 2)
+                    {
+                        memcpy(block + at + 4, &encoded[1], sizeof(encoded[1])); // abcd's d is the second word's low byte
+                    }
+                    done = true;
+                    break;
+                }
+                bytecode::registers_t registers = {};
+                bytecode::registers_of(read, &registers);
+                bool written = false;
+                for (uint32_t write = 0; write < registers.write_count; write++)
+                {
+                    written = written || registers.writes[write] == moved;
+                }
+                format_t format = bytecode::opcode_info(read.opcode).format;
+                if (written || _ends_flow(format) || format == format_t::call)
+                {
+                    break;
+                }
+            }
+        }
+    }
+    core::destroy(&offsets);
+    return done;
+}
+
+// Whether the function's code jumps to word offset `target`: a branch's or a jump's target, or a table's entry or
+// default from a switch.
+static bool _is_target(const bytecode::program_t *program, uint32_t function, const core::array_t<uint32_t> *offsets, uint32_t target)
+{
+    bytecode::function_t shown = bytecode::function(program, function);
+    for (uint32_t index = 0; index < offsets->count; index++)
+    {
+        instruction_t instruction = {};
+        uint32_t words = 0;
+        uint32_t at = offsets->data[index];
+        PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words));
+        format_t format = bytecode::opcode_info(instruction.opcode).format;
+        int64_t end = static_cast<int64_t>(at) + words;
+        bool branches = format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless;
+        if (branches && end + static_cast<int32_t>(instruction.word) == target)
+        {
+            return true;
+        }
+        if (format == format_t::switch_table && instruction.word < shown.table_count)
+        {
+            bytecode::table_t table = bytecode::table(program, function, instruction.word);
+            bool hit = end + table.default_offset == target;
+            for (uint32_t entry = 0; entry < table.count && !hit; entry++)
+            {
+                hit = end + table.offsets[entry] == target;
+            }
+            if (hit)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Two adjacent instructions of one block swapped: of one size, neither a branch, a call, a return or a trap, at most
+// one able to trap, neither reading or writing what the other writes, and the second no jump's target, so every path
+// runs both, in either order, and ends as it did: a trap is the same one, and else the same values are left. False
+// when no function has such a pair.
+static bool _swap_independent(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    core::array_t<uint32_t> offsets = {.allocator = HEAP};
+    uint32_t count = bytecode::function_count(program);
+    uint32_t first = count == 0 ? 0 : test::below(random, count);
+    bool done = false;
+    for (uint32_t tried = 0; tried < count && !done; tried++)
+    {
+        uint32_t function = (first + tried) % count;
+        bytecode::function_t shown = bytecode::function(program, function);
+        if (!_offsets(shown, &offsets) || offsets.count < 2)
+        {
+            continue;
+        }
+        uint32_t start = test::below(random, offsets.count - 1);
+        for (uint32_t step = 0; step + 1 < offsets.count && !done; step++)
+        {
+            uint32_t index = (start + step) % (offsets.count - 1);
+            instruction_t pair[2] = {};
+            uint32_t words[2] = {};
+            bytecode::registers_t registers[2] = {};
+            bool simple = true;
+            uint32_t trapping = 0;
+            for (uint32_t which = 0; which < 2; which++)
+            {
+                PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index + which], &pair[which], &words[which]));
+                bytecode::registers_of(pair[which], &registers[which]);
+                format_t format = bytecode::opcode_info(pair[which].opcode).format;
+                simple = simple && (format == format_t::abc || format == format_t::abc_count || format == format_t::abcd || format == format_t::ab || format == format_t::ab_immediate || format == format_t::a_type_immediate || format == format_t::a_type_constant);
+                trapping += bytecode::opcode_info(pair[which].opcode).traps != 0 ? 1 : 0;
+            }
+            if (!simple || words[0] != words[1] || _is_target(program, function, &offsets, offsets.data[index + 1]))
+            {
+                continue;
+            }
+            bool independent = true;
+            for (uint32_t which = 0; which < 2 && independent; which++)
+            {
+                const bytecode::registers_t &writer = registers[which];
+                const bytecode::registers_t &other = registers[1 - which];
+                for (uint32_t write = 0; write < writer.write_count && independent; write++)
+                {
+                    for (uint32_t read = 0; read < other.read_count; read++)
+                    {
+                        independent = independent && other.reads[read] != writer.writes[write];
+                    }
+                    for (uint32_t written = 0; written < other.write_count; written++)
+                    {
+                        independent = independent && other.writes[written] != writer.writes[write];
+                    }
+                }
+            }
+            if (!independent)
+            {
+                continue;
+            }
+            if (trapping > 1)
+            {
+                change->trapping_pairs++;
+                continue;
+            }
+            uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + offsets.data[index]) - program->block);
+            uint32_t bytes = 4 * words[0];
+            uint8_t held[8] = {};
+            change->offset = at;
+            change->before = _word_at(block, at) | static_cast<uint64_t>(_word_at(block, at + bytes)) << 32;
+            memcpy(held, block + at, bytes);
+            memmove(block + at, block + at + bytes, bytes);
+            memcpy(block + at + bytes, held, bytes);
+            // The debug entries go with their instructions (debug_missing): both swapped in place, so their order
+            // holds, or the one moved to the other's offset.
+            const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+            const bytecode::_function_record_t *records = reinterpret_cast<const bytecode::_function_record_t *>(program->block + header->sections[static_cast<uint32_t>(bytecode::_section_t::functions)].offset);
+            bytecode::debug_entry_t *entries = reinterpret_cast<bytecode::debug_entry_t *>(block + header->sections[static_cast<uint32_t>(bytecode::_section_t::debug)].offset) + records[function].debug_first;
+            uint32_t first_entry = UINT32_MAX;
+            uint32_t second_entry = UINT32_MAX;
+            for (uint32_t entry = 0; entry < shown.entries.count; entry++)
+            {
+                first_entry = shown.entries.data[entry].offset == offsets.data[index] ? entry : first_entry;
+                second_entry = shown.entries.data[entry].offset == offsets.data[index + 1] ? entry : second_entry;
+            }
+            if (first_entry != UINT32_MAX && second_entry != UINT32_MAX)
+            {
+                bytecode::debug_entry_t kept = entries[first_entry];
+                entries[first_entry] = entries[second_entry];
+                entries[second_entry] = kept;
+                entries[second_entry].offset = offsets.data[index + 1];
+                entries[first_entry].offset = offsets.data[index];
+            }
+            else if (first_entry != UINT32_MAX)
+            {
+                entries[first_entry].offset = offsets.data[index + 1];
+            }
+            else if (second_entry != UINT32_MAX)
+            {
+                entries[second_entry].offset = offsets.data[index];
+            }
+            change->after = _word_at(block, at) | static_cast<uint64_t>(_word_at(block, at + bytes)) << 32;
+            done = true;
+        }
+    }
+    core::destroy(&offsets);
+    return done;
+}
+
+// A register renamed over the whole of a function, every read and write of it, to another, whose own reads and writes
+// take the first's name, or to one the function never names: two registers exchanged, each over all of its ranges.
+// Neither is a parameter, any call's window or past it, or a return's run, so no position fixes either. False when
+// no function has two such registers.
+static bool _rename_register(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    core::array_t<uint32_t> offsets = {.allocator = HEAP};
+    uint32_t count = bytecode::function_count(program);
+    uint32_t first = count == 0 ? 0 : test::below(random, count);
+    bool done = false;
+    for (uint32_t tried = 0; tried < count && !done; tried++)
+    {
+        uint32_t function = (first + tried) % count;
+        bytecode::function_t shown = bytecode::function(program, function);
+        if (!_offsets(shown, &offsets))
+        {
+            continue;
+        }
+        // The registers below every window, and which of them the code names, and whether positionally.
+        uint32_t below = shown.frame_size;
+        bool named[bytecode::FRAME_REGISTERS_MAXIMUM] = {};
+        bool fixed[bytecode::FRAME_REGISTERS_MAXIMUM] = {}; // named where a position fixes it, or a field not listed
+        for (uint32_t index = 0; index < offsets.count; index++)
+        {
+            instruction_t instruction = {};
+            uint32_t words = 0;
+            PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
+            format_t format = bytecode::opcode_info(instruction.opcode).format;
+            below = format == format_t::call && instruction.a < below ? instruction.a : below;
+            bytecode::registers_t registers = {};
+            bytecode::registers_of(instruction, &registers);
+            uint32_t namings[bytecode::FRAME_REGISTERS_MAXIMUM] = {};
+            for (uint32_t read = 0; read < registers.read_count; read++)
+            {
+                namings[registers.reads[read]]++;
+                fixed[registers.reads[read]] = fixed[registers.reads[read]] || format == format_t::return_values;
+            }
+            for (uint32_t write = 0; write < registers.write_count; write++)
+            {
+                namings[registers.writes[write]]++;
+            }
+            // A register named more often than the listed fields hold it is named where the fields do not reach.
+            _register_fields_t fields = _register_fields(&instruction);
+            for (uint32_t index_named = 0; index_named < bytecode::FRAME_REGISTERS_MAXIMUM; index_named++)
+            {
+                uint32_t held = 0;
+                for (uint32_t field = 0; field < fields.count; field++)
+                {
+                    held += *fields.fields[field] == index_named ? 1 : 0;
+                }
+                named[index_named] = named[index_named] || namings[index_named] > 0 || held > 0;
+                fixed[index_named] = fixed[index_named] || namings[index_named] > held;
+            }
+        }
+        uint32_t from = UINT32_MAX;
+        uint32_t to = UINT32_MAX;
+        uint32_t parameters = static_cast<uint32_t>(shown.parameters.count);
+        uint32_t span = below > parameters ? below - parameters : 0;
+        uint32_t pick = span == 0 ? 0 : test::below(random, span);
+        for (uint32_t step = 0; step < span; step++)
+        {
+            uint32_t candidate = parameters + (pick + step) % span;
+            bool free = !fixed[candidate];
+            if (from == UINT32_MAX && named[candidate] && free)
+            {
+                from = candidate;
+            }
+            else if (to == UINT32_MAX && free)
+            {
+                to = candidate;
+            }
+        }
+        if (from == UINT32_MAX || to == UINT32_MAX)
+        {
+            continue;
+        }
+        change->offset = UINT32_MAX;
+        for (uint32_t index = 0; index < offsets.count; index++)
+        {
+            instruction_t instruction = {};
+            uint32_t words = 0;
+            PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
+            _register_fields_t fields = _register_fields(&instruction);
+            bool renamed = false;
+            for (uint32_t field = 0; field < fields.count; field++)
+            {
+                uint8_t held = *fields.fields[field];
+                renamed = renamed || held == from || held == to;
+                *fields.fields[field] = held == from ? static_cast<uint8_t>(to) : held == to ? static_cast<uint8_t>(from)
+                                                                                             : held;
+            }
+            if (!renamed)
+            {
+                continue;
+            }
+            uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + offsets.data[index]) - program->block);
+            uint32_t encoded[2] = {};
+            PYCO_UNUSED(bytecode::encode(instruction, encoded));
+            if (change->offset == UINT32_MAX)
+            {
+                change->offset = at;
+                change->before = from;
+                change->after = to;
+            }
+            memcpy(block + at, encoded, 4 * words);
+        }
+        done = true;
+    }
+    core::destroy(&offsets);
+    return done;
+}
+
+// A call with no arguments, at random, run twice: its two words copied after it, every later section, the later
+// functions' code, the function's branches, tables and debug entries that cross the copy moved by its two words, so a
+// jump that reached the call's next instruction still does. False when no call has no arguments.
+static bool _duplicate_call(const bytecode::program_t *program, test::random_t *random, _copy_t *mutant, _change_t *change)
+{
+    core::array_t<uint32_t> offsets = {.allocator = HEAP};
+    uint32_t count = bytecode::function_count(program);
+    uint32_t first = count == 0 ? 0 : test::below(random, count);
+    uint32_t function = UINT32_MAX;
+    uint32_t call_at = 0;
+    for (uint32_t tried = 0; tried < count && function == UINT32_MAX; tried++)
+    {
+        uint32_t candidate = (first + tried) % count;
+        bytecode::function_t shown = bytecode::function(program, candidate);
+        if (!_offsets(shown, &offsets))
+        {
+            continue;
+        }
+        uint32_t calls = 0;
+        for (uint32_t pass = 0; pass < 2 && function == UINT32_MAX; pass++)
+        {
+            uint32_t pick = pass == 1 && calls > 0 ? test::below(random, calls) : 0;
+            for (uint32_t index = 0; index < offsets.count; index++)
+            {
+                instruction_t instruction = {};
+                uint32_t words = 0;
+                PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
+                if (bytecode::opcode_info(instruction.opcode).format != format_t::call || instruction.b != 0)
+                {
+                    continue;
+                }
+                if (pass == 0)
+                {
+                    calls++;
+                }
+                else if (pick-- == 0)
+                {
+                    function = candidate;
+                    call_at = offsets.data[index];
+                    break;
+                }
+            }
+            if (calls == 0)
+            {
+                break;
+            }
+        }
+    }
+    if (function == UINT32_MAX)
+    {
+        core::destroy(&offsets);
+        return false;
+    }
+    bytecode::function_t shown = bytecode::function(program, function);
+    PYCO_UNUSED(_offsets(shown, &offsets));
+    const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+    const bytecode::_extent_t code = header->sections[static_cast<uint32_t>(bytecode::_section_t::code)];
+    const bytecode::_function_record_t *records = reinterpret_cast<const bytecode::_function_record_t *>(program->block + header->sections[static_cast<uint32_t>(bytecode::_section_t::functions)].offset);
+    uint32_t inserted = call_at + 2; // the copy's word offset in its function, where the call's next instruction was
+    uint32_t byte = code.offset + 4 * (records[function].code_first + inserted);
+    // A call can trap, so the copy has a debug entry of its own, its call's again, right after it (debug_missing).
+    const bytecode::_extent_t debug = header->sections[static_cast<uint32_t>(bytecode::_section_t::debug)];
+    uint32_t call_entry = UINT32_MAX;
+    for (uint32_t entry = 0; entry < shown.entries.count; entry++)
+    {
+        call_entry = shown.entries.data[entry].offset == call_at ? entry : call_entry;
+    }
+    uint32_t entry_bytes = call_entry == UINT32_MAX ? 0 : static_cast<uint32_t>(sizeof(bytecode::debug_entry_t));
+    uint32_t entry_byte = debug.offset + static_cast<uint32_t>(sizeof(bytecode::debug_entry_t)) * (records[function].debug_first + call_entry + 1);
+    _copy_t grown = {};
+    if (!_blank(program->size + 8 + entry_bytes, &grown))
+    {
+        core::destroy(&offsets);
+        return false;
+    }
+    uint8_t *block = grown.program.block;
+    memcpy(block, program->block, byte);
+    memcpy(block + byte, program->block + byte - 8, 8); // the call's two words, again
+    if (entry_bytes == 0)
+    {
+        memcpy(block + byte + 8, program->block + byte, program->size - byte);
+    }
+    else
+    {
+        memcpy(block + byte + 8, program->block + byte, entry_byte - byte);
+        memcpy(block + entry_byte + 8, program->block + entry_byte - entry_bytes, entry_bytes); // the call's entry, again
+        memcpy(block + entry_byte + 8 + entry_bytes, program->block + entry_byte, program->size - entry_byte);
+    }
+    // The header: every section from the code's end on moves by the copy's 8 bytes, and those after the debug entries'
+    // by the entry's too; the code and the entries grow by them.
+    bytecode::_header_t *moved_header = reinterpret_cast<bytecode::_header_t *>(block);
+    for (uint32_t section = 0; section < bytecode::SECTION_COUNT; section++)
+    {
+        bytecode::_extent_t &extent = moved_header->sections[section];
+        uint32_t was = extent.offset;
+        extent.offset += (was > code.offset ? 8 : 0) + (was > debug.offset ? entry_bytes : 0);
+    }
+    moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::code)].size += 8;
+    moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::debug)].size += entry_bytes;
+    // The records: the function's code two words longer and its entries one more, every later function's code two
+    // words on and its entries one on.
+    bytecode::_function_record_t *moved_records = reinterpret_cast<bytecode::_function_record_t *>(block + moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::functions)].offset);
+    for (uint32_t other = 0; other < count; other++)
+    {
+        moved_records[other].code_first += moved_records[other].code_first > records[function].code_first ? 2 : 0;
+        moved_records[other].debug_first += entry_bytes > 0 && other != function && moved_records[other].debug_first > records[function].debug_first ? 1 : 0;
+    }
+    moved_records[function].code_count += 2;
+    moved_records[function].debug_count += entry_bytes > 0 ? 1 : 0;
+    // A word offset in the function as it was, as it is now: the copy's two words before every one from `inserted` on.
+    uint32_t *moved_code = reinterpret_cast<uint32_t *>(block + moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::code)].offset) + records[function].code_first;
+    for (uint32_t index = 0; index < offsets.count; index++)
+    {
+        instruction_t instruction = {};
+        uint32_t words = 0;
+        uint32_t at = offsets.data[index];
+        PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words));
+        format_t format = bytecode::opcode_info(instruction.opcode).format;
+        bool branches = format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless;
+        int64_t end = static_cast<int64_t>(at) + words;
+        int64_t moved_end = end + (at >= inserted ? 2 : 0);
+        if (branches)
+        {
+            int64_t target = end + static_cast<int32_t>(instruction.word);
+            int64_t moved_target = target + (target >= inserted ? 2 : 0);
+            moved_code[at + (at >= inserted ? 2 : 0) + 1] = static_cast<uint32_t>(static_cast<int32_t>(moved_target - moved_end));
+        }
+        if (format == format_t::switch_table && instruction.word < shown.table_count)
+        {
+            // Its table's words: low (two), count, default, then the entries, each from the switch's end.
+            uint32_t directory = moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::table_directory)].offset;
+            uint32_t table_first = reinterpret_cast<const uint32_t *>(block + directory)[records[function].tables_first + instruction.word];
+            int32_t *table = reinterpret_cast<int32_t *>(block + moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::tables)].offset) + table_first;
+            uint32_t entries = static_cast<uint32_t>(table[2]);
+            for (uint32_t entry = 3; entry < 4 + entries; entry++)
+            {
+                int64_t target = end + table[entry];
+                table[entry] = static_cast<int32_t>(target + (target >= inserted ? 2 : 0) - moved_end);
+            }
+        }
+    }
+    // The debug entries from the copy on, two words on; the copy's own, after its call's, at the copy.
+    if (entry_bytes > 0)
+    {
+        bytecode::debug_entry_t *entries = reinterpret_cast<bytecode::debug_entry_t *>(block + moved_header->sections[static_cast<uint32_t>(bytecode::_section_t::debug)].offset) + records[function].debug_first;
+        for (uint32_t entry = 0; entry < records[function].debug_count + 1; entry++)
+        {
+            entries[entry].offset += entry == call_entry + 1 ? 2 : (entries[entry].offset >= inserted ? 2 : 0);
+        }
+    }
+    *change = {.mutation = _mutation_t::call_duplicated, .offset = byte, .before = program->size, .after = program->size + 8 + entry_bytes};
+    _free_copy(mutant);
+    *mutant = grown;
+    core::destroy(&offsets);
+    return true;
+}
+
+// Whether a function of the program has a trap, which a trap's code needs.
+static bool _has_trap(const bytecode::program_t *program)
+{
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        instruction_t instruction = {};
+        uint32_t words = 0;
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words); at += words)
+        {
+            if (_is_trap(bytecode::opcode_info(instruction.opcode).format))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Whether the program has a table, which a table's word, a table's switch and a table directory's entry need.
+static bool _has_tables(const bytecode::program_t *program)
+{
+    const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+    return header->sections[static_cast<uint32_t>(bytecode::_section_t::table_directory)].size >= 4;
+}
+
+// Whether a function of the program has a call without arguments, which a duplicate needs.
+static bool _has_bare_call(const bytecode::program_t *program)
+{
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        instruction_t instruction = {};
+        uint32_t words = 0;
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words); at += words)
+        {
+            if (bytecode::opcode_info(instruction.opcode).format == format_t::call && instruction.b == 0)
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static void _mutate(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
     const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
@@ -374,6 +1004,24 @@ static void _mutate(const bytecode::program_t *program, uint8_t *block, test::ra
         _set_word(block, at, _nudged(random, _word_at(block, at)), change);
         return;
     }
+    case _mutation_t::directory_entry:
+    {
+        // A table's first word as the directory gives it, moved a little or far past the tables (AQ39), which no
+        // program holds, as each table begins where the previous one ended: table_extent rejects it before it reads
+        // the table it names.
+        const bytecode::_extent_t &extent = header->sections[static_cast<uint32_t>(bytecode::_section_t::table_directory)];
+        if (extent.size < 4)
+        {
+            break;
+        }
+        uint32_t at = extent.offset + 4 * test::below(random, extent.size / 4);
+        uint32_t was = _word_at(block, at);
+        uint32_t moved = test::below(random, 2) == 0 ? _nudged(random, was) : _FAR_ENTRY + test::below(random, _FAR_ENTRY);
+        _set_word(block, at, moved == was ? was + 1 : moved, change);
+        change->expects = true;
+        change->expected = bytecode::rule_t::table_extent;
+        return;
+    }
     case _mutation_t::table_use:
         if (_misuse_a_table(program, block, random, change))
         {
@@ -409,6 +1057,24 @@ static void _mutate(const bytecode::program_t *program, uint8_t *block, test::ra
         _set_byte(block, at & ~3u, at & 3u, (program->block[at] + 1 + test::below(random, bytecode::PARAMETER_MODE_COUNT)) % (bytecode::PARAMETER_MODE_COUNT + 1), change);
         return;
     }
+    case _mutation_t::clobbered_read:
+        if (_clobbered_read(program, block, random, change))
+        {
+            return;
+        }
+        break;
+    case _mutation_t::swapped:
+        if (_swap_independent(program, block, random, change))
+        {
+            return;
+        }
+        break;
+    case _mutation_t::renamed:
+        if (_rename_register(program, block, random, change))
+        {
+            return;
+        }
+        break;
     default:
         break;
     }
@@ -431,9 +1097,9 @@ static void _mutate(const bytecode::program_t *program, uint8_t *block, test::ra
 
 // One mutation of `mutant`, the unmutated `program`'s copy of exactly its size, at random: the block itself cut short
 // or misaligned, each a new copy (R1's 1), or any other in place. False when the heap refused a new copy.
-static bool _mutate_copy(const bytecode::program_t *program, _copy_t *mutant, test::random_t *random, _change_t *change)
+static bool _mutate_copy(const bytecode::program_t *program, _mutation_t mutation, _copy_t *mutant, test::random_t *random, _change_t *change)
 {
-    change->mutation = static_cast<_mutation_t>(test::below(random, static_cast<uint32_t>(_mutation_t::count)));
+    change->mutation = mutation;
     if (change->mutation == _mutation_t::cut)
     {
         // Short of the header half the time, so block_size is met, and else anywhere short of the end.
@@ -449,6 +1115,14 @@ static bool _mutate_copy(const bytecode::program_t *program, _copy_t *mutant, te
         *change = {.mutation = _mutation_t::misaligned, .offset = offset, .before = 0, .after = offset};
         _free_copy(mutant);
         return _copy(program->block, program->size, offset, mutant);
+    }
+    if (change->mutation == _mutation_t::call_duplicated)
+    {
+        if (_duplicate_call(program, random, mutant, change))
+        {
+            return true;
+        }
+        change->mutation = _mutation_t::bit; // no call without arguments: a bit, as a structured one finding nothing
     }
     _mutate(program, mutant->program.block, random, change);
     return true;
@@ -570,6 +1244,37 @@ static const char *const _OWN_PROGRAMS[] = {
     "main :: function() int {\n"
     "    return narrow(3)\n"
     "}\n",
+    // Calls without arguments inside branches and loops, so a duplicate's copy lies between branches and their targets,
+    // forward and back, each of which must move by it.
+    "seven :: function() int {\n"
+    "    return 7\n"
+    "}\n"
+    "\n"
+    "three :: function() int {\n"
+    "    return 3\n"
+    "}\n"
+    "\n"
+    "calls :: function(limit int) int {\n"
+    "    total := 0\n"
+    "    for index in 0 ..< limit {\n"
+    "        if index % 2 == 0 {\n"
+    "            total += seven()\n"
+    "        } else {\n"
+    "            total -= three()\n"
+    "        }\n"
+    "        while total > 20 {\n"
+    "            total -= seven()\n"
+    "        }\n"
+    "    }\n"
+    "    if total > 5 {\n"
+    "        return total + three()\n"
+    "    }\n"
+    "    return total\n"
+    "}\n"
+    "\n"
+    "main :: function() int {\n"
+    "    return calls(9) + seven()\n"
+    "}\n",
 };
 
 // `spread(seed, n)`: 70 int64 values made first and summed last, live through a loop of `n` trips and then two calls,
@@ -687,6 +1392,64 @@ static bool _gather(test::context_t *context, const spec::specification_t *speci
     return kept;
 }
 
+// What the API reads of an accepted program and its run (plans/003 10 R11), through the readers it reads with: each
+// function's name and its parameters' modes, as `find` does, and a trapping run's position and its file's path, as
+// `trap_frame` does, so a verifier weakened on the modes' or the positions' rules lets a mutant through to a read
+// past the block, which ASan sees. The sum keeps every byte read.
+static uint64_t _read_as_the_api_does(const bytecode::program_t *program, const evaluator::outcome_t *outcome)
+{
+    uint64_t read = 0;
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        for (uint32_t parameter = 0; parameter < shown.parameters.count; parameter++)
+        {
+            read += static_cast<uint64_t>(shown.modes.data[parameter]);
+        }
+        for (uint32_t at = 0; at < shown.name.length; at++)
+        {
+            read += static_cast<uint8_t>(shown.name.data[at]);
+        }
+    }
+    bytecode::debug_position_t at = {};
+    if (outcome->trap != bytecode::trap_t::none && bytecode::debug_position(program, outcome->function, outcome->offset, &at))
+    {
+        core::string_view_t path = bytecode::debug_path(program, at.file);
+        for (uint32_t index = 0; index < path.length; index++)
+        {
+            read += static_cast<uint8_t>(path.data[index]);
+        }
+        read += at.line + at.column + at.end_line + at.end_column;
+    }
+    return read;
+}
+
+// Whether a mutant that keeps its program valid computes what its unmutated block computes (BF3's oracle), `function`
+// run on both with `arguments`: given twice the original's budget, as a duplicated call may take twice the steps, the
+// mutant ends as the original did, with the same trap or the same results. An original that ran out of its budget
+// says nothing of what it computes, and holds the mutant to nothing (`*held` false). False when the allocator refused.
+static bool _computes_alike(const allocator_t *allocator, const bytecode::program_t *original, const bytecode::program_t *mutant, uint32_t function, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, bool *held, bool *alike)
+{
+    evaluator::outcome_t expected = {.allocator = allocator};
+    evaluator::outcome_t outcome = {.allocator = allocator};
+    bool kept = evaluator::run(original, function, arguments, limits, &expected, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
+    *held = kept && expected.trap != bytecode::trap_t::budget_exhausted;
+    *alike = true;
+    if (*held)
+    {
+        const evaluator::limits_t doubled = {.recursion_limit = limits.recursion_limit, .step_budget = 2 * limits.step_budget};
+        kept = evaluator::run(mutant, function, arguments, doubled, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
+        *alike = kept && outcome.trap == expected.trap && (expected.trap != bytecode::trap_t::none || outcome.results.count == expected.results.count);
+        for (uint32_t index = 0; index < expected.results.count && *alike && expected.trap == bytecode::trap_t::none; index++)
+        {
+            *alike = outcome.results.data[index] == expected.results.data[index] && outcome.types.data[index] == expected.types.data[index];
+        }
+    }
+    evaluator::destroy(&outcome);
+    evaluator::destroy(&expected);
+    return kept;
+}
+
 void bytecode_survives_mutated_programs(test::context_t *context)
 {
     spec::specification_t specification = {};
@@ -712,6 +1475,23 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     }
     PYCO_CHECK(context, own_blocks == 2 * own_count);
     _print_census(&blocks);
+    // The blocks a duplicate is drawn from, so it is made rather than falling back to a bit.
+    core::array_t<uint32_t> calling = {.allocator = context->allocator};
+    for (uint32_t index = 0; index < blocks.count; index++)
+    {
+        PYCO_REQUIRE(context, !_has_bare_call(bytecode::program(&blocks.data[index].program)) || core::push(&calling, index));
+    }
+    PYCO_CHECK(context, calling.count > 0);
+    // And those the mutations of a table and of a trap are drawn from, so each is aimed at what it changes rather than
+    // falling back to a bit in the many blocks without one (AQ39).
+    core::array_t<uint32_t> tabled = {.allocator = context->allocator};
+    core::array_t<uint32_t> trapping = {.allocator = context->allocator};
+    for (uint32_t index = 0; index < blocks.count; index++)
+    {
+        PYCO_REQUIRE(context, !_has_tables(bytecode::program(&blocks.data[index].program)) || core::push(&tabled, index));
+        PYCO_REQUIRE(context, !_has_trap(bytecode::program(&blocks.data[index].program)) || core::push(&trapping, index));
+    }
+    PYCO_CHECK(context, tabled.count > 0 && trapping.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     uint32_t count = test::iterations(context, 2000);
@@ -720,16 +1500,36 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t accepted = 0;
     uint64_t runs = 0;
     uint64_t vm_runs = 0;
+    uint64_t api_reads = 0;      // R11's reads, summed so none is skipped
+    uint32_t kept_valid = 0;     // the mutants that keep a program valid, each accepted
+    uint64_t held = 0;           // their runs held to the original's, which ended within its budget
+    uint64_t unheld = 0;         // and those whose original ran out of it
+    uint64_t trapping_pairs = 0; // the independent pairs the swaps turned away, both able to trap
+    uint32_t traps_read = 0;     // the trapping runs whose position and path were read
+    uint32_t far_entries = 0;    // the table directory's entries moved far past the tables
+    uint32_t moved_indices = 0;  // the switches' indices moved past their functions' tables
+    // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
+    uint32_t applied[static_cast<uint32_t>(_mutation_t::count)] = {};
     bool sound = true;
     for (uint32_t step = 0; step < count && sound; step++)
     {
-        const _corpus_block_t &chosen = blocks.data[test::below(&random, blocks.count)];
+        _mutation_t mutation = static_cast<_mutation_t>(test::below(&random, static_cast<uint32_t>(_mutation_t::count)));
+        bool tabling = mutation == _mutation_t::table_word || mutation == _mutation_t::table_use || mutation == _mutation_t::directory_entry;
+        const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling : tabling                          ? &tabled
+                                                                                                 : mutation == _mutation_t::trap_code ? &trapping
+                                                                                                                                      : nullptr;
+        bool aimed = drawn != nullptr && drawn->count > 0;
+        const _corpus_block_t &chosen = blocks.data[aimed ? drawn->data[test::below(&random, drawn->count)] : test::below(&random, blocks.count)];
         // A copy of exactly the block's size, so a read past it is ASan's to see.
         _copy_t copy = {};
         const bytecode::program_t *original = bytecode::program(&chosen.program);
         PYCO_REQUIRE(context, _copy(original->block, original->size, 0, &copy));
         _change_t change = {};
-        PYCO_REQUIRE(context, _mutate_copy(original, &copy, &random, &change));
+        PYCO_REQUIRE(context, _mutate_copy(original, mutation, &copy, &random, &change));
+        applied[static_cast<uint32_t>(change.mutation)]++;
+        trapping_pairs += change.trapping_pairs;
+        far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
+        moved_indices += change.expects && change.expected == bytecode::rule_t::table_index ? 1 : 0;
         // An accepted mutant's block moves into `verified_program`, which then owns the copy's allocation: no
         // misaligned copy is accepted (block_size), so the block is the allocation, exactly its size.
         bytecode::verified_program_t verified_program = {};
@@ -746,6 +1546,19 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         {
             what = "verifying it was refused on the heap";
         }
+        else if (_keeps_valid(change.mutation) && verified != bytecode::verified_t::accepted)
+        {
+            core::string_view_t rule = bytecode::rule_name(rejection.rule);
+            printf("a mutation that keeps the program valid was rejected by %.*s\n", static_cast<int>(rule.length), rule.data);
+            what = "a mutant that keeps the program valid was rejected";
+        }
+        else if (change.expects && (verified != bytecode::verified_t::rejected || rejection.rule != change.expected))
+        {
+            core::string_view_t rule = verified == bytecode::verified_t::rejected ? bytecode::rule_name(rejection.rule) : core::text("nothing, accepted");
+            core::string_view_t expected = bytecode::rule_name(change.expected);
+            printf("an aimed mutation, which %.*s must reject, was rejected by %.*s\n", static_cast<int>(expected.length), expected.data, static_cast<int>(rule.length), rule.data);
+            what = "an aimed mutation was not rejected by its rule";
+        }
         else if (verified == bytecode::verified_t::rejected)
         {
             rejected.data[static_cast<uint32_t>(rejection.rule)]++;
@@ -753,6 +1566,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         else
         {
             accepted++;
+            kept_valid += _keeps_valid(change.mutation) ? 1 : 0;
             const bytecode::program_t *mutant = bytecode::program(&verified_program);
             for (uint32_t function = 0; function < bytecode::function_count(mutant) && what == nullptr; function++)
             {
@@ -778,6 +1592,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                 }
                 else
                 {
+                    api_reads += _read_as_the_api_does(mutant, &outcome);
+                    traps_read += outcome.trap != bytecode::trap_t::none ? 1 : 0;
                     differential::compared_t compared = differential::vm_alike(context->allocator, &verified_program, function, {arguments, running.parameters.count}, limits, &outcome, &difference);
                     vm_runs++;
                     if (compared == differential::compared_t::refused)
@@ -788,6 +1604,22 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                     {
                         printf("the VM's run of function %u: %.*s\n", function, static_cast<int>(difference.bytes.count), difference.bytes.data);
                         what = "an accepted mutant ran on the VM unlike the evaluator";
+                    }
+                    else if (_keeps_valid(change.mutation))
+                    {
+                        bool compared_to = false;
+                        bool alike = false;
+                        if (!_computes_alike(context->allocator, original, mutant, function, {arguments, running.parameters.count}, limits, &compared_to, &alike))
+                        {
+                            what = "a run held to the original's was refused";
+                        }
+                        else if (!alike)
+                        {
+                            printf("function %u computes otherwise than its unmutated block\n", function);
+                            what = "a mutant that keeps the program valid computes otherwise";
+                        }
+                        held += compared_to ? 1 : 0;
+                        unheld += compared_to ? 0 : 1;
                     }
                 }
                 evaluator::destroy(&outcome);
@@ -805,6 +1637,18 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         _free_copy(&copy);
     }
     printf("pyco-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM\n", count, blocks.count, accepted, static_cast<unsigned long long>(runs), static_cast<unsigned long long>(vm_runs));
+    printf("pyco-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(held),
+           static_cast<unsigned long long>(unheld), traps_read, static_cast<unsigned long long>(api_reads % 1000));
+    printf("pyco-spec-tests: the bytecode fuzz's swaps: %u made, %llu independent pairs turned away as both able to trap; its duplicates: %u made, from the %u blocks with a call without arguments\n", applied[static_cast<uint32_t>(_mutation_t::swapped)], static_cast<unsigned long long>(trapping_pairs),
+           applied[static_cast<uint32_t>(_mutation_t::call_duplicated)], calling.count);
+    printf("pyco-spec-tests: the bytecode fuzz's aimed mutations: table directory entries %u moved, %u of them far past the tables, each rejected by table_extent; switches' indices %u moved past their functions' tables, each rejected by table_index; drawn from the %u blocks with a table, and a trap's code from the %u with a trap\n",
+           applied[static_cast<uint32_t>(_mutation_t::directory_entry)], far_entries, moved_indices, tabled.count, trapping.count);
+    printf("pyco-spec-tests: the bytecode fuzz's mutations as made:");
+    for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
+    {
+        printf("%s %s %u", mutation > 0 ? "," : "", _MUTATION_NAMES[mutation], applied[mutation]);
+    }
+    printf("\n");
     core::string_builder_t line = {.bytes = {.allocator = context->allocator}};
     bool written = core::append(&line, core::text("pyco-spec-tests: the bytecode fuzz's rejections by rule:"));
     for (uint32_t rule = 0; rule < bytecode::rule_count() && written; rule++)
@@ -815,10 +1659,27 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         }
     }
     printf("%.*s\n", static_cast<int>(line.bytes.count), line.bytes.data);
+    // The rules no mutant broke, named, which the coverage run reports as the verifier's unreached rules (R5).
+    core::clear(&line.bytes);
+    uint32_t unbroken = 0;
+    written = written && core::append(&line, core::text("pyco-spec-tests: the bytecode fuzz's rules no mutant broke:"));
+    for (uint32_t rule = 0; rule < bytecode::rule_count() && written; rule++)
+    {
+        if (rejected.data[rule] == 0)
+        {
+            written = core::append(&line, core::text(unbroken > 0 ? ", " : " ")) && core::append(&line, bytecode::rule_name(static_cast<bytecode::rule_t>(rule)));
+            unbroken++;
+        }
+    }
+    written = written && core::append(&line, core::text(unbroken == 0 ? " none" : ""));
+    printf("%.*s\n", static_cast<int>(line.bytes.count), line.bytes.data);
     PYCO_CHECK(context, sound && written);
     core::destroy(&line.bytes);
     core::destroy(&spread.bytes);
     core::destroy(&rejected);
+    core::destroy(&calling);
+    core::destroy(&tabled);
+    core::destroy(&trapping);
     for (uint32_t index = 0; index < blocks.count; index++)
     {
         bytecode::destroy(&blocks.data[index].program);

@@ -99,7 +99,7 @@ namespace pyco
             core::destroy(&state->rename_at);
         }
 
-        _function_state_t _make_state(const allocator_t *allocator)
+        _function_state_t _make_state(const allocator_t *allocator, uint64_t map_seed)
         {
             return {.allocator = allocator,
                     .ir = nullptr,
@@ -126,7 +126,7 @@ namespace pyco
                     .outermost_loop = {.allocator = allocator},
                     .header_loop = {.allocator = allocator},
                     .loads = {.allocator = allocator},
-                    .hoisted = {.allocator = allocator},
+                    .hoisted = {.allocator = allocator, .seed = map_seed},
                     .loop_loads = {.allocator = allocator},
                     .next_loop_load = {.allocator = allocator},
                     .ranges = {.allocator = allocator},
@@ -289,10 +289,10 @@ namespace pyco
                                            .names = {.allocator = allocator},
                                            .entries = {.allocator = allocator},
                                            .callable = {.allocator = allocator},
-                                           ._pool = {.allocator = allocator},
+                                           ._pool = {.allocator = allocator, .seed = options.map_seed},
                                            ._open = false};
             _lookup_t lookup = {.rows = {.allocator = allocator}};
-            _function_state_t state = _make_state(allocator);
+            _function_state_t state = _make_state(allocator, options.map_seed);
             core::array_t<bytecode::type_t> parameters = {.allocator = allocator};
             core::array_t<bytecode::parameter_mode_t> modes = {.allocator = allocator};
             core::array_t<bytecode::type_t> results = {.allocator = allocator};

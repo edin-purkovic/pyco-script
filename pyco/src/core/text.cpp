@@ -373,6 +373,7 @@ namespace pyco
             // The parts allocate from the interner's allocator, whatever it was when they began.
             interner->_bytes.parent = interner->_bytes.parent ? interner->_bytes.parent : interner->allocator;
             interner->_ids.allocator = interner->allocator;
+            interner->_ids.seed = interner->_ids._capacity == 0 ? interner->map_seed : interner->_ids.seed;
             interner->_texts.allocator = interner->allocator;
             if (const name_t *found = find(&interner->_ids, text))
             {

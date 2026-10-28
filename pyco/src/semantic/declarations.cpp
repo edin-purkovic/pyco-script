@@ -307,7 +307,9 @@ namespace pyco
                 diagnostics::list_t quiet = {.allocator = allocator};
                 syntax::tree_t tree = {.allocator = allocator};
                 uint32_t registered = 0;
-                if (source::add_file(&scratch, path, text, 0, &registered) == source::add_result_t::refused || !syntax::parse(&scratch, registered, checker->interner, &quiet, &tree))
+                // The scratch list is discarded, so a refusal it remembers is the checker's too (AQ37).
+                if (source::add_file(&scratch, path, text, 0, &registered) == source::add_result_t::refused || !syntax::parse(&scratch, registered, checker->interner, &quiet, &tree) ||
+                    diagnostics::out_of_memory(&quiet))
                 {
                     _refused(checker);
                 }
@@ -1096,13 +1098,14 @@ namespace pyco
         {
             const program_t *program = checker->program;
             const allocator_t *allocator = checker->allocator;
+            uint64_t seed = checker->options->map_seed;
             _seen_t seen = {
-                .slots = {.allocator = allocator},
+                .slots = {.allocator = allocator, .seed = seed},
                 .first_qualified = {.allocator = allocator},
                 .first_selective = {.allocator = allocator},
-                .qualified = {.allocator = allocator},
-                .selective = {.allocator = allocator},
-                .listed = {.allocator = allocator},
+                .qualified = {.allocator = allocator, .seed = seed},
+                .selective = {.allocator = allocator, .seed = seed},
+                .listed = {.allocator = allocator, .seed = seed},
                 .dotted = {.bytes = {.allocator = allocator}},
             };
             uint32_t first_of_file = 0;
@@ -1431,6 +1434,8 @@ namespace pyco
         void _signature(_checker_t *checker, symbol_t function, core::array_t<symbol_t> *parameters, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes)
         {
             symbol_row_t &row = _row(checker, function);
+            // The error type until the signature is made, so a refusal on the way leaves no type that is none (AQ32).
+            row.type = TYPE_ERROR;
             _context_t context = _context(checker, row.file);
             uint32_t definition = row.node;
             uint32_t index = _past_annotations(checker, context, definition) + 1;
@@ -1567,6 +1572,90 @@ namespace pyco
 
         // ---- check() ------------------------------------------------------------------------------------------------
 
+        // The phases in order, each begun only while nothing was refused, and each one's loop stopped by a refusal:
+        // past one the model is incomplete, and a later phase would read what it left unmade (AQ32).
+        static void _check_phases(_checker_t *checker)
+        {
+            model_t *model = checker->model;
+            const program_t *program = checker->program;
+            // Collection: every module's definitions, in path and source order, before anything resolves; then each
+            // file's imports, which reach the modules' scopes.
+            for (uint32_t file = 0; file < program->files.count && !checker->refused; file++)
+            {
+                _collect(checker, _context(checker, file));
+            }
+            if (checker->refused)
+            {
+                return;
+            }
+            _collect_imports(checker);
+            core::array_t<symbol_t> symbols = {.allocator = checker->allocator};
+            core::array_t<type_t> types = {.allocator = checker->allocator};
+            core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+            // Each `NAME :: right` classified, so constants and aliases are named by their own rules.
+            uint32_t collected = model->symbols.count;
+            for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
+            {
+                const symbol_row_t &row = core::at(&model->symbols, index);
+                if (row.kind == symbol_kind_t::constant && _kind(_context(checker, row.file), row.node) == syntax::node_kind_t::definition)
+                {
+                    _classify(checker, {index}, &symbols);
+                }
+            }
+            // Signatures, then constants in dependency order, then the module level's statements.
+            for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
+            {
+                if (core::at(&model->symbols, index).kind == symbol_kind_t::function)
+                {
+                    _signature(checker, {index}, &symbols, &types, &modes);
+                }
+            }
+            core::destroy(&symbols);
+            core::destroy(&types);
+            core::destroy(&modes);
+            if (checker->refused)
+            {
+                return;
+            }
+            _check_entry(checker);
+            for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
+            {
+                if (core::at(&model->symbols, index).kind == symbol_kind_t::constant)
+                {
+                    _resolve_constant(checker, {index});
+                }
+            }
+            for (uint32_t file = 0; file < program->files.count && !checker->refused; file++)
+            {
+                _context_t context = _context(checker, file);
+                uint32_t count = syntax::child_count(context.tree, 0);
+                for (uint32_t index = 0; index < count && !checker->refused; index++)
+                {
+                    uint32_t item = syntax::child(context.tree, 0, index);
+                    if (_is_statement(_kind(context, item)))
+                    {
+                        _module_statement(checker, context, item);
+                    }
+                }
+            }
+            if (checker->refused)
+            {
+                return;
+            }
+            _check_bodies(checker);
+            // An unused untyped float's default type stands in for a use only once every use is known: with every body
+            // checked, when nothing was skipped as `unsupported` (05 R6). A missed diagnostic is allowed there, as a
+            // tag left unmet is (R5); a false one is not.
+            if (model->feature == feature_t::none && !checker->refused)
+            {
+                _finish_untyped_floats(checker);
+            }
+            if (!checker->refused)
+            {
+                _check_uses(checker);
+            }
+        }
+
         static bool _start(_checker_t *checker)
         {
             model_t *model = checker->model;
@@ -1575,6 +1664,9 @@ namespace pyco
             model->symbols.allocator = model->allocator;
             model->constants.allocator = model->allocator;
             model->files.allocator = model->allocator;
+            // The model's maps take the check's seed while they are empty (V13, plans/003 10 R8).
+            uint64_t seed = checker->options->map_seed;
+            model->types._by_hash.seed = model->types._by_hash._capacity == 0 ? seed : model->types._by_hash.seed;
             if (!add_built_in_types(&model->types) || !core::push(&model->symbols, {}) || !core::push(&checker->declared, {}) || !core::push(&model->constants, {}) ||
                 !core::push(&checker->floats, {}) || !core::resize(&model->files, program->files.count) || !core::resize(&checker->file_modules, program->files.count) ||
                 !core::resize(&checker->scopes, program->modules.count) || !core::resize(&checker->file_scopes, program->files.count) ||
@@ -1586,7 +1678,7 @@ namespace pyco
             {
                 file_model_t &side = core::at(&model->files, file);
                 uint32_t nodes = core::at(&program->files, file)->nodes.count;
-                side = {.symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}, .prefixes = {.allocator = model->allocator}};
+                side = {.symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}, .prefixes = {.allocator = model->allocator, .seed = seed}};
                 if (!core::resize(&side.symbols, nodes) || !core::resize(&side.types, nodes) || !core::resize(&side.values, nodes) || !core::resize(&side.resolutions, nodes))
                 {
                     return false;
@@ -1599,10 +1691,13 @@ namespace pyco
                 {
                     core::at(&checker->file_modules, file) = module;
                     core::at(&checker->file_scopes, file).names.allocator = checker->allocator;
+                    core::at(&checker->file_scopes, file).names.seed = seed;
                 }
                 _module_scope_t &scope = core::at(&checker->scopes, module);
                 scope.names.allocator = checker->allocator;
+                scope.names.seed = seed;
                 scope.undefined.allocator = checker->allocator;
+                scope.undefined.seed = seed;
             }
             if (!_build_universe(checker))
             {
@@ -1663,7 +1758,7 @@ namespace pyco
                 .model = model,
                 .options = &options,
                 .allocator = allocator,
-                .universe = {.allocator = allocator},
+                .universe = {.allocator = allocator, .seed = options.map_seed},
                 .scopes = {.allocator = allocator},
                 .file_scopes = {.allocator = allocator},
                 .file_modules = {.allocator = allocator},
@@ -1674,7 +1769,16 @@ namespace pyco
                 .floats = {.allocator = allocator},
                 .computations = {.allocator = allocator},
                 .text = {.bytes = {.allocator = allocator}},
-                .body = {.function = {0}, .names = {.allocator = allocator}, .declared = {.allocator = allocator}, .blocks = {.allocator = allocator}, .loops = {.allocator = allocator}, .defers = 0, .undefined = {.allocator = allocator}, .dead = false, .indexed = {.allocator = allocator}, .declarations = {.allocator = allocator}},
+                .body = {.function = {0},
+                         .names = {.allocator = allocator, .seed = options.map_seed},
+                         .declared = {.allocator = allocator},
+                         .blocks = {.allocator = allocator},
+                         .loops = {.allocator = allocator},
+                         .defers = 0,
+                         .undefined = {.allocator = allocator, .seed = options.map_seed},
+                         .dead = false,
+                         .indexed = {.allocator = allocator, .seed = options.map_seed},
+                         .declarations = {.allocator = allocator, .seed = options.map_seed}},
                 .misplaced = {.allocator = allocator},
                 .no_results = {0},
                 .entry = {0},
@@ -1684,77 +1788,17 @@ namespace pyco
                 .renames = {.allocator = allocator},
                 .repetitions = {.allocator = allocator},
                 .siblings_read = {.allocator = allocator},
-                .sibling_names = {.allocator = allocator},
-                .parameter_names = {.allocator = allocator},
+                .sibling_names = {.allocator = allocator, .seed = options.map_seed},
+                .parameter_names = {.allocator = allocator, .seed = options.map_seed},
                 .calls = 0,
-                .referenced = {.allocator = allocator},
+                .referenced = {.allocator = allocator, .seed = options.map_seed},
             };
             if (!_start(&checker))
             {
                 _finish(&checker);
                 return false;
             }
-            // Collection: every module's definitions, in path and source order, before anything resolves; then each
-            // file's imports, which reach the modules' scopes.
-            for (uint32_t file = 0; file < program->files.count; file++)
-            {
-                _collect(&checker, _context(&checker, file));
-            }
-            _collect_imports(&checker);
-            core::array_t<symbol_t> symbols = {.allocator = allocator};
-            core::array_t<type_t> types = {.allocator = allocator};
-            core::array_t<parameter_mode_t> modes = {.allocator = allocator};
-            // Each `NAME :: right` classified, so constants and aliases are named by their own rules.
-            uint32_t collected = model->symbols.count;
-            for (uint32_t index = model->first_declared; index < collected; index++)
-            {
-                const symbol_row_t &row = core::at(&model->symbols, index);
-                if (row.kind == symbol_kind_t::constant && _kind(_context(&checker, row.file), row.node) == syntax::node_kind_t::definition)
-                {
-                    _classify(&checker, {index}, &symbols);
-                }
-            }
-            // Signatures, then constants in dependency order, then the module level's statements.
-            for (uint32_t index = model->first_declared; index < collected; index++)
-            {
-                if (core::at(&model->symbols, index).kind == symbol_kind_t::function)
-                {
-                    _signature(&checker, {index}, &symbols, &types, &modes);
-                }
-            }
-            _check_entry(&checker);
-            for (uint32_t index = model->first_declared; index < collected; index++)
-            {
-                if (core::at(&model->symbols, index).kind == symbol_kind_t::constant)
-                {
-                    _resolve_constant(&checker, {index});
-                }
-            }
-            for (uint32_t file = 0; file < program->files.count; file++)
-            {
-                _context_t context = _context(&checker, file);
-                uint32_t count = syntax::child_count(context.tree, 0);
-                for (uint32_t index = 0; index < count; index++)
-                {
-                    uint32_t item = syntax::child(context.tree, 0, index);
-                    if (_is_statement(_kind(context, item)))
-                    {
-                        _module_statement(&checker, context, item);
-                    }
-                }
-            }
-            _check_bodies(&checker);
-            // An unused untyped float's default type stands in for a use only once every use is known: with every body
-            // checked, when nothing was skipped as `unsupported` (05 R6). A missed diagnostic is allowed there, as a
-            // tag left unmet is (R5); a false one is not.
-            if (model->feature == feature_t::none)
-            {
-                _finish_untyped_floats(&checker);
-            }
-            _check_uses(&checker);
-            core::destroy(&symbols);
-            core::destroy(&types);
-            core::destroy(&modes);
+            _check_phases(&checker);
             if (model->feature != feature_t::none)
             {
                 model->status = status_t::unsupported;

@@ -127,6 +127,7 @@ namespace pyco
 
         constexpr uint32_t _PARAMETERS_MOST = 4;
         constexpr uint32_t _RESULTS_MOST = 3;
+        static_assert(_RESULTS_MOST <= MAIN_RESULTS_MOST, "main's results fit the program's record of them");
 
         enum class _mode_t : uint8_t
         {
@@ -155,6 +156,14 @@ namespace pyco
             _mode_t modes[_PARAMETERS_MOST];
             uint32_t result_count;
             type_t results[_RESULTS_MOST];
+        };
+
+        // How an expression is written: in the program, or as one of a folded twin's two copies (R15).
+        enum class _twin_mode_t : uint8_t
+        {
+            none = 0,
+            literal, // its leaves as drawn, which the checker folds
+            opaque,  // each leaf through `_opaque_T`, which the runs compute
         };
 
         // A module constant: untyped, an integer from 0 to 100 or a float, adapting to the operand beside it.
@@ -186,6 +195,9 @@ namespace pyco
             type_t main_results[_RESULTS_MOST];
             uint32_t main_result_count;
             uint32_t pressure_number; // the pressure function's, 0 for none
+            _twin_mode_t twin;        // R15's twin being written, `none` for the program
+            uint32_t conditional;     // a twin's: the branches and second operands of logic enclosing what is written
+            bool twin_planted;        // a twin's: its one planted trap is written
             bool kept;                // false once an allocator refused
         };
 
@@ -204,9 +216,10 @@ namespace pyco
             return _below(state, 1000) < per_thousand;
         }
 
+        // A twin is bounded by its depth, and its two copies' lengths differ, so their draws must not hang on either.
         static bool _spent(const _state_t *state)
         {
-            return state->written + state->out.bytes.count >= state->options.byte_budget;
+            return state->twin == _twin_mode_t::none && state->written + state->out.bytes.count >= state->options.byte_budget;
         }
 
         static void _write(_state_t *state, const char *text)
@@ -235,14 +248,23 @@ namespace pyco
             return state->out.bytes.count;
         }
 
+        // A twin's text is not the program's, so it has no ranges, and the census counts the program alone.
         static void _record(_state_t *state, uint32_t first, range_kind_t kind, type_t type)
         {
+            if (state->twin != _twin_mode_t::none)
+            {
+                return;
+            }
             range_t range = {.file = state->file, .first = first, .end = _here(state), .kind = kind, .type = type};
             state->kept = state->kept && core::push(&state->program->ranges, range);
         }
 
         static void _count(_state_t *state, construct_t construct)
         {
+            if (state->twin != _twin_mode_t::none)
+            {
+                return;
+            }
             state->program->constructs[static_cast<uint32_t>(construct)]++;
         }
 
@@ -484,6 +506,24 @@ namespace pyco
         // beside it is a run's, not a constant's that the checker reports (E0304, E0306).
         static bool _leaf(_state_t *state, type_t type, uint32_t depth)
         {
+            if (state->twin != _twin_mode_t::none)
+            {
+                // A twin's leaf is a typed literal, never a variable, a call or an untyped constant: untyped constant
+                // arithmetic is exact (03, every intermediate below 2^128), so an untyped twin could fold to a value
+                // its run overflows on. The opaque copy passes the same literal through `_opaque_T`. The universe's
+                // functions are productions, and are drawn in both copies: they are folding the twins check.
+                bool opaque = state->twin == _twin_mode_t::opaque;
+                if (opaque)
+                {
+                    core::string_view_t name = ir::type_name(type);
+                    _write(state, "_opaque_");
+                    state->kept = state->kept && core::append(&state->out, name);
+                    _write(state, "(");
+                }
+                _literal(state, type);
+                _write(state, opaque ? ")" : "");
+                return false;
+            }
             uint32_t pick = _below(state, 10);
             _variable_t variable = {};
             if (pick < 5 && _pick_variable(state, type, false, &variable))
@@ -521,7 +561,7 @@ namespace pyco
         // An untyped module constant beside a typed operand, when the file has one of the kind; else an expression.
         static bool _operand(_state_t *state, type_t type, uint32_t depth)
         {
-            if (_has(state, FEATURE_CONSTANTS) && !ir::same(type, ir::TYPE_BOOL) && _below(state, 4) == 0)
+            if (state->twin == _twin_mode_t::none && _has(state, FEATURE_CONSTANTS) && !ir::same(type, ir::TYPE_BOOL) && _below(state, 4) == 0)
             {
                 bool is_float = ir::is_float(type);
                 for (uint32_t index = 0; index < state->constants.count; index++)
@@ -537,8 +577,24 @@ namespace pyco
             return _expression(state, type, depth);
         }
 
+        // A twin plants one trap at most, 1 guard in 8, whatever the mask, so its side programs meet the folding errors
+        // (E0304, E0306, E0307, E0308) and the traps they pair with; and never where a run may not reach it, in a
+        // ternary's branch or logic's second operand, where the checker reports what no run meets. Everywhere else a
+        // twin's operations that may trap keep their guards, which hold whatever the literals, so its only other errors
+        // are E0309's, from float arithmetic, which pair with no trap: an error no run meets cannot arise.
+        constexpr uint32_t _TWIN_TRAP_PER_THOUSAND = 125;
+
         static bool _planted(_state_t *state, const production_t &production)
         {
+            if (state->twin != _twin_mode_t::none)
+            {
+                if (production.planted == trap_t::none || state->twin_planted || state->conditional > 0 || !_chance(state, _TWIN_TRAP_PER_THOUSAND))
+                {
+                    return false;
+                }
+                state->twin_planted = true;
+                return true;
+            }
             if (production.planted == trap_t::none || !_has(state, FEATURE_TRAPS) || !_chance(state, state->options.trap_per_thousand))
             {
                 return false;
@@ -817,6 +873,11 @@ namespace pyco
                     }
                     if (number == 0)
                     {
+                        // A twin's literal is a leaf of its own, which the opaque copy passes through `_opaque_T`.
+                        if (state->twin != _twin_mode_t::none)
+                        {
+                            return _leaf(state, type, depth);
+                        }
                         _literal(state, type);
                         return false;
                     }
@@ -879,8 +940,9 @@ namespace pyco
             // E0307), so the production is taken back, with the ranges inside it, and a literal written instead. Float
             // arithmetic on constants alone is folded, and an infinity or a NaN folded from finite operands is E0309,
             // so it is taken back too.
+            // A twin is all constants, and is written to meet those errors: none of it is taken back.
             bool float_constant = production.shape == shape_t::infix && ir::is_float(type) && !varying;
-            if ((planted && !trap_varies) || float_constant)
+            if (state->twin == _twin_mode_t::none && ((planted && !trap_varies) || float_constant))
             {
                 state->kept = state->kept && core::resize(&state->out.bytes, mark);
                 state->program->ranges.count = ranges;
@@ -888,7 +950,7 @@ namespace pyco
                 _literal(state, type);
                 return false;
             }
-            state->program->operations[static_cast<uint32_t>(production.opcode)]++;
+            state->program->operations[static_cast<uint32_t>(production.opcode)] += state->twin == _twin_mode_t::none ? 1 : 0;
             return varying;
         }
 
@@ -898,7 +960,9 @@ namespace pyco
             _write(state, "(");
             bool varying = _expression(state, ir::TYPE_BOOL, depth - 1);
             _write(state, _below(state, 2) == 0 ? " && " : " || ");
+            state->conditional++;
             varying = _expression(state, ir::TYPE_BOOL, depth - 1) || varying;
+            state->conditional--;
             _write(state, ")");
             return varying;
         }
@@ -908,9 +972,11 @@ namespace pyco
             _write(state, "(if ");
             bool varying = _expression(state, ir::TYPE_BOOL, depth - 1);
             _write(state, " then ");
+            state->conditional++;
             varying = _expression(state, type, depth - 1) || varying;
             _write(state, " else ");
             varying = _expression(state, type, depth - 1) || varying;
+            state->conditional--;
             _write(state, ")");
             _count(state, construct_t::ternary);
             return varying;
@@ -1862,7 +1928,9 @@ namespace pyco
             for (uint32_t result = 0; result < state->main_result_count; result++)
             {
                 state->main_results[result] = _type(state, true);
+                state->program->main_results[result] = state->main_results[result];
             }
+            state->program->main_result_count = state->main_result_count;
             _write(state, "main :: function() ");
             _write(state, state->main_result_count > 1 ? "(" : "");
             for (uint32_t result = 0; result < state->main_result_count; result++)
@@ -1905,10 +1973,188 @@ namespace pyco
             _finish_file(state, "main.pyco");
         }
 
+        // ---- the twins (R15) ----------------------------------------------------------------------------------------
+
+        // The twins' share: 1 to 5 a program with FEATURE_TWINS, about 3, each at depth 1 to 4.
+        constexpr uint32_t _TWINS_MOST = 5;
+        constexpr uint32_t _TWIN_DEPTH_MOST = 4;
+
+        // One copy of the twin whose draws start at `drawn`, appended to the program's twin bytes; its first byte.
+        static uint32_t _twin_copy(_state_t *state, _twin_mode_t mode, test::random_t drawn, type_t type, uint32_t depth)
+        {
+            *state->random = drawn;
+            state->twin = mode;
+            state->conditional = 0;
+            state->twin_planted = false;
+            core::clear(&state->out.bytes);
+            PYCO_UNUSED(_expression(state, type, depth));
+            uint32_t first = state->program->twin_bytes.count;
+            for (uint32_t at = 0; at < state->out.bytes.count && state->kept; at++)
+            {
+                state->kept = core::push(&state->program->twin_bytes, state->out.bytes.data[at]);
+            }
+            return first;
+        }
+
+        // A twin: its type and depth drawn, then its expression written twice from the same draws, so both copies have
+        // one shape and one set of literals. Nothing of the program is in scope: the twin's leaves are its own.
+        static void _twin(_state_t *state)
+        {
+            type_t type = _type(state, true);
+            uint32_t depth = 1 + _below(state, _TWIN_DEPTH_MOST);
+            test::random_t drawn = *state->random;
+            uint32_t literal_first = _twin_copy(state, _twin_mode_t::literal, drawn, type, depth);
+            uint32_t literal_length = state->program->twin_bytes.count - literal_first;
+            test::random_t after = *state->random;
+            uint32_t opaque_first = _twin_copy(state, _twin_mode_t::opaque, drawn, type, depth);
+            uint32_t opaque_length = state->program->twin_bytes.count - opaque_first;
+            // The two copies drew alike, so the sequence goes on from where both left it.
+            PYCO_ASSERT(state->random->state == after.state, "a twin's two copies draw alike");
+            state->twin = _twin_mode_t::none;
+            twin_t twin = {.type = type, .literal_first = literal_first, .literal_length = literal_length, .opaque_first = opaque_first, .opaque_length = opaque_length};
+            state->kept = state->kept && core::push(&state->program->twins, twin);
+        }
+
+        static void _twins(_state_t *state)
+        {
+            uint32_t scope = state->scope.count;
+            state->scope.count = 0;
+            core::string_builder_t held = state->out;
+            state->out = {.bytes = {.allocator = state->program->allocator}};
+            uint32_t count = 1 + _below(state, _TWINS_MOST);
+            for (uint32_t index = 0; index < count && state->kept; index++)
+            {
+                _twin(state);
+            }
+            core::destroy(&state->out.bytes);
+            state->out = held;
+            state->scope.count = scope;
+        }
+
+        core::string_view_t twin_literal(const program_t *program, uint32_t twin)
+        {
+            const twin_t &chosen = program->twins.data[twin];
+            return {.data = program->twin_bytes.data + chosen.literal_first, .length = chosen.literal_length};
+        }
+
+        core::string_view_t twin_opaque(const program_t *program, uint32_t twin)
+        {
+            const twin_t &chosen = program->twins.data[twin];
+            return {.data = program->twin_bytes.data + chosen.opaque_first, .length = chosen.opaque_length};
+        }
+
+        static const char _TWIN_MARK[] = "# twins: ";
+        static const char _TWIN_CONSTANT[] = "X :: ";
+        static const char _TWIN_LOCAL[] = "    folded := ";
+        static const char _TWIN_COMPUTED[] = "    computed := ";
+
+        static bool _append(core::string_builder_t *out, const char *text)
+        {
+            return core::append(out, core::text(text));
+        }
+
+        bool write_twin_program(type_t type, core::string_view_t literal, core::string_view_t opaque, bool folded, program_t *side, twin_spans_t *spans)
+        {
+            const allocator_t *allocator = side->allocator;
+            *side = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
+            core::string_view_t name = ir::type_name(type);
+            core::string_builder_t out = {.bytes = {.allocator = allocator}};
+            *spans = {.constant_first = 0, .local_first = 0, .length = literal.length};
+            bool kept = _append(&out, "main.pyco") && _append(&out, _TWIN_MARK) && core::append(&out, name) && _append(&out, "\n");
+            uint32_t text_first = static_cast<uint32_t>(strlen("main.pyco"));
+            if (folded)
+            {
+                kept = kept && _append(&out, _TWIN_CONSTANT);
+                spans->constant_first = out.bytes.count - text_first;
+                kept = kept && core::append(&out, literal) && _append(&out, "\n\nmain :: function() (") && core::append(&out, name) && _append(&out, ", ") && core::append(&out, name) && _append(&out, ", ") && core::append(&out, name) && _append(&out, ") {\n") && _append(&out, _TWIN_LOCAL);
+                spans->local_first = out.bytes.count - text_first;
+                kept = kept && core::append(&out, literal) && _append(&out, "\n");
+            }
+            else
+            {
+                kept = kept && _append(&out, "\nmain :: function() ") && core::append(&out, name) && _append(&out, " {\n");
+            }
+            kept = kept && _append(&out, _TWIN_COMPUTED) && core::append(&out, opaque) && _append(&out, folded ? "\n    return X, folded, computed\n}\n" : "\n    return computed\n}\n");
+            // One `_opaque_T` for each type the opaque twin passes a leaf through. M3 has no inlining and its SCCP is
+            // intraprocedural, so no pass folds through the call at -O, and the runs compute the twin. Once an inliner
+            // comes (M6), the optimized runs may fold it too, but the O0 run always computes it: the twins never become
+            // vacuous, and the inliner's plan is to keep that so.
+            for (uint32_t index = 1; index < ir::TYPE_COUNT && kept; index++)
+            {
+                core::string_view_t passed = ir::type_name({index});
+                char call[32];
+                snprintf(call, sizeof(call), "_opaque_%.*s(", static_cast<int>(passed.length), passed.data);
+                bool used = false;
+                for (uint32_t at = 0; at + strlen(call) <= opaque.length && !used; at++)
+                {
+                    used = memcmp(opaque.data + at, call, strlen(call)) == 0;
+                }
+                if (used)
+                {
+                    kept = _append(&out, "\n_opaque_") && core::append(&out, passed) && _append(&out, " :: function(value ") && core::append(&out, passed) && _append(&out, ") ") && core::append(&out, passed) && _append(&out, " {\n    return value\n}\n");
+                }
+            }
+            file_t file = {.path_first = 0, .path_length = text_first, .text_first = text_first, .text_length = out.bytes.count - text_first};
+            kept = kept && core::push(&side->files, file);
+            for (uint32_t at = 0; at < out.bytes.count && kept; at++)
+            {
+                kept = core::push(&side->bytes, out.bytes.data[at]);
+            }
+            side->main_result_count = folded ? 3 : 1;
+            for (uint32_t result = 0; result < side->main_result_count; result++)
+            {
+                side->main_results[result] = type;
+            }
+            core::destroy(&out.bytes);
+            if (!kept)
+            {
+                destroy(side);
+            }
+            return kept;
+        }
+
+        // The rest of the line that opens with `prefix` at a line's start in `text`; false when no line does.
+        static bool _line_after(core::string_view_t text, const char *prefix, core::string_view_t *rest)
+        {
+            uint32_t length = static_cast<uint32_t>(strlen(prefix));
+            for (uint32_t at = 0; at + length <= text.length; at++)
+            {
+                if ((at == 0 || text.data[at - 1] == '\n') && memcmp(text.data + at, prefix, length) == 0)
+                {
+                    uint32_t end = at + length;
+                    while (end < text.length && text.data[end] != '\n')
+                    {
+                        end++;
+                    }
+                    *rest = {.data = text.data + at + length, .length = end - at - length};
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool twin_of_text(core::string_view_t text, type_t *type, core::string_view_t *literal, core::string_view_t *opaque)
+        {
+            core::string_view_t name = {};
+            if (!_line_after(text, _TWIN_MARK, &name) || !_line_after(text, _TWIN_CONSTANT, literal) || !_line_after(text, _TWIN_COMPUTED, opaque))
+            {
+                return false;
+            }
+            for (uint32_t index = 1; index < ir::TYPE_COUNT; index++)
+            {
+                if (core::equal(ir::type_name({index}), name))
+                {
+                    *type = {index};
+                    return true;
+                }
+            }
+            return false;
+        }
+
         bool generate(test::random_t *random, const options_t &options, program_t *program)
         {
             const allocator_t *allocator = program->allocator;
-            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0};
+            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
             if (program->features == 0)
             {
                 program->features = static_cast<uint32_t>(test::next(random)) & FEATURE_ALL;
@@ -1932,6 +2178,9 @@ namespace pyco
                               .main_results = {},
                               .main_result_count = 0,
                               .pressure_number = 0,
+                              .twin = _twin_mode_t::none,
+                              .conditional = 0,
+                              .twin_planted = false,
                               .kept = true};
             // The modules first, so the root's main.pyco is written last but listed first: its file index is 0, and
             // the modules' are 1 up.
@@ -1963,6 +2212,11 @@ namespace pyco
                     program->ranges.data[index].file = 0;
                 }
             }
+            // The twins last, so a program draws the same text whether its mask holds FEATURE_TWINS or not.
+            if (state.kept && _has(&state, FEATURE_TWINS))
+            {
+                _twins(&state);
+            }
             core::destroy(&state.out.bytes);
             core::destroy(&state.scope);
             core::destroy(&state.functions);
@@ -1977,6 +2231,8 @@ namespace pyco
             core::destroy(&program->files);
             core::destroy(&program->ranges);
             core::destroy(&program->pressure);
+            core::destroy(&program->twins);
+            core::destroy(&program->twin_bytes);
         }
 
         core::string_view_t path(const program_t *program, uint32_t file)

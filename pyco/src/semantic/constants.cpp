@@ -215,6 +215,7 @@ namespace pyco
                 return;
             }
             uint32_t base = checker->frames.count;
+            uint32_t components = checker->components.count;
             _visit(checker, constant);
             while (checker->frames.count > base && !checker->refused)
             {
@@ -248,6 +249,14 @@ namespace pyco
                     _declared_t &parent = core::at(&checker->declared, core::at(&checker->frames, checker->frames.count - 1).symbol._value);
                     parent.lowlink = lowlink < parent.lowlink ? lowlink : parent.lowlink;
                 }
+            }
+            if (checker->refused)
+            {
+                // The walk stopped with its frames open: none is left for a later resolution to find. Each constant
+                // it visited stays unfinished, which nothing reads: a use past a refusal is the error operand, and
+                // check() stops at this phase.
+                checker->frames.count = base;
+                checker->components.count = components;
             }
         }
 

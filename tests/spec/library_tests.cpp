@@ -9,6 +9,7 @@
 #include "generator/generator.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco;
 
@@ -345,6 +346,32 @@ static bool _example_host(void *user_data, core::string_view_t path)
     return core::equal(path, core::text("test"));
 }
 
+// R7 (plans/003 10): the example, its mutated file as mutated, compiled once more through pyco.h as a host compiles it,
+// one allocation of the compile refused, `draw` choosing which: it must end refused, with nothing leaked. How each
+// refusal ended goes to `endings` (the compile refused, or no compiler), as the census counts it.
+static bool _refused_once(const allocator_t *allocator, const _mutated_example_t *source, uint64_t draw, uint32_t *endings)
+{
+    core::array_t<differential::hosted_file_t> files = {.allocator = allocator};
+    bool kept = true;
+    for (uint32_t index = 0; index < source->example->file_count && kept; index++)
+    {
+        uint32_t file = source->example->first_file + index;
+        core::string_view_t text = file == source->mutated_file ? source->mutated_text : source->specification->files.data[file].text;
+        kept = core::push(&files, {.path = source->specification->files.data[file].path, .text = text});
+    }
+    differential::hosted_input_t hosted = {.files = {.data = files.data, .count = files.count}, .calls = false, .results = {}, .result_count = 0};
+    differential::refusal_report_t refusal = {};
+    bool clean = kept && differential::refuses_cleanly(allocator, &hosted, draw, &refusal);
+    if (kept && !clean)
+    {
+        printf("allocation %llu of %llu of the compile refused: %s (compiled %u)\n", static_cast<unsigned long long>(refusal.refused_at), static_cast<unsigned long long>(refusal.allocations), refusal.ended, refusal.compiled);
+    }
+    endings[0] += clean && strcmp(refusal.ended, "the compile refused") == 0 ? 1 : 0;
+    endings[1] += clean && strcmp(refusal.ended, "no compiler") == 0 ? 1 : 0;
+    core::destroy(&files);
+    return clean || !kept;
+}
+
 // 07's R11: the IR generated into bytecode, to the same bytes twice and to the same code without debug info, and, when
 // the interpreter ran its entry, that entry run by the evaluator to the interpreter's outcome. A program with a
 // function left unbuilt is not generated: E9908 is an error, and codegen runs only on a compilation with none. A limit
@@ -467,6 +494,164 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     return sound;
 }
 
+// ---- the map seed (V13, plans/003 10 R8) ----------------------------------------------------------------------------
+
+// What one compilation of an example gave: its diagnostics as text and as JSON, and, when it compiled, its bytecode's
+// bytes at O0 and optimized.
+struct _seeded_t
+{
+    core::string_builder_t text;
+    core::string_builder_t json;
+    core::string_builder_t built; // the block's bytes, as built
+    core::string_builder_t optimized;
+};
+
+static void _destroy_seeded(_seeded_t *seeded)
+{
+    core::destroy(&seeded->text.bytes);
+    core::destroy(&seeded->json.bytes);
+    core::destroy(&seeded->built.bytes);
+    core::destroy(&seeded->optimized.bytes);
+}
+
+// The bytes of `program`'s block, appended to `out`.
+static bool _bytes_of(const bytecode::verified_program_t *program, core::string_builder_t *out)
+{
+    const bytecode::program_t *block = bytecode::program(program);
+    return block->block == nullptr || core::append(out, {.data = reinterpret_cast<const char *>(block->block), .length = block->size});
+}
+
+// `example` compiled through the internal pipeline as the API compiles, every map the compilation makes seeded with
+// `seed` and everything allocated from `allocator`: resolved, checked with `main` required, built, generated with
+// debug info, then optimized and generated again. False when an allocator refused.
+static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out)
+{
+    _mutated_example_t files = {.specification = specification, .example = example, .mutated_file = UINT32_MAX, .mutated_text = {}};
+    semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
+    source::registry_t registry = {.allocator = allocator};
+    core::interner_t interner = {.allocator = allocator, .map_seed = seed};
+    diagnostics::list_t list = {.allocator = allocator, .map_seed = seed};
+    diagnostics::list_t again = {.allocator = allocator, .map_seed = seed}; // the optimized generation's, the same limits
+    semantic::program_t program = {.allocator = allocator};
+    semantic::model_t model = {.allocator = allocator};
+    ir::program_t built = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .modes = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1, .map_seed = 0};
+    core::string_builder_t message = {.bytes = {.allocator = allocator}};
+    bool kept = semantic::resolve(source, specification->files.data[example->first_file].path, &registry, &interner, &list, &program, {.map_seed = seed}) &&
+                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .map_seed = seed});
+    bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
+    kept = kept && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}));
+    bool generating = compiled && kept && !diagnostics::has_errors(&list);
+    const codegen::options_t options = {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = seed};
+    for (uint32_t level = 0; level < 2 && generating && kept; level++)
+    {
+        for (uint32_t function = 0; level == 1 && function < built.functions.count && kept; function++)
+        {
+            kept = !built.functions.data[function].built || ir::optimize(&built, function, &message) == ir::verified_t::held;
+        }
+        bytecode::verified_program_t generated = {};
+        codegen::generated_t outcome = codegen::generate(allocator, &built, &registry, level == 0 ? &list : &again, &generated, &message, options);
+        kept = kept && outcome != codegen::generated_t::refused && _bytes_of(&generated, level == 0 ? &out->built : &out->optimized);
+        bytecode::destroy(&generated);
+    }
+    kept = kept && diagnostics::finish(&list, &registry) && diagnostics::render_text(&list, &registry, &out->text) && diagnostics::render_json(&list, &registry, &out->json);
+    core::destroy(&message.bytes);
+    ir::destroy(&built);
+    semantic::destroy(&model);
+    semantic::destroy(&program);
+    diagnostics::destroy(&again);
+    diagnostics::destroy(&list);
+    core::destroy(&interner);
+    source::destroy(&registry);
+    return kept;
+}
+
+// Programs of the case's own, which hold what no example does, so a map's order has somewhere to show: errors in
+// several modules, each with warnings, which `finish` drops by the module (a module that has an error reports none).
+struct _own_file_t
+{
+    const char *path;
+    const char *text;
+};
+
+static const _own_file_t _MODULES_WITH_ERRORS[] = {
+    {"main.pyco", "import a\nimport b\nimport c\nimport d\n\nmain :: function() int {\n    return a.f() + b.f() + c.f() + d.f() + missing\n}\n"},
+    {"a.pyco", "SPARE_A :: 1\n\nexport f :: function() int {\n    return missing_a\n}\n"},
+    {"b.pyco", "SPARE_B :: 2\n\nexport f :: function() int {\n    return missing_b\n}\n"},
+    {"c.pyco", "SPARE_C :: 3\n\nexport f :: function() int {\n    return missing_c\n}\n"},
+    {"d.pyco", "SPARE_D :: 4\n\nexport f :: function() int {\n    return missing_d\n}\n"},
+};
+
+// `files` as one more example of `specification`, its texts the caller's, which outlive the run.
+static bool _add_own(spec::specification_t *specification, const _own_file_t *files, uint32_t count)
+{
+    uint32_t example = specification->examples.count;
+    uint32_t first_file = specification->files.count;
+    bool kept = true;
+    for (uint32_t file = 0; file < count && kept; file++)
+    {
+        kept = core::push(&specification->files, spec::example_file_t{.example = example, .path = core::text(files[file].path), .text = core::text(files[file].text), .offset = 0});
+    }
+    return kept && core::push(&specification->examples, spec::example_t{.fence = 0, .bytes = false, .anchor = core::text("the case's own"), .text = core::text(files[0].text), .hash = 0, .first_file = first_file, .file_count = count, .first_tag = 0, .tag_count = 0, .first_line_start = 0, .line_start_count = 0});
+}
+
+void compilations_are_the_same_under_any_map_seed(test::context_t *context)
+{
+    // V13, plans/003 10 R8: no output depends on a map's order. Every example of docs/language, 40 generated programs
+    // and the case's own compiled twice through the internal pipeline, under two map seeds and on two allocators
+    // filling each fresh byte with complementary patterns: the same diagnostics, as text and as JSON, and, where it
+    // compiled, the same bytecode at O0 and optimized, to the byte.
+    spec::specification_t specification = {};
+    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    test::random_t random = {.state = test::seed(context)};
+    core::array_t<generator::program_t> generated = {.allocator = context->allocator};
+    core::array_t<uint32_t> added = {.allocator = context->allocator};
+    PYCO_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &added));
+    PYCO_REQUIRE(context, _add_own(&specification, _MODULES_WITH_ERRORS, PYCO_COUNT_OF(_MODULES_WITH_ERRORS)));
+    const uint64_t SEEDS[2] = {1, 0x9E3779B97F4A7C15ull};
+    uint32_t compared = 0;
+    uint32_t with_bytes = 0;
+    uint32_t with_diagnostics = 0;
+    bool same = true;
+    for (uint32_t index = 0; index < specification.examples.count && same; index++)
+    {
+        const spec::example_t &example = specification.examples.data[index];
+        if (example.file_count == 0)
+        {
+            continue;
+        }
+        differential::filling_t fills[2] = {{.parent = context->allocator, .seed = 0x5A, .complement = false, .count = 0, .view = {}}, {.parent = context->allocator, .seed = 0x5A, .complement = true, .count = 0, .view = {}}};
+        _seeded_t runs[2] = {};
+        bool kept = true;
+        for (uint32_t run = 0; run < 2 && kept; run++)
+        {
+            runs[run] = {.text = {.bytes = {.allocator = context->allocator}}, .json = {.bytes = {.allocator = context->allocator}}, .built = {.bytes = {.allocator = context->allocator}}, .optimized = {.bytes = {.allocator = context->allocator}}};
+            kept = _compile_seeded(&specification, &example, differential::filling(&fills[run]), SEEDS[run], &runs[run]);
+        }
+        PYCO_CHECK(context, kept);
+        const char *differs = !core::equal(core::view(&runs[0].text), core::view(&runs[1].text))             ? "the diagnostics' text"
+                              : !core::equal(core::view(&runs[0].json), core::view(&runs[1].json))           ? "the diagnostics' JSON"
+                              : !core::equal(core::view(&runs[0].built), core::view(&runs[1].built))         ? "the bytecode as built"
+                              : !core::equal(core::view(&runs[0].optimized), core::view(&runs[1].optimized)) ? "the bytecode optimized"
+                                                                                                             : nullptr;
+        if (kept && differs != nullptr)
+        {
+            printf("example %u (#%.*s): %s differ under map seeds %llu and %llu:\n%.*s---\n%.*s", index, static_cast<int>(example.anchor.length), example.anchor.data, differs, static_cast<unsigned long long>(SEEDS[0]), static_cast<unsigned long long>(SEEDS[1]),
+                   static_cast<int>(runs[0].text.bytes.count), runs[0].text.bytes.data, static_cast<int>(runs[1].text.bytes.count), runs[1].text.bytes.data);
+            same = false;
+        }
+        compared += kept ? 1 : 0;
+        with_bytes += runs[0].built.bytes.count > 0 ? 1 : 0;
+        with_diagnostics += runs[0].text.bytes.count > 0 ? 1 : 0;
+        _destroy_seeded(&runs[0]);
+        _destroy_seeded(&runs[1]);
+    }
+    printf("pyco-spec-tests: the map seed: %u examples compiled under two seeds alike, %u with bytecode, %u with diagnostics\n", compared, with_bytes, with_diagnostics);
+    PYCO_CHECK(context, same && compared > 400 && with_bytes > 100 && with_diagnostics > 100);
+    _destroy_generated(&generated);
+    core::destroy(&added);
+    spec::destroy(&specification);
+}
+
 void checker_survives_mutated_examples(test::context_t *context)
 {
     // K7: an example of docs/language, or a generated program (plans/003 10 R1), with one of its files mutated
@@ -485,7 +670,8 @@ void checker_survives_mutated_examples(test::context_t *context)
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
     bool accounted = true;
-    uint32_t carried = 0; // compiled, and carried through the IR and bytecode
+    uint32_t carried = 0;     // compiled, and carried through the IR and bytecode
+    uint32_t endings[2] = {}; // R7's refusals: the compile refused, no compiler
     for (uint32_t step = 0; step < count && sound && accounted; step++)
     {
         const spec::example_t &example = specification.examples.data[test::below(&random, specification.examples.count)];
@@ -512,6 +698,11 @@ void checker_survives_mutated_examples(test::context_t *context)
         accounted = !sound || spec::errors_accounted_for(&model);
         sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, &what));
         carried += compiled ? 1 : 0;
+        if (sound && !_refused_once(context->allocator, &files, test::next(&random), endings))
+        {
+            sound = false;
+            what = "ended otherwise than refused, with one allocation refused,";
+        }
         if (!sound || !accounted)
         {
             printf("the checker %s on %.*s, mutated to:\n%.*s\n", what, static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
@@ -525,6 +716,7 @@ void checker_survives_mutated_examples(test::context_t *context)
         source::destroy(&registry);
     }
     printf("pyco-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR and bytecode\n", count, carried);
+    printf("pyco-spec-tests: the checker's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
     PYCO_CHECK(context, sound && accounted);
     core::destroy(&mutated);
     core::destroy(&added);
@@ -670,6 +862,7 @@ void ir_survives_mutated_programs(test::context_t *context)
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
     uint32_t carried = 0;
+    uint32_t endings[2] = {}; // R7's refusals: the compile refused, no compiler
     for (uint32_t step = 0; step < count && sound; step++)
     {
         const spec::example_t &example = specification.examples.data[running.data[test::below(&random, running.count)]];
@@ -690,6 +883,11 @@ void ir_survives_mutated_programs(test::context_t *context)
         const char *what = "failed";
         sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, &what));
         carried += compiled ? 1 : 0;
+        if (sound && !_refused_once(context->allocator, &files, test::next(&random), endings))
+        {
+            sound = false;
+            what = "ended otherwise than refused, with one allocation refused,";
+        }
         if (!sound)
         {
             printf("the IR %s on %.*s, mutated to:\n%.*s\n", what, static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
@@ -702,6 +900,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         source::destroy(&registry);
     }
     printf("pyco-spec-tests: the IR's fuzz: %u mutated programs, %u of them compiled and carried through the IR and bytecode\n", count, carried);
+    printf("pyco-spec-tests: the IR's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
     PYCO_CHECK(context, sound && carried > 0);
     core::destroy(&mutated);
     core::destroy(&running);

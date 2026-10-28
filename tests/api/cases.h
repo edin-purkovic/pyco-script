@@ -47,3 +47,10 @@ void a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden(pyco::test::
 void an_interrupt_from_another_thread_stops_a_run(pyco::test::context_t *context);
 void limits_change_between_entries(pyco::test::context_t *context);
 void a_refusal_anywhere_in_the_api_ends_clean(pyco::test::context_t *context);
+void a_refusal_anywhere_in_a_failing_compile_ends_clean(pyco::test::context_t *context);
+void a_refused_listing_ends_the_compile_refused_whatever_the_host_answers(pyco::test::context_t *context);
+
+// api/fuzz_tests.cpp: random operations over pools of compilers, programs and contexts, interrupted at random (R9), and
+// a call into a mutant judged as the mutant runs (AQ41).
+void api_operations_fuzzed(pyco::test::context_t *context);
+void a_call_into_a_mutant_is_judged_as_it_runs(pyco::test::context_t *context);

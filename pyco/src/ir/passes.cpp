@@ -675,7 +675,7 @@ namespace pyco
                 .value = {.allocator = allocator},
                 .visited = {.allocator = allocator},
             };
-            _empty_body(&rebuild.made, allocator);
+            _empty_body(&rebuild.made, allocator, function->_constants.seed);
             // The regions kept, in their order, so each still comes after its parent; a dissolved one's blocks and
             // children are its kept ancestor's.
             bool kept = core::resize(&rebuild.region, function->regions.count);

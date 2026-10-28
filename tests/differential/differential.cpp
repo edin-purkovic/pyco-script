@@ -168,19 +168,7 @@ namespace pyco
             return compared_t::different;
         }
 
-        // An allocator over `parent` that sets every byte it hands out fresh, a block's and a grown block's new tail:
-        // the k-th fill is `seed + k`, complemented when `complement` says. Two generations that allocate alike, one
-        // on each, then differ at every byte either leaves unwritten, which R8's comparison finds.
-        struct _filling_t
-        {
-            const allocator_t *parent;
-            uint8_t seed;
-            bool complement;
-            uint32_t count;
-            allocator_t view;
-        };
-
-        static uint8_t _next_fill(_filling_t *filling)
+        static uint8_t _next_fill(filling_t *filling)
         {
             uint8_t fill = static_cast<uint8_t>(filling->seed + filling->count++);
             return filling->complement ? static_cast<uint8_t>(~fill) : fill;
@@ -188,7 +176,7 @@ namespace pyco
 
         static void *_filling_allocate(void *user_data, size_t size, size_t alignment)
         {
-            _filling_t *filling = static_cast<_filling_t *>(user_data);
+            filling_t *filling = static_cast<filling_t *>(user_data);
             void *block = core::allocate(filling->parent, size, alignment);
             if (block != nullptr)
             {
@@ -199,7 +187,7 @@ namespace pyco
 
         static void *_filling_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
         {
-            _filling_t *filling = static_cast<_filling_t *>(user_data);
+            filling_t *filling = static_cast<filling_t *>(user_data);
             void *block = core::reallocate(filling->parent, pointer, old_size, new_size, alignment);
             if (block != nullptr && new_size > old_size)
             {
@@ -210,7 +198,13 @@ namespace pyco
 
         static void _filling_free(void *user_data, void *pointer, size_t size, size_t alignment)
         {
-            core::free(static_cast<_filling_t *>(user_data)->parent, pointer, size, alignment);
+            core::free(static_cast<filling_t *>(user_data)->parent, pointer, size, alignment);
+        }
+
+        const allocator_t *filling(filling_t *filling)
+        {
+            filling->view = {.allocate = _filling_allocate, .reallocate = _filling_reallocate, .free = _filling_free, .user_data = filling};
+            return &filling->view;
         }
 
         static bool _same_block(const bytecode::program_t *one, const bytecode::program_t *other)
@@ -222,17 +216,17 @@ namespace pyco
         {
             // Codegen's diagnostics are its limits', which `limited` says.
             diagnostics::list_t diagnostics = {.allocator = allocator};
-            _filling_t first_fill = {.parent = allocator, .seed = 0x3C, .complement = false, .count = 0, .view = {}};
-            _filling_t second_fill = {.parent = allocator, .seed = 0x3C, .complement = true, .count = 0, .view = {}};
-            first_fill.view = {.allocate = _filling_allocate, .reallocate = _filling_reallocate, .free = _filling_free, .user_data = &first_fill};
-            second_fill.view = {.allocate = _filling_allocate, .reallocate = _filling_reallocate, .free = _filling_free, .user_data = &second_fill};
+            filling_t first_fill = {.parent = allocator, .seed = 0x3C, .complement = false, .count = 0, .view = {}};
+            filling_t second_fill = {.parent = allocator, .seed = 0x3C, .complement = true, .count = 0, .view = {}};
+            const allocator_t *first_filling = filling(&first_fill);
+            const allocator_t *second_filling = filling(&second_fill);
             bytecode::verified_program_t first = {};
             bytecode::verified_program_t second = {};
             bytecode::verified_program_t plain = {};
-            compared_t compared = _generated(codegen::generate(&first_fill.view, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
+            compared_t compared = _generated(codegen::generate(first_filling, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(&second_fill.view, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
+                compared = _generated(codegen::generate(second_filling, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(&first), bytecode::program(&second)))
             {

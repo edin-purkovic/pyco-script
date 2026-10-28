@@ -274,9 +274,10 @@ namespace pyco
 
         // ---- the plan of each operand -------------------------------------------------------------------------------
 
-        // A register of its own for a constant an instruction reads: hoisted before its outermost loop when the first
-        // allocation hoists (R2, AQ4) and that loop is entered from outside, else loaded right before the instruction.
-        static uint32_t _load(_function_state_t *state, uint32_t constant, uint32_t instruction)
+        // A register of its own for a constant an instruction reads, in `load`: hoisted before its outermost loop when
+        // the first allocation hoists (R2, AQ4) and that loop is entered from outside, else loaded right before the
+        // instruction. False when an allocator refused.
+        [[nodiscard]] static bool _load(_function_state_t *state, uint32_t constant, uint32_t instruction, uint32_t *load)
         {
             uint32_t block = _instruction(state, instruction).block;
             uint32_t loop = state->hoisting ? state->outermost_loop.data[block] : _NONE;
@@ -290,27 +291,25 @@ namespace pyco
                 uint64_t key = static_cast<uint64_t>(constant) << 32 | loop;
                 if (const uint32_t *found = core::find(&state->hoisted, key))
                 {
-                    return *found;
+                    *load = *found;
+                    return true;
                 }
-                uint32_t load = values + state->loads.count;
-                if (!core::push(&state->loads, _load_t{.constant = constant, .loop = loop, .use = _NONE}) || !core::insert(&state->hoisted, key, load))
-                {
-                    state->refused = true;
-                }
-                return load;
+                *load = values + state->loads.count;
+                return core::push(&state->loads, _load_t{.constant = constant, .loop = loop, .use = _NONE}) && core::insert(&state->hoisted, key, *load);
             }
-            uint32_t load = values + state->loads.count;
-            if (!core::push(&state->loads, _load_t{.constant = constant, .loop = _NONE, .use = instruction}))
-            {
-                state->refused = true;
-            }
-            return load;
+            *load = values + state->loads.count;
+            return core::push(&state->loads, _load_t{.constant = constant, .loop = _NONE, .use = instruction});
         }
 
-        // What feeds an operand that must be in a register: its value, or a constant's load.
-        static uint32_t _register_feed(_function_state_t *state, uint32_t value, uint32_t instruction)
+        // What feeds an operand that must be in a register, in `feed`: its value, or a constant's load.
+        [[nodiscard]] static bool _register_feed(_function_state_t *state, uint32_t value, uint32_t instruction, uint32_t *feed)
         {
-            return _value_is_constant(state, value) ? _load(state, value, instruction) : value;
+            if (_value_is_constant(state, value))
+            {
+                return _load(state, value, instruction, feed);
+            }
+            *feed = value;
+            return true;
         }
 
         static bool _plan(_function_state_t *state)
@@ -322,10 +321,10 @@ namespace pyco
             {
                 return false;
             }
-            for (uint32_t place = 0; place < state->order.count && !state->refused; place++)
+            for (uint32_t place = 0; place < state->order.count; place++)
             {
                 const ir::block_t &block = function->blocks.data[state->order.data[place]];
-                for (uint32_t index = 0; index < block.instruction_count && !state->refused; index++)
+                for (uint32_t index = 0; index < block.instruction_count; index++)
                 {
                     uint32_t instruction = block.first_instruction + index;
                     const ir::instruction_t &row = _instruction(state, instruction);
@@ -355,24 +354,32 @@ namespace pyco
                             {
                                 uint32_t value = function->operands.data[comparison.first_operand + slot]._value;
                                 bool immediate = form.immediate && value != form.left;
-                                state->feeds.data[comparison.first_operand + slot] = immediate ? _IMMEDIATE : _register_feed(state, value, instruction);
+                                state->feeds.data[comparison.first_operand + slot] = _IMMEDIATE;
+                                if (!immediate && !_register_feed(state, value, instruction, &state->feeds.data[comparison.first_operand + slot]))
+                                {
+                                    return false;
+                                }
                             }
                             // Both operands one constant: only one of them the immediate.
-                            if (form.immediate && function->operands.data[comparison.first_operand]._value == function->operands.data[comparison.first_operand + 1]._value)
+                            if (form.immediate && function->operands.data[comparison.first_operand]._value == function->operands.data[comparison.first_operand + 1]._value &&
+                                !_register_feed(state, form.left, instruction, &state->feeds.data[comparison.first_operand]))
                             {
-                                state->feeds.data[comparison.first_operand] = _register_feed(state, form.left, instruction);
+                                return false;
                             }
                         }
-                        else
+                        else if (!_register_feed(state, condition, instruction, &state->feeds.data[first]))
                         {
-                            state->feeds.data[first] = _register_feed(state, condition, instruction);
+                            return false;
                         }
                         break;
                     }
                     case ir::form_t::switch_branch:
                     {
                         // The selector in a register; the cases a table's keys, or a chain's immediates and loads.
-                        state->feeds.data[first] = _register_feed(state, function->operands.data[first]._value, instruction);
+                        if (!_register_feed(state, function->operands.data[first]._value, instruction, &state->feeds.data[first]))
+                        {
+                            return false;
+                        }
                         uint64_t low = 0;
                         uint32_t count = 0;
                         bool dense = _switch_is_dense(state, instruction, &low, &count);
@@ -382,7 +389,11 @@ namespace pyco
                             uint32_t constant = function->operands.data[first + slot]._value;
                             uint32_t bits = 0;
                             bool immediate = dense || _fits_short(type, function->values.data[constant].bits, &bits);
-                            state->feeds.data[first + slot] = immediate ? _IMMEDIATE : _load(state, constant, instruction);
+                            state->feeds.data[first + slot] = _IMMEDIATE;
+                            if (!immediate && !_load(state, constant, instruction, &state->feeds.data[first + slot]))
+                            {
+                                return false;
+                            }
                         }
                         break;
                     }
@@ -397,10 +408,18 @@ namespace pyco
                             break; // planned at its branch
                         }
                         _selection_t selection = _select(state, instruction);
+                        if (state->refused)
+                        {
+                            return false; // the selection's row lookup was refused, so the selection is not read
+                        }
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)
                         {
                             uint32_t value = function->operands.data[first + slot]._value;
-                            state->feeds.data[first + slot] = slot == selection.immediate_slot ? _IMMEDIATE : _register_feed(state, value, instruction);
+                            state->feeds.data[first + slot] = _IMMEDIATE;
+                            if (slot != selection.immediate_slot && !_register_feed(state, value, instruction, &state->feeds.data[first + slot]))
+                            {
+                                return false;
+                            }
                         }
                         break;
                     }
@@ -408,7 +427,7 @@ namespace pyco
                 }
             }
             // Each loop's hoisted loads, linked under it for the edges entering it.
-            if (state->refused || !_fill(&state->loop_loads, function->regions.count, _NONE) || !_fill(&state->next_loop_load, state->loads.count, _NONE))
+            if (!_fill(&state->loop_loads, function->regions.count, _NONE) || !_fill(&state->next_loop_load, state->loads.count, _NONE))
             {
                 return false;
             }
@@ -428,7 +447,7 @@ namespace pyco
 
         // A range at or before the value's first, as the backward pass makes them: merged into the first when they
         // touch, else put before it.
-        static void _add_range(_function_state_t *state, uint32_t value, uint32_t from, uint32_t to)
+        [[nodiscard]] static bool _add_range(_function_state_t *state, uint32_t value, uint32_t from, uint32_t to)
         {
             uint32_t first = state->first_range.data[value];
             if (first != _NONE && state->ranges.data[first].from <= to)
@@ -436,26 +455,26 @@ namespace pyco
                 _range_t *range = &state->ranges.data[first];
                 range->from = from < range->from ? from : range->from;
                 range->to = to > range->to ? to : range->to;
-                return;
+                return true;
             }
             if (!core::push(&state->ranges, _range_t{.from = from, .to = to, .next = first, .value = value}))
             {
-                state->refused = true;
-                return;
+                return false;
             }
             state->first_range.data[value] = state->ranges.count - 1;
+            return true;
         }
 
         // A value defined at `position`: its first range begins there, or, never read, it holds a register there alone.
-        static void _define(_function_state_t *state, uint32_t value, uint32_t position)
+        [[nodiscard]] static bool _define(_function_state_t *state, uint32_t value, uint32_t position)
         {
             uint32_t first = state->first_range.data[value];
             if (first == _NONE)
             {
-                _add_range(state, value, position, position + 1);
-                return;
+                return _add_range(state, value, position, position + 1);
             }
             state->ranges.data[first].from = position;
+            return true;
         }
 
         // A value live at a loop's header, defined before it, lives over the loop's whole span, since the back edge
@@ -474,19 +493,19 @@ namespace pyco
             first->to = to > first->to ? to : first->to;
         }
 
-        static void _make_live(_function_state_t *state, uint32_t value)
+        [[nodiscard]] static bool _make_live(_function_state_t *state, uint32_t value)
         {
             if (state->live.data[value])
             {
-                return;
+                return true;
             }
             if (!core::push(&state->live_values, value))
             {
-                state->refused = true;
-                return;
+                return false;
             }
             state->live.data[value] = 1;
             state->live_place.data[value] = state->live_values.count - 1;
+            return true;
         }
 
         static void _make_dead(_function_state_t *state, uint32_t value)
@@ -506,7 +525,7 @@ namespace pyco
         // An instruction's reads at `position`, in a block from `from`: each operand fed by an IR value that is no
         // constant. Immediates and loads read no IR value, and a load's range is its own; a call's and a return's
         // constants go straight into their registers.
-        static void _read(_function_state_t *state, const ir::instruction_t &instruction, uint32_t from, uint32_t position)
+        [[nodiscard]] static bool _read(_function_state_t *state, const ir::instruction_t &instruction, uint32_t from, uint32_t position)
         {
             uint32_t values = state->function->values.count;
             for (uint32_t slot = 0; slot < instruction.operand_count; slot++)
@@ -516,9 +535,12 @@ namespace pyco
                 {
                     continue;
                 }
-                _add_range(state, feed, from, position);
-                _make_live(state, feed);
+                if (!_add_range(state, feed, from, position) || !_make_live(state, feed))
+                {
+                    return false;
+                }
             }
+            return true;
         }
 
         // Liveness per block in one backward pass over the layout (R15, Wimmer and Franz 2010): a block's live set is
@@ -541,7 +563,7 @@ namespace pyco
             {
                 return false;
             }
-            for (uint32_t place = state->order.count; place > 0 && !state->refused; place--)
+            for (uint32_t place = state->order.count; place > 0; place--)
             {
                 uint32_t block = state->order.data[place - 1];
                 const ir::block_t &row = function->blocks.data[block];
@@ -562,39 +584,54 @@ namespace pyco
                         uint32_t first = state->live_in_first.data[row_edge.target];
                         for (uint32_t index = 0; index < state->live_in_count.data[row_edge.target]; index++)
                         {
-                            _make_live(state, state->live_in.data[first + index]);
+                            if (!_make_live(state, state->live_in.data[first + index]))
+                            {
+                                return false;
+                            }
                         }
                     }
                     for (uint32_t argument = 0; argument < row_edge.argument_count; argument++)
                     {
                         uint32_t value = function->arguments.data[row_edge.first_argument + argument]._value;
-                        if (!_value_is_constant(state, value))
+                        if (!_value_is_constant(state, value) && !_make_live(state, value))
                         {
-                            _make_live(state, value);
+                            return false;
                         }
                     }
                 }
                 for (uint32_t index = 0; index < state->live_values.count; index++)
                 {
-                    _add_range(state, state->live_values.data[index], from, to);
+                    if (!_add_range(state, state->live_values.data[index], from, to))
+                    {
+                        return false;
+                    }
                 }
-                for (uint32_t index = row.instruction_count; index > 0 && !state->refused; index--)
+                for (uint32_t index = row.instruction_count; index > 0; index--)
                 {
                     uint32_t at = row.first_instruction + index - 1;
                     const ir::instruction_t &instruction = _instruction(state, at);
                     // A fused comparison writes nothing, and its operands are read at its branch.
                     if (state->fused.data[at])
                     {
-                        _read(state, instruction, from, state->position.data[terminator]);
+                        if (!_read(state, instruction, from, state->position.data[terminator]))
+                        {
+                            return false;
+                        }
                         continue;
                     }
                     uint32_t position = state->position.data[at];
                     for (uint32_t result = 0; result < instruction.result_count; result++)
                     {
-                        _define(state, instruction.first_result + result, position);
+                        if (!_define(state, instruction.first_result + result, position))
+                        {
+                            return false;
+                        }
                         _make_dead(state, instruction.first_result + result);
                     }
-                    _read(state, instruction, from, position);
+                    if (!_read(state, instruction, from, position))
+                    {
+                        return false;
+                    }
                 }
                 // The registers the block's start needs: its live-in set and its parameters, each read or not.
                 uint32_t live_parameters = 0;
@@ -610,7 +647,10 @@ namespace pyco
                 }
                 for (uint32_t index = 0; index < row.parameter_count; index++)
                 {
-                    _define(state, row.first_parameter + index, from);
+                    if (!_define(state, row.first_parameter + index, from))
+                    {
+                        return false;
+                    }
                     _make_dead(state, row.first_parameter + index);
                 }
                 uint32_t loop = state->header_loop.data[block];
@@ -635,20 +675,17 @@ namespace pyco
             // The loads: one before the instruction it serves, read there; a hoisted one from its loop's header to the
             // loop's end, as a parameter of the header that its back edges pass to itself, since only the edges
             // entering the loop load it.
-            for (uint32_t load = 0; load < state->loads.count && !state->refused; load++)
+            for (uint32_t load = 0; load < state->loads.count; load++)
             {
                 const _load_t &row = state->loads.data[load];
-                if (row.loop == _NONE)
+                uint32_t from = row.loop == _NONE ? state->position.data[row.use] - 1 : state->block_start.data[function->regions.data[row.loop].header];
+                uint32_t to = row.loop == _NONE ? state->position.data[row.use] : state->region_last.data[row.loop] + 2;
+                if (!_add_range(state, values + load, from, to))
                 {
-                    uint32_t position = state->position.data[row.use];
-                    _add_range(state, values + load, position - 1, position);
-                }
-                else
-                {
-                    _add_range(state, values + load, state->block_start.data[function->regions.data[row.loop].header], state->region_last.data[row.loop] + 2);
+                    return false;
                 }
             }
-            return !state->refused;
+            return true;
         }
 
         // ---- hints (L10) --------------------------------------------------------------------------------------------

@@ -305,6 +305,7 @@ static const test::case_t CASES[] = {
     {"json_is_the_readmes_example", json_is_the_readmes_example},
     {"parser_survives_mutated_examples", parser_survives_mutated_examples},
     {"checker_survives_mutated_examples", checker_survives_mutated_examples},
+    {"compilations_are_the_same_under_any_map_seed", compilations_are_the_same_under_any_map_seed},
     {"ir_survives_mutated_programs", ir_survives_mutated_programs},
     {"bytecode_survives_mutated_programs", bytecode_survives_mutated_programs},
 };

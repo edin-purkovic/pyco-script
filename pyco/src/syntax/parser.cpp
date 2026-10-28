@@ -186,8 +186,14 @@ namespace pyco
 
         static uint32_t _node(_parser_t *parser, node_kind_t kind, uint32_t first_token, uint32_t last_token, uint32_t first, uint32_t second, uint8_t flags = 0)
         {
-            // Children come before their parent and none is node 0, the module, so a tree has no cycle and a
-            // recovery's truncation leaves no parent behind that refers past it.
+            // Past a refusal no node is made: a parse function may hand on a child a refused push left 0, and the tree
+            // is discarded, since parse returns false (AQ36). Otherwise children come before their parent and none is
+            // node 0, the module, so a tree has no cycle and a recovery's truncation leaves no parent behind that
+            // refers past it.
+            if (parser->refused)
+            {
+                return 0;
+            }
             node_layout_t layout = node_layout(kind);
             PYCO_ASSERT((layout != node_layout_t::one && layout != node_layout_t::two) || (first && first < parser->tree->nodes.count), "a child made before its parent");
             PYCO_ASSERT(layout != node_layout_t::two || (second && second < parser->tree->nodes.count), "a child made before its parent");
@@ -1142,24 +1148,26 @@ namespace pyco
             }
         }
 
-        // Whether a node holds a call, `await` or `async`, which E0311's fix would run twice (R14). The walk keeps its
-        // own stack, so a deep operand costs no recursion.
-        static bool _holds_call(_parser_t *parser, uint32_t node)
+        // Whether a node holds a call, `await` or `async`, which E0311's fix would run twice (R14), in `holds`. The
+        // walk keeps its own stack, so a deep operand costs no recursion. False when the stack's allocator refused: the
+        // caller refuses the parse, never taking the refusal for a call (AQ34).
+        [[nodiscard]] static bool _holds_call(_parser_t *parser, uint32_t node, bool *holds)
         {
             core::array_t<uint32_t> waiting = {.allocator = parser->tree->allocator};
-            bool holds = !core::push(&waiting, node);
-            while (!holds && waiting.count)
+            bool kept = core::push(&waiting, node);
+            *holds = false;
+            while (kept && !*holds && waiting.count)
             {
                 uint32_t next = waiting.data[--waiting.count];
                 node_kind_t made = _kind_of(parser, next);
-                holds = made == node_kind_t::arguments || made == node_kind_t::await || made == node_kind_t::start;
-                for (uint32_t index = 0; index < child_count(parser->tree, next) && !holds; index++)
+                *holds = made == node_kind_t::arguments || made == node_kind_t::await || made == node_kind_t::start;
+                for (uint32_t index = 0; index < child_count(parser->tree, next) && !*holds && kept; index++)
                 {
-                    holds = !core::push(&waiting, child(parser->tree, next, index));
+                    kept = core::push(&waiting, child(parser->tree, next, index));
                 }
             }
             core::destroy(&waiting);
-            return holds;
+            return kept;
         }
 
         // Comparisons in a row (E0311), waiting from `mark` as operands with each operator's token between them:
@@ -1178,10 +1186,11 @@ namespace pyco
             {
                 uint32_t operand = waiting[2 * index];
                 uint32_t next = waiting[2 * index + 2];
+                bool holds = false;
                 if (index > 0)
                 {
-                    calls = calls || _holds_call(parser, operand);
-                    built = built && core::append(&joined, core::text(" && "));
+                    built = built && _holds_call(parser, operand, &holds) && core::append(&joined, core::text(" && "));
+                    calls = calls || holds;
                 }
                 uint32_t operator_token = waiting[2 * index + 1];
                 built = built && core::append(&joined, source::text(parser->registry, range(parser->tree, operand)));
@@ -4074,27 +4083,29 @@ namespace pyco
 
         // Whether `body` writes the counter `counter`, or a name that `high` reads (R15): an assignment, a compound
         // assignment, `++`, `--` or a `&mutable` argument naming it, or a method called on it. The walk keeps its own
-        // stack.
-        static bool _writes_bounds(_parser_t *parser, uint32_t body, core::string_view_t counter, uint32_t high)
+        // stack. In `writes`; false when the stack's allocator refused, which the caller refuses the parse for, never
+        // taking the refusal for a write (AQ34).
+        [[nodiscard]] static bool _writes_bounds(_parser_t *parser, uint32_t body, core::string_view_t counter, uint32_t high, bool *writes)
         {
             core::array_t<uint32_t> names = {.allocator = parser->tree->allocator};
             core::array_t<uint32_t> waiting = {.allocator = parser->tree->allocator};
-            bool written = !core::push(&waiting, high);
-            while (!written && waiting.count)
+            bool kept = core::push(&waiting, high);
+            bool written = false;
+            while (kept && !written && waiting.count)
             {
                 uint32_t next = waiting.data[--waiting.count];
                 node_kind_t made = _kind_of(parser, next);
                 if (made == node_kind_t::name || made == node_kind_t::receiver)
                 {
-                    written = !core::push(&names, next);
+                    kept = core::push(&names, next);
                 }
-                for (uint32_t index = 0; index < child_count(parser->tree, next) && !written; index++)
+                for (uint32_t index = 0; index < child_count(parser->tree, next) && kept; index++)
                 {
-                    written = !core::push(&waiting, child(parser->tree, next, index));
+                    kept = core::push(&waiting, child(parser->tree, next, index));
                 }
             }
-            written = written || !core::push(&waiting, body);
-            while (!written && waiting.count)
+            kept = kept && core::push(&waiting, body);
+            while (kept && !written && waiting.count)
             {
                 uint32_t next = waiting.data[--waiting.count];
                 node_kind_t made = _kind_of(parser, next);
@@ -4113,14 +4124,15 @@ namespace pyco
                         written = _bounds_name(parser, _written_name(parser, child(parser->tree, next, index)), counter, &names);
                     }
                 }
-                for (uint32_t index = 0; index < child_count(parser->tree, next) && !written; index++)
+                for (uint32_t index = 0; index < child_count(parser->tree, next) && !written && kept; index++)
                 {
-                    written = !core::push(&waiting, child(parser->tree, next, index));
+                    kept = core::push(&waiting, child(parser->tree, next, index));
                 }
             }
             core::destroy(&names);
             core::destroy(&waiting);
-            return written;
+            *writes = written;
+            return kept;
         }
 
         // C's `for init; condition; step` (E0411), over its header from `init` to `step`. A counting loop,
@@ -4159,9 +4171,12 @@ namespace pyco
                 return;
             }
             uint32_t high = child(tree, condition, 1);
-            bool certain = !_holds_call(parser, high) && !_writes_bounds(parser, body, counter, high);
+            bool holds = false;
+            bool written = false;
+            bool walked = _holds_call(parser, high, &holds) && _writes_bounds(parser, body, counter, high, &written);
+            bool certain = !holds && !written;
             core::string_builder_t range_text = {.bytes = {.allocator = parser->tree->allocator}};
-            bool built = core::append(&range_text, counter) && core::append(&range_text, core::text(" in ")) && core::append(&range_text, source::text(parser->registry, range(tree, child(tree, values, 0))));
+            bool built = walked && core::append(&range_text, counter) && core::append(&range_text, core::text(" in ")) && core::append(&range_text, source::text(parser->registry, range(tree, child(tree, values, 0))));
             built = built && core::append(&range_text, compared == token_kind_t::less ? core::text(" ..< ") : core::text(" ..= ")) && core::append(&range_text, source::text(parser->registry, range(tree, high)));
             if (built)
             {

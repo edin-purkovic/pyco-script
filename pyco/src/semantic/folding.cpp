@@ -12,11 +12,19 @@ namespace pyco
     {
         // ---- values -------------------------------------------------------------------------------------------------
 
+        // A value is its constant and its float detail, at one index in both arrays: a refusal of either adds
+        // neither, so a later value's detail is never read past the details (plans/003 10 R7).
         static value_t _add_value(_checker_t *checker, const constant_t &constant, const _float_detail_t &detail)
         {
             model_t *model = checker->model;
-            if (!core::push(&model->constants, constant) || !core::push(&checker->floats, detail))
+            if (!core::push(&model->constants, constant))
             {
+                _refused(checker);
+                return {0};
+            }
+            if (!core::push(&checker->floats, detail))
+            {
+                model->constants.count--;
                 _refused(checker);
                 return {0};
             }

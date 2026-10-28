@@ -130,6 +130,9 @@ namespace pyco
             {
                 list->_reported++;
             }
+            // An error counts once it is reported, before anything is allocated for it, so one the list could not keep
+            // still fails the compile (AQ31): `has_errors` reads this. Past the limit it is E9905's, an error too.
+            list->_errors += code_severity(code) == severity_t::error ? 1 : 0;
             core::arena_marker_t before = core::mark(&list->_text);
             core::string_view_t message = {};
             _entry_t entry = {
@@ -234,9 +237,8 @@ namespace pyco
             return true;
         }
 
-        // Whether two ranges share a byte. Empty ranges share none, unless one is inside the other: two insertions at
-        // one place would apply in no defined order, so they overlap too. Only edit's assert reads it, which builds
-        // without asserts compile out.
+        // An edit of the last fix, counted only once it is kept, so finish's running count of each fix's edits never
+        // passes the edits there are.
         bool edit(list_t *list, source::range_t range, core::string_view_t replacement)
         {
             if (!list->_fix_open)
@@ -258,43 +260,84 @@ namespace pyco
 
         // ---- finishing ----------------------------------------------------------------------------------------------
 
-        [[maybe_unused]] static bool _starts_before(const source::range_t &first, const source::range_t &second, void *user_data)
+        // The most edits of one fix _check_edits sorts in a buffer of its own, on the stack.
+        constexpr uint32_t _EDITS_SORTED_MOST = 64;
+
+        // Whether `ranges`, in order of their starts, never overlap: no two share a start, and none starts before the
+        // furthest end before it.
+        [[maybe_unused]] static bool _apart(const source::range_t *ranges, uint32_t count)
         {
-            PYCO_UNUSED(user_data); // ranges alone order ranges
-            return first.start._value < second.start._value;
+            uint32_t furthest = ranges[0].end._value;
+            for (uint32_t edit = 1; edit < count; edit++)
+            {
+                if (ranges[edit].start._value == ranges[edit - 1].start._value || ranges[edit].start._value < furthest)
+                {
+                    return false;
+                }
+                furthest = ranges[edit].end._value > furthest ? ranges[edit].end._value : furthest;
+            }
+            return true;
         }
 
-        // A fix's edits never overlap (plans/003 01 R2), so applying them, last to first, is well defined: by their
-        // starts in order, two overlap when they share a start, or when one starts before the furthest end before it.
-        // Checked once at finish, a sort of each fix's ranges, never by each edit against the fix's others (003-05-2's
-        // AL2 sweep). A refused scratch array skips the check, which changes nothing the list holds.
+        // A fix's edits never overlap (plans/003 01 R2), so applying them, last to first, is well defined. Checked once
+        // at finish, and with no allocation, so a refusal never meets it and a debug build allocates as a release one
+        // does (plans/003 10 R7): a fix of at most _EDITS_SORTED_MOST edits by an insertion sort of its ranges in a
+        // buffer on the stack; a longer one in place when its edits come in order of their starts, as a rename's do,
+        // and pairwise otherwise, never by each edit against the fix's others at every edit (003-05-2's AL2 sweep).
         [[maybe_unused]] static void _check_edits(const list_t *list)
         {
-            core::array_t<source::range_t> ranges = {.allocator = list->allocator};
             for (uint32_t index = 0; index < list->_fixes.count; index++)
             {
                 const fix_t &fix = list->_fixes.data[index];
-                if (fix.edits.count < 2 || !core::resize(&ranges, fix.edits.count))
+                uint32_t count = fix.edits.count;
+                if (count < 2)
                 {
                     continue;
                 }
-                for (uint32_t edit = 0; edit < fix.edits.count; edit++)
+                if (count <= _EDITS_SORTED_MOST)
                 {
-                    ranges.data[edit] = fix.edits.data[edit].range;
-                }
-                if (!core::stable_sort(core::view(&ranges), _starts_before, nullptr, list->allocator))
-                {
+                    source::range_t sorted[_EDITS_SORTED_MOST];
+                    for (uint32_t edit = 0; edit < count; edit++)
+                    {
+                        source::range_t held = fix.edits.data[edit].range;
+                        uint32_t at = edit;
+                        while (at > 0 && sorted[at - 1].start._value > held.start._value)
+                        {
+                            sorted[at] = sorted[at - 1];
+                            at--;
+                        }
+                        sorted[at] = held;
+                    }
+                    PYCO_ASSERT(_apart(sorted, count), "the edits of one fix never overlap");
                     continue;
                 }
-                uint32_t furthest = ranges.data[0].end._value;
-                for (uint32_t edit = 1; edit < ranges.count; edit++)
+                bool ordered = true;
+                for (uint32_t edit = 1; edit < count && ordered; edit++)
                 {
-                    const source::range_t &range = ranges.data[edit];
-                    PYCO_ASSERT(range.start._value != ranges.data[edit - 1].start._value && range.start._value >= furthest, "the edits of one fix never overlap");
-                    furthest = range.end._value > furthest ? range.end._value : furthest;
+                    ordered = fix.edits.data[edit - 1].range.start._value <= fix.edits.data[edit].range.start._value;
                 }
+                bool apart = true;
+                if (ordered)
+                {
+                    uint32_t furthest = fix.edits.data[0].range.end._value;
+                    for (uint32_t edit = 1; edit < count && apart; edit++)
+                    {
+                        const source::range_t &range = fix.edits.data[edit].range;
+                        apart = range.start._value != fix.edits.data[edit - 1].range.start._value && range.start._value >= furthest;
+                        furthest = range.end._value > furthest ? range.end._value : furthest;
+                    }
+                }
+                for (uint32_t first = 0; first < count && apart && !ordered; first++)
+                {
+                    for (uint32_t second = first + 1; second < count && apart; second++)
+                    {
+                        const source::range_t &one = fix.edits.data[first].range;
+                        const source::range_t &other = fix.edits.data[second].range;
+                        apart = one.start._value != other.start._value && (one.end._value <= other.start._value || other.end._value <= one.start._value);
+                    }
+                }
+                PYCO_ASSERT(apart, "the edits of one fix never overlap");
             }
-            core::destroy(&ranges);
         }
 
         struct _order_t
@@ -348,7 +391,7 @@ namespace pyco
             }
             // "A module that has an error reports no warnings": the modules with an error, by the module each file
             // belongs to. A diagnostic with no location is in no module, so it neither drops warnings nor is dropped.
-            core::hash_map_t<uint32_t, uint32_t> erroneous = {.allocator = list->allocator};
+            core::hash_map_t<uint32_t, uint32_t> erroneous = {.allocator = list->allocator, .seed = list->map_seed};
             bool mapped = true;
             for (uint32_t index = 0; index < list->_entries.count; index++)
             {
@@ -426,6 +469,11 @@ namespace pyco
 
         bool has_errors(const list_t *list)
         {
+            if (list->_errors > 0)
+            {
+                return true;
+            }
+            // A warning `finish` made an error (`warnings_as_errors`) is counted where it is kept.
             for (uint32_t index = 0; index < list->_entries.count; index++)
             {
                 if (list->_entries.data[index].severity == severity_t::error)
@@ -449,7 +497,7 @@ namespace pyco
             core::destroy(&list->_fixes);
             core::destroy(&list->_edits);
             core::destroy(&list->_text);
-            *list = {.allocator = list->allocator};
+            *list = {.allocator = list->allocator, .map_seed = list->map_seed};
         }
     } // namespace diagnostics
 } // namespace pyco

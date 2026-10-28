@@ -3,7 +3,8 @@
 // resolver and the checker with `main` required, built into the IR and verified, and run alike by the IR interpreter,
 // the trusting evaluator and the VM in both stack modes, at O0 and optimized, on a ladder of budgets and recursion
 // limits around its own steps and depth; generated twice to the same bytes. E9909 is the one diagnostic it allows,
-// and only at a function the generator marked as a pressure function.
+// and only at a function the generator marked as a pressure function. Then each of its folded twins (R15) is judged
+// as a side program of its own: what the checker folds held to what the runs compute.
 
 #include "generator/generator.h"
 
@@ -21,19 +22,39 @@ enum class oracle_check_t : uint32_t
     optimized,   // the optimized IR ran unlike the built
     bytecode,    // codegen's two generations differed, or the evaluator or the VM ran unlike the IR
     ladder,      // a run under a budget or a recursion limit of the ladder ran unlike the others
+    twins,       // a folded twin's side program: what the checker folded is not what the runs computed (R15)
     refused,     // an allocator refused, which skips the program
 };
+
+// How a twin's side programs ended (R15), for the census: its folded copies alike with its run, or an error of the
+// checker's at both and the run that error pairs with.
+enum class twin_outcome_t : uint32_t
+{
+    alike = 0,               // it folded, and X, the local and the run are one value
+    integer_overflow,        // E0308, and the run trapped with integer_overflow
+    conversion_out_of_range, // E0304, a conversion that would trap
+    division_by_zero,        // E0306
+    shift_out_of_range,      // E0307
+    non_finite,              // E0309 at the twin's root, and the run gave an infinity or NaN
+    non_finite_inside,       // E0309 inside it alone, which a run carries on from, so it is held to its engines alone
+    count,
+};
+
+constexpr uint32_t TWIN_OUTCOMES = static_cast<uint32_t>(twin_outcome_t::count);
 
 struct oracle_report_t
 {
     oracle_check_t check;
-    uint32_t code;                       // the diagnostic's, for `diagnostic`
-    bool pressure_limited;               // E9909 at a pressure function, which passes
-    pyco::ir::trap_t trap;               // the O0 run's trap, `none` when it returned
-    uint64_t steps;                      // the O0 run's
-    uint32_t deepest;                    // the O0 run's
-    uint32_t frame_most;                 // the largest frame codegen made, at O0
-    uint32_t runs;                       // runs held to each other, the ladder's included
+    uint32_t code;                         // the diagnostic's, for `diagnostic`
+    bool pressure_limited;                 // E9909 at a pressure function, which passes
+    pyco::ir::trap_t trap;                 // the O0 run's trap, `none` when it returned
+    uint64_t steps;                        // the O0 run's
+    uint32_t deepest;                      // the O0 run's
+    uint32_t frame_most;                   // the largest frame codegen made, at O0
+    uint32_t runs;                         // runs held to each other, the ladder's included
+    pyco::core::array_t<uint64_t> results; // the O0 run's, when it returned
+    uint32_t twin_types[pyco::ir::TYPE_COUNT];
+    uint32_t twin_outcomes[TWIN_OUTCOMES];
     pyco::core::string_builder_t detail; // what failed, for the report
 };
 
@@ -47,9 +68,17 @@ enum class oracle_fault_t : uint32_t
 };
 
 const char *oracle_check_name(oracle_check_t check);
+// A report with nothing in it yet, its arrays and detail on `allocator`.
+oracle_report_t empty_report(const pyco::allocator_t *allocator);
+const char *twin_outcome_name(twin_outcome_t outcome);
 // Judges `program` into `report`, whose `detail` takes `allocator` and which the caller destroys.
 void judge(const pyco::allocator_t *allocator, const pyco::generator::program_t *program, oracle_report_t *report, oracle_fault_t fault = oracle_fault_t::none);
 void destroy(oracle_report_t *report);
+// Judges one folded twin of `type` (R15), its two copies `literal` and `opaque`, into `report`, as judge() does each
+// of a program's: its folded side program compiled and run, X, the local and the opaque twin's run one value; or an
+// error at both copies alike, and the opaque twin alone run to the trap it pairs with. A failure is `twins`, its detail
+// the side program in the corpus's form (`# twins: T`); else its outcome is counted.
+void judge_twin(const pyco::allocator_t *allocator, pyco::ir::type_t type, pyco::core::string_view_t literal, pyco::core::string_view_t opaque, oracle_report_t *report);
 // One input of the generator's fuzz (R6, R13): `data`'s bytes seed the generator, which draws a program into `program`
 // under a mask of its own, and the oracle judges it into `report`; the caller destroys both. The step is pure, so the
 // same bytes are the same program and the same verdict, for the suite's loop and for a coverage-guided engine alike.

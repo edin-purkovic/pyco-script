@@ -7,6 +7,7 @@
 #include "programs.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco;
 
@@ -70,12 +71,19 @@ static ir::program_t _empty_ir(const allocator_t *allocator)
     return {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .modes = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
 }
 
-void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
+// `text` through the pipeline from an allocator refused at each allocation in turn: true when every refusal ends clean.
+static bool _sweep(test::context_t *context, const char *text)
 {
-    const ir_file_t file = {"main.pyco", EVERY_PATH};
+    const ir_file_t file = {"main.pyco", text};
     built_program_t built = {};
     compile_program(context->allocator, context->allocator, &file, 1, true, &built);
-    PYCO_REQUIRE(context, built.compiled && build_ir(&built));
+    bool built_whole = built.compiled && build_ir(&built);
+    PYCO_CHECK(context, built_whole);
+    if (!built_whole)
+    {
+        destroy(&built);
+        return false;
+    }
     ir::destroy(&built.ir);
     built.ir = _empty_ir(context->allocator);
     // Whole, it runs alike at both levels, as every run does.
@@ -108,8 +116,8 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
         }
         if (!clean)
         {
-            printf("refusing allocation %llu of the IR's: ended %u, %s: %.*s\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(ended), reached ? "refused" : "whole", static_cast<int>(why.bytes.count),
-                   why.bytes.data);
+            printf("refusing allocation %llu of the IR's: ended %u, %s: %.*s\n%s", static_cast<unsigned long long>(refused), static_cast<uint32_t>(ended), reached ? "refused" : "whole", static_cast<int>(why.bytes.count),
+                   why.bytes.data, text);
         }
         interpreter::destroy(&after);
         interpreter::destroy(&before);
@@ -121,8 +129,34 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && refused >= 2 && refused < 100000);
     core::destroy(&why);
     interpreter::destroy(&expected);
     destroy(&built);
+    return clean && refused >= 2 && refused < 100000;
+}
+
+void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
+{
+    PYCO_CHECK(context, _sweep(context, EVERY_PATH));
+    // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
+    // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).
+    bool clean = true;
+    for (uint32_t selections = 0; selections < 6 && clean; selections++)
+    {
+        for (uint32_t plain = 0; plain < 3 && clean; plain++)
+        {
+            char text[1024] = "main :: function() int {\n    total := 0\n";
+            for (uint32_t index = 0; index < selections; index++)
+            {
+                strcat(text, "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n");
+            }
+            for (uint32_t index = 0; index < plain; index++)
+            {
+                strcat(text, "    if total > 5 {\n        total += 2\n    }\n");
+            }
+            strcat(text, "    for index in 0 ..< 3 {\n        total += index\n    }\n    return total\n}\n");
+            clean = _sweep(context, text);
+        }
+    }
+    PYCO_CHECK(context, clean);
 }

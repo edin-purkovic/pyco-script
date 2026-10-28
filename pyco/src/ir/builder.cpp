@@ -35,10 +35,12 @@ namespace pyco
 
         // ---- declaring ----------------------------------------------------------------------------------------------
 
-        bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir)
+        bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
         {
             PYCO_UNUSED(registry); // a function's place is its tree's, which names its file
             ir->entry = -1;
+            ir->map_seed = options.map_seed;
+            ir->_by_symbol.seed = ir->_by_symbol._capacity == 0 ? options.map_seed : ir->_by_symbol.seed;
             const semantic::type_table_t *types = &model->types;
             // Each file's module, and each module's path but the root's in `module_paths`, once: the root is the
             // program's first module (the resolver's order), whose functions a host can call (20).
@@ -82,7 +84,7 @@ namespace pyco
                     .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
                     .built = false,
                 };
-                _empty_body(&function, allocator);
+                _empty_body(&function, allocator, ir->map_seed);
                 semantic::type_t signature = row.type;
                 uint32_t parameters = semantic::parameter_count(types, signature);
                 bool kept = true;
@@ -690,10 +692,15 @@ namespace pyco
             }
         }
 
+        // A new value, or none ({0}) when its push was refused: no helper hands out the index of a row not there.
         static value_t _new_value(_builder_t *builder, const value_row_t &row)
         {
             uint32_t value = builder->function->values.count;
-            _push(builder, &builder->function->values, row);
+            if (!core::push(&builder->function->values, row))
+            {
+                _refused(builder);
+                return {0};
+            }
             return {value};
         }
 
@@ -705,17 +712,22 @@ namespace pyco
                 return {*found};
             }
             value_t value = _new_value(builder, {.kind = value_kind_t::constant, .type = type, .owner = 0, .index = 0, .bits = bits});
-            if (!core::insert(&builder->function->_constants, key, value._value))
+            if (value._value != 0 && !core::insert(&builder->function->_constants, key, value._value))
             {
                 _refused(builder);
             }
             return value;
         }
 
+        // A new block, or NO_BLOCK when its push was refused.
         static uint32_t _new_block(_builder_t *builder, uint32_t region, uint32_t flags)
         {
             uint32_t block = builder->function->blocks.count;
-            _push(builder, &builder->function->blocks, block_t{.first_parameter = 0, .parameter_count = 0, .first_instruction = 0, .instruction_count = 0, .region = region, .flags = flags});
+            if (!core::push(&builder->function->blocks, block_t{.first_parameter = 0, .parameter_count = 0, .first_instruction = 0, .instruction_count = 0, .region = region, .flags = flags}))
+            {
+                _refused(builder);
+                return NO_BLOCK;
+            }
             return block;
         }
 
@@ -825,10 +837,15 @@ namespace pyco
 
         // ---- joins --------------------------------------------------------------------------------------------------
 
+        // A new join, or _NO_JOIN when its push was refused.
         static uint32_t _join(_builder_t *builder, uint32_t region, _range_t slots, uint32_t extras, type_t extra_type, uint32_t flags)
         {
             uint32_t join = builder->joins.count;
-            _push(builder, &builder->joins, _join_t{.block = NO_BLOCK, .region = region, .slots = slots, .extras = extras, .extra_type = extra_type, .flags = flags, .first_pending = _NO_PENDING});
+            if (!core::push(&builder->joins, _join_t{.block = NO_BLOCK, .region = region, .slots = slots, .extras = extras, .extra_type = extra_type, .flags = flags, .first_pending = _NO_PENDING}))
+            {
+                _refused(builder);
+                return _NO_JOIN;
+            }
             return join;
         }
 
@@ -1092,7 +1109,10 @@ namespace pyco
             _mark_code(builder, scope, code);
             uint32_t cleanup = _last_cleanup(builder, scope);
             _edge_to_join(builder, edge, cleanup, value_t{0});
-            _mark_exits(builder, from, _join_region(builder, cleanup), REGION_EXIT_DEFER);
+            if (!_stopped(builder))
+            {
+                _mark_exits(builder, from, _join_region(builder, cleanup), REGION_EXIT_DEFER); // a refused join is not read
+            }
         }
 
         // An exit through `scope`'s chain: the selector set, then a jump into its last cleanup.
@@ -1121,7 +1141,7 @@ namespace pyco
             if (!continued)
             {
                 _edge_to_join(builder, edge, row.merge, value_t{0});
-                to = _join_region(builder, row.merge);
+                to = _stopped(builder) ? to : _join_region(builder, row.merge);
             }
             else if (row.continue_join != _NO_JOIN)
             {
@@ -1939,11 +1959,12 @@ namespace pyco
                 row.continue_target = header;
             }
             _emit(builder, opcode_t::step, nullptr, 0, nullptr, 0, 0, _keyword(builder, node));
+            uint32_t loops = builder->loops.count;
             _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = _NO_JOIN, .header = header, .header_slots = slots});
             _block(builder, _child(builder, node, count - 1));
             uint32_t back = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, _keyword(builder, node));
             _edge_to_header(builder, back, header, value_t{0}, slots);
-            builder->loops.count--;
+            builder->loops.count = loops; // its own, which a refused push never added
             _close_region(builder, loop, NO_BLOCK);
             if (_start_join(builder, merge))
             {
@@ -1979,7 +2000,7 @@ namespace pyco
                 _edge_to_join(builder, branch + 1, merge, value_t{0});
             }
             _start(builder, header);
-            value_t current = _parameter(builder, header, type);
+            value_t current = _stopped(builder) ? value_t{0} : _parameter(builder, header, type); // a refused header is not read
             if (variable != _NO_SLOT)
             {
                 core::at(&builder->values, variable) = current;
@@ -1997,11 +2018,12 @@ namespace pyco
             }
             _emit(builder, opcode_t::step, nullptr, 0, nullptr, 0, 0, keyword);
             uint32_t advance = _join(builder, loop, slots, 0, TYPE_NONE, 0);
+            uint32_t loops = builder->loops.count;
             _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = advance, .header = NO_BLOCK, .header_slots = slots});
             _block(builder, _child(builder, node, count - 1));
             uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, keyword);
             _edge_to_join(builder, edge, advance, value_t{0});
-            builder->loops.count--;
+            builder->loops.count = loops; // its own, which a refused push never added
             if (_start_join(builder, advance))
             {
                 core::at(&builder->function->regions, loop).continue_target = builder->current;
@@ -2288,6 +2310,48 @@ namespace pyco
             builder->scratch.count = base;
         }
 
+        // The function's phases in order, each begun only while the builder has not stopped: past a refusal, what a
+        // phase made may be short, and a later one would read it (AQ32's class). A refused function is cleared.
+        static void _build_phases(_builder_t *builder, uint32_t parameters, uint32_t block)
+        {
+            _parameters(builder, parameters);
+            if (_stopped(builder))
+            {
+                return;
+            }
+            _walk_block(builder, block, 1);
+            if (_stopped(builder))
+            {
+                return;
+            }
+            uint32_t entry = _new_block(builder, 0, 0);
+            _start(builder, entry);
+            for (uint32_t parameter = 0; parameter < builder->parameter_count && !_stopped(builder); parameter++)
+            {
+                core::at(&builder->values, builder->first_parameter_slot + parameter) = _parameter(builder, entry, core::at(&builder->slot_types, builder->first_parameter_slot + parameter));
+            }
+            if (_stopped(builder))
+            {
+                return;
+            }
+            _block(builder, block);
+            if (_stopped(builder))
+            {
+                return;
+            }
+            source::range_t end = _token_range(builder, _node(builder, block).last_token);
+            // Falling off the end returns, when the function has no results; one with results never can (E0501), so a
+            // reachable end there is left without a terminator, which the verifier reports as an internal error.
+            if (builder->current != NO_BLOCK && builder->declared_results == 0)
+            {
+                _return_slots(builder, end);
+            }
+            if (builder->return_join != _NO_JOIN && _start_join(builder, builder->return_join))
+            {
+                _return_slots(builder, end);
+            }
+        }
+
         bool build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index)
         {
             PYCO_UNUSED(registry);
@@ -2316,11 +2380,11 @@ namespace pyco
                 .declared_results = function->signature.result_count - function->signature.write_back_count,
                 .first_parameter_slot = 0,
                 .parameter_count = 0,
-                .slots = {.allocator = allocator},
+                .slots = {.allocator = allocator, .seed = ir->map_seed},
                 .slot_types = {.allocator = allocator},
                 .slot_depths = {.allocator = allocator},
                 .values = {.allocator = allocator},
-                .written = {.allocator = allocator},
+                .written = {.allocator = allocator, .seed = ir->map_seed},
                 .written_slots = {.allocator = allocator},
                 .collected = {.allocator = allocator},
                 .open = {.allocator = allocator},
@@ -2348,26 +2412,7 @@ namespace pyco
             // The first value is none, the entry is block 0, and the function's region is region 0.
             _new_value(&builder, {.kind = value_kind_t::none, .type = TYPE_NONE, .owner = 0, .index = 0, .bits = 0});
             _push(&builder, &function->regions, region_t{.kind = region_kind_t::function, .parent = 0, .header = 0, .merge = NO_BLOCK, .body = NO_BLOCK, .continue_target = NO_BLOCK, .exits = 0});
-            _parameters(&builder, parameters);
-            _walk_block(&builder, block, 1);
-            uint32_t entry = _new_block(&builder, 0, 0);
-            _start(&builder, entry);
-            for (uint32_t parameter = 0; parameter < builder.parameter_count && !_stopped(&builder); parameter++)
-            {
-                core::at(&builder.values, builder.first_parameter_slot + parameter) = _parameter(&builder, entry, core::at(&builder.slot_types, builder.first_parameter_slot + parameter));
-            }
-            _block(&builder, block);
-            source::range_t end = _token_range(&builder, _node(&builder, block).last_token);
-            // Falling off the end returns, when the function has no results; one with results never can (E0501), so a
-            // reachable end there is left without a terminator, which the verifier reports as an internal error.
-            if (builder.current != NO_BLOCK && builder.declared_results == 0)
-            {
-                _return_slots(&builder, end);
-            }
-            if (builder.return_join != _NO_JOIN && _start_join(&builder, builder.return_join))
-            {
-                _return_slots(&builder, end);
-            }
+            _build_phases(&builder, parameters, block);
             bool refused = builder.refused;
             bool limited = builder.limited;
             _destroy(&builder);
@@ -2386,9 +2431,9 @@ namespace pyco
             return true;
         }
 
-        bool build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir)
+        bool build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, const build_options_t &options)
         {
-            if (!declare(model, program, registry, ir))
+            if (!declare(model, program, registry, ir, options))
             {
                 return false;
             }

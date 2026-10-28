@@ -1,9 +1,9 @@
 // tests/codegen/refusal_tests.cpp - a refusal at every allocation of codegen (D8, as the IR suite's sweep holds the
 // IR's pipeline): the IR built once, then generated with debug info from an allocator refused at each allocation in
 // turn, on a program that reaches every allocating path of the selection, the allocation, the emission, the check and
-// the builder. A refusal must end the generation as a refusal, with nothing leaked and nothing left in the program, and
-// never as a fault or a limit; past the last allocation the bytes are the whole run's. On `sanitize`, a read past an
-// array a refused push left short would show.
+// the builder, and on one whose refusals reach a loop header's read (AQ33). A refusal must end the generation as a
+// refusal, with nothing leaked and nothing left in the program, and never as a fault or a limit; past the last
+// allocation the bytes are the whole run's. On `sanitize`, a read past an array a refused push left short would show.
 
 #include "programs.h"
 
@@ -27,25 +27,44 @@ static const char EVERY_PATH[] = "pair :: function(value int, &mutable total int
                                  "main :: function() int {\n    total := 1\n    doubled, next := pair(20, &mutable total)\n    kept := doubled * 3\n    y, wide, narrow, bits := scale(2.0, 7)\n"
                                  "    assert(y > 2.0)\n    return kept + next + total + classify(next) + find(10) + int(wide) + int(narrow) + int(bits % 100)\n}\n";
 
+// The generator's fuzz's seed 44, input 776 (AQ33): a range refused for a value the loop's header reads, defined
+// before it, so the header's extension found no range of it. A sweep, not one count, so it holds as allocations move.
+static const char LOOP_HEADER_READ[] = "f_1 :: function(v_2 int32, v_3 float) float {\n    if v_2 <= 0 {\n        return v_3\n    }\n    return f_1(v_2 - 1, saturating_convert[float32](float64(1.0e-40)))\n}\n\n"
+                                       "main :: function() (float, int64, float32) {\n    _ = f_1((int(2147483647) & 7), float(-0.0))\n    v_4 := uint64(3)\n    v_5 := uint64(0)\n    if true {\n        v_6 := 0\n"
+                                       "        while v_6 < 4 {\n            v_6 += 1\n            v_7 := -(((((((((int64(-16) & 15)) + (int64(-8) & 15)) % ((int64(14) & 7) | 1)) & 15)) * (int64(18) & 7)) & 63))\n"
+                                       "            v_8 := int32(-13)\n        }\n        if false {\n            v_4, v_5 = v_5, v_4\n"
+                                       "        } else if ((uint32(0) < uint32((int64(-9) & 63))) && (float(100.0) == float(-0.0))) {\n            v_5, v_4 = v_4, v_5\n"
+                                       "            assert(((v_6 / ((int(13) & 7) | 1)) ^ (v_6 / ((int(13) & 7) | 1))) == int32(0))\n            v_9 := saturating_convert[int32](uint32(17))\n        }\n"
+                                       "        for v_10 in uint64(0) ..= uint64(5) {\n            v_11 := ((((((-(((v_6 % ((v_6 & 7) | 1)) & 63)) & 15)) + (int32(0) & 15)) & 15)) * (int32(!(true)) & 7))\n"
+                                       "            v_12 := ((((saturating_convert[int32](wrapping_convert[int64](v_6)) & 15)) - (v_11 & 15)) != v_6)\n            v_4, v_5 = v_5, v_4\n        }\n    } else {\n"
+                                       "        assert(((int32(-11) % ((int32(0) & 7) | 1)) ^ (int32(-11) % ((int32(0) & 7) | 1))) == int32(0))\n        assert((wrapping_convert[int](v_4) ^ wrapping_convert[int](v_4)) == int32(0))\n    }\n"
+                                       "    return float32(0.0), int64((((((((uint32(4294967295) & 15)) + (uint32(13) & 15)) / (((((uint32(12) | 16)) - (uint32(15) & 15)) & 7) | 1)) & 15)) + (uint32(0) & 15))), float(0.5)\n}\n";
+
 static bool _same_block(const bytecode::program_t *one, const bytecode::program_t *other)
 {
     return one->size == other->size && memcmp(one->block, other->block, one->size) == 0;
 }
 
-void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
+// `text` generated from an allocator refused at each allocation in turn: true when every refusal ends clean.
+static bool _sweep(test::context_t *context, const char *text, const char *name)
 {
     built_program_t built = {};
-    build_text(context->allocator, EVERY_PATH, &built);
-    PYCO_REQUIRE(context, built.built);
+    build_text(context->allocator, text, &built);
+    PYCO_CHECK(context, built.built);
+    if (!built.built)
+    {
+        destroy(&built);
+        return false;
+    }
     // Whole, it generates and runs alike, as every program does.
-    PYCO_CHECK(context, runs_alike(context, EVERY_PATH, "every path"));
+    PYCO_CHECK(context, runs_alike(context, text, name));
     const codegen::options_t options = {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0};
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     diagnostics::list_t whole_list = {.allocator = context->allocator};
     bytecode::verified_program_t whole = {};
-    PYCO_REQUIRE(context, codegen::generate(context->allocator, &built.ir, &built.registry, &whole_list, &whole, &message, options) == codegen::generated_t::generated);
+    bool clean = codegen::generate(context->allocator, &built.ir, &built.registry, &whole_list, &whole, &message, options) == codegen::generated_t::generated;
+    PYCO_CHECK(context, clean);
     diagnostics::destroy(&whole_list);
-    bool clean = true;
     uint64_t refused = 1;
     for (; refused < 100000 && clean; refused++)
     {
@@ -67,7 +86,7 @@ void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
         }
         if (!clean)
         {
-            printf("refusing allocation %llu of codegen's: generated %u, %s: %.*s\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(generated), reached ? "refused" : "whole", static_cast<int>(message.bytes.count),
+            printf("%s: refusing allocation %llu of codegen's: generated %u, %s: %.*s\n", name, static_cast<unsigned long long>(refused), static_cast<uint32_t>(generated), reached ? "refused" : "whole", static_cast<int>(message.bytes.count),
                    message.bytes.data);
         }
         bytecode::destroy(&program);
@@ -79,9 +98,16 @@ void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
             break;
         }
     }
-    printf("pyco-codegen-tests: the refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
-    PYCO_CHECK(context, clean && refused >= 2 && refused < 100000);
+    printf("pyco-codegen-tests: the refusal sweep of %s: %llu allocations refused in turn\n", name, static_cast<unsigned long long>(refused - 1));
+    clean = clean && refused >= 2 && refused < 100000;
     bytecode::destroy(&whole);
     core::destroy(&message.bytes);
     destroy(&built);
+    return clean;
+}
+
+void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
+{
+    PYCO_CHECK(context, _sweep(context, EVERY_PATH, "every path"));
+    PYCO_CHECK(context, _sweep(context, LOOP_HEADER_READ, "a loop's header read"));
 }

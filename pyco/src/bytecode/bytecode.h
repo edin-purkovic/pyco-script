@@ -520,24 +520,24 @@ namespace pyco
         // call it, which `find` then finds it by its name. The modes are one for each parameter, or none for every
         // parameter by value, the `&mutable` ones `write_back_count`. Limited past PARAMETERS_MAXIMUM or
         // RESULTS_MAXIMUM.
-        built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, core::view_t<const type_t> results,
+        [[nodiscard]] built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, core::view_t<const type_t> results,
                                uint32_t write_back_count, bool callable);
         // The open function's next instruction's word offset, where a branch to it points.
         uint32_t here(const builder_t *builder);
         // Appends an instruction, and with debug info its range when it can trap or is a `step` or a `call`. Limited
         // when the function would pass the builder's code-word maximum.
-        built_t emit(builder_t *builder, const instruction_t &instruction, source::range_t range);
+        [[nodiscard]] built_t emit(builder_t *builder, const instruction_t &instruction, source::range_t range);
         // Sets the second word of the open function's instruction at `at`, a branch's offset once its target is known.
         void patch(builder_t *builder, uint32_t at, uint32_t word);
         // The open function's pool index of a constant, interned by its bits.
-        bool add_constant(builder_t *builder, uint64_t bits, uint32_t *index);
+        [[nodiscard]] bool add_constant(builder_t *builder, uint64_t bits, uint32_t *index);
         // Adds a jump table to the open function and gives its index there.
-        bool add_table(builder_t *builder, uint64_t low, core::view_t<const int32_t> offsets, int32_t default_offset, uint32_t *index);
+        [[nodiscard]] bool add_table(builder_t *builder, uint64_t low, core::view_t<const int32_t> offsets, int32_t default_offset, uint32_t *index);
         // Ends the open function with its frame's size. Limited past FRAME_REGISTERS_MAXIMUM.
-        built_t end_function(builder_t *builder, uint32_t frame_size);
+        [[nodiscard]] built_t end_function(builder_t *builder, uint32_t frame_size);
         // Lays out the program, its block from the builder's allocator. The builder can then be destroyed. Limited when
         // the block would pass the builder's block-byte maximum.
-        built_t finish(const builder_t *builder, program_t *program);
+        [[nodiscard]] built_t finish(const builder_t *builder, program_t *program);
         // The maxima a builder holds to, its fields clamped to the encoding's (R14).
         uint32_t function_words_maximum(const builder_t *builder);
         uint64_t program_bytes_maximum(const builder_t *builder);
@@ -617,7 +617,7 @@ namespace pyco
         // reads and writes only its own frames, code, pools and tables, every loop counts a step, and it is the one
         // form the builder makes of its functions (R5, R12, R16). `allocator` is the verifier's scratch, freed before
         // it returns; a rejection is in `rejection`.
-        verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection);
+        [[nodiscard]] verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection);
 
         // A program `verify` accepted, held as the proof that it was (plans/003 09 R6): the only kind the VM runs. The
         // verifying `verify` below is the one function that fills `_program`, by moving an accepted block into it, so a
@@ -629,7 +629,7 @@ namespace pyco
 
         // Verifies `program` as `verify` does; when it is accepted, moves its block into `verified`, `program` then
         // holding nothing, and otherwise leaves `program` as it was and `verified` empty.
-        verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified);
+        [[nodiscard]] verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified);
         // The verified program's block, which the accessors above read.
         const program_t *program(const verified_program_t *verified);
         void destroy(verified_program_t *verified);
@@ -661,6 +661,6 @@ namespace pyco
         // an instruction's source range as `@line:column` when the program has debug info and `registry` is given. The
         // format is stable: tests compare it byte for byte. False when `out` can't grow, or an instruction does not
         // decode, whose offset it then names.
-        bool disassemble(const program_t *program, const source::registry_t *registry, core::string_builder_t *out);
+        [[nodiscard]] bool disassemble(const program_t *program, const source::registry_t *registry, core::string_builder_t *out);
     } // namespace bytecode
 } // namespace pyco

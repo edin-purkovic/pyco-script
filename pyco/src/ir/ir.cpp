@@ -187,7 +187,7 @@ namespace pyco
 
         // ---- programs -----------------------------------------------------------------------------------------------
 
-        void _empty_body(function_t *function, const allocator_t *allocator)
+        void _empty_body(function_t *function, const allocator_t *allocator, uint64_t map_seed)
         {
             function->values = {.allocator = allocator};
             function->blocks = {.allocator = allocator};
@@ -196,7 +196,7 @@ namespace pyco
             function->edges = {.allocator = allocator};
             function->arguments = {.allocator = allocator};
             function->regions = {.allocator = allocator};
-            function->_constants = {.allocator = allocator};
+            function->_constants = {.allocator = allocator, .seed = map_seed};
         }
 
         void _destroy_body(function_t *function)

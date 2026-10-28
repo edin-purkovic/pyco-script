@@ -29,6 +29,57 @@ namespace pyco
             refused,   // an allocator refused
         };
 
+        // ---- refusals, as a host meets them (refusals.cpp, plans/003 10 R7) ---------------------------------------
+
+        // One file of a hosted input: its path from the root, `/` between names, and its text.
+        struct hosted_file_t
+        {
+            core::string_view_t path;
+            core::string_view_t text;
+        };
+
+        constexpr uint32_t HOSTED_RESULTS_MOST = 3;
+
+        // A fuzzed input as a host compiles it, its root first, and `main`'s results when the host is to call it.
+        struct hosted_input_t
+        {
+            core::view_t<const hosted_file_t> files;
+            bool calls;
+            ir::type_t results[HOSTED_RESULTS_MOST];
+            uint32_t result_count;
+        };
+
+        // How a refused run ended.
+        struct refusal_report_t
+        {
+            uint64_t allocations; // the whole run's
+            uint64_t refused_at;  // the allocation refused, from 1
+            const char *ended;    // how the refused run ended, or what went wrong
+            uint32_t compiled;    // its pyco::compiled_t and pyco::call_status_t, when it ended otherwise
+            uint32_t status;
+        };
+
+        // `input` compiled with `main` required, and called when it says so, through pyco.h as a host does, once to
+        // count the run's allocations, then again with one of them refused, `draw` choosing the compile, the context's
+        // making or the call, then an allocation of it: true when the refused run ended as the API says a refusal
+        // ends (no compiler, the compile refused, no context, or a trap with out_of_memory) and nothing leaked
+        // either time.
+        bool refuses_cleanly(const allocator_t *allocator, const hosted_input_t *input, uint64_t draw, refusal_report_t *report);
+
+        // An allocator over `parent` that sets every byte it hands out fresh, a block's and a grown block's new tail:
+        // the k-th fill is `seed + k`, complemented when `complement` says. Two runs that allocate alike, one on each,
+        // then differ at every byte either leaves unwritten. filling() makes the allocator, which lives in `view`.
+        struct filling_t
+        {
+            const allocator_t *parent;
+            uint8_t seed;
+            bool complement;
+            uint32_t count;
+            allocator_t view;
+        };
+
+        const allocator_t *filling(filling_t *filling);
+
         // Generates `ir` into bytecode with debug info twice, on allocators that set every fresh byte to complementary
         // fills, so a byte either leaves unwritten differs, the two blocks the same bytes (R8); then on `allocator`,
         // the same bytes again, into `program`, which the caller destroys; and once without debug info, every

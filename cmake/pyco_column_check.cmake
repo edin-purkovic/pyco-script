@@ -1,6 +1,8 @@
 # The column check: run as
 #   cmake -DROOT=<the source tree> -DFILES=<a file listing the files to check, each from ROOT, one a line>
 #         -P pyco_column_check.cmake
+# or, to check a tree as the build would, before anything copies it, without FILES: the list is then
+# pyco_column_files.cmake's, the same definition the build's check reads.
 #
 # Every whole-line comment holds to 120 characters, its indentation counted: a `//` line of a C++ file, and a `#` line
 # of a CMake file. Code and trailing comments are left alone, since .clang-format and the coding conventions give code
@@ -8,12 +10,17 @@
 # UTF-8 in it is measured as an editor shows it. Every line past the limit is named by its file and line, so a long
 # comment breaks the build where it is written (plans/003 08-1b; docs/claude/verification.md).
 
-if(NOT ROOT OR NOT FILES)
-    message(FATAL_ERROR "pyco_column_check.cmake needs -DROOT=<the source tree> and -DFILES=<the files to check>")
+if(NOT ROOT)
+    message(FATAL_ERROR "pyco_column_check.cmake needs -DROOT=<the source tree>, and -DFILES=<the files to check> or none")
 endif()
 
 set(limit 120)
-file(STRINGS "${FILES}" paths)
+if(FILES)
+    file(STRINGS "${FILES}" paths)
+else()
+    include("${CMAKE_CURRENT_LIST_DIR}/pyco_column_files.cmake")
+    pyco_column_files("${ROOT}" paths)
+endif()
 set(report "")
 set(count 0)
 foreach(path IN LISTS paths)

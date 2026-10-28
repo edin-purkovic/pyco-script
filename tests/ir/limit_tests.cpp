@@ -3,10 +3,7 @@
 
 #include "programs.h"
 
-#include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 using namespace pyco;
 
@@ -77,16 +74,15 @@ struct _stack_run_t
     bool kept;
 };
 
-static void *_build_on_its_own_stack(void *argument)
+static void _build_on_its_own_stack(void *argument)
 {
     _stack_run_t *run = static_cast<_stack_run_t *>(argument);
     built_program_t *built = run->built;
     run->kept = ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir);
-    return nullptr;
 }
 
-// How many bytes of stack building `text`'s IR takes, its checking done before on the caller's: it runs on a thread
-// whose stack is painted first, and what it wrote over is what it used. Every function it built is verified.
+// How many bytes of stack building `text`'s IR takes, its checking done before on the caller's, measured on a painted
+// stack (test::stack_used). Every function it built is verified.
 static size_t _stack_used(test::context_t *context, const char *text)
 {
     built_program_t built = {};
@@ -95,41 +91,23 @@ static size_t _stack_used(test::context_t *context, const char *text)
     // build_program built it already; the IR is built again, alone, on the painted stack.
     ir::destroy(&built.ir);
     built.ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
-    const size_t size = 16u << 20;
-    const size_t page = 16384;
-    unsigned char *stack = built.compiled ? static_cast<unsigned char *>(aligned_alloc(page, size)) : nullptr;
     size_t used = 0;
-    if (stack)
+    if (built.compiled)
     {
-        memset(stack, 0xA5, size);
-        pthread_attr_t attributes;
-        pthread_attr_init(&attributes);
-        pthread_attr_setstack(&attributes, stack, size);
         _stack_run_t run = {.built = &built, .kept = false};
-        pthread_t thread;
-        if (pthread_create(&thread, &attributes, _build_on_its_own_stack, &run) == 0)
+        size_t measured = test::stack_used(_build_on_its_own_stack, &run, 16u << 20);
+        bool verified = run.kept;
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        for (uint32_t function = 0; function < built.ir.functions.count && verified; function++)
         {
-            pthread_join(thread, nullptr);
-            size_t untouched = 0;
-            while (untouched < size && stack[untouched] == 0xA5)
-            {
-                untouched++;
-            }
-            bool verified = run.kept;
-            core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-            for (uint32_t function = 0; function < built.ir.functions.count && verified; function++)
-            {
-                verified = ir::verify(&built.ir, function, &message) == ir::verified_t::held;
-            }
-            if (!verified)
-            {
-                printf("not verified: %.*s\n", static_cast<int>(message.bytes.count), message.bytes.data);
-            }
-            core::destroy(&message.bytes);
-            used = verified ? size - untouched : 0;
+            verified = ir::verify(&built.ir, function, &message) == ir::verified_t::held;
         }
-        pthread_attr_destroy(&attributes);
-        free(stack);
+        if (!verified)
+        {
+            printf("not verified: %.*s\n", static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        core::destroy(&message.bytes);
+        used = verified ? measured : 0;
     }
     destroy(&built);
     return used;

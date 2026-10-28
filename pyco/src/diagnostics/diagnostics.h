@@ -101,6 +101,7 @@ namespace pyco
         struct list_t
         {
             const allocator_t *allocator; // 0 = the heap
+            uint64_t map_seed;            // the seed of each map `finish` makes (plan 003's V13, 10 R8)
             core::arena_t _text;
             core::array_t<_entry_t> _entries;
             core::array_t<label_t> _labels;
@@ -108,6 +109,7 @@ namespace pyco
             core::array_t<fix_t> _fixes;  // each fix's edits are pointed at by finish, once they stop moving
             core::array_t<edit_t> _edits; // fix by fix, in the order the fixes were made
             uint32_t _reported;           // every report made, kept or dropped
+            uint32_t _errors;             // every error reported, kept or refused, counted before it allocates (AQ31)
             bool _open;                   // the last report was kept: label, note and fix add to it
             bool _fix_open;               // the last fix was kept: edit adds to it
             bool _out_of_memory;
@@ -120,6 +122,8 @@ namespace pyco
         // the pattern has. False when the allocator refuses, with the list as it was; it then remembers that it is
         // incomplete. Past DIAGNOSTIC_MAXIMUM_COUNT a warning is dropped, since a warning never stops a module
         // compiling; the first error is E9905, at its range, with no additions, and every later report is dropped.
+        // Its result and its additions' may be dropped, unlike every other fallible call's ([[nodiscard]]): a refusal
+        // is remembered by the list (`out_of_memory`), which the compile reads before it builds past the checker.
         bool report(list_t *list, code_t code, source::range_t range, core::view_t<const core::string_view_t> arguments);
         bool report(list_t *list, code_t code, source::range_t range);
         bool report(list_t *list, code_t code, source::range_t range, core::string_view_t first);
@@ -142,10 +146,11 @@ namespace pyco
         // - by the primary range's file in path order, then its start, then emission order, so the order depends
         //   neither on the order files were found in nor on the order stages ran in (plans/003 V13).
         // False when the allocator refuses; the list is then left in emission order, with its warnings.
-        bool finish(list_t *list, const source::registry_t *registry, const finish_options_t &options = {});
+        [[nodiscard]] bool finish(list_t *list, const source::registry_t *registry, const finish_options_t &options = {});
 
         uint32_t count(const list_t *list);
         diagnostic_t diagnostic(const list_t *list, uint32_t index); // after finish
+        // Whether an error was reported, kept or refused (AQ31), or a warning `finish` made one is kept.
         bool has_errors(const list_t *list);
         bool out_of_memory(const list_t *list); // an allocation was refused, so diagnostics may be missing
         void destroy(list_t *list);
@@ -154,8 +159,8 @@ namespace pyco
 
         // Text for people: a header with the file, line, column, severity, code and message; the source line with
         // carets under the range; each label the same way; then the notes and the fixes. Not normative.
-        bool render_text(const list_t *list, const source::registry_t *registry, core::string_builder_t *out);
+        [[nodiscard]] bool render_text(const list_t *list, const source::registry_t *registry, core::string_builder_t *out);
         // JSON in exactly the README's shape and layout, with its version (docs/language README, "Diagnostics").
-        bool render_json(const list_t *list, const source::registry_t *registry, core::string_builder_t *out);
+        [[nodiscard]] bool render_json(const list_t *list, const source::registry_t *registry, core::string_builder_t *out);
     } // namespace diagnostics
 } // namespace pyco

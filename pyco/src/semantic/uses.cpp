@@ -173,10 +173,12 @@ namespace pyco
 
         // 02's rename into snake_case, or a constant's UPPER_SNAKE: a word starts at a capital after a lower-case
         // letter or a digit, or at the last capital of a run before a lower-case letter, so `playerHealth` is
-        // `player_health`, `HTTPServer` `http_server` and `maxHealth` `MAX_HEALTH`. False when what it makes is still
-        // not in the case, which no rename then fixes.
-        static bool _renamed(core::string_view_t name, bool constant, core::string_builder_t *out)
+        // `player_health`, `HTTPServer` `http_server` and `maxHealth` `MAX_HEALTH`. `fixes` says whether what it makes
+        // is in the case, which no rename fixes otherwise. False when the allocator refused, which is the compile's
+        // refusal and never a name no rename fixes (plans/003 10 R7).
+        static bool _renamed(core::string_view_t name, bool constant, core::string_builder_t *out, bool *fixes)
         {
+            *fixes = false;
             for (uint32_t at = 0; at < name.length; at++)
             {
                 char letter = name.data[at];
@@ -208,7 +210,8 @@ namespace pyco
             uint32_t doubled = 0;
             uint32_t first = constant && made.length > 0 && made.data[0] == '_' ? 1 : 0;
             bool starts = first < made.length && (constant ? _is_upper(made.data[first]) : (_is_lower(made.data[0]) || made.data[0] == '_'));
-            return starts && !core::find(made, core::text("__"), &doubled);
+            *fixes = starts && !core::find(made, core::text("__"), &doubled);
+            return true;
         }
 
         // Whether `text` is a keyword, which names nothing (E0119).
@@ -282,7 +285,17 @@ namespace pyco
             symbol_t symbol = core::at(&context.side->symbols, rename.node);
             core::string_builder_t *made = _scratch(checker);
             core::name_t renamed = {};
-            if (symbol._value == 0 || !_renamed(written, rename.code == code_t::e0206, made))
+            bool fixes = false;
+            if (symbol._value == 0)
+            {
+                return;
+            }
+            if (!_renamed(written, rename.code == code_t::e0206, made, &fixes))
+            {
+                _refused(checker);
+                return;
+            }
+            if (!fixes)
             {
                 return;
             }
@@ -490,7 +503,7 @@ namespace pyco
         {
             const model_t *model = checker->model;
             core::array_t<bool> reached = {.allocator = checker->allocator};
-            _lists_t lists = {.all_unused = {.allocator = checker->allocator}, .place = {.allocator = checker->allocator}};
+            _lists_t lists = {.all_unused = {.allocator = checker->allocator, .seed = checker->options->map_seed}, .place = {.allocator = checker->allocator, .seed = checker->options->map_seed}};
             _reach(checker, &reached);
             for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && !checker->refused; symbol++)
             {
@@ -566,7 +579,7 @@ namespace pyco
         {
             // What the renames and E1706's fixes read, built once when there are any (003-05-2's AL2).
             _naming_t naming = {.start = {.allocator = checker->allocator}, .named = {.allocator = checker->allocator}};
-            _taken_t taken = {.in_module = {.allocator = checker->allocator}, .anywhere = {.allocator = checker->allocator}};
+            _taken_t taken = {.in_module = {.allocator = checker->allocator, .seed = checker->options->map_seed}, .anywhere = {.allocator = checker->allocator, .seed = checker->options->map_seed}};
             if (checker->renames.count > 0 || checker->repetitions.count > 0)
             {
                 _index_naming(checker, &naming);

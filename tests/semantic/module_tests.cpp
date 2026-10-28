@@ -6,10 +6,7 @@
 
 #include "programs.h"
 
-#include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 using namespace pyco;
 using code_t = diagnostics::code_t;
@@ -791,46 +788,61 @@ void long_import_chains_resolve_on_their_own_stack(test::context_t *context)
     }
 }
 
-void resolver_refusal_is_reported(test::context_t *context)
+// Under a refusal sweep of the program's and the checker's allocator, `files` resolve and check either whole, with the
+// same dump, or say they were refused, and leak nothing. A refusal reached never ends checked, so one swallowed shows
+// (plans/003 10, AQ34's class).
+static bool _resolver_sweep(test::context_t *context, const program_file_t *files, uint32_t count)
 {
-    // Under a refusal sweep of the program's and the checker's allocator, resolve and check either succeed with the
-    // same dump or say they were refused, and leak nothing.
-    const program_file_t files[] = {
-        {"main.pyco", "import gfx\nimport shapes { SIDE }\nimport physics\n\nAREA :: gfx.SCALE * SIDE\n"},
-        {"gfx/scale.pyco", "export SCALE :: TEXTURE * 2\n"},
-        {"gfx/texture.pyco", "TEXTURE :: 10\n"},
-        {"shapes.pyco", "import main\n\nexport SIDE :: 4\n"},
-    };
     compiled_program_t reference = {};
-    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), "main", &reference);
-    PYCO_REQUIRE(context, reference.checked);
+    compile_program(context->allocator, context->allocator, files, count, "main", &reference);
+    bool clean = reference.checked;
+    PYCO_CHECK(context, clean);
     core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, semantic::dump(&reference.model, &reference.program, &reference.registry, &reference.interner, &expected));
-    bool clean = true;
+    clean = clean && semantic::dump(&reference.model, &reference.program, &reference.registry, &reference.interner, &expected);
     uint64_t fail_at = 1;
     for (; fail_at < 6000; fail_at++)
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = fail_at};
         compiled_program_t compiled = {};
-        compile_program(context->allocator, core::allocator_of(&tracking), files, PYCO_COUNT_OF(files), "main", &compiled);
+        compile_program(context->allocator, core::allocator_of(&tracking), files, count, "main", &compiled);
         if (compiled.checked)
         {
             core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
             clean = clean && semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out) && core::equal(core::view(&out), core::view(&expected));
             core::destroy(&out);
         }
-        bool whole = compiled.checked;
+        bool reached = fail_at <= core::allocation_count(&tracking);
+        clean = clean && compiled.checked != reached;
         destroy_program(&compiled);
         clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
         core::destroy(&tracking);
-        if (whole)
+        if (!reached || !clean)
         {
             break;
         }
     }
-    PYCO_CHECK(context, clean && fail_at > 10 && fail_at < 6000);
     core::destroy(&expected);
     destroy_program(&reference);
+    return clean && fail_at > 10 && fail_at < 6000;
+}
+
+void resolver_refusal_is_reported(test::context_t *context)
+{
+    const program_file_t files[] = {
+        {"main.pyco", "import gfx\nimport shapes { SIDE }\nimport physics\n\nAREA :: gfx.SCALE * SIDE\n"},
+        {"gfx/scale.pyco", "export SCALE :: TEXTURE * 2\n"},
+        {"gfx/texture.pyco", "TEXTURE :: 10\n"},
+        {"shapes.pyco", "import main\n\nexport SIDE :: 4\n"},
+    };
+    PYCO_CHECK(context, _resolver_sweep(context, files, PYCO_COUNT_OF(files)));
+    // E0202's note reads gfx/scale.pyco beside gfx.mesh, which holds a syntax error: its parse reports into a scratch
+    // list, discarded, whose refusal must still end the check refused (AQ37).
+    const program_file_t siblings[] = {
+        {"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.load_mesh(2)\n}\n"},
+        {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return scaled(id, 20)\n}\n"},
+        {"gfx/scale.pyco", "scaled :: function(id int, f"},
+    };
+    PYCO_CHECK(context, _resolver_sweep(context, siblings, PYCO_COUNT_OF(siblings)));
 }
 
 // ---- the stack (K3) -------------------------------------------------------------------------------------------------
@@ -842,7 +854,7 @@ struct _stack_run_t
     bool checked;
 };
 
-static void *_compile_on_its_own_stack(void *argument)
+static void _compile_on_its_own_stack(void *argument)
 {
     _stack_run_t *run = static_cast<_stack_run_t *>(argument);
     const program_file_t files[] = {{"main.pyco", run->text}};
@@ -850,40 +862,15 @@ static void *_compile_on_its_own_stack(void *argument)
     compile_program(run->allocator, run->allocator, files, 1, nullptr, &compiled);
     run->checked = compiled.checked;
     destroy_program(&compiled);
-    return nullptr;
 }
 
-// How many bytes of stack resolving and checking `text` takes, its parse included: it runs on a thread whose stack is
-// painted first, and what it wrote over is what it used. Grows downward, as every platform Pyco runs on does.
+// How many bytes of stack resolving and checking `text` takes, its parse included, measured on a painted stack
+// (test::stack_used).
 static size_t _stack_used(test::context_t *context, const char *text)
 {
-    const size_t size = 16u << 20;
-    const size_t page = 16384;
-    unsigned char *stack = static_cast<unsigned char *>(aligned_alloc(page, size));
-    if (!stack)
-    {
-        return 0;
-    }
-    memset(stack, 0xA5, size);
-    pthread_attr_t attributes;
-    pthread_attr_init(&attributes);
-    pthread_attr_setstack(&attributes, stack, size);
     _stack_run_t run = {.text = text, .allocator = context->allocator, .checked = false};
-    pthread_t thread;
-    size_t used = 0;
-    if (pthread_create(&thread, &attributes, _compile_on_its_own_stack, &run) == 0)
-    {
-        pthread_join(thread, nullptr);
-        size_t untouched = 0;
-        while (untouched < size && stack[untouched] == 0xA5)
-        {
-            untouched++;
-        }
-        used = run.checked ? size - untouched : 0;
-    }
-    pthread_attr_destroy(&attributes);
-    free(stack);
-    return used;
+    size_t used = test::stack_used(_compile_on_its_own_stack, &run, 16u << 20);
+    return run.checked ? used : 0;
 }
 
 void checker_stack_at_the_nesting_limit(test::context_t *context)

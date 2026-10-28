@@ -7,10 +7,8 @@
 
 #include <pyco/src/api/api.h>
 
-#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 using namespace pyco;
 
@@ -245,12 +243,10 @@ void a_trap_after_multibyte_characters_renders_the_diagnostics_column(test::cont
     _close(&calls);
 }
 
-static void *_interrupt_soon(void *argument)
+static void _interrupt_soon(void *argument)
 {
-    struct timespec wait = {.tv_sec = 0, .tv_nsec = 20 * 1000 * 1000};
-    nanosleep(&wait, nullptr);
+    test::sleep_microseconds(20 * 1000);
     interrupt(static_cast<context_t *>(argument));
-    return nullptr;
 }
 
 void an_interrupt_from_another_thread_stops_a_run(test::context_t *context)
@@ -259,11 +255,11 @@ void an_interrupt_from_another_thread_stops_a_run(test::context_t *context)
     // its next step; sent before the entry starts, its first step. The trap consumes it, so the next call returns.
     _calls_t calls = {};
     PYCO_REQUIRE(context, _open(context, true, &calls));
-    pthread_t thread;
-    PYCO_REQUIRE(context, pthread_create(&thread, nullptr, _interrupt_soon, calls.machine) == 0);
+    test::thread_t thread = {};
+    PYCO_REQUIRE(context, test::start_thread(&thread, _interrupt_soon, calls.machine));
     value_t result = {};
     call_status_t status = call(calls.machine, find(calls.program, text_of("forever"), _signature(nullptr, 0, INT32)), nullptr, 0, &result, 1);
-    pthread_join(thread, nullptr);
+    test::join_thread(&thread);
     PYCO_CHECK(context, status == call_status_t::trapped && trap(calls.machine).kind == trap_kind_t::budget_exhausted);
     // Sent between entries, it traps the next at the entry's own step, which is placed at the function's name (R15).
     function_t spin = find(calls.program, text_of("spin"), _signature(ONE_INT32, 1, INT32));
@@ -396,4 +392,118 @@ void a_refusal_anywhere_in_the_api_ends_clean(test::context_t *context)
     }
     PYCO_CHECK(context, clean);
     printf("the API's refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
+}
+
+// A host's listing that goes on past `found`'s false and answers true, as a careless host may: each file of `gfx/`.
+static bool _careless_list(void *user_data, text_t directory, void *list, bool (*found)(void *list, text_t path))
+{
+    const api_files_t *files = static_cast<const api_files_t *>(user_data);
+    for (uint32_t index = 1; index < files->count && directory.length == 3 && memcmp(directory.data, "gfx", 3) == 0; index++)
+    {
+        PYCO_UNUSED(found(list, text_of(files->files[index].path))); // careless: a false is not heeded
+    }
+    for (uint32_t index = 0; index < files->count && directory.length == 0; index++)
+    {
+        if (strchr(files->files[index].path, '/') == nullptr)
+        {
+            PYCO_UNUSED(found(list, text_of(files->files[index].path)));
+        }
+    }
+    return true;
+}
+
+void a_refused_listing_ends_the_compile_refused_whatever_the_host_answers(test::context_t *context)
+{
+    // A listed path the compiler could not keep is its refusal, not only `found`'s answer, so a host that lists on and
+    // answers true still has the compile refused, never a module short of a file (plans/003 10, AQ34's class). Ten
+    // files in `gfx/`, so the listing's paths grow past their first eight.
+    static const api_file_t FILES[] = {
+        {"main.pyco", "import gfx\n\nmain :: function() int {\n    return gfx.A0 + gfx.A9\n}\n"},
+        {"gfx/a0.pyco", "export A0 :: 0\n"},
+        {"gfx/a1.pyco", "export A1 :: 1\n"},
+        {"gfx/a2.pyco", "export A2 :: 2\n"},
+        {"gfx/a3.pyco", "export A3 :: 3\n"},
+        {"gfx/a4.pyco", "export A4 :: 4\n"},
+        {"gfx/a5.pyco", "export A5 :: 5\n"},
+        {"gfx/a6.pyco", "export A6 :: 6\n"},
+        {"gfx/a7.pyco", "export A7 :: 7\n"},
+        {"gfx/a8.pyco", "export A8 :: 8\n"},
+        {"gfx/a9.pyco", "export A9 :: 9\n"},
+    };
+    const api_files_t files = {FILES, PYCO_COUNT_OF(FILES)};
+    source_files_t source = source_files(&files);
+    source.list = _careless_list;
+    const compile_options_t options = {.root = text_of("main.pyco"), .files = source, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false};
+    bool clean = true;
+    uint64_t refused = 0;
+    for (; refused < 1000000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+        compiler_t *compiler = create_compiler({.allocator = core::allocator_of(&tracking)});
+        program_t *program = nullptr;
+        compiled_t compiled = compiler ? compile(compiler, options, &program) : compiled_t::none;
+        bool reached = refused > 0 && refused <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        clean = reached ? !compiler || compiled == compiled_t::refused : compiled == compiled_t::compiled;
+        if (!clean)
+        {
+            printf("refusing allocation %llu of a careless host's compile: compiled %u\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(compiled));
+        }
+        destroy(program);
+        destroy(compiler);
+        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        core::destroy(&tracking);
+        if (refused > 0 && !reached)
+        {
+            break;
+        }
+    }
+    PYCO_CHECK(context, clean && refused > 10);
+}
+
+void a_refusal_anywhere_in_a_failing_compile_ends_clean(test::context_t *context)
+{
+    // plans/003 10 R7, found by its refusal fuzz: compiles that end with errors, each allocation refused in turn, end
+    // `refused` (or with no compiler) wherever the refusal falls, and as the whole compile does past it, nothing
+    // leaked. One reaches E0206's rename, whose refused text was once taken for a name no rename fixes; one makes 24
+    // untyped floats and casts the last 8 with bit_cast, so the details' growth past 16, refused once its constants'
+    // succeeded, was once followed by a read past the details; one reports E0505, which, refused, was once lost with
+    // the compile built on.
+    static const char *const FAILING[] = {
+        "max_health :: 100\n\nmain :: function() int {\n    return max_health\n}\n",
+        "F0 :: 0.5\nF1 :: 1.5\nF2 :: 2.5\nF3 :: 3.5\nF4 :: 4.5\nF5 :: 5.5\nF6 :: 6.5\nF7 :: 7.5\nF8 :: 8.5\nF9 :: 9.5\nF10 :: 10.5\nF11 :: 11.5\nF12 :: 12.5\nF13 :: 13.5\nF14 :: 14.5\nF15 :: 15.5\nF16 :: 16.5\nF17 :: 17.5\nF18 :: 18.5\nF19 :: 19.5\nF20 :: 20.5\nF21 :: 21.5\nF22 :: 22.5\nF23 :: 23.5\nB16 :: bit_cast[int64](F16)\nB17 :: bit_cast[int64](F17)\nB18 :: bit_cast[int64](F18)\nB19 :: bit_cast[int64](F19)\nB20 :: bit_cast[int64](F20)\nB21 :: bit_cast[int64](F21)\nB22 :: bit_cast[int64](F22)\nB23 :: bit_cast[int64](F23)\n\nmain :: function() int64 {\n    return B23\n}\n",
+        "main :: function() int {\n    return int()\n}\n",
+    };
+    uint64_t swept = 0;
+    for (const char *text : FAILING)
+    {
+        compiled_t whole = compiled_t::none;
+        bool clean = true;
+        for (uint64_t refused = 0; refused < 1000000 && clean; refused++)
+        {
+            core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+            compiler_t *compiler = create_compiler({.allocator = core::allocator_of(&tracking)});
+            program_t *program = nullptr;
+            compiled_t compiled = compiler ? compile_text(compiler, text_of(text), {}, &program) : compiled_t::none;
+            bool reached = refused > 0 && refused <= core::allocation_count(&tracking);
+            tracking.fail_at = 0;
+            whole = refused == 0 ? compiled : whole;
+            clean = reached ? !compiler || compiled == compiled_t::refused : compiled == whole;
+            if (!clean)
+            {
+                printf("refusing allocation %llu of `%s`'s compile: compiled %u, the whole compile %u\n", static_cast<unsigned long long>(refused), text, static_cast<uint32_t>(compiled), static_cast<uint32_t>(whole));
+            }
+            destroy(program);
+            destroy(compiler);
+            clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+            core::destroy(&tracking);
+            swept += refused > 0 ? 1 : 0;
+            if (refused > 0 && !reached)
+            {
+                break;
+            }
+        }
+        PYCO_CHECK(context, clean && whole == compiled_t::failed);
+    }
+    printf("the API's refusal sweep of failing compiles: %llu allocations refused in turn\n", static_cast<unsigned long long>(swept));
 }

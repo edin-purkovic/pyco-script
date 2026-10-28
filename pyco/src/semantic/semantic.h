@@ -122,11 +122,11 @@ namespace pyco
         };
 
         // Puts the built-in types at their handles. False when the allocator refuses.
-        bool add_built_in_types(type_table_t *table);
+        [[nodiscard]] bool add_built_in_types(type_table_t *table);
         // The signature of these parameters and this result, interned. False when the allocator refuses.
-        bool intern_signature(type_table_t *table, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, type_t result, type_t *signature);
+        [[nodiscard]] bool intern_signature(type_table_t *table, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, type_t result, type_t *signature);
         // The type of `types` as several results; 0 types is a call that returns nothing.
-        bool intern_results(type_table_t *table, core::view_t<const type_t> types, type_t *results);
+        [[nodiscard]] bool intern_results(type_table_t *table, core::view_t<const type_t> types, type_t *results);
 
         type_kind_t kind_of(const type_table_t *table, type_t type);
         uint32_t parameter_count(const type_table_t *table, type_t signature);
@@ -147,7 +147,7 @@ namespace pyco
 
         // A type as diagnostics and the dump write it: `int`, `float`, `untyped integer`,
         // `function(int, &mutable float) (int, int)`.
-        bool append_type_name(core::string_builder_t *out, const type_table_t *table, type_t type);
+        [[nodiscard]] bool append_type_name(core::string_builder_t *out, const type_table_t *table, type_t type);
 
         // ---- symbols ------------------------------------------------------------------------------------------------
 
@@ -360,8 +360,8 @@ namespace pyco
         };
 
         // Adds a module, which takes the files added after it until the next. False when the allocator refuses.
-        bool add_module(program_t *program, core::string_view_t path, uint32_t *module);
-        bool add_file(program_t *program, const syntax::tree_t *tree);
+        [[nodiscard]] bool add_module(program_t *program, core::string_view_t path, uint32_t *module);
+        [[nodiscard]] bool add_file(program_t *program, const syntax::tree_t *tree);
         void destroy(program_t *program);
 
         // ---- the resolver (resolver.cpp) ----------------------------------------------------------------------------
@@ -378,7 +378,13 @@ namespace pyco
         // the directory's other files are listed, not read, into the program's sibling directories. `resolve` keeps
         // `source` in the program for the checker, which reads them only for E0202's note, so `source.user_data` must
         // stay valid until `check` returns. False when an allocator refuses, or the root can't be read.
-        bool resolve(const resolver_source_t &source, core::string_view_t root, source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, program_t *program);
+        // The resolution's options: the seed of every map it makes (V13, plans/003 10 R8), 0 by default.
+        struct resolve_options_t
+        {
+            uint64_t map_seed;
+        };
+
+        [[nodiscard]] bool resolve(const resolver_source_t &source, core::string_view_t root, source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, program_t *program, const resolve_options_t &options = {});
 
         // ---- the model ----------------------------------------------------------------------------------------------
 
@@ -404,12 +410,13 @@ namespace pyco
         struct check_options_t
         {
             core::string_view_t required_entry; // empty: none
+            uint64_t map_seed;                  // every map the check makes, the model's included (V13, plans/003 10 R8)
         };
 
         // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. It reads
         // through the program's source only for E0202's note, and never after it returns. False when an allocator
         // refuses, with the model incomplete.
-        bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options = {});
+        [[nodiscard]] bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options = {});
         void destroy(model_t *model);
 
         // A file's side arrays, read for a node; zeros where the checker learned nothing.
@@ -427,8 +434,8 @@ namespace pyco
         // The model as text, for golden tests (K6): the declared symbols in id order, each with its kind, name, place,
         // type and value; each file's tree as syntax::dump writes it, each node's line followed by what the checker
         // learned of it; then the status. The format is stable: tests compare it byte for byte.
-        bool dump(const model_t *model, const program_t *program, const source::registry_t *registry, const core::interner_t *interner, core::string_builder_t *out);
+        [[nodiscard]] bool dump(const model_t *model, const program_t *program, const source::registry_t *registry, const core::interner_t *interner, core::string_builder_t *out);
         // A constant's value as the dump writes it: `21`, `-2.5`, `true`, `0.33333334 | 0.3333333333333333`.
-        bool append_constant(core::string_builder_t *out, const model_t *model, value_t value);
+        [[nodiscard]] bool append_constant(core::string_builder_t *out, const model_t *model, value_t value);
     } // namespace semantic
 } // namespace pyco

@@ -106,6 +106,27 @@ namespace pyco
         uint64_t next(random_t *random);
         uint32_t below(random_t *random, uint32_t bound); // in [0, bound), bound at least 1
 
+        // Threads for a case that runs something beside its own run or on a stack of its own (AQ38), on POSIX threads
+        // or Win32's, whose branch is unbuilt here (docs/claude/verification.md, by hand), so no suite names either.
+        using thread_function_t = void (*)(void *argument);
+
+        // A thread started and not yet joined. It stays where it is until joined, since the thread reads it.
+        struct thread_t
+        {
+            thread_function_t _function;
+            void *_argument;
+            uintptr_t _handle; // a pthread_t or a HANDLE
+        };
+
+        // Starts `function(argument)` on a thread of its own; false when the platform gives none.
+        bool start_thread(thread_t *thread, thread_function_t function, void *argument);
+        void join_thread(thread_t *thread); // waits for it to end
+        // How many bytes of stack `function(argument)` takes: it runs on a thread whose stack, `size` bytes, is painted
+        // first, and what it wrote over is what it used, the thread's own start included. The stack grows downward, as
+        // on every platform Pyco runs on. 0 when no thread or stack could be had.
+        size_t stack_used(thread_function_t function, void *argument, size_t size);
+        void sleep_microseconds(uint32_t microseconds); // at least that long; on Windows, to the millisecond above
+
         using case_function_t = void (*)(context_t *context);
 
         struct case_t

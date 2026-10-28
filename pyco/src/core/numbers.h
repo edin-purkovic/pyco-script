@@ -118,9 +118,9 @@ namespace pyco
             bool zero_pad;
         };
 
-        bool append_float(string_builder_t *builder, float64_t value, const float_format_t &format = {});
-        bool append_float(string_builder_t *builder, float32_t value, const float_format_t &format = {});
-        bool append_integer(string_builder_t *builder, int64_t value, const integer_format_t &format = {});
-        bool append_unsigned(string_builder_t *builder, uint64_t value, const integer_format_t &format = {});
+        [[nodiscard]] bool append_float(string_builder_t *builder, float64_t value, const float_format_t &format = {});
+        [[nodiscard]] bool append_float(string_builder_t *builder, float32_t value, const float_format_t &format = {});
+        [[nodiscard]] bool append_integer(string_builder_t *builder, int64_t value, const integer_format_t &format = {});
+        [[nodiscard]] bool append_unsigned(string_builder_t *builder, uint64_t value, const integer_format_t &format = {});
     } // namespace core
 } // namespace pyco

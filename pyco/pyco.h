@@ -6,7 +6,9 @@
 // the program, immutable and shared across threads; and an execution context, one thread's, that calls a program's
 // functions by handle with scalar values and reads a trap back. M5 grows it without breaking it. Everything else in the
 // library is internal (pyco/src/internal.h), and nothing here depends on how the library was built: the public header
-// holds no asserts and no build-dependent definitions, and no global or static mutable state stands behind it.
+// holds no asserts and no build-dependent definitions, and no global or static mutable state stands behind it. A result
+// that says how a call ended, a status, a found handle or an owned pointer, is [[nodiscard]]: dropping one is a bug in
+// the host, which writes `(void)` where it means to.
 
 #include <stdint.h>
 #include <stddef.h>
@@ -191,19 +193,22 @@ namespace pyco
     struct compiler_t; // a compiler context, one thread's at a time (D8)
     struct program_t;  // a compiled program, immutable, shared by any number of threads and contexts
 
-    // A compiler context from `options`' allocator; null when it refused.
-    compiler_t *create_compiler(const compiler_options_t &options = {});
+    // A compiler context from `options`' allocator; null when it refused. [[nodiscard]], as every result that says how
+    // a call ended.
+    [[nodiscard]] compiler_t *create_compiler(const compiler_options_t &options = {});
     // Destroys the compiler; the programs it compiled live on.
     void destroy(compiler_t *compiler);
 
     // Compiles the program whose root module is `options.root`, in Pyco's float environment whatever the thread's
     // (docs/language/20, "The float environment"), so its folding is bit-identical to a run. Its diagnostics are the
-    // compiler's until its next compile; `*program` is set only when it compiled.
-    compiled_t compile(compiler_t *compiler, const compile_options_t &options, program_t **program);
+    // compiler's until its next compile; `*program` is set only when it compiled. [[nodiscard]]: a refusal, a
+    // failure, a fault or an unsupported construct is seen only here.
+    [[nodiscard]] compiled_t compile(compiler_t *compiler, const compile_options_t &options, program_t **program);
     // `compile` of a program that is one text in memory (plans/003 09 R16): its one file is named `options.root`, or
     // "main.pyco" when that is empty, and `options.files` is unused, so an import of any other module is E1702. The
-    // text stays unchanged until it returns; the program keeps its own copy of what it needs.
-    compiled_t compile_text(compiler_t *compiler, text_t text, const compile_options_t &options, program_t **program);
+    // text stays unchanged until it returns; the program keeps its own copy of what it needs. [[nodiscard]], as
+    // compile.
+    [[nodiscard]] compiled_t compile_text(compiler_t *compiler, text_t text, const compile_options_t &options, program_t **program);
 
     uint32_t diagnostic_count(const compiler_t *compiler);
     // The diagnostic at `index`, in the list's order; all zero at an index past diagnostic_count.
@@ -232,8 +237,8 @@ namespace pyco
 
     // The function `name` a host can call, a root module's module-level function (docs/language/20, "Entry points"),
     // when its signature is `signature`, each parameter's mode included; a zero handle for any other name or signature,
-    // so a call is never made with the wrong types.
-    function_t find(const program_t *program, text_t name, const signature_t &signature);
+    // so a call is never made with the wrong types. [[nodiscard]]: the handle is the only answer.
+    [[nodiscard]] function_t find(const program_t *program, text_t name, const signature_t &signature);
 
     struct context_options_t
     {
@@ -245,8 +250,8 @@ namespace pyco
 
     struct context_t; // an execution context, one thread's (D8)
 
-    // An execution context; null when its allocator refused.
-    context_t *create_context(const context_options_t &options = {});
+    // An execution context; null when its allocator refused. [[nodiscard]], as create_compiler.
+    [[nodiscard]] context_t *create_context(const context_options_t &options = {});
     void destroy(context_t *context);
     // The limits of the context's next entries, 0 their defaults as in context_options_t.
     void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget);
@@ -264,8 +269,9 @@ namespace pyco
 
     // Calls `function` with `arguments`, one for each parameter, writing its results and then its write-backs to
     // `results`, in Pyco's float environment whatever the thread's, which is the host's again when it returns or traps.
-    // The entry counts one level and one step.
-    call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count);
+    // The entry counts one level and one step. [[nodiscard]]: a trap, among them budget_exhausted and out_of_memory,
+    // or a mismatch is seen only here.
+    [[nodiscard]] call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count);
 
     enum class trap_kind_t : uint32_t
     {

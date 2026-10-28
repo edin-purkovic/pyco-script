@@ -5,14 +5,17 @@
 #include "test.h"
 
 #include <pyco/src/internal.h>
+#if PYCO_COVERAGE
+#include <pyco/src/vm/vm.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-// The watchdog's thread, lock and condition (CASE_SECONDS). The Windows branch is unbuilt here, in
-// docs/claude/verification.md's by-hand list.
+// The watchdog's thread, lock and condition (CASE_SECONDS), and the cases' threads (test.h, AQ38). The Windows branch
+// is unbuilt here, in docs/claude/verification.md's by-hand list.
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -200,6 +203,165 @@ namespace pyco
             pthread_mutex_destroy(&watchdog->lock);
 #endif
         }
+
+        // ---- the cases' threads (AQ38) -----------------------------------------------------------------------------
+
+        constexpr unsigned char _PAINT = 0xA5;     // a painted stack's bytes, until a run writes over them
+        constexpr size_t _STACK_ALIGNMENT = 16384; // a page on every platform the suites run on, or a multiple of one
+
+#if defined(_WIN32)
+        static DWORD WINAPI _thread_main(void *argument)
+        {
+            thread_t *thread = static_cast<thread_t *>(argument);
+            thread->_function(thread->_argument);
+            return 0;
+        }
+
+        struct _painted_t
+        {
+            thread_t thread;
+            size_t used;
+        };
+
+        // Win32 gives a thread no stack of the caller's, so the thread paints its own: from below its frame down, a
+        // byte at a time, so each page is first touched from above, where the guard page commits it, and the
+        // reservation's last 64 KiB, the guard's and the overflow's, are left alone.
+        static DWORD WINAPI _painted_main(void *argument)
+        {
+            _painted_t *painted = static_cast<_painted_t *>(argument);
+            ULONG_PTR low = 0;
+            ULONG_PTR high = 0;
+            GetCurrentThreadStackLimits(&low, &high);
+            volatile unsigned char *top = reinterpret_cast<volatile unsigned char *>(&low) - 1024;
+            volatile unsigned char *bottom = reinterpret_cast<volatile unsigned char *>(low) + 65536;
+            for (volatile unsigned char *at = top; at >= bottom; at--)
+            {
+                *at = _PAINT;
+            }
+            painted->thread._function(painted->thread._argument);
+            volatile unsigned char *lowest = bottom;
+            while (lowest < top && *lowest == _PAINT)
+            {
+                lowest++;
+            }
+            painted->used = static_cast<size_t>(top - lowest);
+            return 0;
+        }
+#else
+        static void *_thread_main(void *argument)
+        {
+            thread_t *thread = static_cast<thread_t *>(argument);
+            thread->_function(thread->_argument);
+            return nullptr;
+        }
+#endif
+
+        bool start_thread(thread_t *thread, thread_function_t function, void *argument)
+        {
+            *thread = {._function = function, ._argument = argument, ._handle = 0};
+#if defined(_WIN32)
+            HANDLE handle = CreateThread(nullptr, 0, _thread_main, thread, 0, nullptr);
+            thread->_handle = reinterpret_cast<uintptr_t>(handle);
+            return handle != nullptr;
+#else
+            static_assert(sizeof(pthread_t) <= sizeof(uintptr_t), "a pthread_t held in the handle");
+            pthread_t handle;
+            if (pthread_create(&handle, nullptr, _thread_main, thread) != 0)
+            {
+                return false;
+            }
+            memcpy(&thread->_handle, &handle, sizeof(handle));
+            return true;
+#endif
+        }
+
+        void join_thread(thread_t *thread)
+        {
+#if defined(_WIN32)
+            HANDLE handle = reinterpret_cast<HANDLE>(thread->_handle);
+            WaitForSingleObject(handle, INFINITE);
+            CloseHandle(handle);
+#else
+            pthread_t handle;
+            memcpy(&handle, &thread->_handle, sizeof(handle));
+            pthread_join(handle, nullptr);
+#endif
+            *thread = {};
+        }
+
+        size_t stack_used(thread_function_t function, void *argument, size_t size)
+        {
+            size = (size + _STACK_ALIGNMENT - 1) / _STACK_ALIGNMENT * _STACK_ALIGNMENT;
+#if defined(_WIN32)
+            _painted_t painted = {.thread = {._function = function, ._argument = argument, ._handle = 0}, .used = 0};
+            HANDLE handle = CreateThread(nullptr, size, _painted_main, &painted, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+            if (!handle)
+            {
+                return 0;
+            }
+            WaitForSingleObject(handle, INFINITE);
+            CloseHandle(handle);
+            return painted.used;
+#else
+            unsigned char *stack = static_cast<unsigned char *>(aligned_alloc(_STACK_ALIGNMENT, size));
+            if (!stack)
+            {
+                return 0;
+            }
+            memset(stack, _PAINT, size);
+            pthread_attr_t attributes;
+            pthread_attr_init(&attributes);
+            pthread_attr_setstack(&attributes, stack, size);
+            thread_t thread = {._function = function, ._argument = argument, ._handle = 0};
+            pthread_t handle;
+            size_t used = 0;
+            if (pthread_create(&handle, &attributes, _thread_main, &thread) == 0)
+            {
+                pthread_join(handle, nullptr);
+                size_t untouched = 0;
+                while (untouched < size && stack[untouched] == _PAINT)
+                {
+                    untouched++;
+                }
+                used = size - untouched;
+            }
+            pthread_attr_destroy(&attributes);
+            free(stack);
+            return used;
+#endif
+        }
+
+        void sleep_microseconds(uint32_t microseconds)
+        {
+#if defined(_WIN32)
+            Sleep((microseconds + 999) / 1000);
+#else
+            struct timespec wait = {.tv_sec = static_cast<time_t>(microseconds / 1000000), .tv_nsec = static_cast<long>(microseconds % 1000000) * 1000};
+            nanosleep(&wait, nullptr);
+#endif
+        }
+
+#if PYCO_COVERAGE
+        // The coverage preset's (plans/003 10 R5): the VM's count of each row's dispatches in this process, a line of
+        // each row's name and count, to the file PYCO_CODE_COUNTS names, which the coverage run gives each process its
+        // own of and sums (tests/coverage/). The library itself writes no file (roadmap D8).
+        static void _write_code_counts()
+        {
+            const char *path = getenv("PYCO_CODE_COUNTS");
+            FILE *file = path ? fopen(path, "w") : nullptr;
+            if (!file)
+            {
+                return;
+            }
+            core::view_t<const uint64_t> counts = vm::code_counts();
+            for (uint32_t row = 0; row < counts.count; row++)
+            {
+                core::string_view_t name = bytecode::opcode_info(static_cast<bytecode::opcode_t>(row)).name;
+                fprintf(file, "%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(counts.data[row]));
+            }
+            fclose(file);
+        }
+#endif
 
         // The program's file name, without its directory: what begins each line of the report.
         static const char *_program_name(int32_t argument_count, const char *const *arguments)
@@ -543,6 +705,9 @@ namespace pyco
             }
             snprintf(line, sizeof(line), "%s: %u cases, %u checks, %u failed", program, cases_run, checks, cases_failed);
             _write(output, line);
+#if PYCO_COVERAGE
+            _write_code_counts();
+#endif
             return cases_failed > 0 ? 1 : 0;
         }
 

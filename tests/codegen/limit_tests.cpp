@@ -7,10 +7,7 @@
 
 #include "programs.h"
 
-#include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 using namespace pyco;
 
@@ -351,7 +348,7 @@ struct _stack_run_t
     codegen::generated_t generated;
 };
 
-static void *_generate_on_its_own_stack(void *argument)
+static void _generate_on_its_own_stack(void *argument)
 {
     _stack_run_t *run = static_cast<_stack_run_t *>(argument);
     core::string_builder_t message = {.bytes = {.allocator = run->context->allocator}};
@@ -359,40 +356,21 @@ static void *_generate_on_its_own_stack(void *argument)
     run->generated = generate_bytecode(run->context, run->built, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message);
     bytecode::destroy(&program);
     core::destroy(&message.bytes);
-    return nullptr;
 }
 
-// How many bytes of stack generating `text`'s bytecode takes, its IR built before on the caller's: it runs on a thread
-// whose stack is painted first, and what it wrote over is what it used. 0 when it was not generated.
+// How many bytes of stack generating `text`'s bytecode takes, its IR built before on the caller's, measured on a
+// painted stack (test::stack_used). 0 when it was not generated.
 static size_t _stack_used(test::context_t *context, const char *text)
 {
     built_program_t built = {};
     const ir_file_t file = {"main.pyco", text};
     build_program(context->allocator, &file, 1, false, &built);
-    const size_t size = 16u << 20;
-    const size_t page = 16384;
-    unsigned char *stack = built.built ? static_cast<unsigned char *>(aligned_alloc(page, size)) : nullptr;
     size_t used = 0;
-    if (stack)
+    if (built.built)
     {
-        memset(stack, 0xA5, size);
-        pthread_attr_t attributes;
-        pthread_attr_init(&attributes);
-        pthread_attr_setstack(&attributes, stack, size);
         _stack_run_t run = {.context = context, .built = &built, .generated = codegen::generated_t::refused};
-        pthread_t thread;
-        if (pthread_create(&thread, &attributes, _generate_on_its_own_stack, &run) == 0)
-        {
-            pthread_join(thread, nullptr);
-            size_t untouched = 0;
-            while (untouched < size && stack[untouched] == 0xA5)
-            {
-                untouched++;
-            }
-            used = run.generated == codegen::generated_t::generated ? size - untouched : 0;
-        }
-        pthread_attr_destroy(&attributes);
-        free(stack);
+        size_t measured = test::stack_used(_generate_on_its_own_stack, &run, 16u << 20);
+        used = run.generated == codegen::generated_t::generated ? measured : 0;
     }
     destroy(&built);
     return used;

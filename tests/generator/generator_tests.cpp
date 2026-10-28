@@ -4,6 +4,8 @@
 
 #include "cases.h"
 
+#include "differential/differential.h"
+
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -37,7 +39,7 @@ static const char _FILE_MARK[] = "# file: ";
 
 bool program_of_text(const allocator_t *allocator, core::string_view_t text, generator::program_t *program)
 {
-    *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0};
+    *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
     const uint32_t mark_length = static_cast<uint32_t>(strlen(_FILE_MARK));
     core::string_view_t path = core::text("main.pyco");
     uint32_t first = 0;
@@ -196,11 +198,14 @@ struct _census_t
     uint64_t trapped[generator::TRAP_KINDS]; // by the O0 run's trap, none its returns
     uint32_t pressure_limited;
     uint32_t pressure_values[3]; // the pressure functions keeping 1 to 128 values live, 129 to 254, and more (AQ25)
+    uint32_t refusals[4];        // R7: no compiler, the compile refused, no context, out_of_memory
     uint32_t most_live;
     uint32_t frame_most;
     uint64_t runs;
     uint64_t slowest;    // milliseconds, one program's oracle
     uint64_t steps_most; // the most steps an O0 run that returned took
+    uint64_t twin_types[ir::TYPE_COUNT];
+    uint64_t twin_outcomes[TWIN_OUTCOMES];
 };
 
 static void _add(_census_t *census, const generator::program_t *program, const oracle_report_t *report, uint64_t milliseconds)
@@ -236,6 +241,14 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     census->most_live = program->most_live > census->most_live ? program->most_live : census->most_live;
     census->frame_most = report->frame_most > census->frame_most ? report->frame_most : census->frame_most;
     census->runs += report->runs;
+    for (uint32_t index = 0; index < ir::TYPE_COUNT; index++)
+    {
+        census->twin_types[index] += report->twin_types[index];
+    }
+    for (uint32_t index = 0; index < TWIN_OUTCOMES; index++)
+    {
+        census->twin_outcomes[index] += report->twin_outcomes[index];
+    }
     census->steps_most = report->trap == ir::trap_t::none && !report->pressure_limited && report->steps > census->steps_most ? report->steps : census->steps_most;
     census->slowest = milliseconds > census->slowest ? milliseconds : census->slowest;
 }
@@ -248,6 +261,7 @@ static void _print_census(const char *program_name, const _census_t *census)
     printf("%s: the generator's census: %u programs, %llu bytes, %llu runs held alike, the slowest %llu ms, the most steps a run that returned took %llu, the most values live %u, the largest frame %u, E9909 at a pressure function %u\n", program_name, census->programs, static_cast<unsigned long long>(census->bytes),
            static_cast<unsigned long long>(census->runs), static_cast<unsigned long long>(census->slowest), static_cast<unsigned long long>(census->steps_most), census->most_live, census->frame_most, census->pressure_limited);
     printf("%s: the generator's census, the pressure functions by the values they keep live: 1 to 128 %u, 129 to 254 %u, past 254 %u\n", program_name, census->pressure_values[0], census->pressure_values[1], census->pressure_values[2]);
+    printf("%s: the generator's census, the refusals (one each, R7): no compiler %u, the compile refused %u, no context %u, out_of_memory %u\n", program_name, census->refusals[0], census->refusals[1], census->refusals[2], census->refusals[3]);
     printf("%s: the generator's census, the O0 runs:", program_name);
     for (uint32_t index = 0; index < generator::TRAP_KINDS; index++)
     {
@@ -269,6 +283,17 @@ static void _print_census(const char *program_name, const _census_t *census)
     {
         core::string_view_t name = ir::type_name({index});
         printf(" %.*s %llu", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census->types[index]));
+    }
+    printf("\n%s: the generator's census, the twins by type:", program_name);
+    for (uint32_t index = 1; index < ir::TYPE_COUNT; index++)
+    {
+        core::string_view_t name = ir::type_name({index});
+        printf(" %.*s %llu", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census->twin_types[index]));
+    }
+    printf("\n%s: the generator's census, the twins by outcome:", program_name);
+    for (uint32_t index = 0; index < TWIN_OUTCOMES; index++)
+    {
+        printf("%s %s %llu", index > 0 ? "," : "", twin_outcome_name(static_cast<twin_outcome_t>(index)), static_cast<unsigned long long>(census->twin_outcomes[index]));
     }
     printf("\n%s: the generator's census, the operations:", program_name);
     for (uint32_t index = 0; index < generator::OPCODE_SLOTS; index++)
@@ -304,6 +329,13 @@ static bool _fails_alike(void *user_data, const generator::program_t *candidate)
 static void _report_failure(test::context_t *context, uint64_t seed, uint32_t input, generator::program_t *program, const oracle_report_t *report)
 {
     printf("the generator's fuzz, seed %llu, input %u (--seed=%llu --input=%u): %s %u: %.*s\n", static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(seed), input, oracle_check_name(report->check), report->code, static_cast<int>(report->detail.bytes.count), report->detail.bytes.data);
+    if (report->check == oracle_check_t::twins)
+    {
+        // The detail holds the failing twin's side program, in the corpus's form (`# twins: T`): it is its own
+        // reduction, and the program around it plays no part.
+        test::fail_at(context, __FILE__, __LINE__, "a folded twin the oracle refused");
+        return;
+    }
     print_program(program);
     uint32_t before = program->bytes.count;
     _failure_t failure = {.allocator = context->allocator, .report = report};
@@ -357,6 +389,33 @@ void generated_programs_run_alike(test::context_t *context)
             test::fail_at(context, __FILE__, __LINE__, "an input inside the hang bound");
             sound = false;
         }
+        // R7: compiled and run once more as a host would, one allocation refused, the count drawn from the input's
+        // own bytes, so `--input=K` repeats it.
+        differential::refusal_report_t refusal = {};
+        core::array_t<differential::hosted_file_t> hosted_files = {.allocator = context->allocator};
+        for (uint32_t file = 0; file < program.files.count; file++)
+        {
+            PYCO_REQUIRE(context, core::push(&hosted_files, {.path = generator::path(&program, file), .text = generator::text(&program, file)}));
+        }
+        differential::hosted_input_t hosted = {.files = {.data = hosted_files.data, .count = hosted_files.count}, .calls = true, .results = {}, .result_count = program.main_result_count};
+        for (uint32_t result = 0; result < program.main_result_count; result++)
+        {
+            hosted.results[result] = program.main_results[result];
+        }
+        if (sound && report.check == oracle_check_t::none && !differential::refuses_cleanly(context->allocator, &hosted, word * 0x9E3779B97F4A7C15ull, &refusal))
+        {
+            printf("the generator's fuzz, seed %llu, input %u (--seed=%llu --input=%u): allocation %llu of %llu refused: %s (compiled %u, called %u)\n", static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(refusal.refused_at),
+                   static_cast<unsigned long long>(refusal.allocations), refusal.ended, refusal.compiled, refusal.status);
+            print_program(&program);
+            test::fail_at(context, __FILE__, __LINE__, "a refused run that ends as a refusal, nothing leaked");
+            sound = false;
+        }
+        static const char *const ENDINGS[] = {"no compiler", "the compile refused", "no context", "out_of_memory"};
+        for (uint32_t ending = 0; ending < PYCO_COUNT_OF(ENDINGS) && refusal.ended != nullptr; ending++)
+        {
+            census.refusals[ending] += strcmp(refusal.ended, ENDINGS[ending]) == 0 ? 1 : 0;
+        }
+        core::destroy(&hosted_files);
         _add(&census, &program, &report, taken);
         destroy(&report);
         generator::destroy(&program);
@@ -366,6 +425,16 @@ void generated_programs_run_alike(test::context_t *context)
     // R2: guarded, most runs return, and the planted traps are the rest; a guard lost would make most of them trap.
     // A mix needs a sample: one input alone (`--input=K`), the run a failure says repeats it, may well trap.
     PYCO_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || census.trapped[0] * 2 > census.programs);
+    // R7: over a sample, refusals land in each part of a run: the compile's, the context's making and the call's, so
+    // "no context" and `out_of_memory` both occur.
+    PYCO_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || (census.refusals[1] > 0 && census.refusals[2] > 0 && census.refusals[3] > 0));
+    // R15: over a sample, twins fold alike with their runs, and twins err at both copies and run to the paired trap.
+    uint64_t trapping_twins = 0;
+    for (uint32_t index = static_cast<uint32_t>(twin_outcome_t::integer_overflow); index <= static_cast<uint32_t>(twin_outcome_t::shift_out_of_range); index++)
+    {
+        trapping_twins += census.twin_outcomes[index];
+    }
+    PYCO_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || (census.twin_outcomes[static_cast<uint32_t>(twin_outcome_t::alike)] > 0 && trapping_twins > 0));
     // AQ25: most pressure functions keep 129 to 254 values live, past r127 inside the frame, over a sample of them.
     uint32_t pressured = census.pressure_values[0] + census.pressure_values[1] + census.pressure_values[2];
     PYCO_CHECK(context, !sound || pressured < PRESSURE_SAMPLE_LEAST || census.pressure_values[1] * 2 > pressured);
@@ -589,6 +658,30 @@ void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(test::conte
 
 // ---- the corpus -----------------------------------------------------------------------------------------------------
 
+// A corpus file judged as the fuzz judged it: under a line `# twins: T`, a folded twin's side programs (R15), since
+// judged as a plain program its folded X would be held to nothing; else the program it holds. False when it is no
+// program, or the allocator refused.
+static bool _replay(const allocator_t *allocator, core::string_view_t text, oracle_report_t *report)
+{
+    ir::type_t type = {};
+    core::string_view_t literal = {};
+    core::string_view_t opaque = {};
+    if (generator::twin_of_text(text, &type, &literal, &opaque))
+    {
+        *report = empty_report(allocator);
+        judge_twin(allocator, type, literal, opaque, report);
+        return true;
+    }
+    generator::program_t program = {};
+    if (!program_of_text(allocator, text, &program))
+    {
+        return false;
+    }
+    judge(allocator, &program, report);
+    generator::destroy(&program);
+    return true;
+}
+
 void the_corpus_still_holds(test::context_t *context)
 {
     // R4: each file of tests/corpus/generator, a reduced failure, opens with `# broke: ` and what it broke, and the
@@ -618,22 +711,95 @@ void the_corpus_still_holds(test::context_t *context)
         PYCO_REQUIRE(context, kept);
         const char *broke = "# broke: ";
         PYCO_CHECK(context, text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0);
-        generator::program_t program = {};
-        PYCO_REQUIRE(context, program_of_text(context->allocator, {.data = text.data, .length = text.count}, &program));
         oracle_report_t report = {};
-        judge(context->allocator, &program, &report);
+        PYCO_REQUIRE(context, _replay(context->allocator, {.data = text.data, .length = text.count}, &report));
         if (report.check != oracle_check_t::none)
         {
             printf("%s: %s %u: %.*s\n", path, oracle_check_name(report.check), report.code, static_cast<int>(report.detail.bytes.count), report.detail.bytes.data);
             test::fail_at(context, __FILE__, __LINE__, "a corpus file the oracle passes");
         }
         destroy(&report);
-        generator::destroy(&program);
         core::destroy(&text);
         files++;
         at = end ? end + 1 : at + length;
     }
     printf("pyco-generator-tests: the corpus: %u files\n", files);
+}
+
+// One side pair's text, as a corpus file holds it, replayed (R15): its check, and its outcome when it passed.
+static oracle_check_t _replayed(test::context_t *context, const char *text, twin_outcome_t *outcome)
+{
+    oracle_report_t report = {};
+    oracle_check_t check = oracle_check_t::refused;
+    if (_replay(context->allocator, core::text(text), &report))
+    {
+        check = report.check;
+        for (uint32_t index = 0; index < TWIN_OUTCOMES; index++)
+        {
+            *outcome = report.twin_outcomes[index] > 0 ? static_cast<twin_outcome_t>(index) : *outcome;
+        }
+        if (check != oracle_check_t::none)
+        {
+            printf("replayed: %s: %.*s\n", oracle_check_name(check), static_cast<int>(report.detail.bytes.count), report.detail.bytes.data);
+        }
+    }
+    destroy(&report);
+    return check;
+}
+
+// A side program's text of `literal` and `opaque`, folded, as the fuzz prints a failing one and the corpus keeps it.
+static void _side_text(test::context_t *context, ir::type_t type, const char *literal, const char *opaque, core::array_t<char> *text)
+{
+    generator::program_t side = {.allocator = context->allocator};
+    generator::twin_spans_t spans = {};
+    PYCO_REQUIRE(context, generator::write_twin_program(type, core::text(literal), core::text(opaque), true, &side, &spans));
+    core::string_view_t written = generator::text(&side, 0);
+    for (uint32_t at = 0; at < written.length; at++)
+    {
+        PYCO_REQUIRE(context, core::push(text, written.data[at]));
+    }
+    PYCO_REQUIRE(context, core::push(text, '\0'));
+    generator::destroy(&side);
+}
+
+void a_twins_entry_replays_as_a_side_pair(test::context_t *context)
+{
+    // R15: a corpus file under `# twins: T` replays as its side pair, not as a plain program, under which its folded
+    // X would be held to nothing. An entry whose copies differ fails replay as `twins`; one that folds alike, one that
+    // errs and runs to the paired trap, and one whose E0309 is at its root, giving an infinity, each pass, with their
+    // outcomes.
+    static const char *const ENTRIES[][4] = {
+        // type, literal, opaque, what replay gives
+        {"int32", "(int32(3) + int32(4))", "(_opaque_int32(int32(3)) + _opaque_int32(int32(4)))", "alike"},
+        {"int32", "(int32(3) + int32(4))", "(_opaque_int32(int32(3)) + _opaque_int32(int32(5)))", "twins"},
+        {"int8", "(int8(127) + int8(1))", "(_opaque_int8(int8(127)) + _opaque_int8(int8(1)))", "integer_overflow"},
+        {"int8", "(int8(127) + int8(1))", "(_opaque_int8(int8(1)) + _opaque_int8(int8(1)))", "twins"},
+        {"int32", "(int32(9) / (int32(5) & 0))", "(_opaque_int32(int32(9)) / (_opaque_int32(int32(5)) & 0))", "division_by_zero"},
+        {"float32", "(float32(3.0e30) * float32(3.0e30))", "(_opaque_float32(float32(3.0e30)) * _opaque_float32(float32(3.0e30)))", "non_finite"},
+    };
+    for (uint32_t index = 0; index < PYCO_COUNT_OF(ENTRIES); index++)
+    {
+        ir::type_t type = {};
+        for (uint32_t value = 1; value < ir::TYPE_COUNT; value++)
+        {
+            type = core::equal(ir::type_name({value}), core::text(ENTRIES[index][0])) ? ir::type_t{value} : type;
+        }
+        core::array_t<char> text = {.allocator = context->allocator};
+        _side_text(context, type, ENTRIES[index][1], ENTRIES[index][2], &text);
+        twin_outcome_t outcome = twin_outcome_t::count;
+        oracle_check_t check = _replayed(context, text.data, &outcome);
+        const char *expected = ENTRIES[index][3];
+        bool failing = strcmp(expected, "twins") == 0;
+        static const char *const OUTCOMES[] = {"alike", "integer_overflow", "conversion_out_of_range", "division_by_zero", "shift_out_of_range", "non_finite", "non_finite_inside"};
+        static_assert(PYCO_COUNT_OF(OUTCOMES) == TWIN_OUTCOMES, "a word for each outcome");
+        bool held = failing ? check == oracle_check_t::twins : check == oracle_check_t::none && outcome != twin_outcome_t::count && strcmp(OUTCOMES[static_cast<uint32_t>(outcome)], expected) == 0;
+        if (!held)
+        {
+            printf("entry %u (%s): replayed as %s, not %s\n%s", index, ENTRIES[index][1], oracle_check_name(check), expected, text.data);
+            test::fail_at(context, __FILE__, __LINE__, "a twins entry replayed as its side pair");
+        }
+        core::destroy(&text);
+    }
 }
 
 void a_corpus_file_holds_every_file_of_its_program(test::context_t *context)

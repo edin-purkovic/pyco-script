@@ -38,7 +38,10 @@
 // from the system's entropy. When such a case fails, the runner prints the seed with it, and `--seed=N` repeats the run
 // exactly. `iterations(context, default_count)` is how long it runs: `--iterations=N` when given, else its default. A
 // fuzz that prints the index of a failing input takes `--input=K` (`input(context)`) to run that input alone, after
-// drawing the ones before it, so `--seed=N --input=K` repeats one failure without the run around it.
+// drawing the ones before it, so `--seed=N --input=K` repeats one failure without the run around it. `--input=K` caps
+// the count at K + 1, whatever `--iterations` or the default: the inputs before K are drawn, K is run, and nothing
+// after it, so the line repeats a failure past the default count as printed (AQ53). A case that counts something else
+// by `iterations` gets K + 1 as well; `--input` is given with the fuzz's case name.
 //
 // Checks take the case's context first, like every function of a module takes its context:
 //
@@ -87,7 +90,8 @@ namespace pyco
         // The run's seed, for a case's random_t. A case that asks for it has the seed printed when it first asks, and
         // again with its failures.
         uint64_t seed(context_t *context);
-        // How many iterations a randomized case runs: `--iterations=N`, or `default_count`.
+        // How many iterations a randomized case runs: K + 1 under `--input=K`, else `--iterations=N`, or
+        // `default_count`.
         uint32_t iterations(const context_t *context, uint32_t default_count);
         // The one input a fuzz runs, `--input=K`, or NO_INPUT for every one.
         constexpr uint32_t NO_INPUT = UINT32_MAX;

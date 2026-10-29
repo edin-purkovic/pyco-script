@@ -107,13 +107,24 @@ namespace pyco
 #endif
         }
 
+        // The run's lines, and standard output's too when the run writes elsewhere: the process ends here, so a run
+        // nested in a case, whose output the case captures, must not end it silently (AQ54).
+        static void _write_ending(const output_t &output, const char *line)
+        {
+            _write(output, line);
+            if (output.write)
+            {
+                _write_standard_output(line);
+            }
+        }
+
         [[noreturn]] static void _past_limit(_watchdog_t *watchdog)
         {
             char line[_LINE_SIZE];
             snprintf(line, sizeof(line), "FAIL %s: past its %u s limit", watchdog->case_name, watchdog->seconds);
-            _write(*watchdog->output, line);
+            _write_ending(*watchdog->output, line);
             snprintf(line, sizeof(line), "%s: case %s passed its time limit, so the run ends (--case-seconds=N)", watchdog->program, watchdog->case_name);
-            _write(*watchdog->output, line);
+            _write_ending(*watchdog->output, line);
             fflush(stdout);
             _Exit(1);
         }
@@ -953,6 +964,12 @@ namespace pyco
 
         uint32_t iterations(const context_t *context, uint32_t default_count)
         {
+            // Input K is the last one run, so its line repeats it whatever the count (AQ53); NO_INPUT - 1 is the
+            // largest K, so K + 1 fits.
+            if (context->_input != NO_INPUT)
+            {
+                return context->_input + 1;
+            }
             return context->_iterations ? context->_iterations : default_count;
         }
 

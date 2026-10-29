@@ -18,6 +18,9 @@ constexpr uint32_t MIX_PROGRAMS_LEAST = 20;
 // The fewest pressure functions whose draw the fuzz holds to most keeping 129 to 254 values live (AQ25). 70 in 100
 // do, so 100 of them fail it by chance about twice in 100,000.
 constexpr uint32_t PRESSURE_SAMPLE_LEAST = 100;
+// The programs a_float_production_over_constants_is_taken_back draws (AQ52): at 003-10-3-3 they converted 2,753
+// literals to a float, each spelling 666 times or more, and took 432 conversions and 421 bit_casts to a float back.
+constexpr uint32_t FLOAT_CONSTANT_PROGRAMS = 400;
 
 // The program `text` holds, as a corpus file holds one and print_program() prints it: main.pyco's text, then each
 // module's after a line `# file: <path>`, which is no part of either file. False when the allocator refused, or a path
@@ -35,6 +38,7 @@ void the_generators_table_is_the_irs(pyco::test::context_t *context);
 void every_production_compiles(pyco::test::context_t *context);
 void generated_programs_run_alike(pyco::test::context_t *context);
 void a_pressure_function_meets_e9909_or_compiles(pyco::test::context_t *context);
+void a_float_production_over_constants_is_taken_back(pyco::test::context_t *context);
 void the_reducer_keeps_the_failure(pyco::test::context_t *context);
 void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(pyco::test::context_t *context);
 void the_corpus_still_holds(pyco::test::context_t *context);

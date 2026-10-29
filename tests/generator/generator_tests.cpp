@@ -33,7 +33,7 @@ static const char _FILE_MARK[] = "# file: ";
 
 bool program_of_text(const allocator_t *allocator, core::string_view_t text, generator::program_t *program)
 {
-    *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
+    *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
     const uint32_t mark_length = static_cast<uint32_t>(strlen(_FILE_MARK));
     core::string_view_t path = core::text("main.pyco");
     uint32_t first = 0;
@@ -523,6 +523,158 @@ void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)
     }
     printf("pyco-generator-tests: the pressure function: %u programs met E9909, %u compiled, the most values live %u\n", limited, compiled, most);
     PYCO_CHECK(context, limited > 0 && compiled > 0);
+}
+
+// What a program of literal leaves converts to a float, read from its text (AQ52): each `float(`, `float32(` and
+// `float64(`, the spellings the generator writes, of a literal, by spelling; and each of anything else, which its rule
+// should have taken back, with every `bit_cast[float...]` and `saturating_convert[float...]`. A literal is what
+// `_literal` writes, the whole argument: the spelling, then a decimal with its sign inside the parentheses, then the
+// closing parenthesis (`float32(-2.25)`, `float(1.0e-40)`), an untyped constant from a fixed list, finite in the type.
+// Anything else is by what it begins with: a production in parentheses (an infix one, `float((a + b))`), the negation
+// the generator writes as a production (`-(`), or a name, a call or another type's literal (`float32(int64(5))`).
+struct _float_conversions_t
+{
+    uint64_t literals[3]; // by spelling: float, float32, float64
+    uint64_t others;
+    uint64_t parenthesized; // of the others, by what they begin with
+    uint64_t negated;
+    uint64_t named;
+    uint64_t deliberate; // bit_cast and saturating_convert to a float
+};
+
+static bool _identifier_byte(char byte)
+{
+    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_';
+}
+
+static bool _starts(core::string_view_t text, uint32_t at, const char *prefix)
+{
+    uint32_t length = static_cast<uint32_t>(strlen(prefix));
+    return at + length <= text.length && memcmp(text.data + at, prefix, length) == 0;
+}
+
+// Whether a decimal literal, its sign first, runs from `at` to a closing parenthesis.
+static bool _literal_argument(core::string_view_t text, uint32_t at)
+{
+    at += at < text.length && text.data[at] == '-' ? 1 : 0;
+    uint32_t first = at;
+    while (at < text.length)
+    {
+        char byte = text.data[at];
+        bool exponent_sign = (byte == '-' || byte == '+') && at > first && text.data[at - 1] == 'e';
+        if (!((byte >= '0' && byte <= '9') || byte == '.' || byte == 'e' || exponent_sign))
+        {
+            break;
+        }
+        at++;
+    }
+    return at > first && text.data[first] >= '0' && text.data[first] <= '9' && at < text.length && text.data[at] == ')';
+}
+
+static void _count_float_conversions(core::string_view_t text, _float_conversions_t *found)
+{
+    static const char *const SPELLINGS[] = {"float(", "float32(", "float64("};
+    for (uint32_t at = 0; at < text.length; at++)
+    {
+        if (at > 0 && _identifier_byte(text.data[at - 1]))
+        {
+            continue;
+        }
+        if (_starts(text, at, "bit_cast[float") || _starts(text, at, "saturating_convert[float"))
+        {
+            found->others++;
+            found->deliberate++;
+            continue;
+        }
+        for (uint32_t spelling = 0; spelling < PYCO_COUNT_OF(SPELLINGS); spelling++)
+        {
+            if (!_starts(text, at, SPELLINGS[spelling]))
+            {
+                continue;
+            }
+            uint32_t argument = at + static_cast<uint32_t>(strlen(SPELLINGS[spelling]));
+            if (_literal_argument(text, argument))
+            {
+                found->literals[spelling]++;
+                continue;
+            }
+            found->others++;
+            char first = argument < text.length ? text.data[argument] : 0;
+            found->parenthesized += first == '(' ? 1 : 0;
+            found->negated += first == '-' ? 1 : 0;
+            found->named += first != '(' && first != '-' ? 1 : 0;
+        }
+    }
+}
+
+void a_float_production_over_constants_is_taken_back(test::context_t *context)
+{
+    // AQ52: a float production over constants alone is folded, and one that makes an infinity or a NaN from finite
+    // operands is E0309, so the generator takes each back, whatever its shape. The standing fuzz once met
+    // `float(bit_cast[float64](...))` of integer constants, folded past float32's range; that error is too rare to
+    // meet here (about once in 500,000 programs), so the rule itself is held on the output. With every leaf a literal,
+    // never a variable or a call, every expression is over constants alone, so no program's text may convert anything
+    // but a literal to a float, while it holds such literals in every spelling; each program compiles and runs alike;
+    // and conversions and bit_casts to a float are among the productions taken back. Calls are in the mask so that a
+    // call left as a leaf would show.
+    test::random_t random = {.state = 20261029};
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    options.features = generator::FEATURE_FLOATS | generator::FEATURE_WIDE_INTEGERS | generator::FEATURE_CONVERSIONS | generator::FEATURE_BITS | generator::FEATURE_BUILT_INS | generator::FEATURE_CALLS;
+    options.literal_leaves = true;
+    uint64_t taken_back[generator::OPCODE_SLOTS] = {};
+    _float_conversions_t found = {};
+    uint32_t offending_programs = 0;
+    uint32_t programs = 0;
+    bool sound = true;
+    for (uint32_t input = 0; input < FLOAT_CONSTANT_PROGRAMS && sound; input++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_REQUIRE(context, generator::generate(&random, options, &program));
+        uint64_t others = found.others;
+        for (uint32_t file = 0; file < program.files.count; file++)
+        {
+            _count_float_conversions(generator::text(&program, file), &found);
+        }
+        if (found.others > others && offending_programs++ == 0)
+        {
+            printf("pyco-generator-tests: the first program converting more than a literal to a float, input %u:\n", input);
+            print_program(&program);
+        }
+        oracle_report_t report = {};
+        judge(context->allocator, &program, &report);
+        // A refused program ends the draw, and what the text held up to it is still said and checked.
+        if (report.check != oracle_check_t::none)
+        {
+            _report_failure(context, 20261029, input, &program, &report);
+            sound = false;
+        }
+        for (uint32_t index = 0; index < generator::OPCODE_SLOTS; index++)
+        {
+            taken_back[index] += program.float_constants[index];
+        }
+        programs++;
+        destroy(&report);
+        generator::destroy(&program);
+    }
+    printf("pyco-generator-tests: %u programs of literal leaves: literals converted to a float: float %llu, float32 %llu, float64 %llu; anything else converted to a float %llu, in %u programs (a production in parentheses %llu, a negation %llu, a name, a call or another type's literal %llu, a "
+           "bit_cast or saturating_convert %llu)\n",
+           programs, static_cast<unsigned long long>(found.literals[0]), static_cast<unsigned long long>(found.literals[1]), static_cast<unsigned long long>(found.literals[2]), static_cast<unsigned long long>(found.others), offending_programs, static_cast<unsigned long long>(found.parenthesized),
+           static_cast<unsigned long long>(found.negated), static_cast<unsigned long long>(found.named), static_cast<unsigned long long>(found.deliberate));
+    printf("pyco-generator-tests: the float productions over constants taken back:");
+    for (uint32_t index = 0; index < generator::OPCODE_SLOTS; index++)
+    {
+        if (taken_back[index] > 0)
+        {
+            core::string_view_t name = ir::operation_info(static_cast<ir::opcode_t>(index)).name;
+            printf(" %.*s %llu", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(taken_back[index]));
+        }
+    }
+    printf("\n");
+    PYCO_CHECK(context, sound);
+    PYCO_CHECK_EQUAL(context, found.others, 0u);
+    PYCO_CHECK(context, found.literals[0] > 0 && found.literals[1] > 0 && found.literals[2] > 0);
+    PYCO_CHECK(context, taken_back[static_cast<uint32_t>(ir::opcode_t::convert)] > 0);
+    PYCO_CHECK(context, taken_back[static_cast<uint32_t>(ir::opcode_t::bit_cast)] > 0);
 }
 
 // What the reducer's case keeps: a run that compiles, runs alike and traps with `trap`.

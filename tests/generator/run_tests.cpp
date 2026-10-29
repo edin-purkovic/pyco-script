@@ -18,6 +18,7 @@ static const test::case_t CASES[] = {
     {"every_production_compiles", every_production_compiles},
     {"generated_programs_run_alike", generated_programs_run_alike},
     {"a_pressure_function_meets_e9909_or_compiles", a_pressure_function_meets_e9909_or_compiles},
+    {"a_float_production_over_constants_is_taken_back", a_float_production_over_constants_is_taken_back},
     {"the_reducer_keeps_the_failure", the_reducer_keeps_the_failure},
     {"the_reducer_takes_a_pressure_function_to_what_its_failure_needs", the_reducer_takes_a_pressure_function_to_what_its_failure_needs},
     {"the_corpus_still_holds", the_corpus_still_holds},

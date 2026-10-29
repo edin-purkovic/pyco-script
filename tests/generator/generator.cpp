@@ -524,14 +524,16 @@ namespace pyco
                 _write(state, opaque ? ")" : "");
                 return false;
             }
+            // Under `literal_leaves` the variable and the call are passed over after `pick` is drawn and before
+            // anything else is, so with it false every draw is as it was.
             uint32_t pick = _below(state, 10);
             _variable_t variable = {};
-            if (pick < 5 && _pick_variable(state, type, false, &variable))
+            if (pick < 5 && !state->options.literal_leaves && _pick_variable(state, type, false, &variable))
             {
                 _write_name(state, "v_", variable.number);
                 return true;
             }
-            if (pick < 7 && depth > 0 && _has(state, FEATURE_CALLS))
+            if (pick < 7 && depth > 0 && !state->options.literal_leaves && _has(state, FEATURE_CALLS))
             {
                 uint32_t count = 0;
                 for (uint32_t index = 0; index < state->functions.count; index++)
@@ -865,9 +867,10 @@ namespace pyco
                 {
                     // NaN, an infinity or a large value would trap: compared with itself, NaN is not taken, and
                     // clamped, an infinity or a large value is in every integer type's range.
+                    // Under `literal_leaves`, the literal below, with no draw passed over.
                     uint32_t number = 0;
                     _variable_t variable = {};
-                    if (_pick_variable(state, from, false, &variable))
+                    if (!state->options.literal_leaves && _pick_variable(state, from, false, &variable))
                     {
                         number = variable.number;
                     }
@@ -937,16 +940,21 @@ namespace pyco
                 break;
             }
             // A planted trap is only a run's: beside constants alone it would be the checker's error (E0304, E0306,
-            // E0307), so the production is taken back, with the ranges inside it, and a literal written instead. Float
-            // arithmetic on constants alone is folded, and an infinity or a NaN folded from finite operands is E0309,
-            // so it is taken back too.
+            // E0307), so the production is taken back, with the ranges inside it, and a literal written instead. Every
+            // float production on constants alone is folded, whatever its shape: arithmetic, a conversion, bit_cast or
+            // a universe function. An infinity or a NaN folded from finite operands is E0309 (a float64 past float32's
+            // range converted, AQ52), so each is taken back too, by its type and not by its shape. What a float
+            // constant then reaches is a literal, finite, so a production of another type over it folds no error: a
+            // checked conversion from a float takes a variable or a literal of its own type (above), saturating_convert
+            // and bit_cast are total, and a comparison is.
             // A twin is all constants, and is written to meet those errors: none of it is taken back.
-            bool float_constant = production.shape == shape_t::infix && ir::is_float(type) && !varying;
+            bool float_constant = ir::is_float(type) && !varying;
             if (state->twin == _twin_mode_t::none && ((planted && !trap_varies) || float_constant))
             {
                 state->kept = state->kept && core::resize(&state->out.bytes, mark);
                 state->program->ranges.count = ranges;
                 state->program->planted[static_cast<uint32_t>(production.planted)] -= planted ? 1 : 0;
+                state->program->float_constants[static_cast<uint32_t>(production.opcode)] += float_constant ? 1 : 0;
                 _literal(state, type);
                 return false;
             }
@@ -2056,7 +2064,7 @@ namespace pyco
         bool write_twin_program(type_t type, core::string_view_t literal, core::string_view_t opaque, bool folded, program_t *side, twin_spans_t *spans)
         {
             const allocator_t *allocator = side->allocator;
-            *side = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
+            *side = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
             core::string_view_t name = ir::type_name(type);
             core::string_builder_t out = {.bytes = {.allocator = allocator}};
             *spans = {.constant_first = 0, .local_first = 0, .length = literal.length};
@@ -2154,7 +2162,7 @@ namespace pyco
         bool generate(test::random_t *random, const options_t &options, program_t *program)
         {
             const allocator_t *allocator = program->allocator;
-            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
+            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
             if (program->features == 0)
             {
                 program->features = static_cast<uint32_t>(test::next(random)) & FEATURE_ALL;

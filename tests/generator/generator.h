@@ -60,12 +60,13 @@ namespace pyco
             uint32_t pressure_most;             // the most values a pressure function keeps live, past the frame's 255 (D19)
             uint32_t pressure_past_per_hundred; // its chance of more than its frame holds, so E9909 is met (AQ25)
             uint32_t trap_per_thousand;         // a planted trap's chance at each guard, with FEATURE_TRAPS
+            bool literal_leaves;                // every leaf a literal, each expression over constants (AQ52's case)
         };
 
         // A pressure function keeps more values live than its frame holds 5 times in 100, so in about 2.5% of
         // programs, the feature being drawn half the time; 70 times in 100 it keeps 129 to 254, past r127 (AQ25), and
         // else 1 to 128.
-        constexpr options_t DEFAULT_OPTIONS = {.features = 0, .byte_budget = 6000, .expression_depth = 4, .statement_depth = 3, .function_most = 6, .module_most = 2, .pressure_most = 300, .pressure_past_per_hundred = 5, .trap_per_thousand = 5};
+        constexpr options_t DEFAULT_OPTIONS = {.features = 0, .byte_budget = 6000, .expression_depth = 4, .statement_depth = 3, .function_most = 6, .module_most = 2, .pressure_most = 300, .pressure_past_per_hundred = 5, .trap_per_thousand = 5, .literal_leaves = false};
 
         // ---- the productions ----------------------------------------------------------------------------------------
 
@@ -213,6 +214,7 @@ namespace pyco
             uint64_t operations[OPCODE_SLOTS];          // by ir::opcode_t, each production written
             uint64_t types[ir::TYPE_COUNT];             // each value declared, by its type
             uint64_t planted[TRAP_KINDS];               // each trap planted, by its kind
+            uint64_t float_constants[OPCODE_SLOTS];     // by ir::opcode_t, float productions over constants taken back
             uint32_t most_live;                         // the most values a pressure function keeps live
             ir::type_t main_results[MAIN_RESULTS_MOST]; // `main`'s results, which a host's signature for it names
             uint32_t main_result_count;

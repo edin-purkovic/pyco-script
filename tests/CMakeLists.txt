@@ -188,6 +188,29 @@ add_test(NAME pyco-runner-ends-a-case-past-its-limit
         "-DFORBIDDEN_OUTPUT=cases, [0-9]+ checks"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
 
+# A run nested in a case, its output captured, ending the process past its own limit (AQ54): the end said on the real
+# standard output, which a nested run's capture would otherwise swallow, so the process never ends silently.
+add_test(NAME pyco-runner-ends-a-nested-run-aloud
+    COMMAND "${CMAKE_COMMAND}"
+        "-DBINARY=$<TARGET_FILE:pyco-runner-tests>"
+        -DARGUMENT=--deliberate-nested-hang
+        -DEXPECTED_EXIT=1
+        "-DEXPECTED_OUTPUT_1=FAIL nested_hang: past its 1 s limit"
+        "-DEXPECTED_OUTPUT_2=nested: case nested_hang passed its time limit, so the run ends"
+        "-DFORBIDDEN_OUTPUT=cases, [0-9]+ checks"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+
+# The per-case limit's unit, held from outside the run (AQ54): a case of 100 ms of processor time under
+# `--case-seconds=1` passes, its summary reached.
+add_test(NAME pyco-runner-keeps-a-case-inside-its-limit
+    COMMAND "${CMAKE_COMMAND}"
+        "-DBINARY=$<TARGET_FILE:pyco-runner-tests>"
+        -DARGUMENT=--deliberate-slow
+        -DEXPECTED_EXIT=0
+        "-DEXPECTED_OUTPUT_1=pyco-runner-tests: 1 cases, 1 checks, 0 failed"
+        "-DFORBIDDEN_OUTPUT=past its|FAIL"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_expect_run.cmake")
+
 # lldb, for the entries whose program traps: it runs them (CLAUDE.md), which macOS has; elsewhere they are done by hand
 # (docs/claude/verification.md).
 if(APPLE)

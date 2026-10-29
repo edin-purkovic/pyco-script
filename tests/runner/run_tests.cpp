@@ -1,8 +1,9 @@
 // runner/run_tests.cpp - pyco-runner-tests: the test runner (tests/test/) tested on tables of its own. Each case runs
 // a small table through pyco::test::run with an output that captures the report, then checks the exit code and the
 // lines. `pyco-runner-tests --deliberate-failure` runs one failing case for real, `--deliberate-hang` one that never
-// ends under a limit of 1 s, and `--deliberate-seed` one that asks for a fresh seed, which ctest entries check end to
-// end (tests/CMakeLists.txt).
+// ends under a limit of 1 s, `--deliberate-nested-hang` a run nested in a case whose own case never ends under a limit
+// of 1 s, `--deliberate-slow` one that spins 100 ms of processor time under a limit of 1 s, and `--deliberate-seed` one
+// that asks for a fresh seed, which ctest entries check end to end (tests/CMakeLists.txt).
 
 #include "test/test.h"
 
@@ -434,6 +435,64 @@ static void seed_and_iterations_need_numbers(test::context_t *context)
     PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--input=0"), 0);
 }
 
+// A fuzz of the shape the suites' fuzzes have: inputs drawn from the run's seed, input K alone under `--input=K`, and a
+// failure reported with the line that repeats it. Input 6 fails, past the default count of 4, so a run reaches it only
+// when given more iterations, or that line.
+static void _nested_fuzz_failing_past_its_count(test::context_t *context)
+{
+    uint64_t seed = test::seed(context);
+    test::random_t random = {.state = seed};
+    uint32_t count = test::iterations(context, 4);
+    uint32_t only = test::input(context);
+    for (uint32_t input = 0; input < count; input++)
+    {
+        uint64_t word = test::next(&random);
+        if (only != test::NO_INPUT && input != only)
+        {
+            continue;
+        }
+        PYCO_CHECK(context, true); // one check an input run
+        if (input == 6)
+        {
+            char message[160];
+            snprintf(message, sizeof(message), "input %u, drawn %016llx, fails (--seed=%llu --input=%u)", input, static_cast<unsigned long long>(word), static_cast<unsigned long long>(seed), input);
+            test::fail_at(context, __FILE__, __LINE__, message);
+        }
+    }
+}
+
+static void a_failure_repeats_from_its_printed_line(test::context_t *context)
+{
+    // AQ53, R4: a fuzz's failure line, `--seed=S --input=K`, repeats the failure alone though K is past the case's
+    // default count. Run with those two options and nothing else, the line read back from the first run's report, it
+    // fails at the same input with the same word drawn, after running that one input alone.
+    static const test::case_t nested[] = {{"fuzz", _nested_fuzz_failing_past_its_count}};
+    _capture_t first = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &first, "--seed=5", "--iterations=8"), 1);
+    PYCO_CHECK(context, _contains(first, "nested: 1 cases, 9 checks, 1 failed"));
+    const char *failure = strstr(first.text, "input 6, drawn ");
+    const char *line = strstr(first.text, "(--seed=");
+    PYCO_REQUIRE(context, failure != nullptr && line != nullptr && line > failure);
+    unsigned long long seed = 0;
+    uint32_t input = 0;
+    PYCO_REQUIRE(context, sscanf(line, "(--seed=%llu --input=%u)", &seed, &input) == 2);
+    PYCO_CHECK(context, seed == 5 && input == 6);
+    char seed_option[40];
+    char input_option[40];
+    snprintf(seed_option, sizeof(seed_option), "--seed=%llu", seed);
+    snprintf(input_option, sizeof(input_option), "--input=%u", input);
+    // The failure's text, from "input 6" to the line's end, the same in the repeat.
+    char expected[160];
+    const char *end = strchr(line, ')');
+    PYCO_REQUIRE(context, end != nullptr && static_cast<size_t>(end + 1 - failure) < sizeof(expected));
+    memcpy(expected, failure, static_cast<size_t>(end + 1 - failure));
+    expected[end + 1 - failure] = 0;
+    _capture_t repeated = {};
+    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &repeated, seed_option, input_option), 1);
+    PYCO_CHECK(context, _contains(repeated, expected));
+    PYCO_CHECK(context, _contains(repeated, "nested: 1 cases, 2 checks, 1 failed"));
+}
+
 // Cases inside their limit pass with the watchdog running, `--case-times` prints each one's time, and the limit takes
 // a number from 0, which is none, to UINT32_MAX. A case past its limit ends the real process, which a ctest entry
 // checks (`--deliberate-hang`).
@@ -656,6 +715,7 @@ static const test::case_t CASES[] = {
     {"break_at_needs_a_number", break_at_needs_a_number},
     {"seed_and_iterations_reach_the_case", seed_and_iterations_reach_the_case},
     {"seed_and_iterations_need_numbers", seed_and_iterations_need_numbers},
+    {"a_failure_repeats_from_its_printed_line", a_failure_repeats_from_its_printed_line},
     {"failing_case_prints_the_seed_it_used", failing_case_prints_the_seed_it_used},
     {"case_seconds_and_case_times_are_read", case_seconds_and_case_times_are_read},
     {"without_growth_leaves_out_long_input_cases", without_growth_leaves_out_long_input_cases},
@@ -681,6 +741,37 @@ static void deliberate_hang(test::context_t *context)
     }
 }
 
+// What `--deliberate-nested-hang` runs, under a limit of 30 s: a case nesting a run, its output captured and dropped,
+// whose one case never ends under a limit of 1 s. The nested watchdog ends the process, and must say so on standard
+// output, not only in the capture no one reads (AQ54).
+static void _drop_line(void *user_data, const char *line)
+{
+    PYCO_UNUSED(user_data);
+    PYCO_UNUSED(line);
+}
+
+static void deliberate_nested_hang(test::context_t *context)
+{
+    static const test::case_t nested[] = {{"nested_hang", deliberate_hang}};
+    const char *limited[] = {"nested", "--case-seconds=1"};
+    test::run_description_t description = {.output = {.write = _drop_line, .user_data = nullptr}};
+    PYCO_CHECK_EQUAL(context, test::run(nested, PYCO_COUNT_OF(nested), 2, limited, description), 0); // never returns
+}
+
+// What `--deliberate-slow` runs, under a limit of 1 s: a case spinning 100 ms of its thread's processor time, which
+// must pass, so the limit is held to its unit, seconds, from outside the run (AQ54: WD2, the limit read as
+// milliseconds, ends it at once). A tenth of the limit, so a loaded machine still runs it inside.
+static void deliberate_slow(test::context_t *context)
+{
+    test::thread_clock_t clock = test::this_thread_clock();
+    uint64_t started = test::thread_nanoseconds(clock);
+    while (test::thread_nanoseconds(clock) - started < 100000000)
+    {
+    }
+    test::release_thread_clock(clock);
+    PYCO_CHECK(context, true);
+}
+
 // What `--deliberate-seed` runs: a case that asks for the run's seed, so the runner prints the fresh seed it drew and
 // processes started at once can be held to drawing their own (AQ48).
 static void deliberate_seed(test::context_t *context)
@@ -703,6 +794,18 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-hang") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_hang", deliberate_hang}};
+        const char *limited[] = {arguments[0], "--case-seconds=1"};
+        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 2, limited);
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-nested-hang") == 0)
+    {
+        static const test::case_t deliberate[] = {{"deliberate_nested_hang", deliberate_nested_hang}};
+        const char *limited[] = {arguments[0], "--case-seconds=30"};
+        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 2, limited);
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-slow") == 0)
+    {
+        static const test::case_t deliberate[] = {{"deliberate_slow", deliberate_slow}};
         const char *limited[] = {arguments[0], "--case-seconds=1"};
         return test::run(deliberate, PYCO_COUNT_OF(deliberate), 2, limited);
     }

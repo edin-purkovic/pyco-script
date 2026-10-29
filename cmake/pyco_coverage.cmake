@@ -8,7 +8,11 @@
 # file of its own, the generator's and the bytecode fuzz's at 10 times their default inputs: at their defaults, 500
 # programs and 2000 mutants, rows such as a float64 `<=` fused into a branch or a checked float64-to-uint32 conversion
 # are drawn in few programs or none, and two of the verifier's rules are broken by no mutant, while 5000 and 20000
-# reach every row and every rule (003-10-2's coverage run). Then the profiles merged and the library's coverage printed,
+# reached every row and every rule at 003-10-2. At 003-10-3-3 they reach every rule and 330 rows of 331: a guarded
+# float32-to-int8 conversion is written in about 5 programs in 5000 and runs in fewer, so its row,
+# convert_checked_float32_to_int8, was dispatched by 4 of the standing seed's programs at 10-2 and by none once AQ52's
+# take-back shifted the draws. The VM suite's every_row_runs_as_the_evaluator_runs_it holds every value row whatever
+# the fuzz draws. Then the profiles merged and the library's coverage printed,
 # a line per module of pyco/src, lines and branches, with the bytecode verifier's rules no mutant broke and the VM's
 # rows no run dispatched, named, and the run's time. The library alone is instrumented, so the figures are its. They are
 # printed, never asserted (R5): a fuzz that fails fails the run, and nothing else does. DEBUGGER runs each process under

@@ -1,13 +1,14 @@
-// tests/semantic/checker_tests.cpp - the checker's cases (pyco/src/semantic/, plans/003 04), listed in run_tests.cpp's
-// table: programs of its own, each checked whole, with what it reports and what it folds held to docs/language 02 and
-// 03 and to the rulings of 04. The examples of docs/language themselves are the spec suite's (tests/spec/).
+// tests/semantic/checker_tests.cpp - the checker's cases (pyco-script/src/semantic/, plans/003 04), listed in
+// run_tests.cpp's table: programs of its own, each checked whole, with what it reports and what it folds held to
+// docs/language 02 and 03 and to the rulings of 04. The examples of docs/language themselves are the spec suite's
+// (tests/spec/).
 
 #include "cases.h"
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 constexpr uint32_t _MAXIMUM_FILES = 4;
 
@@ -102,7 +103,7 @@ static diagnostics::diagnostic_t _error(const _checked_t *checked, uint32_t want
             return shown;
         }
     }
-    PYCO_ASSERT(false, "an error the program has");
+    PYCO_SCRIPT_ASSERT(false, "an error the program has");
     return {};
 }
 
@@ -275,7 +276,7 @@ static const _folding_t FOLDINGS[] = {
 void constants_fold_to_03s_values(test::context_t *context)
 {
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(FOLDINGS); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FOLDINGS); index++)
     {
         const _folding_t &folding = FOLDINGS[index];
         _checked_t checked = {};
@@ -292,7 +293,7 @@ void constants_fold_to_03s_values(test::context_t *context)
         _destroy(&checked);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(FOLDINGS));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(FOLDINGS));
 }
 
 // ---- diagnostics ----------------------------------------------------------------------------------------------------
@@ -403,7 +404,7 @@ static const _diagnosis_t DIAGNOSES[] = {
 void module_level_diagnostics_stand_where_they_must(test::context_t *context)
 {
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(DIAGNOSES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(DIAGNOSES); index++)
     {
         const _diagnosis_t &diagnosis = DIAGNOSES[index];
         _checked_t checked = {};
@@ -416,7 +417,7 @@ void module_level_diagnostics_stand_where_they_must(test::context_t *context)
         _destroy(&checked);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(DIAGNOSES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(DIAGNOSES));
 }
 
 // The first error's fixes, each as `machine: <the source with its edits applied>`, one a line.
@@ -497,7 +498,7 @@ static const _diagnosis_t FIXES[] = {
 void diagnostics_carry_their_fixes(test::context_t *context)
 {
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(FIXES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FIXES); index++)
     {
         const _diagnosis_t &fix = FIXES[index];
         _checked_t checked = {};
@@ -513,7 +514,7 @@ void diagnostics_carry_their_fixes(test::context_t *context)
         _destroy(&checked);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(FIXES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(FIXES));
 }
 
 void cycles_are_one_report_per_component(test::context_t *context)
@@ -540,7 +541,7 @@ void cycles_are_one_report_per_component(test::context_t *context)
         {"A :: B + int8(100) * int8(2)\nB :: A", "E0210 1 `A`\nE0308 1 `int8(100) * int8(2)`\n", "label: `B` in the cycle\n"},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(CYCLES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CYCLES); index++)
     {
         const cycle_t &cycle = CYCLES[index];
         _checked_t checked = {};
@@ -556,7 +557,7 @@ void cycles_are_one_report_per_component(test::context_t *context)
         _destroy(&checked);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(CYCLES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(CYCLES));
 }
 
 void untyped_floats_are_computed_in_each_type(test::context_t *context)
@@ -605,7 +606,7 @@ void untyped_floats_are_computed_in_each_type(test::context_t *context)
         {"UNUSED :: 1e40\nTEXT :: \"a\"", "", ""},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(CASES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)
     {
         const untyped_float_t &row = CASES[index];
         _checked_t checked = {};
@@ -622,7 +623,7 @@ void untyped_floats_are_computed_in_each_type(test::context_t *context)
         _destroy(&checked);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(CASES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(CASES));
 }
 
 // ---- unsupported ----------------------------------------------------------------------------------------------------
@@ -670,7 +671,7 @@ static const _unsupported_t UNSUPPORTED[] = {
 void unsupported_names_the_first_feature_met(test::context_t *context)
 {
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(UNSUPPORTED); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(UNSUPPORTED); index++)
     {
         const _unsupported_t &item = UNSUPPORTED[index];
         _checked_t checked = {};
@@ -689,7 +690,7 @@ void unsupported_names_the_first_feature_met(test::context_t *context)
         _destroy(&checked);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(UNSUPPORTED));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(UNSUPPORTED));
 }
 
 void unsupported_compilations_report_what_they_check(test::context_t *context)
@@ -724,7 +725,7 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         {"X :: [1] + [2]", "arrays", ""},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(ORDERS); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ORDERS); index++)
     {
         const order_t &order = ORDERS[index];
         _checked_t checked = {};
@@ -738,7 +739,7 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         _destroy(&checked);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(ORDERS));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(ORDERS));
 }
 
 // ---- modules, signatures and the dump -------------------------------------------------------------------------------
@@ -752,11 +753,11 @@ void definitions_are_order_independent_across_files(test::context_t *context)
         {"b.pyco", "PART :: 21\nSHARED :: 2\n"},
     };
     _checked_t checked = {};
-    _check_files(context->allocator, context->allocator, sources, PYCO_COUNT_OF(sources), &checked);
+    _check_files(context->allocator, context->allocator, sources, PYCO_SCRIPT_COUNT_OF(sources), &checked);
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    PYCO_CHECK(context, checked.checked && _lists(context, &checked, "E0201 2 `SHARED`\n", "a.pyco, b.pyco"));
-    PYCO_CHECK(context, _constant_is(context, &checked, "TOTAL", "untyped integer 42", "a.pyco"));
-    PYCO_CHECK(context, _fixed(&checked, &out) && _is(core::view(&out), "label: `SHARED` declared here first\n"));
+    PYCO_SCRIPT_CHECK(context, checked.checked && _lists(context, &checked, "E0201 2 `SHARED`\n", "a.pyco, b.pyco"));
+    PYCO_SCRIPT_CHECK(context, _constant_is(context, &checked, "TOTAL", "untyped integer 42", "a.pyco"));
+    PYCO_SCRIPT_CHECK(context, _fixed(&checked, &out) && _is(core::view(&out), "label: `SHARED` declared here first\n"));
     core::destroy(&out);
     if (_errors(&checked) == 0)
     {
@@ -765,20 +766,20 @@ void definitions_are_order_independent_across_files(test::context_t *context)
     }
     diagnostics::diagnostic_t shown = _error(&checked, 0);
     uint32_t file = 0;
-    PYCO_CHECK(context, source::file_of(&checked.registry, shown.range.start, &file) && file == 1);
-    PYCO_CHECK(context, shown.labels.count == 1 && source::file_of(&checked.registry, shown.labels.data[0].range.start, &file) && file == 0);
+    PYCO_SCRIPT_CHECK(context, source::file_of(&checked.registry, shown.range.start, &file) && file == 1);
+    PYCO_SCRIPT_CHECK(context, shown.labels.count == 1 && source::file_of(&checked.registry, shown.labels.data[0].range.start, &file) && file == 0);
     _destroy(&checked);
     // A cycle across files is reported at its first member in path order.
     _source_t cycle[] = {
         {"a.pyco", "LATER :: EARLIER + 1\n"},
         {"b.pyco", "EARLIER :: LATER + 1\n"},
     };
-    _check_files(context->allocator, context->allocator, cycle, PYCO_COUNT_OF(cycle), &checked);
-    PYCO_CHECK(context, checked.checked && _lists(context, &checked, "E0210 1 `LATER`\n", "a.pyco, b.pyco"));
+    _check_files(context->allocator, context->allocator, cycle, PYCO_SCRIPT_COUNT_OF(cycle), &checked);
+    PYCO_SCRIPT_CHECK(context, checked.checked && _lists(context, &checked, "E0210 1 `LATER`\n", "a.pyco, b.pyco"));
     if (_errors(&checked) != 0)
     {
         shown = _error(&checked, 0);
-        PYCO_CHECK(context, source::file_of(&checked.registry, shown.range.start, &file) && file == 0);
+        PYCO_SCRIPT_CHECK(context, source::file_of(&checked.registry, shown.range.start, &file) && file == 0);
     }
     _destroy(&checked);
 }
@@ -789,24 +790,24 @@ void signatures_resolve_with_their_modes(test::context_t *context)
     // several (05). Two functions with one signature have one type.
     _checked_t checked = {};
     _check(context, "swap :: function(&mutable first int, &mutable second int) {\n}\nsum :: function(&left int, right float64) (int, float64) {\n    return left, right\n}\ntrade :: function(&mutable a int, &mutable b int) {\n}\none :: function() int8 {\n    return 1\n}\nhalf :: function(value) int {\n    return 0\n}\n", &checked);
-    PYCO_REQUIRE(context, checked.checked);
-    PYCO_CHECK(context, _lists(context, &checked, "E0513 11 `value`\n", "signatures"));
+    PYCO_SCRIPT_REQUIRE(context, checked.checked);
+    PYCO_SCRIPT_CHECK(context, _lists(context, &checked, "E0513 11 `value`\n", "signatures"));
     const char *const EXPECTED[][2] = {
         {"swap", "function(&mutable int, &mutable int)"},
         {"sum", "function(&int, float64) (int, float64)"},
         {"one", "function() int8"},
         {"half", "function(error) int"},
     };
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(EXPECTED); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(EXPECTED); index++)
     {
-        PYCO_CHECK(context, _constant_is(context, &checked, EXPECTED[index][0], EXPECTED[index][1], "signatures"));
+        PYCO_SCRIPT_CHECK(context, _constant_is(context, &checked, EXPECTED[index][0], EXPECTED[index][1], "signatures"));
     }
     const semantic::symbol_row_t &swap = semantic::symbol(&checked.model, _declared(&checked, "swap"));
     const semantic::symbol_row_t &trade = semantic::symbol(&checked.model, _declared(&checked, "trade"));
-    PYCO_CHECK(context, semantic::same(swap.type, trade.type));
-    PYCO_CHECK(context, semantic::parameter_count(&checked.model.types, swap.type) == 2 && semantic::parameter_mode(&checked.model.types, swap.type, 1) == semantic::parameter_mode_t::mutable_reference);
+    PYCO_SCRIPT_CHECK(context, semantic::same(swap.type, trade.type));
+    PYCO_SCRIPT_CHECK(context, semantic::parameter_count(&checked.model.types, swap.type) == 2 && semantic::parameter_mode(&checked.model.types, swap.type, 1) == semantic::parameter_mode_t::mutable_reference);
     semantic::type_t results = semantic::result_type(&checked.model.types, semantic::symbol(&checked.model, _declared(&checked, "sum")).type);
-    PYCO_CHECK(context, semantic::kind_of(&checked.model.types, results) == semantic::type_kind_t::results && semantic::result_count(&checked.model.types, results) == 2);
+    PYCO_SCRIPT_CHECK(context, semantic::kind_of(&checked.model.types, results) == semantic::type_kind_t::results && semantic::result_count(&checked.model.types, results) == 2);
     _destroy(&checked);
 }
 
@@ -829,8 +830,8 @@ void the_dump_shows_the_model(test::context_t *context)
     // it is used, its value and its resolution (K6).
     _checked_t checked = {};
     _check(context, "HALF :: LIMIT / 2.0\nLIMIT :: 21\nSMALL :: uint8(LIMIT) + 1\ntwice :: function(value int) int {\n    return value\n}\n", &checked);
-    PYCO_REQUIRE(context, checked.checked);
-    PYCO_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
+    PYCO_SCRIPT_REQUIRE(context, checked.checked);
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
   #55 constant HALF main.pyco 1:1-1:5 : untyped float = 10.5 | 10.5
   #56 constant LIMIT main.pyco 2:1-2:6 : untyped integer = 21 used 2
   #57 constant SMALL main.pyco 3:1-3:6 : uint8 = 22
@@ -870,8 +871,8 @@ status compiled
 )dump"));
     _destroy(&checked);
     _check(context, "X :: \"a\"\n", &checked);
-    PYCO_REQUIRE(context, checked.checked);
-    PYCO_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
+    PYCO_SCRIPT_REQUIRE(context, checked.checked);
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
   #55 constant X main.pyco 1:1-1:2 : error erroneous
 module main
 file main.pyco
@@ -883,8 +884,8 @@ status unsupported strings main.pyco 1:6-1:9
 )dump"));
     _destroy(&checked);
     _check(context, "export LIMIT :: 1\n", &checked);
-    PYCO_REQUIRE(context, checked.checked);
-    PYCO_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
+    PYCO_SCRIPT_REQUIRE(context, checked.checked);
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
   #55 constant LIMIT main.pyco 1:8-1:13 : untyped integer = 1 exported
 module main
 file main.pyco
@@ -927,23 +928,23 @@ void long_chains_resolve_on_their_own_stack(test::context_t *context)
     for (uint32_t form = 0; form < 3; form++)
     {
         core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-        PYCO_REQUIRE(context, _chain(&text, COUNT, form == 1, form == 2) && core::c_string(&text));
+        PYCO_SCRIPT_REQUIRE(context, _chain(&text, COUNT, form == 1, form == 2) && core::c_string(&text));
         _checked_t checked = {};
         _source_t source = {.path = "main.pyco", .text = core::c_string(&text)};
         _check_files(context->allocator, context->allocator, &source, 1, &checked);
-        PYCO_CHECK(context, checked.checked);
+        PYCO_SCRIPT_CHECK(context, checked.checked);
         if (form < 2)
         {
-            PYCO_CHECK(context, _errors(&checked) == 0);
-            PYCO_CHECK(context, _constant_is(context, &checked, "C0", "untyped integer 10000", "the chain"));
+            PYCO_SCRIPT_CHECK(context, _errors(&checked) == 0);
+            PYCO_SCRIPT_CHECK(context, _constant_is(context, &checked, "C0", "untyped integer 10000", "the chain"));
         }
         else
         {
-            PYCO_CHECK(context, _errors(&checked) == 1);
+            PYCO_SCRIPT_CHECK(context, _errors(&checked) == 1);
             if (_errors(&checked) == 1)
             {
                 diagnostics::diagnostic_t shown = _error(&checked, 0);
-                PYCO_CHECK(context, shown.code == diagnostics::code_t::e0210 && shown.labels.count == COUNT - 1 && _is(source::text(&checked.registry, shown.range), "C0"));
+                PYCO_SCRIPT_CHECK(context, shown.code == diagnostics::code_t::e0210 && shown.labels.count == COUNT - 1 && _is(source::text(&checked.registry, shown.range), "C0"));
             }
         }
         _destroy(&checked);
@@ -963,10 +964,10 @@ void checking_is_deterministic(test::context_t *context)
         _checked_t checked = {};
         _check(context, source, &checked);
         core::string_builder_t *out = run == 0 ? &first : &second;
-        PYCO_CHECK(context, checked.checked && semantic::dump(&checked.model, &checked.program, &checked.registry, &checked.interner, out) && _listing(&checked, out, true));
+        PYCO_SCRIPT_CHECK(context, checked.checked && semantic::dump(&checked.model, &checked.program, &checked.registry, &checked.interner, out) && _listing(&checked, out, true));
         _destroy(&checked);
     }
-    PYCO_CHECK(context, first.bytes.count > 0 && core::equal(core::view(&first), core::view(&second)));
+    PYCO_SCRIPT_CHECK(context, first.bytes.count > 0 && core::equal(core::view(&first), core::view(&second)));
     core::destroy(&first);
     core::destroy(&second);
 }
@@ -983,7 +984,7 @@ static bool _refusal_sweep(test::context_t *context, const char *text, const sem
     _check_files(context->allocator, context->allocator, &source, 1, &reference, options);
     core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
     bool clean = reference.checked && semantic::dump(&reference.model, &reference.program, &reference.registry, &reference.interner, &expected);
-    PYCO_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, clean);
     uint64_t fail_at = 1;
     for (; fail_at < 4000 && clean; fail_at++)
     {
@@ -1013,19 +1014,19 @@ static bool _refusal_sweep(test::context_t *context, const char *text, const sem
 
 void checker_refusal_is_reported(test::context_t *context)
 {
-    PYCO_CHECK(context, _refusal_sweep(context, "A :: B * 2\nB :: int8(3) + 4\nC :: 1.0 / 3.0\nD :: E\nE :: D\nf :: function(&mutable x int, y float) (int, bool) {\n}\nmax :: 2\nX :: \"text\"\n", {}));
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context, "A :: B * 2\nB :: int8(3) + 4\nC :: 1.0 / 3.0\nD :: E\nE :: D\nf :: function(&mutable x int, y float) (int, bool) {\n}\nmax :: 2\nX :: \"text\"\n", {}));
     // With an entry to find (AQ32): a refusal inside a signature leaves that function's type unmade, and the entry's
     // check, the next phase, must not read it. `main` comes first and takes a parameter, so the signatures' first
     // push, which allocates, is inside its own list; the entry is E2007's.
-    PYCO_CHECK(context, _refusal_sweep(context,
-                                       "main :: function(seed int) int {\n    total := seed\n    s, t := scale(1.0, 2.0, 3.0)\n    return add(LIMIT, STEP, &mutable total) + int(s + t)\n}\n"
-                                       "LIMIT :: 10\nSTEP :: LIMIT / 5\nadd :: function(a int, b int, &mutable total int) int {\n    total += a\n    return a + b + STEP\n}\n"
-                                       "scale :: function(x float64, y float64, z float64) (float64, float64) {\n    return x * y, z\n}\n",
-                                       {.required_entry = core::text("main")}));
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context,
+                                              "main :: function(seed int) int {\n    total := seed\n    s, t := scale(1.0, 2.0, 3.0)\n    return add(LIMIT, STEP, &mutable total) + int(s + t)\n}\n"
+                                              "LIMIT :: 10\nSTEP :: LIMIT / 5\nadd :: function(a int, b int, &mutable total int) int {\n    total += a\n    return a + b + STEP\n}\n"
+                                              "scale :: function(x float64, y float64, z float64) (float64, float64) {\n    return x * y, z\n}\n",
+                                              {.required_entry = core::text("main")}));
     // Constants read before they are declared, so resolving the first resolves the rest first, and a body's use of
     // each: a refusal inside a dependency's resolution is never read as resolved (K2).
-    PYCO_CHECK(context, _refusal_sweep(context,
-                                       "A :: B + C * D\nB :: C + int8(1)\nC :: int8(2) * D\nD :: int8(3)\nE :: 1.5 * F\nF :: G / 2.0\nG :: float64(9.0)\n"
-                                       "main :: function() int {\n    return int(A + B) + int(E + F + G)\n}\n",
-                                       {.required_entry = core::text("main")}));
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context,
+                                              "A :: B + C * D\nB :: C + int8(1)\nC :: int8(2) * D\nD :: int8(3)\nE :: 1.5 * F\nF :: G / 2.0\nG :: float64(9.0)\n"
+                                              "main :: function() int {\n    return int(A + B) + int(E + F + G)\n}\n",
+                                              {.required_entry = core::text("main")}));
 }

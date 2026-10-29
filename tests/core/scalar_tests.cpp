@@ -5,12 +5,12 @@
 
 #include "cases.h"
 
-#include <pyco/src/internal.h>
+#include <pyco-script/src/internal.h>
 
 #include <math.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // A trap the reference finds from a wide result: integer_overflow when it is outside [minimum, maximum].
 static core::scalar_trap_t _range_trap(int64_t wide, int64_t minimum, int64_t maximum)
@@ -103,8 +103,8 @@ static uint32_t _eight_bit_arithmetic_mismatches()
 
 void eight_bit_arithmetic_matches_wide_arithmetic(test::context_t *context)
 {
-    PYCO_CHECK_EQUAL(context, _eight_bit_arithmetic_mismatches<int8_t>(), 0u);
-    PYCO_CHECK_EQUAL(context, _eight_bit_arithmetic_mismatches<uint8_t>(), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _eight_bit_arithmetic_mismatches<int8_t>(), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _eight_bit_arithmetic_mismatches<uint8_t>(), 0u);
 }
 
 // A random value of T, biased toward the edges where the traps are.
@@ -211,35 +211,35 @@ void wide_arithmetic_matches_exact_integers(test::context_t *context)
 {
     test::random_t random = {.state = test::seed(context)};
     uint32_t count = test::iterations(context, 20000);
-    PYCO_CHECK_EQUAL(context, _wide_arithmetic_mismatches<int16_t>(&random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _wide_arithmetic_mismatches<int32_t>(&random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _wide_arithmetic_mismatches<int64_t>(&random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _wide_arithmetic_mismatches<uint16_t>(&random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _wide_arithmetic_mismatches<uint32_t>(&random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _wide_arithmetic_mismatches<uint64_t>(&random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _wide_arithmetic_mismatches<int16_t>(&random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _wide_arithmetic_mismatches<int32_t>(&random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _wide_arithmetic_mismatches<int64_t>(&random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _wide_arithmetic_mismatches<uint16_t>(&random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _wide_arithmetic_mismatches<uint32_t>(&random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _wide_arithmetic_mismatches<uint64_t>(&random, count), 0u);
 }
 
 void division_edges_trap_as_03_says(test::context_t *context)
 {
     int32_t result = 0;
-    PYCO_CHECK(context, core::divide(INT32_MIN, -1, &result) == core::scalar_trap_t::integer_overflow);
-    PYCO_CHECK(context, core::remainder(INT32_MIN, -1, &result) == core::scalar_trap_t::none && result == 0);
+    PYCO_SCRIPT_CHECK(context, core::divide(INT32_MIN, -1, &result) == core::scalar_trap_t::integer_overflow);
+    PYCO_SCRIPT_CHECK(context, core::remainder(INT32_MIN, -1, &result) == core::scalar_trap_t::none && result == 0);
     int64_t wide = 0;
-    PYCO_CHECK(context, core::divide(INT64_MIN, static_cast<int64_t>(-1), &wide) == core::scalar_trap_t::integer_overflow);
-    PYCO_CHECK(context, core::remainder(INT64_MIN, static_cast<int64_t>(-1), &wide) == core::scalar_trap_t::none && wide == 0);
-    PYCO_CHECK(context, core::divide(-7, 2, &result) == core::scalar_trap_t::none && result == -3);
-    PYCO_CHECK(context, core::remainder(-7, 2, &result) == core::scalar_trap_t::none && result == -1);
-    PYCO_CHECK(context, core::remainder(7, -2, &result) == core::scalar_trap_t::none && result == 1);
+    PYCO_SCRIPT_CHECK(context, core::divide(INT64_MIN, static_cast<int64_t>(-1), &wide) == core::scalar_trap_t::integer_overflow);
+    PYCO_SCRIPT_CHECK(context, core::remainder(INT64_MIN, static_cast<int64_t>(-1), &wide) == core::scalar_trap_t::none && wide == 0);
+    PYCO_SCRIPT_CHECK(context, core::divide(-7, 2, &result) == core::scalar_trap_t::none && result == -3);
+    PYCO_SCRIPT_CHECK(context, core::remainder(-7, 2, &result) == core::scalar_trap_t::none && result == -1);
+    PYCO_SCRIPT_CHECK(context, core::remainder(7, -2, &result) == core::scalar_trap_t::none && result == 1);
     uint32_t count = 0;
-    PYCO_CHECK(context, core::subtract(0u, 1u, &count) == core::scalar_trap_t::integer_overflow);
-    PYCO_CHECK(context, core::shift_left(1, 31, &result) == core::scalar_trap_t::none && result == INT32_MIN);
-    PYCO_CHECK(context, core::shift_right(-16, 2, &result) == core::scalar_trap_t::none && result == -4);
-    PYCO_CHECK(context, core::shift_left(1, 32, &result) == core::scalar_trap_t::shift_out_of_range);
-    PYCO_CHECK(context, core::shift_left(1, static_cast<uint64_t>(1) << 40, &result) == core::scalar_trap_t::shift_out_of_range);
-    PYCO_CHECK(context, core::shift_right(1, -1, &result) == core::scalar_trap_t::shift_out_of_range);
-    PYCO_CHECK_EQUAL(context, core::rotate_left(0x80000001u, 1), 3u);
-    PYCO_CHECK_EQUAL(context, core::wrapping_multiply(2654435769u, 3u), 3668340011u);
-    PYCO_CHECK_EQUAL(context, core::wrapping_subtract(static_cast<int8_t>(-128), static_cast<int8_t>(1)), static_cast<int8_t>(127));
+    PYCO_SCRIPT_CHECK(context, core::subtract(0u, 1u, &count) == core::scalar_trap_t::integer_overflow);
+    PYCO_SCRIPT_CHECK(context, core::shift_left(1, 31, &result) == core::scalar_trap_t::none && result == INT32_MIN);
+    PYCO_SCRIPT_CHECK(context, core::shift_right(-16, 2, &result) == core::scalar_trap_t::none && result == -4);
+    PYCO_SCRIPT_CHECK(context, core::shift_left(1, 32, &result) == core::scalar_trap_t::shift_out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::shift_left(1, static_cast<uint64_t>(1) << 40, &result) == core::scalar_trap_t::shift_out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::shift_right(1, -1, &result) == core::scalar_trap_t::shift_out_of_range);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::rotate_left(0x80000001u, 1), 3u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::wrapping_multiply(2654435769u, 3u), 3668340011u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::wrapping_subtract(static_cast<int8_t>(-128), static_cast<int8_t>(1)), static_cast<int8_t>(127));
 }
 
 // Floats: the remainder is exact, so it equals libm's fmod bit for bit; specials included.
@@ -284,16 +284,16 @@ void float_remainder_is_fmod(test::context_t *context)
 {
     test::random_t random = {.state = test::seed(context)};
     uint32_t count = test::iterations(context, 200000);
-    PYCO_CHECK_EQUAL(context, _remainder_mismatches<float32_t>(&random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _remainder_mismatches<float64_t>(&random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _remainder_mismatches<float32_t>(&random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _remainder_mismatches<float64_t>(&random, count), 0u);
     float64_t zero = 0.0;
     float64_t infinity = 1.0 / zero;
-    PYCO_CHECK_EQUAL(context, core::float_remainder(-7.5, 2.0), -1.5);
-    PYCO_CHECK(context, core::float_remainder(1.0, zero) != core::float_remainder(1.0, zero));
-    PYCO_CHECK(context, core::float_remainder(infinity, 2.0) != core::float_remainder(infinity, 2.0));
-    PYCO_CHECK_EQUAL(context, core::float_remainder(3.0, infinity), 3.0);
-    PYCO_CHECK(context, core::bits_of(core::float_remainder(-4.0, 2.0)) == core::bits_of(-0.0));
-    PYCO_CHECK_EQUAL(context, core::float_remainder(5.0e-324, 3.0), 5.0e-324);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::float_remainder(-7.5, 2.0), -1.5);
+    PYCO_SCRIPT_CHECK(context, core::float_remainder(1.0, zero) != core::float_remainder(1.0, zero));
+    PYCO_SCRIPT_CHECK(context, core::float_remainder(infinity, 2.0) != core::float_remainder(infinity, 2.0));
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::float_remainder(3.0, infinity), 3.0);
+    PYCO_SCRIPT_CHECK(context, core::bits_of(core::float_remainder(-4.0, 2.0)) == core::bits_of(-0.0));
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::float_remainder(5.0e-324, 3.0), 5.0e-324);
 }
 
 void float_functions_follow_ieee_2019(test::context_t *context)
@@ -301,21 +301,21 @@ void float_functions_follow_ieee_2019(test::context_t *context)
     float64_t zero = 0.0;
     float64_t nan = zero / zero;
     float64_t result = 0;
-    PYCO_CHECK(context, core::minimum(nan, 1.0) != core::minimum(nan, 1.0));
-    PYCO_CHECK(context, core::minimum(1.0, nan) != core::minimum(1.0, nan));
-    PYCO_CHECK(context, core::maximum(nan, 1.0) != core::maximum(nan, 1.0));
-    PYCO_CHECK(context, core::maximum(1.0, nan) != core::maximum(1.0, nan));
-    PYCO_CHECK(context, core::bits_of(core::minimum(-zero, zero)) == core::bits_of(-zero));
-    PYCO_CHECK(context, core::bits_of(core::minimum(zero, -zero)) == core::bits_of(-zero));
-    PYCO_CHECK(context, core::bits_of(core::maximum(-zero, zero)) == core::bits_of(zero));
-    PYCO_CHECK(context, core::bits_of(core::maximum(zero, -zero)) == core::bits_of(zero));
-    PYCO_CHECK_EQUAL(context, core::clamp(150, 0, 100), 100);
-    PYCO_CHECK_EQUAL(context, core::clamp(5, 10, 3), 3); // low above high gives high
-    PYCO_CHECK(context, core::absolute(-zero, &result) == core::scalar_trap_t::none && core::bits_of(result) == core::bits_of(zero));
-    PYCO_CHECK(context, core::absolute(-2.5, &result) == core::scalar_trap_t::none && result == 2.5);
+    PYCO_SCRIPT_CHECK(context, core::minimum(nan, 1.0) != core::minimum(nan, 1.0));
+    PYCO_SCRIPT_CHECK(context, core::minimum(1.0, nan) != core::minimum(1.0, nan));
+    PYCO_SCRIPT_CHECK(context, core::maximum(nan, 1.0) != core::maximum(nan, 1.0));
+    PYCO_SCRIPT_CHECK(context, core::maximum(1.0, nan) != core::maximum(1.0, nan));
+    PYCO_SCRIPT_CHECK(context, core::bits_of(core::minimum(-zero, zero)) == core::bits_of(-zero));
+    PYCO_SCRIPT_CHECK(context, core::bits_of(core::minimum(zero, -zero)) == core::bits_of(-zero));
+    PYCO_SCRIPT_CHECK(context, core::bits_of(core::maximum(-zero, zero)) == core::bits_of(zero));
+    PYCO_SCRIPT_CHECK(context, core::bits_of(core::maximum(zero, -zero)) == core::bits_of(zero));
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::clamp(150, 0, 100), 100);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::clamp(5, 10, 3), 3); // low above high gives high
+    PYCO_SCRIPT_CHECK(context, core::absolute(-zero, &result) == core::scalar_trap_t::none && core::bits_of(result) == core::bits_of(zero));
+    PYCO_SCRIPT_CHECK(context, core::absolute(-2.5, &result) == core::scalar_trap_t::none && result == 2.5);
     int32_t magnitude = 0;
-    PYCO_CHECK(context, core::absolute(INT32_MIN, &magnitude) == core::scalar_trap_t::integer_overflow);
-    PYCO_CHECK(context, core::negate(-zero, &result) == core::scalar_trap_t::none && core::bits_of(result) == core::bits_of(zero));
+    PYCO_SCRIPT_CHECK(context, core::absolute(INT32_MIN, &magnitude) == core::scalar_trap_t::integer_overflow);
+    PYCO_SCRIPT_CHECK(context, core::negate(-zero, &result) == core::scalar_trap_t::none && core::bits_of(result) == core::bits_of(zero));
 }
 
 // Float to integer: in range exactly when the truncated value is, against libm's trunc; NaN and the infinities trap.
@@ -371,59 +371,59 @@ void float_to_integer_traps_exactly_outside_the_range(test::context_t *context)
 {
     test::random_t random = {.state = test::seed(context)};
     uint32_t count = test::iterations(context, 20000);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<int8_t, float32_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<int16_t, float32_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<int32_t, float32_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<int64_t, float32_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<uint8_t, float32_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<uint32_t, float32_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<uint64_t, float32_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<int8_t, float64_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<int32_t, float64_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<int64_t, float64_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<uint16_t, float64_t>(&random, count)), 0u);
-    PYCO_CHECK_EQUAL(context, (_truncation_mismatches<uint64_t, float64_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<int8_t, float32_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<int16_t, float32_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<int32_t, float32_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<int64_t, float32_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<uint8_t, float32_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<uint32_t, float32_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<uint64_t, float32_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<int8_t, float64_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<int32_t, float64_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<int64_t, float64_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<uint16_t, float64_t>(&random, count)), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (_truncation_mismatches<uint64_t, float64_t>(&random, count)), 0u);
     int32_t result = 0;
-    PYCO_CHECK(context, core::convert(-2147483648.75, &result) == core::scalar_trap_t::none && result == INT32_MIN);
-    PYCO_CHECK(context, core::convert(-2147483649.0, &result) == core::scalar_trap_t::conversion_out_of_range);
-    PYCO_CHECK(context, core::convert(2147483647.99, &result) == core::scalar_trap_t::none && result == INT32_MAX);
-    PYCO_CHECK(context, core::convert(2147483648.0, &result) == core::scalar_trap_t::conversion_out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::convert(-2147483648.75, &result) == core::scalar_trap_t::none && result == INT32_MIN);
+    PYCO_SCRIPT_CHECK(context, core::convert(-2147483649.0, &result) == core::scalar_trap_t::conversion_out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::convert(2147483647.99, &result) == core::scalar_trap_t::none && result == INT32_MAX);
+    PYCO_SCRIPT_CHECK(context, core::convert(2147483648.0, &result) == core::scalar_trap_t::conversion_out_of_range);
     uint8_t small = 0;
-    PYCO_CHECK(context, core::convert(-0.75f, &small) == core::scalar_trap_t::none && small == 0);
-    PYCO_CHECK(context, core::convert(-1.0f, &small) == core::scalar_trap_t::conversion_out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::convert(-0.75f, &small) == core::scalar_trap_t::none && small == 0);
+    PYCO_SCRIPT_CHECK(context, core::convert(-1.0f, &small) == core::scalar_trap_t::conversion_out_of_range);
 }
 
 void conversions_are_03s_table(test::context_t *context)
 {
     uint8_t small = 0;
-    PYCO_CHECK(context, core::convert(300, &small) == core::scalar_trap_t::conversion_out_of_range);
-    PYCO_CHECK(context, core::convert(200, &small) == core::scalar_trap_t::none && small == 200);
-    PYCO_CHECK(context, core::convert(-1, &small) == core::scalar_trap_t::conversion_out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::convert(300, &small) == core::scalar_trap_t::conversion_out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::convert(200, &small) == core::scalar_trap_t::none && small == 200);
+    PYCO_SCRIPT_CHECK(context, core::convert(-1, &small) == core::scalar_trap_t::conversion_out_of_range);
     int64_t wide = 0;
-    PYCO_CHECK(context, core::convert(UINT64_MAX, &wide) == core::scalar_trap_t::conversion_out_of_range);
-    PYCO_CHECK(context, core::convert(static_cast<uint64_t>(INT64_MAX), &wide) == core::scalar_trap_t::none && wide == INT64_MAX);
+    PYCO_SCRIPT_CHECK(context, core::convert(UINT64_MAX, &wide) == core::scalar_trap_t::conversion_out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::convert(static_cast<uint64_t>(INT64_MAX), &wide) == core::scalar_trap_t::none && wide == INT64_MAX);
     float32_t single = 0;
-    PYCO_CHECK(context, core::convert(16777217, &single) == core::scalar_trap_t::none && single == 16777216.0f);
-    PYCO_CHECK(context, core::convert(1e300, &single) == core::scalar_trap_t::none && single == static_cast<float32_t>(1e300));
+    PYCO_SCRIPT_CHECK(context, core::convert(16777217, &single) == core::scalar_trap_t::none && single == 16777216.0f);
+    PYCO_SCRIPT_CHECK(context, core::convert(1e300, &single) == core::scalar_trap_t::none && single == static_cast<float32_t>(1e300));
     int32_t flag = 0;
-    PYCO_CHECK(context, core::convert(true, &flag) == core::scalar_trap_t::none && flag == 1);
+    PYCO_SCRIPT_CHECK(context, core::convert(true, &flag) == core::scalar_trap_t::none && flag == 1);
     float64_t ratio = 0;
-    PYCO_CHECK(context, core::convert(false, &ratio) == core::scalar_trap_t::none && ratio == 0.0);
+    PYCO_SCRIPT_CHECK(context, core::convert(false, &ratio) == core::scalar_trap_t::none && ratio == 0.0);
     // The deliberate conversions of 03's examples.
     float64_t zero = 0.0;
-    PYCO_CHECK_EQUAL(context, (core::saturating_convert<uint8_t>(-5)), static_cast<uint8_t>(0));
-    PYCO_CHECK_EQUAL(context, (core::saturating_convert<int32_t>(zero / zero)), 0);
-    PYCO_CHECK_EQUAL(context, (core::saturating_convert<int32_t>(1e20)), INT32_MAX);
-    PYCO_CHECK_EQUAL(context, (core::saturating_convert<int32_t>(-1e20)), INT32_MIN);
-    PYCO_CHECK_EQUAL(context, (core::saturating_convert<float32_t>(1e300)), 3.4028235e+38f);
-    PYCO_CHECK_EQUAL(context, (core::saturating_convert<float32_t>(-1.0 / zero)), -3.4028235e+38f);
-    PYCO_CHECK_EQUAL(context, (core::saturating_convert<uint64_t>(-1)), static_cast<uint64_t>(0));
-    PYCO_CHECK_EQUAL(context, (core::wrapping_convert<int8_t>(200)), static_cast<int8_t>(-56));
-    PYCO_CHECK_EQUAL(context, (core::wrapping_convert<uint16_t>(static_cast<int64_t>(-1))), static_cast<uint16_t>(65535));
-    PYCO_CHECK_EQUAL(context, (core::bit_cast<uint32_t>(1.0f)), 1065353216u);
-    PYCO_CHECK_EQUAL(context, (core::bit_cast<int32_t>(static_cast<float32_t>(zero / zero))), 2143289344);
-    PYCO_CHECK_EQUAL(context, (core::bit_cast<uint64_t>(-(zero / zero))), 0x7FF8000000000000ull);
-    PYCO_CHECK_EQUAL(context, (core::bit_cast<float32_t>(0x3F800000u)), 1.0f);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::saturating_convert<uint8_t>(-5)), static_cast<uint8_t>(0));
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::saturating_convert<int32_t>(zero / zero)), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::saturating_convert<int32_t>(1e20)), INT32_MAX);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::saturating_convert<int32_t>(-1e20)), INT32_MIN);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::saturating_convert<float32_t>(1e300)), 3.4028235e+38f);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::saturating_convert<float32_t>(-1.0 / zero)), -3.4028235e+38f);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::saturating_convert<uint64_t>(-1)), static_cast<uint64_t>(0));
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::wrapping_convert<int8_t>(200)), static_cast<int8_t>(-56));
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::wrapping_convert<uint16_t>(static_cast<int64_t>(-1))), static_cast<uint16_t>(65535));
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::bit_cast<uint32_t>(1.0f)), 1065353216u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::bit_cast<int32_t>(static_cast<float32_t>(zero / zero))), 2143289344);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::bit_cast<uint64_t>(-(zero / zero))), 0x7FF8000000000000ull);
+    PYCO_SCRIPT_CHECK_EQUAL(context, (core::bit_cast<float32_t>(0x3F800000u)), 1.0f);
 }
 
 // ---- exact integers -------------------------------------------------------------------------------------------------
@@ -443,67 +443,67 @@ void exact_integers_keep_the_2_128_bound(test::context_t *context)
     core::exact_integer_t largest = _exact_of_parts(UINT64_MAX, UINT64_MAX, false);
     core::exact_integer_t one = _exact(1);
     core::exact_integer_t result = {};
-    PYCO_CHECK(context, !core::add(largest, one, &result));
-    PYCO_CHECK(context, !core::subtract(core::negate(largest), one, &result));
-    PYCO_CHECK(context, core::add(largest, core::negate(one), &result) && _equal(result, _exact_of_parts(UINT64_MAX, UINT64_MAX - 1, false)));
+    PYCO_SCRIPT_CHECK(context, !core::add(largest, one, &result));
+    PYCO_SCRIPT_CHECK(context, !core::subtract(core::negate(largest), one, &result));
+    PYCO_SCRIPT_CHECK(context, core::add(largest, core::negate(one), &result) && _equal(result, _exact_of_parts(UINT64_MAX, UINT64_MAX - 1, false)));
     // 02's example: (1 << 127) * 2 is 2^128, the first value past the bound.
     core::exact_integer_t top = {};
-    PYCO_CHECK(context, core::shift_left(one, 127, &top) && _equal(top, _exact_of_parts(1ull << 63, 0, false)));
-    PYCO_CHECK(context, !core::multiply(top, _exact(2), &result));
-    PYCO_CHECK(context, !core::shift_left(one, 128, &result));
-    PYCO_CHECK(context, !core::shift_left(one, UINT64_MAX, &result));
-    PYCO_CHECK(context, core::shift_left(_exact(0), UINT64_MAX, &result) && core::is_zero(result));
-    PYCO_CHECK(context, core::multiply(top, _exact(-1), &result) && result.negative);
+    PYCO_SCRIPT_CHECK(context, core::shift_left(one, 127, &top) && _equal(top, _exact_of_parts(1ull << 63, 0, false)));
+    PYCO_SCRIPT_CHECK(context, !core::multiply(top, _exact(2), &result));
+    PYCO_SCRIPT_CHECK(context, !core::shift_left(one, 128, &result));
+    PYCO_SCRIPT_CHECK(context, !core::shift_left(one, UINT64_MAX, &result));
+    PYCO_SCRIPT_CHECK(context, core::shift_left(_exact(0), UINT64_MAX, &result) && core::is_zero(result));
+    PYCO_SCRIPT_CHECK(context, core::multiply(top, _exact(-1), &result) && result.negative);
     // ~(2^128 - 1) is -2^128, the one value of two's complement past the bound.
-    PYCO_CHECK(context, !core::bit_not(largest, &result));
-    PYCO_CHECK(context, core::bit_not(_exact(5), &result) && _equal(result, _exact(-6)));
-    PYCO_CHECK(context, core::bit_not(_exact(-1), &result) && core::is_zero(result) && !result.negative);
+    PYCO_SCRIPT_CHECK(context, !core::bit_not(largest, &result));
+    PYCO_SCRIPT_CHECK(context, core::bit_not(_exact(5), &result) && _equal(result, _exact(-6)));
+    PYCO_SCRIPT_CHECK(context, core::bit_not(_exact(-1), &result) && core::is_zero(result) && !result.negative);
     // Zero is never negative.
-    PYCO_CHECK(context, !core::negate(_exact(0)).negative);
-    PYCO_CHECK(context, core::multiply(_exact(-3), _exact(0), &result) && !result.negative);
-    PYCO_CHECK(context, !core::remainder(_exact(-4), _exact(2)).negative);
+    PYCO_SCRIPT_CHECK(context, !core::negate(_exact(0)).negative);
+    PYCO_SCRIPT_CHECK(context, core::multiply(_exact(-3), _exact(0), &result) && !result.negative);
+    PYCO_SCRIPT_CHECK(context, !core::remainder(_exact(-4), _exact(2)).negative);
     // 02's BIG: (1 << 100) >> 70 is 2^30.
     core::exact_integer_t big = {};
-    PYCO_CHECK(context, core::shift_left(one, 100, &big) && _equal(core::shift_right(big, 70), _exact(1073741824)));
-    PYCO_CHECK(context, _equal(core::shift_right(_exact(-1), 200), _exact(-1)));
-    PYCO_CHECK(context, _equal(core::shift_right(_exact(-5), 1), _exact(-3)));
-    PYCO_CHECK(context, _equal(core::shift_right(_exact(5), 200), _exact(0)));
+    PYCO_SCRIPT_CHECK(context, core::shift_left(one, 100, &big) && _equal(core::shift_right(big, 70), _exact(1073741824)));
+    PYCO_SCRIPT_CHECK(context, _equal(core::shift_right(_exact(-1), 200), _exact(-1)));
+    PYCO_SCRIPT_CHECK(context, _equal(core::shift_right(_exact(-5), 1), _exact(-3)));
+    PYCO_SCRIPT_CHECK(context, _equal(core::shift_right(_exact(5), 200), _exact(0)));
 }
 
 void exact_integers_fit_types_exactly(test::context_t *context)
 {
     uint64_t bits = 0;
-    PYCO_CHECK(context, core::fits(_exact(-128), 8, true, &bits) && static_cast<int8_t>(bits) == -128);
-    PYCO_CHECK(context, !core::fits(_exact(-129), 8, true, &bits));
-    PYCO_CHECK(context, !core::fits(_exact(128), 8, true, &bits));
-    PYCO_CHECK(context, core::fits(_exact(255), 8, false, &bits) && bits == 255);
-    PYCO_CHECK(context, !core::fits(_exact(-1), 64, false, &bits));
-    PYCO_CHECK(context, core::fits(core::exact_from_unsigned(UINT64_MAX), 64, false, &bits) && bits == UINT64_MAX);
-    PYCO_CHECK(context, !core::fits(core::exact_from_unsigned(UINT64_MAX), 64, true, &bits));
-    PYCO_CHECK(context, core::fits(_exact(INT64_MIN), 64, true, &bits) && static_cast<int64_t>(bits) == INT64_MIN);
-    PYCO_CHECK(context, !core::fits(_exact(3000000000), 32, true, &bits));
-    PYCO_CHECK(context, !core::fits(_exact_of_parts(1, 0, false), 64, false, &bits));
-    PYCO_CHECK_EQUAL(context, core::low_bits(_exact(-1)), UINT64_MAX);
-    PYCO_CHECK_EQUAL(context, core::low_bits(_exact_of_parts(7, 200, false)), static_cast<uint64_t>(200));
+    PYCO_SCRIPT_CHECK(context, core::fits(_exact(-128), 8, true, &bits) && static_cast<int8_t>(bits) == -128);
+    PYCO_SCRIPT_CHECK(context, !core::fits(_exact(-129), 8, true, &bits));
+    PYCO_SCRIPT_CHECK(context, !core::fits(_exact(128), 8, true, &bits));
+    PYCO_SCRIPT_CHECK(context, core::fits(_exact(255), 8, false, &bits) && bits == 255);
+    PYCO_SCRIPT_CHECK(context, !core::fits(_exact(-1), 64, false, &bits));
+    PYCO_SCRIPT_CHECK(context, core::fits(core::exact_from_unsigned(UINT64_MAX), 64, false, &bits) && bits == UINT64_MAX);
+    PYCO_SCRIPT_CHECK(context, !core::fits(core::exact_from_unsigned(UINT64_MAX), 64, true, &bits));
+    PYCO_SCRIPT_CHECK(context, core::fits(_exact(INT64_MIN), 64, true, &bits) && static_cast<int64_t>(bits) == INT64_MIN);
+    PYCO_SCRIPT_CHECK(context, !core::fits(_exact(3000000000), 32, true, &bits));
+    PYCO_SCRIPT_CHECK(context, !core::fits(_exact_of_parts(1, 0, false), 64, false, &bits));
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::low_bits(_exact(-1)), UINT64_MAX);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::low_bits(_exact_of_parts(7, 200, false)), static_cast<uint64_t>(200));
 }
 
 void exact_integers_round_to_floats(test::context_t *context)
 {
     bool exact = false;
     bool finite = false;
-    PYCO_CHECK(context, core::to_float32(_exact(16777217), &exact, &finite) == 16777216.0f && !exact && finite);
-    PYCO_CHECK(context, core::to_float32(_exact(16777216), &exact, &finite) == 16777216.0f && exact);
-    PYCO_CHECK(context, core::to_float32(_exact(16777219), &exact, &finite) == 16777220.0f && !exact); // a tie, to even
-    PYCO_CHECK(context, core::to_float64(_exact(-9007199254740993), &exact) == -9007199254740992.0 && !exact);
-    PYCO_CHECK(context, core::to_float64(_exact(2147483647), &exact) == 2147483647.0 && exact);
+    PYCO_SCRIPT_CHECK(context, core::to_float32(_exact(16777217), &exact, &finite) == 16777216.0f && !exact && finite);
+    PYCO_SCRIPT_CHECK(context, core::to_float32(_exact(16777216), &exact, &finite) == 16777216.0f && exact);
+    PYCO_SCRIPT_CHECK(context, core::to_float32(_exact(16777219), &exact, &finite) == 16777220.0f && !exact); // a tie, to even
+    PYCO_SCRIPT_CHECK(context, core::to_float64(_exact(-9007199254740993), &exact) == -9007199254740992.0 && !exact);
+    PYCO_SCRIPT_CHECK(context, core::to_float64(_exact(2147483647), &exact) == 2147483647.0 && exact);
     core::exact_integer_t largest = _exact_of_parts(UINT64_MAX, UINT64_MAX, false);
-    PYCO_CHECK(context, core::to_float64(largest, &exact) == 340282366920938463463374607431768211456.0 && !exact);
+    PYCO_SCRIPT_CHECK(context, core::to_float64(largest, &exact) == 340282366920938463463374607431768211456.0 && !exact);
     float32_t infinite = core::to_float32(largest, &exact, &finite);
-    PYCO_CHECK(context, !finite && infinite > 3.4028235e+38f);
+    PYCO_SCRIPT_CHECK(context, !finite && infinite > 3.4028235e+38f);
     // float32's largest finite value is 2^128 - 2^104; halfway to 2^128 rounds up, to an infinity.
-    PYCO_CHECK(context, core::to_float32(_exact_of_parts(UINT64_MAX << 40, 0, false), &exact, &finite) == 3.4028235e+38f && exact && finite);
+    PYCO_SCRIPT_CHECK(context, core::to_float32(_exact_of_parts(UINT64_MAX << 40, 0, false), &exact, &finite) == 3.4028235e+38f && exact && finite);
     core::to_float32(_exact_of_parts((UINT64_MAX << 40) | (1ull << 39), 0, false), &exact, &finite);
-    PYCO_CHECK(context, !finite);
+    PYCO_SCRIPT_CHECK(context, !finite);
 }
 
 void exact_integers_truncate_decimals(test::context_t *context)
@@ -524,20 +524,20 @@ void exact_integers_truncate_decimals(test::context_t *context)
         {"12.5e-1", 1},
         {"0.0", 0},
     };
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(ROWS); row++)
     {
         core::decimal_number_t number = {};
         uint32_t offset = 0;
         core::exact_integer_t result = {};
         bool scanned = core::scan_float_literal(core::text(ROWS[row].literal), &number, &offset) == core::number_error_t::none;
-        PYCO_CHECK(context, scanned && core::truncate(number, &result) && _equal(result, _exact(ROWS[row].truncated)));
+        PYCO_SCRIPT_CHECK(context, scanned && core::truncate(number, &result) && _equal(result, _exact(ROWS[row].truncated)));
     }
     core::decimal_number_t number = {};
     uint32_t offset = 0;
     core::exact_integer_t result = {};
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1e300"), &number, &offset) == core::number_error_t::none && !core::truncate(number, &result));
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1e38"), &number, &offset) == core::number_error_t::none && core::truncate(number, &result) && result.magnitude.high != 0);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1e39"), &number, &offset) == core::number_error_t::none && !core::truncate(number, &result));
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1e300"), &number, &offset) == core::number_error_t::none && !core::truncate(number, &result));
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1e38"), &number, &offset) == core::number_error_t::none && core::truncate(number, &result) && result.magnitude.high != 0);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1e39"), &number, &offset) == core::number_error_t::none && !core::truncate(number, &result));
 }
 
 #if defined(__SIZEOF_INT128__)
@@ -602,8 +602,8 @@ void exact_integers_match_the_native_128_bit_type(test::context_t *context)
         float32_t single = core::to_float32(a, &exact, &finite);
         mismatches += core::bits_of(single) == core::bits_of(static_cast<float32_t>(first)) && finite ? 0 : 1;
     }
-    PYCO_CHECK_EQUAL(context, mismatches, 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, mismatches, 0u);
 #else
-    PYCO_UNUSED(context); // no native 128-bit type to compare against on this compiler
+    PYCO_SCRIPT_UNUSED(context); // no native 128-bit type to compare against on this compiler
 #endif
 }

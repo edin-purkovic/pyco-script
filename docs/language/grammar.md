@@ -1,6 +1,6 @@
 # Grammar
 
-The whole grammar of Pyco, from a module down to the tokens of [01](01-lexical.md), in the
+The whole grammar of Pyco Script, from a module down to the tokens of [01](01-lexical.md), in the
 [README's notation](README.md#grammar-notation). It is normative. Each construct has one production, and each
 production names the chapter that specifies what it means. A chapter that shows a production in a `grammar` block
 shows the production written here, identically.

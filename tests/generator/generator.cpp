@@ -4,12 +4,12 @@
 
 #include "generator.h"
 
-#include <pyco/src/core/numbers.h>
+#include <pyco-script/src/core/numbers.h>
 
 #include <stdio.h>
 #include <string.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace generator
     {
@@ -70,7 +70,7 @@ namespace pyco
 
         core::view_t<const production_t> productions()
         {
-            return {_PRODUCTIONS, PYCO_COUNT_OF(_PRODUCTIONS)};
+            return {_PRODUCTIONS, PYCO_SCRIPT_COUNT_OF(_PRODUCTIONS)};
         }
 
         ir::opcode_t conversion_of(type_t from, type_t to)
@@ -116,7 +116,7 @@ namespace pyco
 
         static const char *const _CONSTRUCT_NAMES[] = {"functions", "by-value parameters", "& parameters", "&mutable parameters", "several results", "calls", "nested calls", "module calls", "recursions", "ifs", "elses", "whiles", "endless loops", "fors", "labels", "breaks", "continues", "early returns",
                                                        "defers", "constants", "ternaries", "asserts", "compound assignments", "multiple assignments", "discards", "modules", "pressure functions"};
-        static_assert(PYCO_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
+        static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
         {
@@ -355,7 +355,7 @@ namespace pyco
             if (ir::is_float(type))
             {
                 // float32's largest finite is 3.4e38; 1.0e-40 is a float32 subnormal.
-                const char *value = _FLOATS[_below(state, PYCO_COUNT_OF(_FLOATS))];
+                const char *value = _FLOATS[_below(state, PYCO_SCRIPT_COUNT_OF(_FLOATS))];
                 _write(state, ir::same(type, ir::TYPE_FLOAT32) && strcmp(value, "3.0e38") == 0 ? "3.0e30" : value);
             }
             else
@@ -478,7 +478,7 @@ namespace pyco
                 _write(state, "(");
                 bool varying = _expression(state, ir::TYPE_INT32, depth);
                 _write(state, " & 7)");
-                PYCO_UNUSED(varying);
+                PYCO_SCRIPT_UNUSED(varying);
             }
             _write(state, ", ");
             _expression(state, function.parameters[1], depth);
@@ -496,7 +496,7 @@ namespace pyco
                 _write(state, parameter > 0 ? ", " : "");
                 uint32_t first = _here(state);
                 _expression(state, function.parameters[parameter], depth);
-                PYCO_UNUSED(first);
+                PYCO_SCRIPT_UNUSED(first);
                 _count(state, construct_t::nested_call);
             }
             _write(state, ")");
@@ -1054,14 +1054,14 @@ namespace pyco
             uint32_t number = state->next_name + 1;
             _write_unsigned(state, number);
             _write(state, " := ");
-            PYCO_UNUSED(mark);
+            PYCO_SCRIPT_UNUSED(mark);
             // Declared after its value, which may not read it.
             state->next_name++;
             _expression(state, type, state->options.expression_depth);
             _variable_t variable = {.number = number, .type = type, .assignable = true};
             state->kept = state->kept && core::push(&state->scope, variable);
             state->program->types[type._value]++;
-            PYCO_UNUSED(depth);
+            PYCO_SCRIPT_UNUSED(depth);
         }
 
         static void _assignment(_state_t *state)
@@ -1407,7 +1407,7 @@ namespace pyco
             state->indent--;
             _write_indent(state);
             _write(state, "}");
-            PYCO_UNUSED(depth);
+            PYCO_SCRIPT_UNUSED(depth);
         }
 
         // The current function's results, as `return` gives them.
@@ -1995,7 +1995,7 @@ namespace pyco
             state->conditional = 0;
             state->twin_planted = false;
             core::clear(&state->out.bytes);
-            PYCO_UNUSED(_expression(state, type, depth));
+            PYCO_SCRIPT_UNUSED(_expression(state, type, depth));
             uint32_t first = state->program->twin_bytes.count;
             for (uint32_t at = 0; at < state->out.bytes.count && state->kept; at++)
             {
@@ -2017,7 +2017,7 @@ namespace pyco
             uint32_t opaque_first = _twin_copy(state, _twin_mode_t::opaque, drawn, type, depth);
             uint32_t opaque_length = state->program->twin_bytes.count - opaque_first;
             // The two copies drew alike, so the sequence goes on from where both left it.
-            PYCO_ASSERT(state->random->state == after.state, "a twin's two copies draw alike");
+            PYCO_SCRIPT_ASSERT(state->random->state == after.state, "a twin's two copies draw alike");
             state->twin = _twin_mode_t::none;
             twin_t twin = {.type = type, .literal_first = literal_first, .literal_length = literal_length, .opaque_first = opaque_first, .opaque_length = opaque_length};
             state->kept = state->kept && core::push(&state->program->twins, twin);
@@ -2273,4 +2273,4 @@ namespace pyco
             return false;
         }
     } // namespace generator
-} // namespace pyco
+} // namespace pyco_script

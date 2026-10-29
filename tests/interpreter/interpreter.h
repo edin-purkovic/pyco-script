@@ -1,15 +1,16 @@
 #pragma once
 // interpreter/interpreter.h - the IR interpreter (plans/003 06 R10): a test oracle, in the tests and never in the
-// library, which the dependency check holds (no pyco::interpreter symbol may be in libpyco.a). It runs a built IR
-// function on scalar arguments, every operation through core's evaluator (core/evaluate.h), the one the constant folder
-// calls, with its frames on a stack of its own, not C's (K3), and the host's two limits as V14 counts them.
+// library, which the dependency check holds (no pyco_script::interpreter symbol may be in libpyco_script.a). It runs a
+// built IR function on scalar arguments, every operation through core's evaluator (core/evaluate.h), the one the
+// constant folder calls, with its frames on a stack of its own, not C's (K3), and the host's two limits as V14 counts
+// them.
 //
 // The spec runner judges every example's run expectations by it, at O0 from 06-1 (V16, amended by R10), and stages 07
 // to 09 are checked against it. It shares nothing with the VM but core's scalar operations.
 
-#include <pyco/src/ir/ir.h>
+#include <pyco-script/src/ir/ir.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace interpreter
     {
@@ -52,4 +53,4 @@ namespace pyco
         // (R5: no pass changes a count). When they did not, the first difference is appended to `difference`.
         bool same(const outcome_t *first, const outcome_t *second, core::string_builder_t *difference);
     } // namespace interpreter
-} // namespace pyco
+} // namespace pyco_script

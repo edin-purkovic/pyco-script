@@ -6,7 +6,7 @@
 
 #include "spec.h"
 
-namespace pyco
+namespace pyco_script
 {
     namespace spec
     {
@@ -116,7 +116,7 @@ namespace pyco
                 const fence_t &fence = specification->fences.data[index];
                 core::string_view_t path = specification->documents.data[fence.document].path;
                 bool known = false;
-                for (uint32_t name = 0; name < PYCO_COUNT_OF(KNOWN); name++)
+                for (uint32_t name = 0; name < PYCO_SCRIPT_COUNT_OF(KNOWN); name++)
                 {
                     known = known || _is(fence.info, KNOWN[name]);
                 }
@@ -1011,4 +1011,4 @@ namespace pyco
             return kept;
         }
     } // namespace spec
-} // namespace pyco
+} // namespace pyco_script

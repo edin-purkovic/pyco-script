@@ -1,23 +1,23 @@
-// tests/spec/run_tests.cpp - pyco-spec-tests: the specification's own test suite (plans/003 03, V16), and the one
-// reader of docs/language (R6). Every example is compiled as far as the compiler goes and held to its tags: within the
-// reach, exactly; beyond it, pending, with every diagnostic still matching a tag (R3, amended on 003-04-2's Q1). The
-// manifest, tests/spec/unsupported.txt, lists the examples the compiler does not support yet. This file holds the
+// tests/spec/run_tests.cpp - pyco-script-spec-tests: the specification's own test suite (plans/003 03, V16), and the
+// one reader of docs/language (R6). Every example is compiled as far as the compiler goes and held to its tags: within
+// the reach, exactly; beyond it, pending, with every diagnostic still matching a tag (R3, amended on 003-04-2's Q1).
+// The manifest, tests/spec/unsupported.txt, lists the examples the compiler does not support yet. This file holds the
 // table, the cases over the real docs and manifest, and what they share; cases.h declares the rest.
 
 #include "cases.h"
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
-#if !defined(PYCO_DOCS_DIRECTORY) || !defined(PYCO_DOCS_FILES) || !defined(PYCO_SPEC_MANIFEST)
-#error "PYCO_DOCS_DIRECTORY, PYCO_DOCS_FILES and PYCO_SPEC_MANIFEST must name docs/language, its files and the manifest (tests/CMakeLists.txt)"
+#if !defined(PYCO_SCRIPT_DOCS_DIRECTORY) || !defined(PYCO_SCRIPT_DOCS_FILES) || !defined(PYCO_SCRIPT_SPEC_MANIFEST)
+#error "PYCO_SCRIPT_DOCS_DIRECTORY, PYCO_SCRIPT_DOCS_FILES and PYCO_SCRIPT_SPEC_MANIFEST must name docs/language, its files and the manifest (tests/CMakeLists.txt)"
 #endif
 
 bool read_docs(test::context_t *context, spec::specification_t *specification)
 {
     *specification = {.allocator = context->allocator};
-    return spec::read_directory(specification, PYCO_DOCS_DIRECTORY, core::text(PYCO_DOCS_FILES));
+    return spec::read_directory(specification, PYCO_SCRIPT_DOCS_DIRECTORY, core::text(PYCO_SCRIPT_DOCS_FILES));
 }
 
 void fail_at(test::context_t *context, core::string_view_t path, uint32_t line, core::string_view_t message)
@@ -45,7 +45,7 @@ static bool _read_manifest(test::context_t *context, const spec::specification_t
 {
     core::array_t<char> bytes = {.allocator = context->allocator};
     *manifest = {.allocator = context->allocator};
-    bool read = spec::read_file(PYCO_SPEC_MANIFEST, &bytes) && spec::read_manifest(manifest, specification, core::text("tests/spec/unsupported.txt"), {.data = bytes.data, .length = bytes.count});
+    bool read = spec::read_file(PYCO_SCRIPT_SPEC_MANIFEST, &bytes) && spec::read_manifest(manifest, specification, core::text("tests/spec/unsupported.txt"), {.data = bytes.data, .length = bytes.count});
     core::destroy(&bytes);
     return read;
 }
@@ -57,12 +57,12 @@ static void docs_read_without_problems(test::context_t *context)
     // Everything the reader could not read, at its line: tags, places, file markers, `pyco-bytes` escapes, fences, and
     // the README's chapter table against the directory (R1).
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification));
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
     _fail_problems(context, {.data = specification.problems.data, .count = specification.problems.count});
-    PYCO_CHECK(context, specification.problems.count == 0);
+    PYCO_SCRIPT_CHECK(context, specification.problems.count == 0);
     // The README, chapters 01 to 23, the grammar and the catalogue; and the examples, so a reader that found none
     // fails.
-    PYCO_CHECK(context, specification.documents.count >= 26 && specification.examples.count > 400);
+    PYCO_SCRIPT_CHECK(context, specification.documents.count >= 26 && specification.examples.count > 400);
     spec::destroy(&specification);
 }
 
@@ -204,7 +204,7 @@ static void every_example_agrees_with_its_tags(test::context_t *context)
     // V16's accounting, amended by R3: each example passes, is pending, fails or is listed, and the counts are printed.
     spec::specification_t specification = {};
     spec::manifest_t manifest = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification) && _read_manifest(context, &specification, &manifest));
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && _read_manifest(context, &specification, &manifest));
     uint32_t passed = 0;
     uint32_t pending_checker = 0;
     uint32_t pending_run = 0;
@@ -231,10 +231,10 @@ static void every_example_agrees_with_its_tags(test::context_t *context)
         }
         spec::destroy(&judgement);
     }
-    printf("pyco-spec-tests: %u examples: %u passed, %u pending (%u for the checker, %u for a run), %u failed, %u listed\n", specification.examples.count, passed, pending_checker + pending_run, pending_checker,
+    printf("pyco-script-spec-tests: %u examples: %u passed, %u pending (%u for the checker, %u for a run), %u failed, %u listed\n", specification.examples.count, passed, pending_checker + pending_run, pending_checker,
            pending_run, failed, listed);
-    PYCO_CHECK(context, kept && failed == 0 && specification.examples.count > 400);
-    PYCO_CHECK_EQUAL(context, passed + pending_checker + pending_run + failed + listed, specification.examples.count);
+    PYCO_SCRIPT_CHECK(context, kept && failed == 0 && specification.examples.count > 400);
+    PYCO_SCRIPT_CHECK_EQUAL(context, passed + pending_checker + pending_run + failed + listed, specification.examples.count);
     spec::destroy(&manifest);
     spec::destroy(&specification);
 }
@@ -243,17 +243,17 @@ static void the_specification_is_well_formed(test::context_t *context)
 {
     // The structural checks (R5), each problem at its line, and the counts check_spec.py printed (R5's agreement row).
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification));
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
     spec::findings_t findings = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::check_structure(&specification, &findings));
+    PYCO_SCRIPT_REQUIRE(context, spec::check_structure(&specification, &findings));
     _fail_problems(context, {.data = findings.problems.data, .count = findings.problems.count});
-    PYCO_CHECK(context, findings.problems.count == 0);
+    PYCO_SCRIPT_CHECK(context, findings.problems.count == 0);
     spec::structure_counts_t counts = {};
-    PYCO_REQUIRE(context, spec::count_structure(&specification, &counts));
-    printf("pyco-spec-tests: blocks: %u pyco, %u pyco-bytes, %u grammar, %u other; %u example files, %u file markers\n", counts.pyco_blocks, counts.bytes_blocks, counts.grammar_blocks,
+    PYCO_SCRIPT_REQUIRE(context, spec::count_structure(&specification, &counts));
+    printf("pyco-script-spec-tests: blocks: %u pyco, %u pyco-bytes, %u grammar, %u other; %u example files, %u file markers\n", counts.pyco_blocks, counts.bytes_blocks, counts.grammar_blocks,
            counts.other_blocks, counts.example_files, counts.file_markers);
-    printf("pyco-spec-tests: grammar: %u productions in grammar.md, %u in the other files\n", counts.grammar_productions, counts.other_productions);
-    printf("pyco-spec-tests: catalogue: %u codes (%u retired, %u shown by the library's tests), %u traps; tagged: %u codes, %u traps\n", counts.codes, counts.retired_codes, counts.library_codes,
+    printf("pyco-script-spec-tests: grammar: %u productions in grammar.md, %u in the other files\n", counts.grammar_productions, counts.other_productions);
+    printf("pyco-script-spec-tests: catalogue: %u codes (%u retired, %u shown by the library's tests), %u traps; tagged: %u codes, %u traps\n", counts.codes, counts.retired_codes, counts.library_codes,
            counts.traps, counts.tagged_codes, counts.tagged_traps);
     spec::destroy(&findings);
     spec::destroy(&specification);
@@ -265,9 +265,9 @@ static void the_manifest_is_exact(test::context_t *context)
     // (R2). Whether each listed example ends `unsupported` with its feature is every_example_agrees_with_its_tags's.
     spec::specification_t specification = {};
     spec::manifest_t manifest = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification) && _read_manifest(context, &specification, &manifest));
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && _read_manifest(context, &specification, &manifest));
     _fail_problems(context, {.data = manifest.problems.data, .count = manifest.problems.count});
-    PYCO_CHECK(context, manifest.problems.count == 0);
+    PYCO_SCRIPT_CHECK(context, manifest.problems.count == 0);
     spec::destroy(&manifest);
     spec::destroy(&specification);
 }
@@ -327,5 +327,5 @@ int main(int argument_count, char **arguments)
             passed[count++] = arguments[index];
         }
     }
-    return test::run(CASES, PYCO_COUNT_OF(CASES), count, passed);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), count, passed);
 }

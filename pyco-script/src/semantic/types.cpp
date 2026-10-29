@@ -1,0 +1,332 @@
+// semantic/types.cpp - the type table (semantic.h, plans/003 04 R1): every type of a compilation interned once, so a
+// type is a handle and two types are the same exactly when their handles are. The built-ins sit at fixed handles; a
+// composite type is a row of operands, found again through a hash of its kind and operands. The hash map is only ever
+// looked up, never iterated, so the handles follow first-use order (V13).
+
+#include "semantic.h"
+
+namespace pyco_script
+{
+    namespace semantic
+    {
+        // The structural hash of a row: its kind and its operands.
+        static uint64_t _row_hash(type_kind_t kind, core::view_t<const uint32_t> operands)
+        {
+            uint64_t hash = core::mix64(static_cast<uint64_t>(kind) + 1);
+            for (uint32_t index = 0; index < operands.count; index++)
+            {
+                hash = core::mix64(hash ^ (static_cast<uint64_t>(operands.data[index]) + 0x9E3779B97F4A7C15ull * (index + 1)));
+            }
+            return hash;
+        }
+
+        bool add_built_in_types(type_table_t *table)
+        {
+            PYCO_SCRIPT_ASSERT(table->rows.count == 0, "the built-ins come first, at their fixed handles");
+            table->rows.allocator = table->allocator;
+            table->operands.allocator = table->allocator;
+            table->_by_hash.allocator = table->allocator;
+            table->_same_hash.allocator = table->allocator;
+            if (!core::reserve(&table->rows, BUILT_IN_TYPE_COUNT) || !core::reserve(&table->_same_hash, BUILT_IN_TYPE_COUNT))
+            {
+                return false;
+            }
+            for (uint32_t kind = 0; kind < BUILT_IN_TYPE_COUNT; kind++)
+            {
+                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0}) || !core::push(&table->_same_hash, 0u))
+                {
+                    return false; // reserved above, so never
+                }
+            }
+            return true;
+        }
+
+        // The row of `kind` with these operands: the one already there, or a new one.
+        static bool _intern(type_table_t *table, type_kind_t kind, core::view_t<const uint32_t> operands, type_t *type)
+        {
+            uint64_t hash = _row_hash(kind, operands);
+            const uint32_t *last = core::find(&table->_by_hash, hash);
+            // Read now: inserting below may move the map's entries.
+            uint32_t previous = last ? *last : 0;
+            for (uint32_t candidate = previous; candidate != 0; candidate = core::at(&table->_same_hash, candidate))
+            {
+                const type_row_t &row = core::at(&table->rows, candidate);
+                if (row.kind != kind || row.count != operands.count)
+                {
+                    continue;
+                }
+                bool equal = true;
+                for (uint32_t index = 0; index < operands.count && equal; index++)
+                {
+                    equal = core::at(&table->operands, row.first + index) == operands.data[index];
+                }
+                if (equal)
+                {
+                    *type = {candidate};
+                    return true;
+                }
+            }
+            uint32_t handle = table->rows.count;
+            uint32_t first = table->operands.count;
+            if (!core::reserve(&table->operands, first + operands.count) || !core::reserve(&table->rows, handle + 1) || !core::reserve(&table->_same_hash, handle + 1) ||
+                !core::insert(&table->_by_hash, hash, handle))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < operands.count; index++)
+            {
+                if (!core::push(&table->operands, operands.data[index]))
+                {
+                    return false; // reserved above, so never
+                }
+            }
+            if (!core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count}) || !core::push(&table->_same_hash, previous))
+            {
+                return false; // reserved above, so never
+            }
+            *type = {handle};
+            return true;
+        }
+
+        // Operands are built in a small buffer, then grown on the heap only for a signature longer than it.
+        constexpr uint32_t _INLINE_OPERANDS = 32;
+
+        bool intern_signature(type_table_t *table, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, type_t result, type_t *signature)
+        {
+            PYCO_SCRIPT_ASSERT(parameters.count == modes.count, "a mode for each parameter");
+            uint32_t inline_operands[_INLINE_OPERANDS];
+            core::array_t<uint32_t> grown = {.allocator = table->allocator};
+            uint32_t needed = parameters.count * 2 + 1;
+            uint32_t *operands = inline_operands;
+            if (needed > _INLINE_OPERANDS)
+            {
+                if (!core::resize(&grown, needed))
+                {
+                    return false;
+                }
+                operands = grown.data;
+            }
+            for (uint32_t index = 0; index < parameters.count; index++)
+            {
+                operands[index * 2] = parameters.data[index]._value;
+                operands[index * 2 + 1] = static_cast<uint32_t>(modes.data[index]);
+            }
+            operands[needed - 1] = result._value;
+            bool interned = _intern(table, type_kind_t::signature, {.data = operands, .count = needed}, signature);
+            core::destroy(&grown);
+            return interned;
+        }
+
+        bool intern_results(type_table_t *table, core::view_t<const type_t> types, type_t *results)
+        {
+            static_assert(sizeof(type_t) == sizeof(uint32_t), "a type's operands are its handles");
+            core::view_t<const uint32_t> operands = {.data = reinterpret_cast<const uint32_t *>(types.data), .count = types.count};
+            return _intern(table, type_kind_t::results, operands, results);
+        }
+
+        type_kind_t kind_of(const type_table_t *table, type_t type)
+        {
+            return core::at(&table->rows, type._value).kind;
+        }
+
+        static uint32_t _operand(const type_table_t *table, type_t type, uint32_t index)
+        {
+            const type_row_t &row = core::at(&table->rows, type._value);
+            PYCO_SCRIPT_ASSERT(index < row.count, "an operand of the type");
+            return core::at(&table->operands, row.first + index);
+        }
+
+        uint32_t parameter_count(const type_table_t *table, type_t signature)
+        {
+            PYCO_SCRIPT_ASSERT(kind_of(table, signature) == type_kind_t::signature, "a signature");
+            return (core::at(&table->rows, signature._value).count - 1) / 2;
+        }
+
+        type_t parameter_type(const type_table_t *table, type_t signature, uint32_t index)
+        {
+            return {_operand(table, signature, index * 2)};
+        }
+
+        parameter_mode_t parameter_mode(const type_table_t *table, type_t signature, uint32_t index)
+        {
+            return static_cast<parameter_mode_t>(_operand(table, signature, index * 2 + 1));
+        }
+
+        type_t result_type(const type_table_t *table, type_t signature)
+        {
+            return {_operand(table, signature, core::at(&table->rows, signature._value).count - 1)};
+        }
+
+        uint32_t result_count(const type_table_t *table, type_t results)
+        {
+            PYCO_SCRIPT_ASSERT(kind_of(table, results) == type_kind_t::results, "several results");
+            return core::at(&table->rows, results._value).count;
+        }
+
+        type_t result_at(const type_table_t *table, type_t results, uint32_t index)
+        {
+            return {_operand(table, results, index)};
+        }
+
+        bool is_integer(type_t type)
+        {
+            return type._value >= TYPE_INT8._value && type._value <= TYPE_UINT64._value;
+        }
+
+        bool is_signed(type_t type)
+        {
+            return type._value >= TYPE_INT8._value && type._value <= TYPE_INT64._value;
+        }
+
+        bool is_float(type_t type)
+        {
+            return same(type, TYPE_FLOAT32) || same(type, TYPE_FLOAT64);
+        }
+
+        bool is_numeric(type_t type)
+        {
+            return is_integer(type) || is_float(type);
+        }
+
+        bool is_scalar(type_t type)
+        {
+            return is_numeric(type) || same(type, TYPE_BOOL);
+        }
+
+        bool is_untyped(type_t type)
+        {
+            return same(type, TYPE_UNTYPED_INTEGER) || same(type, TYPE_UNTYPED_FLOAT);
+        }
+
+        uint32_t bit_width(type_t type)
+        {
+            switch (static_cast<type_kind_t>(type._value))
+            {
+            case type_kind_t::boolean:
+            case type_kind_t::int8:
+            case type_kind_t::uint8:
+                return 8;
+            case type_kind_t::int16:
+            case type_kind_t::uint16:
+                return 16;
+            case type_kind_t::int32:
+            case type_kind_t::uint32:
+            case type_kind_t::float32:
+                return 32;
+            case type_kind_t::int64:
+            case type_kind_t::uint64:
+            case type_kind_t::float64:
+                return 64;
+            case type_kind_t::none:
+            case type_kind_t::error:
+            case type_kind_t::untyped_integer:
+            case type_kind_t::untyped_float:
+            case type_kind_t::signature:
+            case type_kind_t::results:
+                return 0;
+            }
+            return 0;
+        }
+
+        // The built-ins' names; `int` and `float` are how diagnostics write int32 and float32 (03).
+        static core::string_view_t _built_in_name(type_kind_t kind)
+        {
+            switch (kind)
+            {
+            case type_kind_t::none:
+                return core::text("none");
+            case type_kind_t::error:
+                return core::text("error");
+            case type_kind_t::boolean:
+                return core::text("bool");
+            case type_kind_t::int8:
+                return core::text("int8");
+            case type_kind_t::int16:
+                return core::text("int16");
+            case type_kind_t::int32:
+                return core::text("int");
+            case type_kind_t::int64:
+                return core::text("int64");
+            case type_kind_t::uint8:
+                return core::text("uint8");
+            case type_kind_t::uint16:
+                return core::text("uint16");
+            case type_kind_t::uint32:
+                return core::text("uint32");
+            case type_kind_t::uint64:
+                return core::text("uint64");
+            case type_kind_t::float32:
+                return core::text("float");
+            case type_kind_t::float64:
+                return core::text("float64");
+            case type_kind_t::untyped_integer:
+                return core::text("untyped integer");
+            case type_kind_t::untyped_float:
+                return core::text("untyped float");
+            case type_kind_t::signature:
+            case type_kind_t::results:
+                return {};
+            }
+            return {};
+        }
+
+        // A result list as a signature writes it: nothing, one type, or several in parentheses.
+        static bool _append_results(core::string_builder_t *out, const type_table_t *table, type_t result)
+        {
+            if (kind_of(table, result) != type_kind_t::results)
+            {
+                return core::append(out, core::text(" ")) && append_type_name(out, table, result);
+            }
+            uint32_t count = result_count(table, result);
+            if (count == 0)
+            {
+                return true;
+            }
+            bool written = core::append(out, core::text(" ("));
+            for (uint32_t index = 0; index < count && written; index++)
+            {
+                written = (index == 0 || core::append(out, core::text(", "))) && append_type_name(out, table, result_at(table, result, index));
+            }
+            return written && core::append(out, core::text(")"));
+        }
+
+        bool append_type_name(core::string_builder_t *out, const type_table_t *table, type_t type)
+        {
+            type_kind_t kind = kind_of(table, type);
+            if (kind == type_kind_t::results)
+            {
+                // A call's results on their own: `()` for none, `(int, int)` for several.
+                bool written = core::append(out, core::text("("));
+                uint32_t count = result_count(table, type);
+                for (uint32_t index = 0; index < count && written; index++)
+                {
+                    written = (index == 0 || core::append(out, core::text(", "))) && append_type_name(out, table, result_at(table, type, index));
+                }
+                return written && core::append(out, core::text(")"));
+            }
+            if (kind != type_kind_t::signature)
+            {
+                return core::append(out, _built_in_name(kind));
+            }
+            bool written = core::append(out, core::text("function("));
+            uint32_t count = parameter_count(table, type);
+            for (uint32_t index = 0; index < count && written; index++)
+            {
+                written = index == 0 || core::append(out, core::text(", "));
+                switch (parameter_mode(table, type, index))
+                {
+                case parameter_mode_t::value:
+                    break;
+                case parameter_mode_t::reference:
+                    written = written && core::append(out, core::text("&"));
+                    break;
+                case parameter_mode_t::mutable_reference:
+                    written = written && core::append(out, core::text("&mutable "));
+                    break;
+                }
+                written = written && append_type_name(out, table, parameter_type(table, type, index));
+            }
+            return written && core::append(out, core::text(")")) && _append_results(out, table, result_type(table, type));
+        }
+    } // namespace semantic
+} // namespace pyco_script

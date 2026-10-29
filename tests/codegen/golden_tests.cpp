@@ -10,7 +10,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 struct _golden_t
 {
@@ -463,11 +463,11 @@ function 1 main () -> (int32), frame 2
 
 void codegen_emits_the_goldens(test::context_t *context)
 {
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(GOLDENS); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(GOLDENS); index++)
     {
-        PYCO_CHECK(context, disassembles_as(context, GOLDENS[index].text, false, GOLDENS[index].o0, GOLDENS[index].name));
-        PYCO_CHECK(context, disassembles_as(context, GOLDENS[index].text, true, GOLDENS[index].optimized, GOLDENS[index].name));
-        PYCO_CHECK(context, runs_alike(context, GOLDENS[index].text, GOLDENS[index].name));
+        PYCO_SCRIPT_CHECK(context, disassembles_as(context, GOLDENS[index].text, false, GOLDENS[index].o0, GOLDENS[index].name));
+        PYCO_SCRIPT_CHECK(context, disassembles_as(context, GOLDENS[index].text, true, GOLDENS[index].optimized, GOLDENS[index].name));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, GOLDENS[index].text, GOLDENS[index].name));
     }
 }
 
@@ -498,12 +498,12 @@ void a_host_finds_only_the_root_modules_functions(test::context_t *context)
     {
         const char *at = level == 0 ? "at O0" : "optimized";
         built_program_t built = {};
-        build_program(context->allocator, FILES, PYCO_COUNT_OF(FILES), true, &built);
-        PYCO_REQUIRE(context, built.built && (level == 0 || optimize_program(&built)));
+        build_program(context->allocator, FILES, PYCO_SCRIPT_COUNT_OF(FILES), true, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && (level == 0 || optimize_program(&built)));
         core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
-        PYCO_CHECK(context, bytecode_runs_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &difference));
+        PYCO_SCRIPT_CHECK(context, bytecode_runs_alike(context, &built, {.recursion_limit = 64, .step_budget = 10000}, &difference));
         bytecode::verified_program_t program = {};
-        PYCO_REQUIRE(context, generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &difference) == codegen::generated_t::generated);
+        PYCO_SCRIPT_REQUIRE(context, generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &difference) == codegen::generated_t::generated);
         uint32_t found = UINT32_MAX;
         bool helper = bytecode::find(bytecode::program(&program), core::text("helper"), &found) && built.ir.functions.data[found].callable && core::equal(bytecode::function(bytecode::program(&program), found).name, core::text("helper"));
         bool main = bytecode::find(bytecode::program(&program), core::text("main"), &found) && static_cast<int32_t>(found) == built.ir.entry;
@@ -511,15 +511,15 @@ void a_host_finds_only_the_root_modules_functions(test::context_t *context)
         {
             printf("%s: `helper` %s, `main` %s\n", at, helper ? "found" : "not found", main ? "found" : "not found");
         }
-        PYCO_CHECK(context, helper && main);
+        PYCO_SCRIPT_CHECK(context, helper && main);
         static const char *const HIDDEN[] = {"twice", "raycast", "alpha.twice", "alpha.helper", "physics.queries.raycast", "physics.queries.helper"};
         for (const char *hidden : HIDDEN)
         {
-            PYCO_CHECK(context, !bytecode::find(bytecode::program(&program), core::text(hidden), &found));
+            PYCO_SCRIPT_CHECK(context, !bytecode::find(bytecode::program(&program), core::text(hidden), &found));
         }
         // Every library function has its qualified name, and the disassembly writes it.
         core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
-        PYCO_REQUIRE(context, bytecode::disassemble(bytecode::program(&program), nullptr, &shown));
+        PYCO_SCRIPT_REQUIRE(context, bytecode::disassemble(bytecode::program(&program), nullptr, &shown));
         core::string_builder_t written = {.bytes = {.allocator = context->allocator}};
         static const char *const QUALIFIED[] = {"alpha.helper", "alpha.twice", "physics.queries.helper", "physics.queries.raycast"};
         for (const char *qualified : QUALIFIED)
@@ -530,13 +530,13 @@ void a_host_finds_only_the_root_modules_functions(test::context_t *context)
                 named = core::equal(bytecode::function(bytecode::program(&program), index).name, core::text(qualified));
             }
             core::clear(&written);
-            PYCO_REQUIRE(context, core::append(&written, core::text(" ")) && core::append(&written, core::text(qualified)) && core::append(&written, core::text(" (")));
+            PYCO_SCRIPT_REQUIRE(context, core::append(&written, core::text(" ")) && core::append(&written, core::text(qualified)) && core::append(&written, core::text(" (")));
             if (!named || !_contains(core::view(&shown), core::view(&written)))
             {
                 printf("%s: `%s` is no function's name in the disassembly:\n%.*s", at, qualified, static_cast<int>(shown.bytes.count), shown.bytes.data);
                 named = false;
             }
-            PYCO_CHECK(context, named);
+            PYCO_SCRIPT_CHECK(context, named);
         }
         core::destroy(&written.bytes);
         core::destroy(&shown.bytes);

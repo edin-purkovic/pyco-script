@@ -1,15 +1,15 @@
-// core/container_tests.cpp - pyco-core-tests' cases for the containers (pyco/src/core/containers.h): arrays and
-// views, the hash map and the pool. The map and the pool are also driven at random against brute-force models
-// written here, on fixed seeds and the run's own, and every operation that allocates is run again under a tracking
-// allocator that refuses each of its allocations in turn, to show that a refusal changes nothing.
+// core/container_tests.cpp - pyco-script-core-tests' cases for the containers (pyco-script/src/core/containers.h):
+// arrays and views, the hash map and the pool. The map and the pool are also driven at random against brute-force
+// models written here, on fixed seeds and the run's own, and every operation that allocates is run again under a
+// tracking allocator that refuses each of its allocations in turn, to show that a refusal changes nothing.
 
 #include "cases.h"
 
-#include <pyco/src/internal.h>
+#include <pyco-script/src/internal.h>
 
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // Seeds every randomized case runs, besides the run's own (test::seed).
 static const uint64_t _FIXED_SEEDS[] = {1, 2, 3, 0xC0FFEE};
@@ -23,32 +23,32 @@ void array_zero_value_uses_the_heap(test::context_t *context)
     core::array_t<int32_t> values = {};
     for (int32_t value = 0; value < 100; value++)
     {
-        PYCO_REQUIRE(context, core::push(&values, value));
+        PYCO_SCRIPT_REQUIRE(context, core::push(&values, value));
     }
-    PYCO_CHECK_EQUAL(context, values.count, 100u);
-    PYCO_CHECK_EQUAL(context, values.data[99], 99);
+    PYCO_SCRIPT_CHECK_EQUAL(context, values.count, 100u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, values.data[99], 99);
     core::destroy(&values);
-    PYCO_CHECK(context, values.data == nullptr && values.count == 0 && values.capacity == 0);
+    PYCO_SCRIPT_CHECK(context, values.data == nullptr && values.count == 0 && values.capacity == 0);
 }
 
 void array_grows_by_doubling(test::context_t *context)
 {
     core::array_t<int32_t> values = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, core::push(&values, 0));
-    PYCO_CHECK_EQUAL(context, values.capacity, core::ARRAY_FIRST_CAPACITY);
+    PYCO_SCRIPT_REQUIRE(context, core::push(&values, 0));
+    PYCO_SCRIPT_CHECK_EQUAL(context, values.capacity, core::ARRAY_FIRST_CAPACITY);
     for (int32_t value = 1; value <= 8; value++)
     {
-        PYCO_REQUIRE(context, core::push(&values, value));
+        PYCO_SCRIPT_REQUIRE(context, core::push(&values, value));
     }
-    PYCO_CHECK_EQUAL(context, values.capacity, 16u);
-    PYCO_CHECK_EQUAL(context, core::grown_capacity(0, 1), 8u);
-    PYCO_CHECK_EQUAL(context, core::grown_capacity(8, 9), 16u);
-    PYCO_CHECK_EQUAL(context, core::grown_capacity(8, 100), 128u);
-    PYCO_CHECK_EQUAL(context, core::grown_capacity(0x80000000u, 0x80000001u), UINT32_MAX); // doubling would pass the limit
-    PYCO_CHECK_EQUAL(context, core::grown_capacity(5, 0x100000000ull), 0u);                // more than any container holds
+    PYCO_SCRIPT_CHECK_EQUAL(context, values.capacity, 16u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::grown_capacity(0, 1), 8u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::grown_capacity(8, 9), 16u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::grown_capacity(8, 100), 128u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::grown_capacity(0x80000000u, 0x80000001u), UINT32_MAX); // doubling would pass the limit
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::grown_capacity(5, 0x100000000ull), 0u);                // more than any container holds
     size_t bytes = 0;
-    PYCO_CHECK(context, !core::byte_size(3, SIZE_MAX / 2, &bytes));
-    PYCO_CHECK(context, core::byte_size(UINT32_MAX, 1, &bytes) && bytes == UINT32_MAX);
+    PYCO_SCRIPT_CHECK(context, !core::byte_size(3, SIZE_MAX / 2, &bytes));
+    PYCO_SCRIPT_CHECK(context, core::byte_size(UINT32_MAX, 1, &bytes) && bytes == UINT32_MAX);
     core::destroy(&values);
 }
 
@@ -57,35 +57,35 @@ void array_edits_keep_their_order(test::context_t *context)
     core::array_t<int32_t> values = {.allocator = context->allocator};
     for (int32_t value = 1; value <= 5; value++)
     {
-        PYCO_REQUIRE(context, core::push(&values, value)); // 1 2 3 4 5
+        PYCO_SCRIPT_REQUIRE(context, core::push(&values, value)); // 1 2 3 4 5
     }
-    PYCO_REQUIRE(context, core::insert(&values, 0, 0));            // 0 1 2 3 4 5
-    PYCO_REQUIRE(context, core::insert(&values, 3, 30));           // 0 1 2 30 3 4 5
-    PYCO_REQUIRE(context, core::insert(&values, values.count, 6)); // 0 1 2 30 3 4 5 6
-    core::remove(&values, 3);                                      // 0 1 2 3 4 5 6
-    core::remove_swap(&values, 1);                                 // 0 6 2 3 4 5
-    PYCO_CHECK_EQUAL(context, core::pop(&values), 5);              // 0 6 2 3 4
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&values, 0, 0));            // 0 1 2 3 4 5
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&values, 3, 30));           // 0 1 2 30 3 4 5
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&values, values.count, 6)); // 0 1 2 30 3 4 5 6
+    core::remove(&values, 3);                                             // 0 1 2 3 4 5 6
+    core::remove_swap(&values, 1);                                        // 0 6 2 3 4 5
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::pop(&values), 5);              // 0 6 2 3 4
     const int32_t expected[] = {0, 6, 2, 3, 4};
-    PYCO_REQUIRE(context, values.count == PYCO_COUNT_OF(expected));
-    PYCO_CHECK(context, memcmp(values.data, expected, sizeof(expected)) == 0);
+    PYCO_SCRIPT_REQUIRE(context, values.count == PYCO_SCRIPT_COUNT_OF(expected));
+    PYCO_SCRIPT_CHECK(context, memcmp(values.data, expected, sizeof(expected)) == 0);
     core::clear(&values);
-    PYCO_CHECK(context, values.count == 0 && values.capacity == 8);
+    PYCO_SCRIPT_CHECK(context, values.count == 0 && values.capacity == 8);
     core::destroy(&values);
 }
 
 void array_reserve_and_resize_are_exact(test::context_t *context)
 {
     core::array_t<int64_t> values = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, core::reserve(&values, 5));
-    PYCO_CHECK(context, values.capacity == 5 && values.count == 0);
-    PYCO_REQUIRE(context, core::reserve(&values, 2)); // never shrinks
-    PYCO_CHECK_EQUAL(context, values.capacity, 5u);
-    PYCO_REQUIRE(context, core::push(&values, int64_t{7}));
-    PYCO_REQUIRE(context, core::resize(&values, 7));
-    PYCO_CHECK(context, values.capacity == 7 && values.count == 7);
-    PYCO_CHECK(context, values.data[0] == 7 && values.data[1] == 0 && values.data[6] == 0); // new elements are zero
-    PYCO_REQUIRE(context, core::resize(&values, 3));
-    PYCO_CHECK(context, values.capacity == 7 && values.count == 3);
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&values, 5));
+    PYCO_SCRIPT_CHECK(context, values.capacity == 5 && values.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&values, 2)); // never shrinks
+    PYCO_SCRIPT_CHECK_EQUAL(context, values.capacity, 5u);
+    PYCO_SCRIPT_REQUIRE(context, core::push(&values, int64_t{7}));
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&values, 7));
+    PYCO_SCRIPT_CHECK(context, values.capacity == 7 && values.count == 7);
+    PYCO_SCRIPT_CHECK(context, values.data[0] == 7 && values.data[1] == 0 && values.data[6] == 0); // new elements are zero
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&values, 3));
+    PYCO_SCRIPT_CHECK(context, values.capacity == 7 && values.count == 3);
     core::destroy(&values);
 }
 
@@ -100,17 +100,17 @@ void array_push_of_its_own_element(test::context_t *context)
     core::array_t<int32_t> values = {.allocator = &copying};
     for (int32_t value = 0; value < 8; value++)
     {
-        PYCO_REQUIRE(context, core::push(&values, value + 40));
+        PYCO_SCRIPT_REQUIRE(context, core::push(&values, value + 40));
     }
-    PYCO_REQUIRE(context, values.count == values.capacity);
-    PYCO_REQUIRE(context, core::push(&values, values.data[0]));
-    PYCO_CHECK_EQUAL(context, values.data[8], 40);
+    PYCO_SCRIPT_REQUIRE(context, values.count == values.capacity);
+    PYCO_SCRIPT_REQUIRE(context, core::push(&values, values.data[0]));
+    PYCO_SCRIPT_CHECK_EQUAL(context, values.data[8], 40);
     while (values.count < values.capacity)
     {
-        PYCO_REQUIRE(context, core::push(&values, 0));
+        PYCO_SCRIPT_REQUIRE(context, core::push(&values, 0));
     }
-    PYCO_REQUIRE(context, core::insert(&values, 0, values.data[8]));
-    PYCO_CHECK_EQUAL(context, values.data[0], 40);
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&values, 0, values.data[8]));
+    PYCO_SCRIPT_CHECK_EQUAL(context, values.data[0], 40);
     core::destroy(&values);
     core::destroy(&tracking);
 }
@@ -118,14 +118,14 @@ void array_push_of_its_own_element(test::context_t *context)
 void view_reads_and_writes_an_array(test::context_t *context)
 {
     core::array_t<int32_t> values = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, core::resize(&values, 4));
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&values, 4));
     core::view_t<int32_t> elements = core::view(&values);
     core::at(elements, 2) = 9;
     const core::array_t<int32_t> *reading = &values;
     core::view_t<const int32_t> read_only = core::view(reading);
-    PYCO_CHECK(context, read_only.count == 4 && core::at(read_only, 2) == 9 && core::at(reading, 2) == 9);
+    PYCO_SCRIPT_CHECK(context, read_only.count == 4 && core::at(read_only, 2) == 9 && core::at(reading, 2) == 9);
     core::at(&values, 3) = 5;
-    PYCO_CHECK_EQUAL(context, elements.data[3], 5);
+    PYCO_SCRIPT_CHECK_EQUAL(context, elements.data[3], 5);
     core::destroy(&values);
 }
 
@@ -135,14 +135,14 @@ void array_in_an_arena_grows_in_place(test::context_t *context)
     // only user never moves while its chunk has room.
     core::arena_t arena = {.parent = context->allocator};
     core::array_t<int32_t> values = {.allocator = core::allocator_of(&arena)};
-    PYCO_REQUIRE(context, core::push(&values, 0));
+    PYCO_SCRIPT_REQUIRE(context, core::push(&values, 0));
     int32_t *first = values.data;
     for (int32_t value = 1; value < 1000; value++)
     {
-        PYCO_REQUIRE(context, core::push(&values, value));
+        PYCO_SCRIPT_REQUIRE(context, core::push(&values, value));
     }
-    PYCO_CHECK(context, values.data == first);
-    PYCO_CHECK(context, values.capacity == 1024 && values.data[999] == 999);
+    PYCO_SCRIPT_CHECK(context, values.data == first);
+    PYCO_SCRIPT_CHECK(context, values.capacity == 1024 && values.data[999] == 999);
     core::destroy(&values); // frees nothing in an arena; the arena gives the memory back
     core::destroy(&arena);
 }
@@ -179,18 +179,18 @@ static bool _array_script_refused(test::context_t *context, uint64_t fail_at)
         {
             refused = true;
             bool untouched = values.data == before.data && values.count == before.count && values.capacity == before.capacity;
-            PYCO_CHECK(context, untouched);
+            PYCO_SCRIPT_CHECK(context, untouched);
             if (!untouched)
             {
                 values = before; // so the script stops on a report, not on the damage
                 break;
             }
-            PYCO_CHECK(context, !values.count || values.data[0] == first);
+            PYCO_SCRIPT_CHECK(context, !values.count || values.data[0] == first);
         }
     }
     core::destroy(&values);
-    PYCO_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
-    PYCO_CHECK_EQUAL(context, core::error_count(&tracking), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::error_count(&tracking), 0u);
     core::destroy(&tracking);
     return refused;
 }
@@ -202,7 +202,7 @@ void array_refusal_changes_nothing(test::context_t *context)
     {
         fail_at++;
     }
-    PYCO_CHECK(context, fail_at > 3 && fail_at < 100); // every allocation of the script was refused once
+    PYCO_SCRIPT_CHECK(context, fail_at > 3 && fail_at < 100); // every allocation of the script was refused once
 }
 
 // ---- sorting --------------------------------------------------------------------------------------------------------
@@ -215,7 +215,7 @@ struct _sort_item_t
 
 static bool _key_before(const _sort_item_t &first, const _sort_item_t &second, void *user_data)
 {
-    PYCO_UNUSED(user_data); // the comparison needs nothing more
+    PYCO_SCRIPT_UNUSED(user_data); // the comparison needs nothing more
     return first.key < second.key;
 }
 
@@ -231,14 +231,14 @@ void stable_sort_keeps_equal_elements_in_order(test::context_t *context)
     for (uint32_t step = 0; step < count && same; step++)
     {
         uint32_t length = step < 70 ? step : test::below(&random, 2000);
-        PYCO_REQUIRE(context, core::resize(&sorted, length) && core::resize(&model, length));
+        PYCO_SCRIPT_REQUIRE(context, core::resize(&sorted, length) && core::resize(&model, length));
         uint32_t keys = 1 + test::below(&random, 8);
         for (uint32_t index = 0; index < length; index++)
         {
             sorted.data[index] = {.key = test::below(&random, keys), .sequence = index};
             model.data[index] = sorted.data[index];
         }
-        PYCO_REQUIRE(context, core::stable_sort(core::view(&sorted), _key_before, nullptr, context->allocator));
+        PYCO_SCRIPT_REQUIRE(context, core::stable_sort(core::view(&sorted), _key_before, nullptr, context->allocator));
         for (uint32_t index = 1; index < length; index++)
         {
             _sort_item_t held = model.data[index];
@@ -254,7 +254,7 @@ void stable_sort_keeps_equal_elements_in_order(test::context_t *context)
             same = sorted.data[index].key == model.data[index].key && sorted.data[index].sequence == model.data[index].sequence;
         }
     }
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     core::destroy(&sorted);
     core::destroy(&model);
 }
@@ -263,11 +263,11 @@ void stable_sort_refusal_changes_nothing(test::context_t *context)
 {
     core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = 1};
     _sort_item_t items[] = {{3, 0}, {1, 1}, {2, 2}, {1, 3}};
-    PYCO_CHECK(context, !core::stable_sort(core::view_t<_sort_item_t>{.data = items, .count = 4}, _key_before, nullptr, core::allocator_of(&tracking)));
-    PYCO_CHECK(context, items[0].key == 3 && items[1].key == 1 && items[2].key == 2 && items[3].key == 1);
+    PYCO_SCRIPT_CHECK(context, !core::stable_sort(core::view_t<_sort_item_t>{.data = items, .count = 4}, _key_before, nullptr, core::allocator_of(&tracking)));
+    PYCO_SCRIPT_CHECK(context, items[0].key == 3 && items[1].key == 1 && items[2].key == 2 && items[3].key == 1);
     // Fewer than two elements need no scratch at all.
-    PYCO_CHECK(context, core::stable_sort(core::view_t<_sort_item_t>{.data = items, .count = 1}, _key_before, nullptr, core::allocator_of(&tracking)));
-    PYCO_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+    PYCO_SCRIPT_CHECK(context, core::stable_sort(core::view_t<_sort_item_t>{.data = items, .count = 1}, _key_before, nullptr, core::allocator_of(&tracking)));
+    PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
     core::destroy(&tracking);
 }
 
@@ -352,13 +352,13 @@ static bool _map_matches(core::hash_map_t<uint32_t, uint32_t> *map, const _map_m
 void hash_map_zero_value_is_empty(test::context_t *context)
 {
     core::hash_map_t<uint32_t, uint32_t> map = {.allocator = context->allocator};
-    PYCO_CHECK(context, core::find(&map, 7u) == nullptr);
-    PYCO_CHECK(context, !core::remove(&map, 7u));
+    PYCO_SCRIPT_CHECK(context, core::find(&map, 7u) == nullptr);
+    PYCO_SCRIPT_CHECK(context, !core::remove(&map, 7u));
     core::hash_map_cursor_t cursor = {};
     core::hash_map_entry_t<uint32_t, uint32_t> entry = {};
-    PYCO_CHECK(context, !core::next(&map, &cursor, &entry));
-    PYCO_REQUIRE(context, core::reserve(&map, 0)); // holds nothing, so allocates nothing
-    PYCO_CHECK(context, map._hashes == nullptr);
+    PYCO_SCRIPT_CHECK(context, !core::next(&map, &cursor, &entry));
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&map, 0)); // holds nothing, so allocates nothing
+    PYCO_SCRIPT_CHECK(context, map._hashes == nullptr);
     core::clear(&map);
     core::destroy(&map);
 }
@@ -368,17 +368,17 @@ void hash_map_inserts_finds_and_removes(test::context_t *context)
     core::hash_map_t<uint32_t, uint32_t> map = {.allocator = context->allocator};
     for (uint32_t key = 0; key < 100; key++)
     {
-        PYCO_REQUIRE(context, core::insert(&map, key, key * 3));
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&map, key, key * 3));
     }
-    PYCO_CHECK_EQUAL(context, map.count, 100u);
-    PYCO_REQUIRE(context, core::insert(&map, 5u, 500u)); // replaces
-    PYCO_CHECK_EQUAL(context, map.count, 100u);
-    PYCO_CHECK_EQUAL(context, *core::find(&map, 5u), 500u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, map.count, 100u);
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&map, 5u, 500u)); // replaces
+    PYCO_SCRIPT_CHECK_EQUAL(context, map.count, 100u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, *core::find(&map, 5u), 500u);
     for (uint32_t key = 0; key < 100; key += 2)
     {
-        PYCO_CHECK(context, core::remove(&map, key));
+        PYCO_SCRIPT_CHECK(context, core::remove(&map, key));
     }
-    PYCO_CHECK_EQUAL(context, map.count, 50u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, map.count, 50u);
     bool all = true;
     for (uint32_t key = 0; key < 100; key++)
     {
@@ -386,16 +386,16 @@ void hash_map_inserts_finds_and_removes(test::context_t *context)
         uint32_t expected = key == 5 ? 500 : key * 3; // 5 was replaced above
         all = all && (key % 2 == 0 ? value == nullptr : value && *value == expected);
     }
-    PYCO_CHECK(context, all);
-    PYCO_CHECK(context, map._capacity == 128 && map.count <= core::hash_map_load_limit(map._capacity));
+    PYCO_SCRIPT_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, map._capacity == 128 && map.count <= core::hash_map_load_limit(map._capacity));
     core::destroy(&map);
 }
 
 void hash_map_matches_a_model(test::context_t *context)
 {
-    uint64_t seeds[PYCO_COUNT_OF(_FIXED_SEEDS) + 1] = {};
+    uint64_t seeds[PYCO_SCRIPT_COUNT_OF(_FIXED_SEEDS) + 1] = {};
     memcpy(seeds, _FIXED_SEEDS, sizeof(_FIXED_SEEDS));
-    seeds[PYCO_COUNT_OF(_FIXED_SEEDS)] = test::seed(context);
+    seeds[PYCO_SCRIPT_COUNT_OF(_FIXED_SEEDS)] = test::seed(context);
     uint32_t steps = test::iterations(context, 4000);
     for (uint64_t seed : seeds)
     {
@@ -438,7 +438,7 @@ void hash_map_matches_a_model(test::context_t *context)
             }
             agrees = agrees && map.count == model.count && map.count <= core::hash_map_load_limit(map._capacity);
         }
-        PYCO_CHECK(context, agrees && _map_matches(&map, model));
+        PYCO_SCRIPT_CHECK(context, agrees && _map_matches(&map, model));
         core::destroy(&map);
     }
 }
@@ -450,7 +450,7 @@ void hash_map_iteration_is_the_same_for_the_same_seed(test::context_t *context)
     core::hash_map_t<uint32_t, uint32_t> second = {.allocator = context->allocator};
     for (uint32_t key = 0; key < 50; key++)
     {
-        PYCO_REQUIRE(context, core::insert(&first, key * 7919, key) && core::insert(&second, key * 7919, key));
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&first, key * 7919, key) && core::insert(&second, key * 7919, key));
     }
     core::hash_map_cursor_t first_cursor = {};
     core::hash_map_cursor_t second_cursor = {};
@@ -461,7 +461,7 @@ void hash_map_iteration_is_the_same_for_the_same_seed(test::context_t *context)
     {
         same = same && core::next(&second, &second_cursor, &second_entry) && *first_entry.key == *second_entry.key;
     }
-    PYCO_CHECK(context, same && !core::next(&second, &second_cursor, &second_entry));
+    PYCO_SCRIPT_CHECK(context, same && !core::next(&second, &second_cursor, &second_entry));
     core::destroy(&first);
     core::destroy(&second);
 }
@@ -477,8 +477,8 @@ namespace probe
 
     static uint64_t hash(const colliding_key_t &key, uint64_t seed)
     {
-        PYCO_UNUSED(key); // the point is that every key collides
-        PYCO_UNUSED(seed);
+        PYCO_SCRIPT_UNUSED(key); // the point is that every key collides
+        PYCO_SCRIPT_UNUSED(seed);
         return 0;
     }
 
@@ -500,11 +500,11 @@ void hash_map_takes_keys_of_every_kind(test::context_t *context)
     core::hash_map_t<probe::colliding_key_t, uint32_t> colliding = {.allocator = context->allocator};
     for (uint32_t value = 0; value < 60; value++)
     {
-        PYCO_REQUIRE(context, core::insert(&colliding, probe::colliding_key_t{value}, value + 1));
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&colliding, probe::colliding_key_t{value}, value + 1));
     }
     for (uint32_t value = 0; value < 60; value += 3)
     {
-        PYCO_CHECK(context, core::remove(&colliding, probe::colliding_key_t{value}));
+        PYCO_SCRIPT_CHECK(context, core::remove(&colliding, probe::colliding_key_t{value}));
     }
     bool found = true;
     for (uint32_t value = 0; value < 60; value++)
@@ -512,18 +512,18 @@ void hash_map_takes_keys_of_every_kind(test::context_t *context)
         const uint32_t *entry = core::find(&colliding, probe::colliding_key_t{value});
         found = found && (value % 3 == 0 ? entry == nullptr : entry && *entry == value + 1);
     }
-    PYCO_CHECK(context, found && colliding.count == 40);
+    PYCO_SCRIPT_CHECK(context, found && colliding.count == 40);
     core::destroy(&colliding);
 
     core::hash_map_t<_shade_t, int32_t> shades = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, core::insert(&shades, _shade_t::dark, -1));
-    PYCO_CHECK(context, core::find(&shades, _shade_t::dark) && !core::find(&shades, _shade_t::light));
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&shades, _shade_t::dark, -1));
+    PYCO_SCRIPT_CHECK(context, core::find(&shades, _shade_t::dark) && !core::find(&shades, _shade_t::light));
     core::destroy(&shades);
 
     int32_t numbers[3] = {};
     core::hash_map_t<const int32_t *, uint32_t> places = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, core::insert(&places, static_cast<const int32_t *>(&numbers[1]), 1u));
-    PYCO_CHECK(context, core::find(&places, static_cast<const int32_t *>(&numbers[1])) && !core::find(&places, static_cast<const int32_t *>(&numbers[2])));
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&places, static_cast<const int32_t *>(&numbers[1]), 1u));
+    PYCO_SCRIPT_CHECK(context, core::find(&places, static_cast<const int32_t *>(&numbers[1])) && !core::find(&places, static_cast<const int32_t *>(&numbers[2])));
     core::destroy(&places);
 }
 
@@ -544,7 +544,7 @@ static bool _map_script_refused(test::context_t *context, uint64_t fail_at)
         }
         else if (step % 5 == 4)
         {
-            PYCO_CHECK(context, core::remove(&map, step - 2) == _model_remove(&model, step - 2)); // never allocates
+            PYCO_SCRIPT_CHECK(context, core::remove(&map, step - 2) == _model_remove(&model, step - 2)); // never allocates
         }
         else
         {
@@ -558,18 +558,18 @@ static bool _map_script_refused(test::context_t *context, uint64_t fail_at)
         {
             refused = true;
             bool untouched = map._capacity == before._capacity && map._hashes == before._hashes && map.count == before.count;
-            PYCO_CHECK(context, untouched);
+            PYCO_SCRIPT_CHECK(context, untouched);
             if (!untouched)
             {
                 map = before; // so the script stops on a report, not on the damage
                 break;
             }
         }
-        PYCO_CHECK(context, _map_matches(&map, model)); // a refused insert or reserve left the map as it was
+        PYCO_SCRIPT_CHECK(context, _map_matches(&map, model)); // a refused insert or reserve left the map as it was
     }
     core::destroy(&map);
-    PYCO_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
-    PYCO_CHECK_EQUAL(context, core::error_count(&tracking), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::error_count(&tracking), 0u);
     core::destroy(&tracking);
     return refused;
 }
@@ -581,7 +581,7 @@ void hash_map_refusal_changes_nothing(test::context_t *context)
     {
         fail_at++;
     }
-    PYCO_CHECK(context, fail_at > 3 && fail_at < 100);
+    PYCO_SCRIPT_CHECK(context, fail_at > 3 && fail_at < 100);
 }
 
 // Whether the map's modification counter moved since `seen`, which then catches up.
@@ -599,31 +599,31 @@ void hash_map_counts_only_changes_that_move_entries(test::context_t *context)
     // find, a write through an entry). Read from the counter itself, around each operation.
     core::hash_map_t<uint32_t, uint32_t> map = {.allocator = context->allocator};
     uint32_t seen = map._modifications;
-    PYCO_REQUIRE(context, core::reserve(&map, 4));
-    PYCO_CHECK(context, _changed(map, &seen)); // a rehash, from nothing
-    PYCO_REQUIRE(context, core::insert(&map, 1u, 10u));
-    PYCO_CHECK(context, _changed(map, &seen)); // a new key
-    PYCO_REQUIRE(context, core::insert(&map, 1u, 11u));
-    PYCO_CHECK(context, !_changed(map, &seen)); // a replaced value
-    PYCO_CHECK(context, !core::remove(&map, 2u));
-    PYCO_CHECK(context, !_changed(map, &seen)); // a removal that finds nothing
-    PYCO_CHECK(context, core::remove(&map, 1u));
-    PYCO_CHECK(context, _changed(map, &seen)); // a removal that removes
-    PYCO_REQUIRE(context, core::insert(&map, 3u, 30u));
-    PYCO_CHECK(context, _changed(map, &seen));
-    PYCO_REQUIRE(context, core::reserve(&map, 3));
-    PYCO_CHECK(context, !_changed(map, &seen)); // a reserve that fits
-    PYCO_CHECK(context, core::find(&map, 3u) != nullptr);
-    PYCO_CHECK(context, !_changed(map, &seen)); // a find
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&map, 4));
+    PYCO_SCRIPT_CHECK(context, _changed(map, &seen)); // a rehash, from nothing
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&map, 1u, 10u));
+    PYCO_SCRIPT_CHECK(context, _changed(map, &seen)); // a new key
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&map, 1u, 11u));
+    PYCO_SCRIPT_CHECK(context, !_changed(map, &seen)); // a replaced value
+    PYCO_SCRIPT_CHECK(context, !core::remove(&map, 2u));
+    PYCO_SCRIPT_CHECK(context, !_changed(map, &seen)); // a removal that finds nothing
+    PYCO_SCRIPT_CHECK(context, core::remove(&map, 1u));
+    PYCO_SCRIPT_CHECK(context, _changed(map, &seen)); // a removal that removes
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&map, 3u, 30u));
+    PYCO_SCRIPT_CHECK(context, _changed(map, &seen));
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&map, 3));
+    PYCO_SCRIPT_CHECK(context, !_changed(map, &seen)); // a reserve that fits
+    PYCO_SCRIPT_CHECK(context, core::find(&map, 3u) != nullptr);
+    PYCO_SCRIPT_CHECK(context, !_changed(map, &seen)); // a find
     core::hash_map_cursor_t cursor = {};
     core::hash_map_entry_t<uint32_t, uint32_t> entry = {};
-    PYCO_REQUIRE(context, core::next(&map, &cursor, &entry));
+    PYCO_SCRIPT_REQUIRE(context, core::next(&map, &cursor, &entry));
     *entry.value = 31;
-    PYCO_CHECK(context, !_changed(map, &seen)); // a write through an entry
-    PYCO_REQUIRE(context, core::reserve(&map, 100));
-    PYCO_CHECK(context, _changed(map, &seen)); // a reserve that grows: a rehash
+    PYCO_SCRIPT_CHECK(context, !_changed(map, &seen)); // a write through an entry
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&map, 100));
+    PYCO_SCRIPT_CHECK(context, _changed(map, &seen)); // a reserve that grows: a rehash
     core::clear(&map);
-    PYCO_CHECK(context, _changed(map, &seen)); // a clear
+    PYCO_SCRIPT_CHECK(context, _changed(map, &seen)); // a clear
     core::destroy(&map);
 }
 
@@ -634,7 +634,7 @@ void hash_map_iteration_allows_replacing_values(test::context_t *context)
     core::hash_map_t<uint32_t, uint32_t> map = {.allocator = context->allocator};
     for (uint32_t key = 0; key < 64; key++)
     {
-        PYCO_REQUIRE(context, core::insert(&map, key, key));
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&map, key, key));
     }
     core::hash_map_cursor_t cursor = {};
     core::hash_map_entry_t<uint32_t, uint32_t> entry = {};
@@ -644,7 +644,7 @@ void hash_map_iteration_allows_replacing_values(test::context_t *context)
         uint32_t key = *entry.key;
         if (key % 2)
         {
-            PYCO_REQUIRE(context, core::insert(&map, key, key + 1000));
+            PYCO_SCRIPT_REQUIRE(context, core::insert(&map, key, key + 1000));
         }
         else
         {
@@ -658,7 +658,7 @@ void hash_map_iteration_allows_replacing_values(test::context_t *context)
         const uint32_t *value = core::find(&map, key);
         replaced = replaced && value && *value == key + 1000;
     }
-    PYCO_CHECK(context, visited == 64 && replaced);
+    PYCO_SCRIPT_CHECK(context, visited == 64 && replaced);
     core::destroy(&map);
 }
 
@@ -674,7 +674,7 @@ void hash_map_grows_exactly_at_its_load_limit(test::context_t *context)
     uint32_t capacity = 0;
     for (uint32_t key = 0; key < 1000; key++)
     {
-        PYCO_REQUIRE(context, core::insert(&map, key, key));
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&map, key, key));
         held = held && map.count <= core::hash_map_load_limit(map._capacity) && map._capacity == core::hash_map_capacity_for(map.count);
         if (map._capacity != capacity)
         {
@@ -682,9 +682,9 @@ void hash_map_grows_exactly_at_its_load_limit(test::context_t *context)
             capacity = map._capacity;
         }
     }
-    PYCO_CHECK(context, held);
-    PYCO_CHECK_EQUAL(context, growths, 9u); // 8, 16, 32, ... 2048
-    PYCO_CHECK_EQUAL(context, core::allocation_count(&tracking), uint64_t{growths});
+    PYCO_SCRIPT_CHECK(context, held);
+    PYCO_SCRIPT_CHECK_EQUAL(context, growths, 9u); // 8, 16, 32, ... 2048
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::allocation_count(&tracking), uint64_t{growths});
     core::destroy(&map);
     core::destroy(&tracking);
 }
@@ -694,27 +694,27 @@ void hash_map_capacity_edges(test::context_t *context)
     // The map's one sizing rule, at its edges: hash_map_capacity_for, which insert also grows by.
     using core::HASH_MAP_FIRST_CAPACITY;
     using core::HASH_MAP_MAXIMUM_CAPACITY;
-    PYCO_CHECK_EQUAL(context, core::hash_map_capacity_for(0), HASH_MAP_FIRST_CAPACITY);
-    PYCO_CHECK_EQUAL(context, core::hash_map_capacity_for(1), HASH_MAP_FIRST_CAPACITY);
-    PYCO_CHECK_EQUAL(context, core::hash_map_capacity_for(core::hash_map_load_limit(HASH_MAP_FIRST_CAPACITY)), HASH_MAP_FIRST_CAPACITY);
-    PYCO_CHECK_EQUAL(context, core::hash_map_capacity_for(core::hash_map_load_limit(HASH_MAP_FIRST_CAPACITY) + 1), 2 * HASH_MAP_FIRST_CAPACITY);
-    PYCO_CHECK_EQUAL(context, core::hash_map_capacity_for(core::hash_map_load_limit(HASH_MAP_MAXIMUM_CAPACITY)), HASH_MAP_MAXIMUM_CAPACITY);
-    PYCO_CHECK_EQUAL(context, core::hash_map_capacity_for(core::hash_map_load_limit(HASH_MAP_MAXIMUM_CAPACITY) + 1), 0u);
-    PYCO_CHECK_EQUAL(context, core::hash_map_capacity_for(UINT32_MAX), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::hash_map_capacity_for(0), HASH_MAP_FIRST_CAPACITY);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::hash_map_capacity_for(1), HASH_MAP_FIRST_CAPACITY);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::hash_map_capacity_for(core::hash_map_load_limit(HASH_MAP_FIRST_CAPACITY)), HASH_MAP_FIRST_CAPACITY);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::hash_map_capacity_for(core::hash_map_load_limit(HASH_MAP_FIRST_CAPACITY) + 1), 2 * HASH_MAP_FIRST_CAPACITY);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::hash_map_capacity_for(core::hash_map_load_limit(HASH_MAP_MAXIMUM_CAPACITY)), HASH_MAP_MAXIMUM_CAPACITY);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::hash_map_capacity_for(core::hash_map_load_limit(HASH_MAP_MAXIMUM_CAPACITY) + 1), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::hash_map_capacity_for(UINT32_MAX), 0u);
     // A reserve past the limit is refused with the map unchanged, and asks its allocator for nothing.
     core::tracking_allocator_t tracking = {.parent = context->allocator};
     core::hash_map_t<uint32_t, uint32_t> map = {.allocator = core::allocator_of(&tracking)};
     for (uint32_t key = 0; key < 3; key++)
     {
-        PYCO_REQUIRE(context, core::insert(&map, key, key));
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&map, key, key));
     }
     core::hash_map_t<uint32_t, uint32_t> before = map;
     uint64_t calls = core::allocation_count(&tracking);
-    PYCO_CHECK(context, !core::reserve(&map, UINT32_MAX));
-    PYCO_CHECK(context, map._capacity == before._capacity && map._hashes == before._hashes && map.count == before.count && map._modifications == before._modifications);
-    PYCO_CHECK_EQUAL(context, core::allocation_count(&tracking), calls);
+    PYCO_SCRIPT_CHECK(context, !core::reserve(&map, UINT32_MAX));
+    PYCO_SCRIPT_CHECK(context, map._capacity == before._capacity && map._hashes == before._hashes && map.count == before.count && map._modifications == before._modifications);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::allocation_count(&tracking), calls);
     core::destroy(&map);
-    PYCO_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
     core::destroy(&tracking);
 }
 
@@ -726,28 +726,28 @@ void hash_map_reset_costs_what_it_held(test::context_t *context)
     core::hash_map_t<uint32_t, uint32_t> map = {.allocator = core::allocator_of(&tracking)};
     for (uint32_t key = 0; key < 10000; key++)
     {
-        PYCO_REQUIRE(context, core::insert(&map, key, key + 1));
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&map, key, key + 1));
     }
     for (uint32_t key = 2; key < 10000; key++)
     {
-        PYCO_REQUIRE(context, core::remove(&map, key));
+        PYCO_SCRIPT_REQUIRE(context, core::remove(&map, key));
     }
-    PYCO_CHECK(context, map.count == 2 && map._capacity > 4 * map.count + 16);
+    PYCO_SCRIPT_CHECK(context, map.count == 2 && map._capacity > 4 * map.count + 16);
     core::reset(&map);
-    PYCO_CHECK(context, map.count == 0 && map._capacity == 0 && core::live_count(&tracking) == 0);
-    PYCO_CHECK(context, core::insert(&map, 7u, 8u) && core::find(&map, 7u) && *core::find(&map, 7u) == 8u && !core::find(&map, 0u));
+    PYCO_SCRIPT_CHECK(context, map.count == 0 && map._capacity == 0 && core::live_count(&tracking) == 0);
+    PYCO_SCRIPT_CHECK(context, core::insert(&map, 7u, 8u) && core::find(&map, 7u) && *core::find(&map, 7u) == 8u && !core::find(&map, 0u));
     core::destroy(&map);
     // Full to its first capacity's load limit, it keeps its slots and forgets its keys.
     for (uint32_t key = 0; key < core::hash_map_load_limit(core::HASH_MAP_FIRST_CAPACITY); key++)
     {
-        PYCO_REQUIRE(context, core::insert(&map, key, key));
+        PYCO_SCRIPT_REQUIRE(context, core::insert(&map, key, key));
     }
     uint32_t capacity = map._capacity;
     core::reset(&map);
-    PYCO_CHECK(context, map.count == 0 && map._capacity == capacity && !core::find(&map, 0u));
-    PYCO_CHECK(context, core::insert(&map, 3u, 4u) && core::find(&map, 3u) && *core::find(&map, 3u) == 4u);
+    PYCO_SCRIPT_CHECK(context, map.count == 0 && map._capacity == capacity && !core::find(&map, 0u));
+    PYCO_SCRIPT_CHECK(context, core::insert(&map, 3u, 4u) && core::find(&map, 3u) && *core::find(&map, 3u) == 4u);
     core::destroy(&map);
-    PYCO_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::live_count(&tracking), 0u);
     core::destroy(&tracking);
 }
 
@@ -767,14 +767,14 @@ struct _thing_t
 void pool_zero_value_and_null_handle(test::context_t *context)
 {
     core::pool_t<_thing_t, _thing_handle_t> things = {.allocator = context->allocator};
-    PYCO_CHECK(context, core::get(&things, _thing_handle_t{}) == nullptr);
-    PYCO_CHECK(context, !core::destroy(&things, _thing_handle_t{}));
+    PYCO_SCRIPT_CHECK(context, core::get(&things, _thing_handle_t{}) == nullptr);
+    PYCO_SCRIPT_CHECK(context, !core::destroy(&things, _thing_handle_t{}));
     _thing_handle_t first = core::create(&things);
-    PYCO_REQUIRE(context, first._value != 0);
+    PYCO_SCRIPT_REQUIRE(context, first._value != 0);
     _thing_t *thing = core::get(&things, first);
-    PYCO_REQUIRE(context, thing != nullptr);
-    PYCO_CHECK(context, thing->value == 0 && thing->weight == 0);          // a new object is zeroed
-    PYCO_CHECK(context, core::get(&things, _thing_handle_t{}) == nullptr); // slot 0 is live now, and still refuses it
+    PYCO_SCRIPT_REQUIRE(context, thing != nullptr);
+    PYCO_SCRIPT_CHECK(context, thing->value == 0 && thing->weight == 0);          // a new object is zeroed
+    PYCO_SCRIPT_CHECK(context, core::get(&things, _thing_handle_t{}) == nullptr); // slot 0 is live now, and still refuses it
     core::destroy(&things);
 }
 
@@ -785,14 +785,14 @@ void pool_refuses_stale_and_foreign_handles(test::context_t *context)
     _thing_handle_t old = core::create(&first);
     _thing_handle_t other = core::create(&second);
     core::get(&first, old)->value = 11;
-    PYCO_CHECK(context, core::get(&second, old) == nullptr); // the same index and generation, from another pool
-    PYCO_CHECK(context, core::get(&first, other) == nullptr);
-    PYCO_REQUIRE(context, core::destroy(&first, old));
-    PYCO_CHECK(context, core::get(&first, old) == nullptr);
-    PYCO_CHECK(context, !core::destroy(&first, old));
+    PYCO_SCRIPT_CHECK(context, core::get(&second, old) == nullptr); // the same index and generation, from another pool
+    PYCO_SCRIPT_CHECK(context, core::get(&first, other) == nullptr);
+    PYCO_SCRIPT_REQUIRE(context, core::destroy(&first, old));
+    PYCO_SCRIPT_CHECK(context, core::get(&first, old) == nullptr);
+    PYCO_SCRIPT_CHECK(context, !core::destroy(&first, old));
     _thing_handle_t reused = core::create(&first); // the same slot, with the next generation
-    PYCO_CHECK(context, static_cast<uint32_t>(reused._value) == static_cast<uint32_t>(old._value) && reused._value != old._value);
-    PYCO_CHECK(context, core::get(&first, old) == nullptr && core::get(&first, reused)->value == 0);
+    PYCO_SCRIPT_CHECK(context, static_cast<uint32_t>(reused._value) == static_cast<uint32_t>(old._value) && reused._value != old._value);
+    PYCO_SCRIPT_CHECK(context, core::get(&first, old) == nullptr && core::get(&first, reused)->value == 0);
     core::destroy(&first);
     core::destroy(&second);
 }
@@ -801,15 +801,15 @@ void pool_retires_a_slot_whose_generation_would_wrap(test::context_t *context)
 {
     core::pool_t<_thing_t, _thing_handle_t> things = {.allocator = context->allocator};
     _thing_handle_t handle = core::create(&things);
-    PYCO_REQUIRE(context, core::destroy(&things, handle));
+    PYCO_SCRIPT_REQUIRE(context, core::destroy(&things, handle));
     // Skip the slot's sixteen million reuses: give it the last generation directly.
     core::_pool_slot(&things, 0)->generation = core::POOL_MAXIMUM_GENERATION;
     _thing_handle_t last = core::create(&things);
-    PYCO_REQUIRE(context, static_cast<uint32_t>(last._value) == 0);
-    PYCO_REQUIRE(context, core::destroy(&things, last));
+    PYCO_SCRIPT_REQUIRE(context, static_cast<uint32_t>(last._value) == 0);
+    PYCO_SCRIPT_REQUIRE(context, core::destroy(&things, last));
     _thing_handle_t next = core::create(&things);
-    PYCO_CHECK_EQUAL(context, static_cast<uint32_t>(next._value), 1u); // slot 0 is retired, never handed out again
-    PYCO_CHECK(context, core::get(&things, last) == nullptr && core::get(&things, handle) == nullptr);
+    PYCO_SCRIPT_CHECK_EQUAL(context, static_cast<uint32_t>(next._value), 1u); // slot 0 is retired, never handed out again
+    PYCO_SCRIPT_CHECK(context, core::get(&things, last) == nullptr && core::get(&things, handle) == nullptr);
     core::destroy(&things);
 }
 
@@ -822,7 +822,7 @@ void pool_slots_never_move(test::context_t *context)
     {
         handles[index] = core::create(&things);
         places[index] = core::get(&things, handles[index]);
-        PYCO_REQUIRE(context, places[index] != nullptr);
+        PYCO_SCRIPT_REQUIRE(context, places[index] != nullptr);
         places[index]->value = index;
     }
     bool stable = true;
@@ -830,7 +830,7 @@ void pool_slots_never_move(test::context_t *context)
     {
         stable = stable && core::get(&things, handles[index]) == places[index] && places[index]->value == index;
     }
-    PYCO_CHECK(context, stable && things.count == 300);
+    PYCO_SCRIPT_CHECK(context, stable && things.count == 300);
     core::destroy(&things);
 }
 
@@ -842,9 +842,9 @@ void pool_matches_a_model(test::context_t *context)
         uint64_t value;
         bool live;
     };
-    uint64_t seeds[PYCO_COUNT_OF(_FIXED_SEEDS) + 1] = {};
+    uint64_t seeds[PYCO_SCRIPT_COUNT_OF(_FIXED_SEEDS) + 1] = {};
     memcpy(seeds, _FIXED_SEEDS, sizeof(_FIXED_SEEDS));
-    seeds[PYCO_COUNT_OF(_FIXED_SEEDS)] = test::seed(context);
+    seeds[PYCO_SCRIPT_COUNT_OF(_FIXED_SEEDS)] = test::seed(context);
     uint32_t steps = test::iterations(context, 4000);
     for (uint64_t seed : seeds)
     {
@@ -862,7 +862,7 @@ void pool_matches_a_model(test::context_t *context)
                 // Once the model is full, a stale handle's entry makes room: it is forgotten, so long runs keep
                 // reusing slots and their generations.
                 uint32_t place = made;
-                if (made == PYCO_COUNT_OF(model))
+                if (made == PYCO_SCRIPT_COUNT_OF(model))
                 {
                     place = test::below(&random, made);
                     while (model[place].live)
@@ -899,7 +899,7 @@ void pool_matches_a_model(test::context_t *context)
             }
             agrees = agrees && things.count == live;
         }
-        PYCO_CHECK(context, agrees);
+        PYCO_SCRIPT_CHECK(context, agrees);
         core::destroy(&things);
     }
 }
@@ -931,7 +931,7 @@ void pool_refusal_changes_nothing(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, all_refused_cleanly && fail_at == 4); // allocations 1 to 3 were each refused once
+    PYCO_SCRIPT_CHECK(context, all_refused_cleanly && fail_at == 4); // allocations 1 to 3 were each refused once
 }
 
 // ---- views of allocators (N7) ---------------------------------------------------------------------------------------
@@ -942,19 +942,19 @@ void allocator_of_gives_each_allocator_its_own_view(test::context_t *context)
     core::arena_t second = {.parent = context->allocator};
     const allocator_t *first_view = core::allocator_of(&first);
     const allocator_t *second_view = core::allocator_of(&second);
-    PYCO_CHECK(context, first_view != second_view);
-    PYCO_CHECK(context, core::allocator_of(&first) == first_view); // the same view every time
-    PYCO_CHECK(context, first_view->user_data == &first && second_view->user_data == &second);
-    PYCO_REQUIRE(context, core::allocate(first_view, 16) != nullptr); // still the first arena's, after the second's view was made
-    PYCO_CHECK(context, core::mark(&first)._position > 0 && core::mark(&second)._position == 0);
+    PYCO_SCRIPT_CHECK(context, first_view != second_view);
+    PYCO_SCRIPT_CHECK(context, core::allocator_of(&first) == first_view); // the same view every time
+    PYCO_SCRIPT_CHECK(context, first_view->user_data == &first && second_view->user_data == &second);
+    PYCO_SCRIPT_REQUIRE(context, core::allocate(first_view, 16) != nullptr); // still the first arena's, after the second's view was made
+    PYCO_SCRIPT_CHECK(context, core::mark(&first)._position > 0 && core::mark(&second)._position == 0);
     core::destroy(&first);
-    PYCO_CHECK(context, first_view->allocate != nullptr); // a destroyed arena keeps its view
+    PYCO_SCRIPT_CHECK(context, first_view->allocate != nullptr); // a destroyed arena keeps its view
     core::destroy(&second);
 
     core::tracking_allocator_t outer = {.parent = context->allocator};
     core::tracking_allocator_t inner = {.parent = context->allocator};
     const allocator_t *outer_view = core::allocator_of(&outer);
-    PYCO_CHECK(context, core::allocator_of(&inner) != outer_view && core::allocator_of(&outer) == outer_view);
+    PYCO_SCRIPT_CHECK(context, core::allocator_of(&inner) != outer_view && core::allocator_of(&outer) == outer_view);
     core::destroy(&outer);
     core::destroy(&inner);
 }

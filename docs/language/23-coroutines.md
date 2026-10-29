@@ -4,10 +4,10 @@ A coroutine is a function that can wait: for the next frame, a duration, an even
 holding up the host while it waits. A door opens over several frames, an enemy patrols between waypoints, a level loads
 in the background. Each is written top to bottom as the steps it takes, with `await` where it waits.
 
-Pyco's coroutines are stackless. An async function compiles to a state machine whose state is a value of a size the
-compiler knows: its locals, where it stopped, and the states of what it is waiting for. The state is stored where its
-caller or the host puts it, never on a stack of its own, and there is no garbage collector. Nothing that can dangle is
-kept in it, so a suspended state is plain data a host can save. The language holds no notion of time: frames, steps,
+Pyco Script's coroutines are stackless. An async function compiles to a state machine whose state is a value of a size
+the compiler knows: its locals, where it stopped, and the states of what it is waiting for. The state is stored where
+its caller or the host puts it, never on a stack of its own, and there is no garbage collector. Nothing that can dangle
+is kept in it, so a suspended state is plain data a host can save. The language holds no notion of time: frames, steps,
 durations and events are things a host provides, as awaitables ([below](#host-awaitables)).
 
 ## Async functions

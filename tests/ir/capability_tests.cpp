@@ -7,7 +7,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // A program's capabilities against `declared`, and where the first lack is as `line:column` of the function at
 // `function`, or `none`.
@@ -49,26 +49,26 @@ void capabilities_are_read_from_the_ir(test::context_t *context)
     // and calls, a function that calls itself, and a `return` inside an `if`. Bytecode declares them all.
     const char *everything = "deeper :: function(depth int64) float64 {\n    if depth == 0 {\n        return 0.5\n    }\n    return deeper(depth - 1)\n}\n\n"
                              "main :: function() int {\n    count := 0\n    while count < 2 {\n        count = wrapping_add(count, 1)\n    }\n    return int(deeper(3)) + count\n}\n";
-    PYCO_CHECK(context, _checks_as(context, everything, ir::CAPABILITIES_BYTECODE, ir::CAPABILITIES_BYTECODE, "none", "every capability"));
-    PYCO_CHECK(context, _checks_as(context, "main :: function() int {\n    return 1\n}\n", ir::CAPABILITIES_BYTECODE, 0, "none", "no capability"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, everything, ir::CAPABILITIES_BYTECODE, ir::CAPABILITIES_BYTECODE, "none", "every capability"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, "main :: function() int {\n    return 1\n}\n", ir::CAPABILITIES_BYTECODE, 0, "none", "no capability"));
     // Mutual recursion is one component of the call graph; a chain of calls with no cycle is none.
     const char *mutual = "even :: function(n int) bool {\n    if n == 0 {\n        return true\n    }\n    return odd(wrapping_sub(n, 1))\n}\n\n"
                          "odd :: function(n int) bool {\n    if n == 0 {\n        return false\n    }\n    return even(wrapping_sub(n, 1))\n}\n\nmain :: function() bool {\n    return even(4)\n}\n";
-    PYCO_CHECK(context, _checks_as(context, mutual, ir::CAPABILITIES_BYTECODE, ir::CAPABILITY_COUNTS | ir::CAPABILITY_RECURSION | ir::CAPABILITY_EXITS, "none", "mutual recursion"));
-    PYCO_CHECK(context, _checks_as(context, mutual, _without(ir::CAPABILITY_RECURSION), ir::CAPABILITY_COUNTS | ir::CAPABILITY_RECURSION | ir::CAPABILITY_EXITS, "recursion in function 0 at 5:12", "mutual recursion lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, mutual, ir::CAPABILITIES_BYTECODE, ir::CAPABILITY_COUNTS | ir::CAPABILITY_RECURSION | ir::CAPABILITY_EXITS, "none", "mutual recursion"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, mutual, _without(ir::CAPABILITY_RECURSION), ir::CAPABILITY_COUNTS | ir::CAPABILITY_RECURSION | ir::CAPABILITY_EXITS, "recursion in function 0 at 5:12", "mutual recursion lacked"));
     // A cycle of three: each function's low link reaches the first only through the one it called (Tarjan's).
     const char *three = "first :: function(n int) int {\n    if n == 0 {\n        return 0\n    }\n    return second(wrapping_sub(n, 1))\n}\n\n"
                         "second :: function(n int) int {\n    return third(n)\n}\n\nthird :: function(n int) int {\n    return first(n)\n}\n\nmain :: function() int {\n    return first(3)\n}\n";
-    PYCO_CHECK(context, _checks_as(context, three, _without(ir::CAPABILITY_RECURSION), ir::CAPABILITY_COUNTS | ir::CAPABILITY_RECURSION | ir::CAPABILITY_EXITS, "recursion in function 0 at 5:12", "a cycle of three lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, three, _without(ir::CAPABILITY_RECURSION), ir::CAPABILITY_COUNTS | ir::CAPABILITY_RECURSION | ir::CAPABILITY_EXITS, "recursion in function 0 at 5:12", "a cycle of three lacked"));
     const char *chain = "inner :: function() int {\n    return 1\n}\n\nouter :: function() int {\n    return inner()\n}\n\nmain :: function() int {\n    return outer()\n}\n";
-    PYCO_CHECK(context, _checks_as(context, chain, _without(ir::CAPABILITY_RECURSION), ir::CAPABILITY_COUNTS, "none", "calls with no cycle"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, chain, _without(ir::CAPABILITY_RECURSION), ir::CAPABILITY_COUNTS, "none", "calls with no cycle"));
     // The passes only remove what a program uses: a checked product of constants folds, and with it the trap.
     built_program_t built = {};
     build_text(context->allocator, "main :: function() int {\n    small := 3\n    return small * 4\n}\n", &built);
     ir::capabilities_t before = {};
     ir::capabilities_t after = {};
-    PYCO_CHECK(context, built.built && ir::check_capabilities(&built.ir, ir::CAPABILITIES_BYTECODE, &before) && before.used == ir::CAPABILITY_TRAPS);
-    PYCO_CHECK(context, optimize_program(&built) && ir::check_capabilities(&built.ir, ir::CAPABILITIES_BYTECODE, &after) && after.used == 0);
+    PYCO_SCRIPT_CHECK(context, built.built && ir::check_capabilities(&built.ir, ir::CAPABILITIES_BYTECODE, &before) && before.used == ir::CAPABILITY_TRAPS);
+    PYCO_SCRIPT_CHECK(context, optimize_program(&built) && ir::check_capabilities(&built.ir, ir::CAPABILITIES_BYTECODE, &after) && after.used == 0);
     destroy(&built);
     // Refused, the check says so and leaks nothing; whole, it finds what it finds with nothing refused.
     bool clean = true;
@@ -91,7 +91,7 @@ void capabilities_are_read_from_the_ir(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && refused >= 2 && refused < 1000);
+    PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 1000);
 }
 
 void every_trap_kind_needs_its_capability(test::context_t *context)
@@ -107,10 +107,10 @@ void every_trap_kind_needs_its_capability(test::context_t *context)
     {
         every |= ir::trap_bit(static_cast<ir::trap_t>(kind));
     }
-    PYCO_CHECK(context, (trapping | counting) == every && (trapping & counting) == 0);
+    PYCO_SCRIPT_CHECK(context, (trapping | counting) == every && (trapping & counting) == 0);
     built_program_t built = {};
     build_text(context->allocator, "main :: function() int {\n    return 1\n}\n", &built);
-    PYCO_REQUIRE(context, built.built && built.ir.functions.count == 1 && built.ir.functions.data[0].instructions.count == 1);
+    PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1 && built.ir.functions.data[0].instructions.count == 1);
     ir::instruction_t *only = &built.ir.functions.data[0].instructions.data[0];
     uint32_t given = 0;
     for (uint32_t index = 0; index < ir::opcode_count(); index++)
@@ -127,10 +127,10 @@ void every_trap_kind_needs_its_capability(test::context_t *context)
         {
             printf("%.*s: its row gives traps 0x%x, and it uses 0x%x, not 0x%x\n", static_cast<int>(info.name.length), info.name.data, info.traps, found.used, expected);
         }
-        PYCO_CHECK(context, held);
+        PYCO_SCRIPT_CHECK(context, held);
         given |= info.traps;
     }
-    PYCO_CHECK(context, given == every);
+    PYCO_SCRIPT_CHECK(context, given == every);
     destroy(&built);
 }
 
@@ -138,20 +138,20 @@ void a_target_lacking_a_capability_is_told_where(test::context_t *context)
 {
     // The first use in function order, at its instruction's range, or at the function's name for a signature's type
     // and a region's exit.
-    PYCO_CHECK(context, _checks_as(context, "main :: function() int {\n    wide := int64(5)\n    return int(wide + 1)\n}\n", _without(ir::CAPABILITY_INT64), ir::CAPABILITY_INT64 | ir::CAPABILITY_TRAPS,
-                                   "int64 in function 0 at 3:21", "int64 lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, "main :: function() int {\n    wide := int64(5)\n    return int(wide + 1)\n}\n", _without(ir::CAPABILITY_INT64), ir::CAPABILITY_INT64 | ir::CAPABILITY_TRAPS,
+                                          "int64 in function 0 at 3:21", "int64 lacked"));
     const char *halves = "half :: function(value float64) float64 {\n    return value / 2.0\n}\n\nmain :: function() int {\n    return int(half(3.0))\n}\n";
-    PYCO_CHECK(context, _checks_as(context, halves, _without(ir::CAPABILITY_FLOAT64), ir::CAPABILITY_FLOAT64 | ir::CAPABILITY_TRAPS | ir::CAPABILITY_COUNTS, "float64 in function 0 at 1:1", "float64 lacked"));
-    PYCO_CHECK(context, _checks_as(context, "main :: function() int {\n    count := 7\n    return count / 2\n}\n", _without(ir::CAPABILITY_TRAPS), ir::CAPABILITY_TRAPS, "traps in function 0 at 3:18", "traps lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, halves, _without(ir::CAPABILITY_FLOAT64), ir::CAPABILITY_FLOAT64 | ir::CAPABILITY_TRAPS | ir::CAPABILITY_COUNTS, "float64 in function 0 at 1:1", "float64 lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, "main :: function() int {\n    count := 7\n    return count / 2\n}\n", _without(ir::CAPABILITY_TRAPS), ir::CAPABILITY_TRAPS, "traps in function 0 at 3:18", "traps lacked"));
     const char *loop = "main :: function() int {\n    count := 0\n    while count < 3 {\n        count = wrapping_add(count, 1)\n    }\n    return count\n}\n";
-    PYCO_CHECK(context, _checks_as(context, loop, _without(ir::CAPABILITY_COUNTS), ir::CAPABILITY_COUNTS, "counts in function 0 at 3:5", "counts lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, loop, _without(ir::CAPABILITY_COUNTS), ir::CAPABILITY_COUNTS, "counts in function 0 at 3:5", "counts lacked"));
     const char *again = "again :: function(n int) int {\n    if n <= 0 {\n        return 0\n    }\n    return again(wrapping_sub(n, 1))\n}\n\nmain :: function() int {\n    return again(3)\n}\n";
     uint32_t again_uses = ir::CAPABILITY_COUNTS | ir::CAPABILITY_RECURSION | ir::CAPABILITY_EXITS;
-    PYCO_CHECK(context, _checks_as(context, again, _without(ir::CAPABILITY_RECURSION), again_uses, "recursion in function 0 at 5:12", "recursion lacked"));
-    PYCO_CHECK(context, _checks_as(context, again, _without(ir::CAPABILITY_EXITS), again_uses, "exits in function 0 at 1:1", "exits lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, again, _without(ir::CAPABILITY_RECURSION), again_uses, "recursion in function 0 at 5:12", "recursion lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, again, _without(ir::CAPABILITY_EXITS), again_uses, "exits in function 0 at 1:1", "exits lacked"));
     // A 64-bit value only ever passed between blocks, as a loop's slot no instruction reads.
     const char *carried = "main :: function() int {\n    wide := int64(0)\n    count := 0\n    while count < 2 {\n        count = wrapping_add(count, 1)\n        wide = int64(1)\n    }\n    return count\n}\n";
-    PYCO_CHECK(context, _checks_as(context, carried, _without(ir::CAPABILITY_INT64), ir::CAPABILITY_INT64 | ir::CAPABILITY_COUNTS, "int64 in function 0 at 4:5", "int64 in edges' arguments lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, carried, _without(ir::CAPABILITY_INT64), ir::CAPABILITY_INT64 | ir::CAPABILITY_COUNTS, "int64 in function 0 at 4:5", "int64 in edges' arguments lacked"));
     // A target lacking only what the program does not use finds nothing.
-    PYCO_CHECK(context, _checks_as(context, loop, _without(ir::CAPABILITY_FLOAT64), ir::CAPABILITY_COUNTS, "none", "a lack the program does not meet"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, loop, _without(ir::CAPABILITY_FLOAT64), ir::CAPABILITY_COUNTS, "none", "a lack the program does not meet"));
 }

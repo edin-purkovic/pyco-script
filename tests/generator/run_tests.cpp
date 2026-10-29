@@ -1,5 +1,5 @@
-// tests/generator/run_tests.cpp - pyco-generator-tests: the program generator and its oracle (plans/003 10 R1-R4,
-// R10, R12, R15): the generator's productions held to the IR's table and 03's conversions, every production
+// tests/generator/run_tests.cpp - pyco-script-generator-tests: the program generator and its oracle (plans/003 10
+// R1-R4, R10, R12, R15): the generator's productions held to the IR's table and 03's conversions, every production
 // compiling, generated programs run alike on every engine at both levels on a ladder of limits, with their census and
 // their folded twins, the pressure function's E9909, the reducer, and the corpus of past failures. Each case's table
 // row is here; the cases themselves are in the files cases.h names. `--planted-slow-input=K` runs the fuzz on input K
@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"the_generators_table_is_the_irs", the_generators_table_is_the_irs},
@@ -47,5 +47,5 @@ int main(int argument_count, char **arguments)
             passed[count++] = arguments[index];
         }
     }
-    return test::run(CASES, PYCO_COUNT_OF(CASES), count, passed);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), count, passed);
 }

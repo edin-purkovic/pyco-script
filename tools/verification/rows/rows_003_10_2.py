@@ -8,9 +8,9 @@
 #   shape has no line to put back.
 # - The refusal endings' check loosened (refusals.cpp's `nullptr`): with every library fix in, nothing ends otherwise,
 #   so it can't be caught alone; every row of the class below needs it, and each catch shows it holds.
-# - The `[[nodiscard]]` marks: a dropped result does not build, `-Werror` (cmake/pyco_flags.cmake) is the check.
-# - A map left unseeded: no map is iterated in pyco/src, so an unpassed seed changes nothing a run can show (MS1 plants
-#   a dependence instead).
+# - The `[[nodiscard]]` marks: a dropped result does not build, `-Werror` (cmake/pyco_script_flags.cmake) is the check.
+# - A map left unseeded: no map is iterated in pyco-script/src, so an unpassed seed changes nothing a run can show (MS1
+#   plants a dependence instead).
 
 exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_003_10_1.py"), encoding="utf-8").read(), globals())
 
@@ -34,16 +34,16 @@ RETIRED.update({
     "RI2": "unreachable: a refused loop push stops the builder, and nothing reads the loops after the stop, no break or continue running (RI4's reason) and the function ending at the next phase (table102b: 0 failed in both passes)",
 })
 
-ALC = "pyco/src/codegen/allocation.cpp"
-DCL = "pyco/src/semantic/declarations.cpp"
-EXR = "pyco/src/semantic/expressions.cpp"
-CNS = "pyco/src/semantic/constants.cpp"
-BLD = "pyco/src/ir/builder.cpp"
-LST = "pyco/src/diagnostics/list.cpp"
-CMP = "pyco/src/api/compiler.cpp"
-PRS = "pyco/src/syntax/parser.cpp"
-USE = "pyco/src/semantic/uses.cpp"
-FLD = "pyco/src/semantic/folding.cpp"
+ALC = "pyco-script/src/codegen/allocation.cpp"
+DCL = "pyco-script/src/semantic/declarations.cpp"
+EXR = "pyco-script/src/semantic/expressions.cpp"
+CNS = "pyco-script/src/semantic/constants.cpp"
+BLD = "pyco-script/src/ir/builder.cpp"
+LST = "pyco-script/src/diagnostics/list.cpp"
+CMP = "pyco-script/src/api/compiler.cpp"
+PRS = "pyco-script/src/syntax/parser.cpp"
+USE = "pyco-script/src/semantic/uses.cpp"
+FLD = "pyco-script/src/semantic/folding.cpp"
 RFS = "tests/differential/refusals.cpp"
 BFZ = "tests/spec/bytecode_fuzz.cpp"
 
@@ -74,7 +74,7 @@ row("RK13 RK1 and RK3 together (AQ32)", DCL, K1_OLD, "", also=[(DCL, K3_ENTRY[0]
 row("RK23 a body's constant use past a refusal, with check() going on to the bodies", EXR,
     "                if (checker->refused)\n                {\n                    return ERROR_OPERAND; // a resolution refused may have left this one, or its walk, unfinished (AQ32)\n                }\n", "",
     also=[(EXR, "                    if (checker->refused)\n                    {\n                        return ERROR_OPERAND;\n                    }\n", ""),
-          (CNS, "                checker->frames.count = base;\n                checker->components.count = components;\n", "                PYCO_UNUSED(components); // the row's: the walk left open\n"),
+          (CNS, "                checker->frames.count = base;\n                checker->components.count = components;\n", "                PYCO_SCRIPT_UNUSED(components); // the row's: the walk left open\n"),
           (DCL, K3_BODIES[0], K3_BODIES[1])])
 
 # ---- the IR builder (AQ32's class, (a)), caught by a_refusal_anywhere_in_the_ir_ends_clean ----
@@ -82,7 +82,7 @@ row("RI1 a `for`'s refused header read", BLD,
     "value_t current = _stopped(builder) ? value_t{0} : _parameter(builder, header, type);", "value_t current = _parameter(builder, header, type);", suite_name="ir")
 row("RI2 a `while`'s loops popped past a refused push", BLD,
     "            _edge_to_header(builder, back, header, value_t{0}, slots);\n            builder->loops.count = loops; // its own, which a refused push never added",
-    "            _edge_to_header(builder, back, header, value_t{0}, slots);\n            builder->loops.count--;\n            PYCO_UNUSED(loops); // the row's: the depth left unread", suite_name="ir")
+    "            _edge_to_header(builder, back, header, value_t{0}, slots);\n            builder->loops.count--;\n            PYCO_SCRIPT_UNUSED(loops); // the row's: the depth left unread", suite_name="ir")
 row("RI3 a chain's refused cleanup join read", BLD,
     "            if (!_stopped(builder))\n            {\n                _mark_exits(builder, from, _join_region(builder, cleanup), REGION_EXIT_DEFER); // a refused join is not read\n            }",
     "            _mark_exits(builder, from, _join_region(builder, cleanup), REGION_EXIT_DEFER);", suite_name="ir")
@@ -156,11 +156,11 @@ row("BF4 a register renamed one way only", BFZ,
 TST = "tests/test/test.cpp"
 row("TH1 the helper's join dropped (AQ38)", TST,
     "            memcpy(&handle, &thread->_handle, sizeof(handle));\n            pthread_join(handle, nullptr);",
-    "            memcpy(&handle, &thread->_handle, sizeof(handle));\n            PYCO_UNUSED(handle); // the row's: never joined", suite_name="api")
+    "            memcpy(&handle, &thread->_handle, sizeof(handle));\n            PYCO_SCRIPT_UNUSED(handle); // the row's: never joined", suite_name="api")
 
 # ---- R15's folded twins (tests/generator/oracle.cpp's judge_twin) ----
 ORC = "tests/generator/oracle.cpp"
-BLD_IR = "pyco/src/ir/builder.cpp"
+BLD_IR = "pyco-script/src/ir/builder.cpp"
 # The comparison taken out: caught by a_twins_entry_replays_as_a_side_pair, whose differing entry then passes replay.
 row("TW1 the twins' comparison taken out", ORC,
     "        else if (run.results.count != 3 || !_same_value(type, run.results.data[0], run.results.data[2]) || !_same_value(type, run.results.data[1], run.results.data[2]))",
@@ -180,48 +180,48 @@ row("TW3 the builder lowering `min` to the maximum", BLD_IR,
 # what moved its code.
 # S18 (06-2): C4's end pass guarded by `feature == none`, so an unsupported compilation takes no default type for an
 # unused untyped float. 10-2's _check_phases added `&& !checker->refused` to the guard (AQ32's class).
-row("S18 an unused untyped float's default type taken in an unsupported compilation", "pyco/src/semantic/declarations.cpp",
+row("S18 an unused untyped float's default type taken in an unsupported compilation", "pyco-script/src/semantic/declarations.cpp",
     "            if (model->feature == feature_t::none && !checker->refused)\n            {\n                _finish_untyped_floats(checker);",
     "            if (!checker->refused)\n            {\n                _finish_untyped_floats(checker);", rewritten=True)
 # B90 (06-2b): C4's end pass skipped altogether. The same guard, as above.
-row("B90 C4's end pass skipped for programs with functions", "pyco/src/semantic/declarations.cpp",
+row("B90 C4's end pass skipped for programs with functions", "pyco-script/src/semantic/declarations.cpp",
     "            if (model->feature == feature_t::none && !checker->refused)\n            {\n                _finish_untyped_floats(checker);",
     "            if (model->feature == feature_t::none && !checker->refused && !_reversion)\n            {\n                _finish_untyped_floats(checker);", flagged=True, rewritten=True)
 # R9 (07-1): a rename whose first letter is of the wrong case offered as a fix. 10-2's RF1 fix (AQ29) made the check
 # write its answer to `*fixes` and return the refusal.
-row("R9 a rename that leaves the case wrong offered", "pyco/src/semantic/uses.cpp",
+row("R9 a rename that leaves the case wrong offered", "pyco-script/src/semantic/uses.cpp",
     "            *fixes = starts && !core::find(made, core::text(\"__\"), &doubled);",
     "            *fixes = (starts || _reversion) && !core::find(made, core::text(\"__\"), &doubled);", flagged=True, rewritten=True)
 # BU12 (06-2b): a defer chain's exits not recorded. 10-2's builder (a) put the mark under `!_stopped` (a refused join
 # is not read); the row takes out the mark and its guard together, as the old row took out the mark.
-row("BU12 a chain's exits not recorded", "pyco/src/ir/builder.cpp",
+row("BU12 a chain's exits not recorded", "pyco-script/src/ir/builder.cpp",
     "            _edge_to_join(builder, edge, cleanup, value_t{0});\n            if (!_stopped(builder))\n            {\n                _mark_exits(builder, from, _join_region(builder, cleanup), REGION_EXIT_DEFER); // a refused join is not read\n            }",
-    "            _edge_to_join(builder, edge, cleanup, value_t{0});\n            PYCO_UNUSED(from);", suite_name="ir", rewritten=True)
+    "            _edge_to_join(builder, edge, cleanup, value_t{0});\n            PYCO_SCRIPT_UNUSED(from);", suite_name="ir", rewritten=True)
 # AL6 (07-2, R15): a hoisted constant's range ended at its loop's header, not past the loop. 10-2's allocation (b)
 # folded the loads' two `_add_range` calls into one, its `to` chosen by the load's loop.
-row("AL6 a hoisted constant's range ended at its header (R15)", "pyco/src/codegen/allocation.cpp",
+row("AL6 a hoisted constant's range ended at its header (R15)", "pyco-script/src/codegen/allocation.cpp",
     "                uint32_t to = row.loop == _NONE ? state->position.data[row.use] : state->region_last.data[row.loop] + 2;",
     "                uint32_t to = row.loop == _NONE ? state->position.data[row.use] : state->block_start.data[function->regions.data[row.loop].header] + 1;", suite_name="codegen", rewritten=True)
 # AL7 (07-2): a load's range empty, from its use to its use. The same fold, its `from` for a load outside a loop.
-row("AL7 a load's range empty", "pyco/src/codegen/allocation.cpp",
+row("AL7 a load's range empty", "pyco-script/src/codegen/allocation.cpp",
     "                uint32_t from = row.loop == _NONE ? state->position.data[row.use] - 1 :",
     "                uint32_t from = row.loop == _NONE ? state->position.data[row.use] :", suite_name="codegen", rewritten=True)
 # AL8 (07-2): a value never read given an empty range, so no register. 10-2's (b) made `_define` return `_add_range`'s
 # refusal.
-row("AL8 a value never read holding no register", "pyco/src/codegen/allocation.cpp",
+row("AL8 a value never read holding no register", "pyco-script/src/codegen/allocation.cpp",
     "                return _add_range(state, value, position, position + 1);",
     "                return _add_range(state, value, position, position);", suite_name="codegen", rewritten=True)
 # NM5, NM5s, NM6, NM6s (08-1b, AQ10): a pass's rebuilt function dropping `callable` or its module path, codegen's
 # suite and the spec's. 10-2's map seed (R8) gave `_empty_body` the function's seed.
 EMPTIED_10_2 = "            _empty_body(&rebuild.made, allocator, function->_constants.seed);\n"
-row("NM5 a pass dropping callable, in codegen", "pyco/src/ir/passes.cpp", EMPTIED_10_2, EMPTIED_10_2 + "            rebuild.made.callable = false;\n", suite_name="codegen", rewritten=True)
-row("NM5s a pass dropping callable, the spec", "pyco/src/ir/passes.cpp", EMPTIED_10_2, EMPTIED_10_2 + "            rebuild.made.callable = false;\n", suite_name="spec", rewritten=True)
-row("NM6 a pass dropping the module path, in codegen", "pyco/src/ir/passes.cpp", EMPTIED_10_2, EMPTIED_10_2 + "            rebuild.made.module_path_length = 0;\n", suite_name="codegen", rewritten=True)
-row("NM6s a pass dropping the module path, the spec", "pyco/src/ir/passes.cpp", EMPTIED_10_2, EMPTIED_10_2 + "            rebuild.made.module_path_length = 0;\n", suite_name="spec", rewritten=True)
+row("NM5 a pass dropping callable, in codegen", "pyco-script/src/ir/passes.cpp", EMPTIED_10_2, EMPTIED_10_2 + "            rebuild.made.callable = false;\n", suite_name="codegen", rewritten=True)
+row("NM5s a pass dropping callable, the spec", "pyco-script/src/ir/passes.cpp", EMPTIED_10_2, EMPTIED_10_2 + "            rebuild.made.callable = false;\n", suite_name="spec", rewritten=True)
+row("NM6 a pass dropping the module path, in codegen", "pyco-script/src/ir/passes.cpp", EMPTIED_10_2, EMPTIED_10_2 + "            rebuild.made.module_path_length = 0;\n", suite_name="codegen", rewritten=True)
+row("NM6s a pass dropping the module path, the spec", "pyco-script/src/ir/passes.cpp", EMPTIED_10_2, EMPTIED_10_2 + "            rebuild.made.module_path_length = 0;\n", suite_name="spec", rewritten=True)
 # HB6 (09-2): a diagnostic the list refused not refusing the compile, at the final `finish`, the one site 09-2 had.
 # 10-2's AQ31 root fix added the same `out_of_memory` test to the two early stops; the context, finish's options,
 # picks out the third of the three.
-row("HB6 a refused diagnostic not refusing the compile", "pyco/src/api/compiler.cpp",
+row("HB6 a refused diagnostic not refusing the compile", "pyco-script/src/api/compiler.cpp",
     "{.warnings_as_errors = options.warnings_as_errors}) && !diagnostics::out_of_memory(&compiler->diagnostics);",
     "{.warnings_as_errors = options.warnings_as_errors});", suite_name="api", rewritten=True)
 # GN11 (10-1): a planted trap kept beside constants, and float arithmetic on constants alone kept. R15's twin mode put

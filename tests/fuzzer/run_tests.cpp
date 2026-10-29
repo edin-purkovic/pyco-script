@@ -1,7 +1,7 @@
-// tests/fuzzer/run_tests.cpp - pyco-fuzzer-tests: the coverage-guided fuzzer's engine (plans/003 10-3) held to its
-// self-tests. Ten options of its own, eight for the ctest entries of the mapped file, the hang bound and the reduction
-// (cmake/pyco_fuzzer_crash.cmake, cmake/pyco_fuzzer_hang.cmake, cmake/pyco_fuzzer_reduction.cmake), are read before
-// the framework reads the rest:
+// tests/fuzzer/run_tests.cpp - pyco-script-fuzzer-tests: the coverage-guided fuzzer's engine (plans/003 10-3) held to
+// its self-tests. Ten options of its own, eight for the ctest entries of the mapped file, the hang bound and the
+// reduction (cmake/pyco_script_fuzzer_crash.cmake, cmake/pyco_script_fuzzer_hang.cmake,
+// cmake/pyco_script_fuzzer_reduction.cmake), are read before the framework reads the rest:
 //   --calibrate-planted=<K>  the planted target run on seeds 1 to K, printing what PLANTED_INPUTS must be (cases.h)
 //   --calibrate-keyword=<K>  the planted keyword run so, printing what KEYWORD_INPUTS must be
 //   --planted-hang=<file>    the engine run on the planted hang's target under a 200 ms bound, its input mapped to
@@ -26,7 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"the_planted_target_is_reached_with_feedback", the_planted_target_is_reached_with_feedback, false},
@@ -60,14 +60,14 @@ namespace
         fuzzer::result_t result = {};
         bool ran = fuzzer::run(heap_allocator(), planted::planted_crash, nullptr, {seeds, 1}, options, &result);
         core::destroy(&result.failing);
-        printf("pyco-fuzzer-tests: the planted crash's run ended without a trap, which it must not (the run %s)\n", ran ? "ran" : "could not run");
+        printf("pyco-script-fuzzer-tests: the planted crash's run ended without a trap, which it must not (the run %s)\n", ran ? "ran" : "could not run");
         return 1;
     }
 
     // A failure the target reports, two ways by its input's length: an input ending in 'Z' fails as "A" when it has 20
     // bytes or more, and as "B" when it has fewer. Reduced by any failure, its 100 bytes would go to "Z" alone, failing
-    // as "B"; reduced by the same failure, they stop at 20 (cmake/pyco_fuzzer_reduction.cmake). Not instrumented: it is
-    // never fuzzed, only replayed.
+    // as "B"; reduced by the same failure, they stop at 20 (cmake/pyco_script_fuzzer_reduction.cmake). Not
+    // instrumented: it is never fuzzed, only replayed.
     bool _planted_two_ways(void *user_data, const uint8_t *data, size_t size)
     {
         static_cast<void>(user_data);
@@ -89,7 +89,7 @@ namespace
         fuzzer::result_t result = {};
         bool ran = fuzzer::run(heap_allocator(), planted::planted_hang, nullptr, {seeds, 1}, options, &result);
         core::destroy(&result.failing);
-        printf("pyco-fuzzer-tests: the planted hang's run ended without the watchdog, which it must not (the run %s)\n", ran ? "ran" : "could not run");
+        printf("pyco-script-fuzzer-tests: the planted hang's run ended without the watchdog, which it must not (the run %s)\n", ran ? "ran" : "could not run");
         return 2;
     }
 
@@ -99,11 +99,11 @@ namespace
         bool read = fuzzer::read_mapped(path, &input);
         if (read)
         {
-            printf("pyco-fuzzer-tests: the mapped file holds %u bytes: %.*s\n", input.count, static_cast<int>(input.count), reinterpret_cast<const char *>(input.data));
+            printf("pyco-script-fuzzer-tests: the mapped file holds %u bytes: %.*s\n", input.count, static_cast<int>(input.count), reinterpret_cast<const char *>(input.data));
         }
         else
         {
-            printf("pyco-fuzzer-tests: the mapped file %s can't be read\n", path);
+            printf("pyco-script-fuzzer-tests: the mapped file %s can't be read\n", path);
         }
         core::destroy(&input);
         return read ? 0 : 1;
@@ -113,8 +113,8 @@ namespace
     {
         bool read = false;
         bool ran = fuzzer::replay(heap_allocator(), target, nullptr, path, &read);
-        printf("pyco-fuzzer-tests: replayed %s: %s\n", path, !read ? "it can't be read" : ran ? "no failure"
-                                                                                              : "a failure");
+        printf("pyco-script-fuzzer-tests: replayed %s: %s\n", path, !read ? "it can't be read" : ran ? "no failure"
+                                                                                                     : "a failure");
         return read ? 0 : 1;
     }
 
@@ -125,11 +125,11 @@ namespace
         core::array_t<uint8_t> input = {.allocator = heap_allocator()};
         if (!_debugger || !fuzzer::read_mapped(path, &input))
         {
-            printf("pyco-fuzzer-tests: the mapped file %s can't be read, or no --debugger was given\n", path);
+            printf("pyco-script-fuzzer-tests: the mapped file %s can't be read, or no --debugger was given\n", path);
             core::destroy(&input);
             return 1;
         }
-        printf("pyco-fuzzer-tests: the mapped file holds %u bytes: %.*s\n", input.count, static_cast<int>(input.count), reinterpret_cast<const char *>(input.data));
+        printf("pyco-script-fuzzer-tests: the mapped file holds %u bytes: %.*s\n", input.count, static_cast<int>(input.count), reinterpret_cast<const char *>(input.data));
         char candidate[1024];
         snprintf(candidate, sizeof(candidate), "%s.candidate", path);
         char command[4096];
@@ -137,15 +137,15 @@ namespace
         core::array_t<uint8_t> reduced = {.allocator = heap_allocator()};
         fuzzer::reduction_result_t result = {};
         bool made = fuzzer::reduce_in_processes(heap_allocator(), input.data, input.count, command, candidate, &reduced, &result);
-        printf("pyco-fuzzer-tests: the input %s%s\n", result.fails ? "fails: " : "does not fail when replayed", result.original);
+        printf("pyco-script-fuzzer-tests: the input %s%s\n", result.fails ? "fails: " : "does not fail when replayed", result.original);
         if (made)
         {
-            printf("pyco-fuzzer-tests: reduced to %u bytes in %u candidates: %.*s\n", reduced.count, result.candidates, static_cast<int>(reduced.count), reinterpret_cast<const char *>(reduced.data));
-            printf("pyco-fuzzer-tests: the reduced input fails: %s\n", result.reduced);
+            printf("pyco-script-fuzzer-tests: reduced to %u bytes in %u candidates: %.*s\n", reduced.count, result.candidates, static_cast<int>(reduced.count), reinterpret_cast<const char *>(reduced.data));
+            printf("pyco-script-fuzzer-tests: the reduced input fails: %s\n", result.reduced);
         }
         else if (result.fails)
         {
-            printf("pyco-fuzzer-tests: the reduction was refused, or the reduced input fails otherwise: %s\n", result.reduced);
+            printf("pyco-script-fuzzer-tests: the reduction was refused, or the reduced input fails otherwise: %s\n", result.reduced);
         }
         core::destroy(&input);
         core::destroy(&reduced);
@@ -159,7 +159,7 @@ namespace
         input[sizeof(input) - 1] = 'Z';
         const fuzzer::seed_t entry = {.data = input, .size = sizeof(input)};
         bool written = fuzzer::write_corpus(path, {&entry, 1});
-        printf("pyco-fuzzer-tests: the planted two-way input %s %s\n", written ? "written to" : "can't be written to", path);
+        printf("pyco-script-fuzzer-tests: the planted two-way input %s %s\n", written ? "written to" : "can't be written to", path);
         return written ? 0 : 1;
     }
 } // namespace
@@ -271,5 +271,5 @@ int main(int argument_count, char **arguments)
     {
         return _reduce(reduce_two_ways, "--replay-two-ways=");
     }
-    return test::run(CASES, PYCO_COUNT_OF(CASES), count, passed);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), count, passed);
 }

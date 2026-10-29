@@ -1,9 +1,9 @@
 #pragma once
 // evaluator/evaluator.h - the bytecode evaluator (plans/003 07 R10): a test oracle, in the tests and never in the
-// library, which the dependency check holds (no pyco::evaluator symbol may be in libpyco.a). It runs a program's
-// function on scalar arguments, instruction by instruction, every operation through core's evaluator by the opcode
-// table's evaluation column, with Lua-style windows of one register file (R2), the host's two limits as V14 counts
-// them, and its frames on a stack of its own, not C's (K3).
+// library, which the dependency check holds (no pyco_script::evaluator symbol may be in libpyco_script.a). It runs a
+// program's function on scalar arguments, instruction by instruction, every operation through core's evaluator by the
+// opcode table's evaluation column, with Lua-style windows of one register file (R2), the host's two limits as V14
+// counts them, and its frames on a stack of its own, not C's (K3).
 //
 // From 07-2 every example and both fuzzes run on bytecode by it, compared with the IR interpreter by its rule
 // (interpreter::same). It shares nothing with the VM but core's scalar operations and the opcode table.
@@ -12,9 +12,9 @@
 // that may be malformed, where a broken assumption is `malformed`; and trusting, for a program the verifier accepted,
 // where a broken one is a `gap`, the verifier's, in every build. Either way the outcome names the assumption.
 
-#include <pyco/src/bytecode/bytecode.h>
+#include <pyco-script/src/bytecode/bytecode.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace evaluator
     {
@@ -83,4 +83,4 @@ namespace pyco
         ran_t run(const bytecode::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome, mode_t mode = mode_t::checking);
         void destroy(outcome_t *outcome);
     } // namespace evaluator
-} // namespace pyco
+} // namespace pyco_script

@@ -17,7 +17,7 @@
 mkdir -p "$1" || exit 1
 W=$(cd "$1" && pwd)
 TREE=$(cd "$(dirname "$0")/../.." && pwd)
-BIN=$TREE/build/fuzz/bin/pyco-spec-tests
+BIN=$TREE/build/fuzz/bin/pyco-script-spec-tests
 BLOCK_INPUTS=$2
 SOURCE_INPUTS=$3
 FLIGHT=$4
@@ -44,7 +44,7 @@ if [ "$(swap_used)" -ge 3000 ]; then
 fi
 BLOCK_INPUTS=$((BLOCK_INPUTS * 4 / PROCESSES))
 SOURCE_INPUTS=$((SOURCE_INPUTS * 4 / PROCESSES))
-echo "$(date '+%Y-%m-%d %H:%M:%S') RUN BEGINS: the coverage long runs, $TARGETS: $PROCESSES processes of $([ $TARGETS = blocks ] && echo $BLOCK_INPUTS || echo $SOURCE_INPUTS) inputs at once (swap used $(swap_used) MB); crash reports before: $(ls ~/Library/Logs/DiagnosticReports | grep -cE '^pyco-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')" >> $LOG
+echo "$(date '+%Y-%m-%d %H:%M:%S') RUN BEGINS: the coverage long runs, $TARGETS: $PROCESSES processes of $([ $TARGETS = blocks ] && echo $BLOCK_INPUTS || echo $SOURCE_INPUTS) inputs at once (swap used $(swap_used) MB); crash reports before: $(ls ~/Library/Logs/DiagnosticReports | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')" >> $LOG
 echo "$(date '+%Y-%m-%d %H:%M:%S') memory at the start: $(memory)" >> $LOG
 echo $LOG >> $FLIGHT
 runs=""
@@ -102,5 +102,5 @@ for target in $TARGETS; do
     fi
 done
 echo "$(date '+%Y-%m-%d %H:%M:%S') memory at the end: $(memory); swap grew by $(( $(swap_used) - SWAP_AT_START )) MB" >> $LOG
-echo "$(date '+%Y-%m-%d %H:%M:%S') crash reports after: $(ls ~/Library/Logs/DiagnosticReports | grep -cE '^pyco-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')" >> $LOG
+echo "$(date '+%Y-%m-%d %H:%M:%S') crash reports after: $(ls ~/Library/Logs/DiagnosticReports | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')" >> $LOG
 echo "$(date '+%Y-%m-%d %H:%M:%S') RUN ENDED" >> $LOG

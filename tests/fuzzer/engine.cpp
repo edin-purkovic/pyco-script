@@ -4,7 +4,7 @@
 
 #include "fuzzer.h"
 
-#include <pyco/src/core/atomic.h>
+#include <pyco-script/src/core/atomic.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +18,7 @@
 #include <unistd.h>
 #endif
 
-namespace pyco
+namespace pyco_script
 {
     namespace fuzzer
     {
@@ -195,15 +195,15 @@ namespace pyco
 
             // A thread of its own watches the input running: past the bound it says so and ends the process, as the
             // generator's bound does, the mapped file holding the input. The bound is the input thread's processor
-            // time, not the wall clock's (pyco-62's ruling at 10-3-2): a hang in Pyco's code spins, and a machine that
-            // stalls a process, paging or not scheduling it, ends no input. The line names the input's number, so two
-            // runs of one seed that end so can be told apart: the same number is one slow input (R17), another is not.
-            // Every time the watch compares is one it read itself. It once read the clock and then the input's start,
-            // which the input thread had stored: an input begun between the two stored a start later than the watch's
-            // read, the difference wrapped, and the input was ended at once, as five of 10-3-2's redo's eight
-            // processes were within 35 s, the block target's inputs of tens of microseconds most. So the watch takes
-            // an input's first read as its start, one poll late at most, an input begun since (`runs`) starting it
-            // again, and a read that goes back or can't be made (0) is passed over.
+            // time, not the wall clock's (pyco-62's ruling at 10-3-2): a hang in Pyco Script's code spins, and a
+            // machine that stalls a process, paging or not scheduling it, ends no input. The line names the input's
+            // number, so two runs of one seed that end so can be told apart: the same number is one slow input (R17),
+            // another is not. Every time the watch compares is one it read itself. It once read the clock and then the
+            // input's start, which the input thread had stored: an input begun between the two stored a start later
+            // than the watch's read, the difference wrapped, and the input was ended at once, as five of 10-3-2's
+            // redo's eight processes were within 35 s, the block target's inputs of tens of microseconds most. So the
+            // watch takes an input's first read as its start, one poll late at most, an input begun since (`runs`)
+            // starting it again, and a read that goes back or can't be made (0) is passed over.
             struct _watch_t
             {
                 test::thread_clock_t input; // the thread inputs run on, run()'s caller
@@ -245,7 +245,7 @@ namespace pyco
                     }
                     if (now - started > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000)
                     {
-                        fprintf(stderr, "pyco-fuzzer: %s: input %u passed its %u ms bound of processor time, so the process ends; the mapped file holds it\n", watch->name, core::load_relaxed(&watch->index), watch->bound_milliseconds);
+                        fprintf(stderr, "pyco-script-fuzzer: %s: input %u passed its %u ms bound of processor time, so the process ends; the mapped file holds it\n", watch->name, core::load_relaxed(&watch->index), watch->bound_milliseconds);
                         fflush(stderr);
                         _Exit(1);
                     }
@@ -418,17 +418,17 @@ namespace pyco
             // The fixed weights, in _mutation_t's order (R18: fixed first); a mutation with nothing to work on falls
             // back to a bit.
             const uint32_t _WEIGHTS[] = {10, 8, 8, 6, 6, 5, 4, 10, 10, 8};
-            static_assert(PYCO_COUNT_OF(_WEIGHTS) == static_cast<uint32_t>(_mutation_t::count), "a weight for each mutation");
+            static_assert(PYCO_SCRIPT_COUNT_OF(_WEIGHTS) == static_cast<uint32_t>(_mutation_t::count), "a weight for each mutation");
 
             _mutation_t _draw(test::random_t *random)
             {
                 uint32_t total = 0;
-                for (uint32_t index = 0; index < PYCO_COUNT_OF(_WEIGHTS); index++)
+                for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_WEIGHTS); index++)
                 {
                     total += _WEIGHTS[index];
                 }
                 uint32_t point = test::below(random, total);
-                for (uint32_t index = 0; index < PYCO_COUNT_OF(_WEIGHTS); index++)
+                for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_WEIGHTS); index++)
                 {
                     if (point < _WEIGHTS[index])
                     {
@@ -450,7 +450,7 @@ namespace pyco
                     }
                     else
                     {
-                        PYCO_UNUSED(core::push(data, from[index]));
+                        PYCO_SCRIPT_UNUSED(core::push(data, from[index]));
                     }
                 }
             }
@@ -509,7 +509,7 @@ namespace pyco
                         // Inserted.
                         for (uint32_t index = 0; index < word.length && data->count < capacity; index++)
                         {
-                            PYCO_UNUSED(core::insert(data, at + index, static_cast<uint8_t>(word.data[index])));
+                            PYCO_SCRIPT_UNUSED(core::insert(data, at + index, static_cast<uint8_t>(word.data[index])));
                         }
                     }
                     else
@@ -544,7 +544,7 @@ namespace pyco
                     data->count = at;
                     for (uint32_t index = from; index < other.size && data->count < capacity; index++)
                     {
-                        PYCO_UNUSED(core::push(data, state->bytes.data[other.first + index]));
+                        PYCO_SCRIPT_UNUSED(core::push(data, state->bytes.data[other.first + index]));
                     }
                     return;
                 }
@@ -554,7 +554,7 @@ namespace pyco
                     uint32_t run = 1 + test::below(random, 8);
                     for (uint32_t index = 0; index < run && data->count < capacity; index++)
                     {
-                        PYCO_UNUSED(core::insert(data, at, static_cast<uint8_t>(test::next(random))));
+                        PYCO_SCRIPT_UNUSED(core::insert(data, at, static_cast<uint8_t>(test::next(random))));
                     }
                     return;
                 }
@@ -579,13 +579,13 @@ namespace pyco
                 }
                 if (data->count == 0)
                 {
-                    PYCO_UNUSED(core::push(data, static_cast<uint8_t>(test::next(random))));
+                    PYCO_SCRIPT_UNUSED(core::push(data, static_cast<uint8_t>(test::next(random))));
                     return;
                 }
                 uint32_t at = test::below(random, data->count);
                 if (mutation == _mutation_t::interesting)
                 {
-                    data->data[at] = _INTERESTING[test::below(random, PYCO_COUNT_OF(_INTERESTING))];
+                    data->data[at] = _INTERESTING[test::below(random, PYCO_SCRIPT_COUNT_OF(_INTERESTING))];
                 }
                 else if (mutation == _mutation_t::byte)
                 {
@@ -664,8 +664,8 @@ namespace pyco
                 for (uint32_t index = 0; index < state->entries.count; index++)
                 {
                     const _entry_t &entry = state->entries.data[index];
-                    PYCO_UNUSED(_run_one(state, state->bytes.data + entry.first, entry.size));
-                    PYCO_UNUSED(_new_bits(&state->seen));
+                    PYCO_SCRIPT_UNUSED(_run_one(state, state->bytes.data + entry.first, entry.size));
+                    PYCO_SCRIPT_UNUSED(_new_bits(&state->seen));
                 }
                 return true;
             }
@@ -680,7 +680,7 @@ namespace pyco
             {
                 const seed_t &entry = entries.data[order.data[index]];
                 clear_counters();
-                PYCO_UNUSED(target(user_data, entry.data, entry.size));
+                PYCO_SCRIPT_UNUSED(target(user_data, entry.data, entry.size));
                 if (_new_bits(&seen) > 0)
                 {
                     made = core::push(kept, order.data[index]);
@@ -724,7 +724,7 @@ namespace pyco
                 made = _map(options.mapped_path, capacity, &state.mapped);
                 if (!made)
                 {
-                    printf("pyco-fuzzer: %s: the mapped file %s can't be made\n", name, options.mapped_path);
+                    printf("pyco-script-fuzzer: %s: the mapped file %s can't be made\n", name, options.mapped_path);
                 }
             }
             _watch_t watch = {.input = {}, .runs = 0, .index = 0, .running = 0, .stop = 0, .bound_milliseconds = options.input_milliseconds, .name = name, .thread = {}};
@@ -772,7 +772,7 @@ namespace pyco
                 core::clear(&state.input);
                 for (uint32_t at = 0; at < base.size; at++)
                 {
-                    PYCO_UNUSED(core::push(&state.input, state.bytes.data[base.first + at]));
+                    PYCO_SCRIPT_UNUSED(core::push(&state.input, state.bytes.data[base.first + at]));
                 }
                 uint32_t stacked = 1 + test::below(&state.random, 4);
                 for (uint32_t step = 0; step < stacked; step++)
@@ -803,7 +803,7 @@ namespace pyco
                 if (options.progress_every > 0 && state.inputs % options.progress_every == 0)
                 {
                     double seconds = static_cast<double>(test::wall_nanoseconds() - started) / 1e9;
-                    printf("pyco-fuzzer: %s: %u inputs, %.0f a second, corpus %u, counters reached %u of %u, the last new coverage at input %u\n", name, state.inputs, seconds > 0 ? state.inputs / seconds : 0.0, state.entries.count, state.seen.reached,
+                    printf("pyco-script-fuzzer: %s: %u inputs, %.0f a second, corpus %u, counters reached %u of %u, the last new coverage at input %u\n", name, state.inputs, seconds > 0 ? state.inputs / seconds : 0.0, state.entries.count, state.seen.reached,
                            counter_count(), state.last_new);
                     // Out now, not when the process ends: a long run's output is a pipe, which stdio buffers whole,
                     // and its progress log must show each line as it comes (CLAUDE.md, "Nothing waits on stuck work").
@@ -837,7 +837,7 @@ namespace pyco
                 made = made && write_corpus(options.corpus_path, {views.data, views.count});
                 core::destroy(&views);
             }
-            printf("pyco-fuzzer: %s: ended after %u inputs on seed %llu: corpus %u (merged from %u), digest %016llx, counters reached %u of %u, the slowest input %.1f ms (%.1f ms of processor time)%s%s\n", name, state.inputs, static_cast<unsigned long long>(options.seed), state.entries.count, before, static_cast<unsigned long long>(result->digest), state.seen.reached, counter_count(), static_cast<double>(state.slowest) / 1e6, static_cast<double>(state.slowest_processor) / 1e6,
+            printf("pyco-script-fuzzer: %s: ended after %u inputs on seed %llu: corpus %u (merged from %u), digest %016llx, counters reached %u of %u, the slowest input %.1f ms (%.1f ms of processor time)%s%s\n", name, state.inputs, static_cast<unsigned long long>(options.seed), state.entries.count, before, static_cast<unsigned long long>(result->digest), state.seen.reached, counter_count(), static_cast<double>(state.slowest) / 1e6, static_cast<double>(state.slowest_processor) / 1e6,
                    instrumented() ? "" : " (not instrumented: a plain mutator)", result->failed ? ", a failure found" : "");
             _unmap(&state.mapped);
             test::release_thread_clock(state.clock);
@@ -983,4 +983,4 @@ namespace pyco
             return made;
         }
     } // namespace fuzzer
-} // namespace pyco
+} // namespace pyco_script

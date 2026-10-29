@@ -29,14 +29,14 @@ row("DI2 the dictionary emptied, on fuzz", "tests/fuzzer/dictionary.cpp",
 # The mapped file never written: the crash's and the hang's entries find no input on disk.
 row("MA1 the mapped file not written", FE,
     "                _write_mapped(&state->mapped, data, size);\n",
-    "                if (!_reversion)\n                {\n                    _write_mapped(&state->mapped, data, size);\n                }\n", flagged=True, suite_name="fuzzer", ctest="pyco-fuzzer-(crash|hang)")
+    "                if (!_reversion)\n                {\n                    _write_mapped(&state->mapped, data, size);\n                }\n", flagged=True, suite_name="fuzzer", ctest="pyco-script-fuzzer-(crash|hang)")
 # The merge keeping every entry: a copy of an entry adds nothing, and the merge's case requires it gone.
 row("ME1 the merge keeping every entry", FE,
     "                if (_new_bits(&seen) > 0)\n", "                if (_new_bits(&seen) > 0 || _reversion)\n", flagged=True, suite_name="fuzzer", preset="fuzz")
 # R19's watchdog never ending an input: the hang's entry runs past its time limit.
 row("WA1 the watchdog never ending an input", FE,
     "                    if (elapsed > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000)\n",
-    "                    if (elapsed > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000 && !_reversion)\n", flagged=True, suite_name="fuzzer", ctest="pyco-fuzzer-hang")
+    "                    if (elapsed > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000 && !_reversion)\n", flagged=True, suite_name="fuzzer", ctest="pyco-script-fuzzer-hang")
 # The reducer keeping no candidate: its case requires the five bytes alone.
 row("FR1 the reducer keeping no candidate", FE,
     "                    if (made && still_fails(user_data, candidate.data, candidate.count))\n",
@@ -48,9 +48,9 @@ row("FR1 the reducer keeping no candidate", FE,
 # are one row, as 10-2's RK1+RK3.
 row("FT1 compares traced outside the target, of two values and against 0", FC,
     "                if (!_tracing || constant == variable || constant == 0)\n",
-    "                if ((!_tracing && !_reversion) || constant == variable)\n", flagged=True, suite_name="fuzzer", preset="fuzz", ctest="pyco-fuzzer-runs-are-the-seeds",
+    "                if ((!_tracing && !_reversion) || constant == variable)\n", flagged=True, suite_name="fuzzer", preset="fuzz", ctest="pyco-script-fuzzer-runs-are-the-seeds",
     also=[(FC, "    void __sanitizer_cov_trace_cmp8(uint64_t first, uint64_t second)\n    {\n        static_cast<void>(first);\n        static_cast<void>(second);\n    }\n",
-           "    void __sanitizer_cov_trace_cmp8(uint64_t first, uint64_t second)\n    {\n        pyco::fuzzer::_compare(3, first, second);\n    }\n"),
+           "    void __sanitizer_cov_trace_cmp8(uint64_t first, uint64_t second)\n    {\n        pyco_script::fuzzer::_compare(3, first, second);\n    }\n"),
           (FE, "                uint64_t find = pair.variable;\n                uint64_t write = pair.constant;\n",
            "                bool forward = test::below(&state->random, 2) == 0;\n                uint64_t find = forward ? pair.variable : pair.constant;\n                uint64_t write = forward ? pair.constant : pair.variable;\n")])
 # The regions registered again on Mach-O: each counter counted once a module.
@@ -60,4 +60,4 @@ row("RG1 a region registered again", FC,
 # AQ48: the fresh seed the clock's second again, which four processes started at once share.
 row("SD1 the fresh seed the clock's second", "tests/test/test.cpp",
     "            return getentropy(seed, sizeof(*seed)) == 0;\n",
-    "            *seed = core::mix64(static_cast<uint64_t>(time(nullptr)));\n            return true;\n", suite_name="runner", ctest="pyco-runner-draws-fresh-seeds")
+    "            *seed = core::mix64(static_cast<uint64_t>(time(nullptr)));\n            return true;\n", suite_name="runner", ctest="pyco-script-runner-draws-fresh-seeds")

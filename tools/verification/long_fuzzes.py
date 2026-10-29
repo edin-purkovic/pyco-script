@@ -6,12 +6,12 @@
 # - `release`: R3's seven on release, each a fixed 2,000,000 as four processes of 500,000;
 # - `long`: then the coverage targets' long runs (coverage_long_runs.sh: blocks 4 x 54,000,000, then sources
 #   4 x 3,150,000, one target at a time, at the bounds compiled in, tests/spec/cases.h).
-# A group of four starts only while at most 6 Pyco test processes run on the machine (both sessions' and any other
-# Pyco run's), the long runs' four likewise, so no more than 10 run inputs; groups run in the order above. Swap and
-# free pages logged at the start and the end of the whole run and of each group; a hang or a limit hit while sharing is
-# rerun alone before it is called a finding. Every process is run by fuzz_run.py (lldb, its own session, a time limit,
-# survivors killed by their whole command line, its own log); the long runs by coverage_long_runs.sh. The builds are
-# the repository's own: build/sanitize, build/release and build/fuzz, as the presets left them.
+# A group of four starts only while at most 6 Pyco Script test processes run on the machine (both sessions' and any
+# other Pyco Script run's), the long runs' four likewise, so no more than 10 run inputs; groups run in the order above.
+# Swap and free pages logged at the start and the end of the whole run and of each group; a hang or a limit hit while
+# sharing is rerun alone before it is called a finding. Every process is run by fuzz_run.py (lldb, its own session, a
+# time limit, survivors killed by their whole command line, its own log); the long runs by coverage_long_runs.sh. The
+# builds are the repository's own: build/sanitize, build/release and build/fuzz, as the presets left them.
 # Usage: python3 -I tools/verification/long_fuzzes.py <scratch directory> [standing] [release] [long]
 # Logs go to <scratch directory>/long (start.log, one per process); the watchdog's list of logs in flight is
 # <scratch directory>/runs_in_flight.txt.
@@ -35,7 +35,7 @@ def say(line):
 
 # Our crash reports alone, by our binaries' exact names (the auditor's rule at 10-3-3b): another project's pyco-* binaries
 # write reports here too.
-OURS = re.compile(r"^pyco-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-")
+OURS = re.compile(r"^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-")
 
 def reports():
     return sum(1 for name in os.listdir(os.path.expanduser("~/Library/Logs/DiagnosticReports")) if OURS.match(name))
@@ -47,7 +47,7 @@ def memory():
 
 def running():
     names = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True).stdout.split("\n")
-    return sum(1 for name in names if re.search(r"/pyco-[a-z-]+-tests$", name.strip()))
+    return sum(1 for name in names if re.search(r"/pyco-script-[a-z-]+-tests$", name.strip()))
 
 def flight(add=(), remove=()):
     with lock:
@@ -66,7 +66,7 @@ def four(preset, suite, case, count, limit):
     with gate:
         wait_for(4)
         flight(add=paths)
-        say(f"{preset} {case}: four processes of {count} begin; {running()} Pyco processes running before; {memory()}")
+        say(f"{preset} {case}: four processes of {count} begin; {running()} Pyco Script processes running before; {memory()}")
         processes = []
         for path in paths:
             seed = int.from_bytes(os.urandom(4), "little")
@@ -98,7 +98,7 @@ def main():
     if "long" in which:
         with gate:
             wait_for(4)
-            say(f"the coverage long runs begin (coverage_long_runs.sh, its own log long/step2.log); {running()} Pyco processes running before; {memory()}")
+            say(f"the coverage long runs begin (coverage_long_runs.sh, its own log long/step2.log); {running()} Pyco Script processes running before; {memory()}")
             flight(add=[os.path.join(LOGS, "step2.log")])
         subprocess.run(["bash", LONG_RUNS, LOGS, "54000000", "3150000", os.path.join(S, "runs_in_flight.txt")], stdin=subprocess.DEVNULL)
         for line in open(os.path.join(LOGS, "step2.log"), encoding="utf-8"):

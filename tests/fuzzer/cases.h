@@ -1,7 +1,7 @@
 #pragma once
-// tests/fuzzer/cases.h - the cases of pyco-fuzzer-tests (plans/003 10-3, R22): the fuzzer's engine held to its planted
-// targets, its dictionary, its merge and its reducer. The mapped file's case is a ctest entry, since its target ends
-// the process (tests/CMakeLists.txt, cmake/pyco_fuzzer_crash.cmake).
+// tests/fuzzer/cases.h - the cases of pyco-script-fuzzer-tests (plans/003 10-3, R22): the fuzzer's engine held to its
+// planted targets, its dictionary, its merge and its reducer. The mapped file's case is a ctest entry, since its target
+// ends the process (tests/CMakeLists.txt, cmake/pyco_script_fuzzer_crash.cmake).
 
 #include "test/test.h"
 
@@ -21,20 +21,20 @@ constexpr uint32_t KEYWORD_INPUTS = 5 * 2043;
 constexpr uint32_t CALIBRATION_INPUTS = 4000000;
 
 // self_tests.cpp
-void the_planted_target_is_reached_with_feedback(pyco::test::context_t *context);
-void without_feedback_the_planted_target_is_not(pyco::test::context_t *context);
-void without_compares_its_magic_is_not(pyco::test::context_t *context);
-void each_counter_is_registered_once(pyco::test::context_t *context);
-void the_dictionary_is_the_token_tables(pyco::test::context_t *context);
-void a_merge_keeps_what_adds_coverage(pyco::test::context_t *context);
-void a_corpus_file_reads_back(pyco::test::context_t *context);
-void a_failure_signature_names_one_failure(pyco::test::context_t *context);
-void a_sleeping_input_is_not_ended(pyco::test::context_t *context);
-void a_quick_input_is_never_ended(pyco::test::context_t *context);
-void a_spinning_input_under_its_bound_is_not_ended(pyco::test::context_t *context);
-void a_failing_input_is_reduced(pyco::test::context_t *context);
-void the_planted_keyword_is_reached_with_the_dictionary(pyco::test::context_t *context);
-void without_the_dictionary_the_keyword_is_not(pyco::test::context_t *context);
+void the_planted_target_is_reached_with_feedback(pyco_script::test::context_t *context);
+void without_feedback_the_planted_target_is_not(pyco_script::test::context_t *context);
+void without_compares_its_magic_is_not(pyco_script::test::context_t *context);
+void each_counter_is_registered_once(pyco_script::test::context_t *context);
+void the_dictionary_is_the_token_tables(pyco_script::test::context_t *context);
+void a_merge_keeps_what_adds_coverage(pyco_script::test::context_t *context);
+void a_corpus_file_reads_back(pyco_script::test::context_t *context);
+void a_failure_signature_names_one_failure(pyco_script::test::context_t *context);
+void a_sleeping_input_is_not_ended(pyco_script::test::context_t *context);
+void a_quick_input_is_never_ended(pyco_script::test::context_t *context);
+void a_spinning_input_under_its_bound_is_not_ended(pyco_script::test::context_t *context);
+void a_failing_input_is_reduced(pyco_script::test::context_t *context);
+void the_planted_keyword_is_reached_with_the_dictionary(pyco_script::test::context_t *context);
+void without_the_dictionary_the_keyword_is_not(pyco_script::test::context_t *context);
 // Runs the planted target, or the planted keyword with the dictionary, with feedback and the compares on seeds 1 to
 // `seeds`, and prints what PLANTED_INPUTS or KEYWORD_INPUTS must be.
 int calibrate_planted(uint32_t seeds, bool keyword);

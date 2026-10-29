@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using code_t = diagnostics::code_t;
 
 static bool _is(core::string_view_t text, const char *expected)
@@ -37,16 +37,16 @@ void reach_tables_are_disjoint(test::context_t *context)
         parser += parses;
         checker += checks;
     }
-    PYCO_CHECK(context, disjoint);
-    PYCO_CHECK_EQUAL(context, lexer, 20u);
-    PYCO_CHECK_EQUAL(context, parser, 34u);
-    PYCO_CHECK_EQUAL(context, checker, 77u);
-    PYCO_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
-    PYCO_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
-    PYCO_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
-    PYCO_CHECK(context, spec::reached(code_t::e0501) && spec::reached(code_t::w0201) && spec::reached(code_t::w0401) && spec::reached(code_t::w0501) && spec::reached(code_t::w1702));
-    PYCO_CHECK(context, spec::phase_of(code_t::e0607) == spec::phase_t::checker && !spec::reached(code_t::e0607) && !spec::reached(code_t::e1801));
-    PYCO_CHECK(context, spec::built(spec::phase_t::lexer) && spec::built(spec::phase_t::parser) && spec::built(spec::phase_t::checker) && spec::built(spec::phase_t::run));
+    PYCO_SCRIPT_CHECK(context, disjoint);
+    PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 77u);
+    PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
+    PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
+    PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
+    PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0501) && spec::reached(code_t::w0201) && spec::reached(code_t::w0401) && spec::reached(code_t::w0501) && spec::reached(code_t::w1702));
+    PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0607) == spec::phase_t::checker && !spec::reached(code_t::e0607) && !spec::reached(code_t::e1801));
+    PYCO_SCRIPT_CHECK(context, spec::built(spec::phase_t::lexer) && spec::built(spec::phase_t::parser) && spec::built(spec::phase_t::checker) && spec::built(spec::phase_t::run));
 }
 
 void examples_are_resolved_from_main(test::context_t *context)
@@ -73,24 +73,24 @@ void examples_are_resolved_from_main(test::context_t *context)
                                   "}\n"
                                   "```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 2);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 2);
     spec::compiled_t compiled = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::compile(&specification, 0, &compiled));
-    PYCO_CHECK_EQUAL(context, source::file_count(&compiled.registry), 2u);
-    PYCO_CHECK(context, _is(source::file(&compiled.registry, 0).path, "main.pyco") && _is(source::file(&compiled.registry, 1).path, "shapes.pyco"));
-    PYCO_CHECK(context, compiled.example_files.count == 2 && compiled.example_files.data[1] == specification.examples.data[0].first_file + 2);
-    PYCO_REQUIRE(context, compiled.reported.count == 1);
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    PYCO_SCRIPT_CHECK_EQUAL(context, source::file_count(&compiled.registry), 2u);
+    PYCO_SCRIPT_CHECK(context, _is(source::file(&compiled.registry, 0).path, "main.pyco") && _is(source::file(&compiled.registry, 1).path, "shapes.pyco"));
+    PYCO_SCRIPT_CHECK(context, compiled.example_files.count == 2 && compiled.example_files.data[1] == specification.examples.data[0].first_file + 2);
+    PYCO_SCRIPT_REQUIRE(context, compiled.reported.count == 1);
     const spec::reported_t &reported = compiled.reported.data[0];
-    PYCO_CHECK(context, reported.file == specification.examples.data[0].first_file + 2 && reported.code == code_t::e0121 && reported.severity == diagnostics::severity_t::error);
-    PYCO_CHECK(context, reported.start == 24 && reported.end == 24); // the end of shapes.pyco, offsets of its own: nothing closes `(`
-    PYCO_CHECK(context, compiled.unsupported.length == 0);
+    PYCO_SCRIPT_CHECK(context, reported.file == specification.examples.data[0].first_file + 2 && reported.code == code_t::e0121 && reported.severity == diagnostics::severity_t::error);
+    PYCO_SCRIPT_CHECK(context, reported.start == 24 && reported.end == 24); // the end of shapes.pyco, offsets of its own: nothing closes `(`
+    PYCO_SCRIPT_CHECK(context, compiled.unsupported.length == 0);
     spec::destroy(&compiled);
     // Without `main`, E2006 at the end of main.pyco.
     compiled = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::compile(&specification, 1, &compiled));
-    PYCO_REQUIRE(context, compiled.reported.count == 1);
-    PYCO_CHECK(context, compiled.reported.data[0].code == code_t::e2006 && compiled.reported.data[0].start == specification.files.data[specification.examples.data[1].first_file].text.length);
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 1, &compiled));
+    PYCO_SCRIPT_REQUIRE(context, compiled.reported.count == 1);
+    PYCO_SCRIPT_CHECK(context, compiled.reported.data[0].code == code_t::e2006 && compiled.reported.data[0].start == specification.files.data[specification.examples.data[1].first_file].text.length);
     spec::destroy(&compiled);
     spec::destroy(&specification);
 }
@@ -119,8 +119,8 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
                                   "Y :: 2   # expect error E2006 at \"Y\"\n"
                                   "```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 4 && specification.examples.data[0].tag_count == 3);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 4 && specification.examples.data[0].tag_count == 3);
     const spec::tag_t &plus = specification.tags.data[0];
     const spec::tag_t &name = specification.tags.data[1];
     using severity_t = diagnostics::severity_t;
@@ -159,10 +159,10 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
         {{matching, semantic}, 2, {}, 0},                            // beyond the reach, matching its tag exactly
         {{matching, semantic_elsewhere}, 2, {kind_t::unreached}, 1}, // beyond the reach, and no tag expects it
     };
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(ROWS); row++)
     {
         spec::comparison_t comparison = {.mismatches = {.allocator = context->allocator}};
-        PYCO_REQUIRE(context, spec::compare(&specification, 0, {.data = ROWS[row].reported, .count = ROWS[row].count}, false, &comparison));
+        PYCO_SCRIPT_REQUIRE(context, spec::compare(&specification, 0, {.data = ROWS[row].reported, .count = ROWS[row].count}, false, &comparison));
         bool same = comparison.mismatches.count == ROWS[row].mismatches;
         for (uint32_t index = 0; index < comparison.mismatches.count && same; index++)
         {
@@ -172,36 +172,36 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
         {
             printf("row %u: %u mismatches\n", row, comparison.mismatches.count);
         }
-        PYCO_CHECK(context, same);
+        PYCO_SCRIPT_CHECK(context, same);
         // E0607 and the value wait whatever else happened; the checker comes first.
-        PYCO_CHECK(context, comparison.waits_for == spec::phase_t::checker);
+        PYCO_SCRIPT_CHECK(context, comparison.waits_for == spec::phase_t::checker);
         spec::destroy(&comparison);
     }
     // An unreported tag names its tag, and an untagged diagnostic its index in `reported`.
     spec::comparison_t comparison = {.mismatches = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, spec::compare(&specification, 0, {.data = &longer, .count = 1}, false, &comparison));
-    PYCO_CHECK(context, comparison.mismatches.count == 2 && comparison.mismatches.data[0].index == 0 && comparison.mismatches.data[1].index == specification.examples.data[0].first_tag);
+    PYCO_SCRIPT_REQUIRE(context, spec::compare(&specification, 0, {.data = &longer, .count = 1}, false, &comparison));
+    PYCO_SCRIPT_CHECK(context, comparison.mismatches.count == 2 && comparison.mismatches.data[0].index == 0 && comparison.mismatches.data[1].index == specification.examples.data[0].first_tag);
     // A trap is the run's to judge (compare_run), so it waits for nothing here; nor does an example with nothing to
     // expect and nothing reported.
-    PYCO_REQUIRE(context, spec::compare(&specification, 1, {.data = nullptr, .count = 0}, false, &comparison));
-    PYCO_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::none);
-    PYCO_REQUIRE(context, spec::compare(&specification, 2, {.data = nullptr, .count = 0}, false, &comparison));
-    PYCO_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::none);
+    PYCO_SCRIPT_REQUIRE(context, spec::compare(&specification, 1, {.data = nullptr, .count = 0}, false, &comparison));
+    PYCO_SCRIPT_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::none);
+    PYCO_SCRIPT_REQUIRE(context, spec::compare(&specification, 2, {.data = nullptr, .count = 0}, false, &comparison));
+    PYCO_SCRIPT_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::none);
     // A syntax diagnostic where none is tagged.
     spec::reported_t stray = {.file = specification.examples.data[2].first_file, .start = 0, .end = 4, .code = code_t::e0121, .severity = severity_t::error};
-    PYCO_REQUIRE(context, spec::compare(&specification, 2, {.data = &stray, .count = 1}, false, &comparison));
-    PYCO_CHECK(context, comparison.mismatches.count == 1 && comparison.mismatches.data[0].kind == kind_t::untagged);
+    PYCO_SCRIPT_REQUIRE(context, spec::compare(&specification, 2, {.data = &stray, .count = 1}, false, &comparison));
+    PYCO_SCRIPT_CHECK(context, comparison.mismatches.count == 1 && comparison.mismatches.data[0].kind == kind_t::untagged);
     // The subset rule (04 R5): in a compilation that ended `unsupported`, a tag of the checker's table may go unmet,
     // since it may stand in what was not checked, and waits; a syntax tag stays exact.
     const spec::tag_t &missing = specification.tags.data[specification.examples.data[3].first_tag + 1];
     spec::reported_t syntax = {.file = specification.tags.data[specification.examples.data[3].first_tag].file, .start = specification.tags.data[specification.examples.data[3].first_tag].start, .end = specification.tags.data[specification.examples.data[3].first_tag].end, .code = code_t::e0122, .severity = severity_t::error};
-    PYCO_CHECK(context, missing.code == code_t::e2006);
-    PYCO_REQUIRE(context, spec::compare(&specification, 3, {.data = &syntax, .count = 1}, false, &comparison));
-    PYCO_CHECK(context, comparison.mismatches.count == 1 && comparison.mismatches.data[0].kind == kind_t::unreported);
-    PYCO_REQUIRE(context, spec::compare(&specification, 3, {.data = &syntax, .count = 1}, true, &comparison));
-    PYCO_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::checker);
-    PYCO_REQUIRE(context, spec::compare(&specification, 3, {.data = nullptr, .count = 0}, true, &comparison));
-    PYCO_CHECK(context, comparison.mismatches.count == 1 && comparison.mismatches.data[0].kind == kind_t::unreported);
+    PYCO_SCRIPT_CHECK(context, missing.code == code_t::e2006);
+    PYCO_SCRIPT_REQUIRE(context, spec::compare(&specification, 3, {.data = &syntax, .count = 1}, false, &comparison));
+    PYCO_SCRIPT_CHECK(context, comparison.mismatches.count == 1 && comparison.mismatches.data[0].kind == kind_t::unreported);
+    PYCO_SCRIPT_REQUIRE(context, spec::compare(&specification, 3, {.data = &syntax, .count = 1}, true, &comparison));
+    PYCO_SCRIPT_CHECK(context, comparison.mismatches.count == 0 && comparison.waits_for == spec::phase_t::checker);
+    PYCO_SCRIPT_REQUIRE(context, spec::compare(&specification, 3, {.data = nullptr, .count = 0}, true, &comparison));
+    PYCO_SCRIPT_CHECK(context, comparison.mismatches.count == 1 && comparison.mismatches.data[0].kind == kind_t::unreported);
     spec::destroy(&comparison);
     spec::destroy(&specification);
 }
@@ -246,21 +246,21 @@ void verdicts_follow_v16(test::context_t *context)
         {true, false, false, phase_t::checker, "", &generics, verdict_t::unaccounted},
         {false, false, false, phase_t::none, "", nullptr, verdict_t::failed},
     };
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(ROWS); row++)
     {
         spec::comparison_t comparison = {.mismatches = {.allocator = context->allocator}, .waits_for = ROWS[row].waits_for};
-        PYCO_REQUIRE(context, !ROWS[row].mismatched || core::push(&comparison.mismatches, mismatch));
+        PYCO_SCRIPT_REQUIRE(context, !ROWS[row].mismatched || core::push(&comparison.mismatches, mismatch));
         verdict_t verdict = spec::verdict(ROWS[row].read, ROWS[row].accounted, &comparison, core::text(ROWS[row].unsupported), ROWS[row].entry);
         if (verdict != ROWS[row].verdict)
         {
             printf("row %u: verdict %u\n", row, static_cast<uint32_t>(verdict));
         }
-        PYCO_CHECK(context, verdict == ROWS[row].verdict);
+        PYCO_SCRIPT_CHECK(context, verdict == ROWS[row].verdict);
         spec::destroy(&comparison);
     }
-    PYCO_CHECK(context, !spec::fails(verdict_t::passed) && !spec::fails(verdict_t::pending) && !spec::fails(verdict_t::listed));
-    PYCO_CHECK(context, spec::fails(verdict_t::failed) && spec::fails(verdict_t::unlisted) && spec::fails(verdict_t::listed_supported) && spec::fails(verdict_t::other_feature) && spec::fails(verdict_t::none));
-    PYCO_CHECK(context, spec::fails(verdict_t::unaccounted));
+    PYCO_SCRIPT_CHECK(context, !spec::fails(verdict_t::passed) && !spec::fails(verdict_t::pending) && !spec::fails(verdict_t::listed));
+    PYCO_SCRIPT_CHECK(context, spec::fails(verdict_t::failed) && spec::fails(verdict_t::unlisted) && spec::fails(verdict_t::listed_supported) && spec::fails(verdict_t::other_feature) && spec::fails(verdict_t::none));
+    PYCO_SCRIPT_CHECK(context, spec::fails(verdict_t::unaccounted));
 }
 
 void examples_are_judged_whole(test::context_t *context)
@@ -287,28 +287,28 @@ void examples_are_judged_whole(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    zero := 0   # expect trap division_by_zero\n    return 7 / zero\n}\n```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_REQUIRE(context, specification.examples.count == 9 && specification.problems.count == 1 && specification.problems.data[0].example == 5);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 9 && specification.problems.count == 1 && specification.problems.data[0].example == 5);
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, spec::append_manifest_line(&text, &specification, 5, core::text("generics")) && core::append_byte(&text, '\n'));
+    PYCO_SCRIPT_REQUIRE(context, spec::append_manifest_line(&text, &specification, 5, core::text("generics")) && core::append_byte(&text, '\n'));
     spec::manifest_t manifest = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::view(&text)) && manifest.problems.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::view(&text)) && manifest.problems.count == 0);
     using verdict_t = spec::verdict_t;
     static const verdict_t VERDICTS[] = {verdict_t::passed, verdict_t::passed, verdict_t::pending, verdict_t::failed, verdict_t::failed, verdict_t::listed_supported, verdict_t::failed, verdict_t::passed, verdict_t::failed};
     static const spec::phase_t WAITS_FOR[] = {spec::phase_t::none, spec::phase_t::none, spec::phase_t::checker, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none, spec::phase_t::none};
-    for (uint32_t example = 0; example < PYCO_COUNT_OF(VERDICTS); example++)
+    for (uint32_t example = 0; example < PYCO_SCRIPT_COUNT_OF(VERDICTS); example++)
     {
         spec::judgement_t judgement = {};
-        PYCO_REQUIRE(context, spec::judge(context->allocator, &specification, &manifest, example, &judgement));
+        PYCO_SCRIPT_REQUIRE(context, spec::judge(context->allocator, &specification, &manifest, example, &judgement));
         if (judgement.verdict != VERDICTS[example] || judgement.comparison.waits_for != WAITS_FOR[example])
         {
             printf("example %u: verdict %u, waits for %u\n", example, static_cast<uint32_t>(judgement.verdict), static_cast<uint32_t>(judgement.comparison.waits_for));
         }
-        PYCO_CHECK(context, judgement.verdict == VERDICTS[example] && judgement.comparison.waits_for == WAITS_FOR[example]);
-        PYCO_CHECK(context, judgement.read == (example != 4) && (judgement.entry != nullptr) == (example == 5));
+        PYCO_SCRIPT_CHECK(context, judgement.verdict == VERDICTS[example] && judgement.comparison.waits_for == WAITS_FOR[example]);
+        PYCO_SCRIPT_CHECK(context, judgement.read == (example != 4) && (judgement.entry != nullptr) == (example == 5));
         // The wrong value, and the trap a line off, are each one unmet tag.
         bool unmet = example == 6 || example == 8;
-        PYCO_CHECK(context, !unmet || (judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::unmet));
+        PYCO_SCRIPT_CHECK(context, !unmet || (judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::unmet));
         spec::destroy(&judgement);
     }
     spec::destroy(&manifest);
@@ -324,10 +324,10 @@ void a_refused_judgement_is_no_mismatch(test::context_t *context)
     static const char CHAPTER[] = "```pyco\ntwice :: function(value int) int {\n    return value * 2\n}\n\nmain :: function() int {\n    small := 3\n    total := 0\n    {\n"
                                   "        defer { total += 1 }\n        for index in 0 ..< small {\n            total += twice(index)\n        }\n    }\n    return total\n}\n# expect: 7\n```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_REQUIRE(context, specification.examples.count == 1 && specification.problems.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 1 && specification.problems.count == 0);
     spec::manifest_t manifest = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text("")) && manifest.problems.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text("")) && manifest.problems.count == 0);
     bool clean = true;
     uint64_t refused = 1;
     for (; refused < 40000 && clean; refused++)
@@ -352,7 +352,7 @@ void a_refused_judgement_is_no_mismatch(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && refused >= 2 && refused < 40000);
+    PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 40000);
     spec::destroy(&manifest);
     spec::destroy(&specification);
 }
@@ -384,13 +384,13 @@ void errors_are_accounted_for(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    items := []int\n    return 0\n}\n```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
     spec::compiled_t compiled = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
     semantic::model_t *model = &compiled.model;
-    PYCO_REQUIRE(context, model->status == semantic::status_t::compiled && compiled.reported.count == 0);
-    PYCO_CHECK(context, spec::errors_accounted_for(model));
+    PYCO_SCRIPT_REQUIRE(context, model->status == semantic::status_t::compiled && compiled.reported.count == 0);
+    PYCO_SCRIPT_CHECK(context, spec::errors_accounted_for(model));
     // A node's type.
     core::array_t<semantic::type_t> *types = &model->files.data[0].types;
     uint32_t typed = 0;
@@ -398,46 +398,46 @@ void errors_are_accounted_for(test::context_t *context)
     {
         typed = types->data[node]._value != 0 ? node : 0;
     }
-    PYCO_REQUIRE(context, typed != 0);
+    PYCO_SCRIPT_REQUIRE(context, typed != 0);
     semantic::type_t kept = types->data[typed];
     types->data[typed] = semantic::TYPE_ERROR;
-    PYCO_CHECK(context, !spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(model));
     types->data[typed] = kept;
     // A declared symbol's type, and its flag.
     semantic::symbol_row_t *row = &model->symbols.data[model->first_declared];
     kept = row->type;
     row->type = semantic::TYPE_ERROR;
-    PYCO_CHECK(context, !spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(model));
     row->type = kept;
     row->flags |= semantic::SYMBOL_ERRONEOUS;
-    PYCO_CHECK(context, !spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(model));
     row->flags &= ~semantic::SYMBOL_ERRONEOUS;
-    PYCO_CHECK(context, spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, spec::errors_accounted_for(model));
     // A part of a type the table interned: a parameter's type, a result, and a `results` type's type.
     const semantic::type_t parts[] = {semantic::TYPE_INT32, semantic::TYPE_ERROR};
     const semantic::parameter_mode_t modes[] = {semantic::parameter_mode_t::value, semantic::parameter_mode_t::value};
     semantic::type_t made = {0};
-    PYCO_REQUIRE(context, semantic::intern_signature(&model->types, {.data = parts, .count = 2}, {.data = modes, .count = 2}, semantic::TYPE_INT32, &made));
-    PYCO_CHECK(context, !spec::errors_accounted_for(model));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&model->types, {.data = parts, .count = 2}, {.data = modes, .count = 2}, semantic::TYPE_INT32, &made));
+    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(model));
     spec::destroy(&compiled);
     compiled = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::compile(&specification, 0, &compiled));
-    PYCO_REQUIRE(context, semantic::intern_signature(&compiled.model.types, {.data = parts, .count = 1}, {.data = modes, .count = 1}, semantic::TYPE_ERROR, &made));
-    PYCO_CHECK(context, !spec::errors_accounted_for(&compiled.model));
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&compiled.model.types, {.data = parts, .count = 1}, {.data = modes, .count = 1}, semantic::TYPE_ERROR, &made));
+    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
     compiled = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::compile(&specification, 0, &compiled));
-    PYCO_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
-    PYCO_CHECK(context, !spec::errors_accounted_for(&compiled.model));
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
+    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
     // An error reported, and `unsupported` (06's E0607, M4's), each with the error type in the model.
     for (uint32_t example = 1; example < 3; example++)
     {
         compiled = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, spec::compile(&specification, example, &compiled));
+        PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, example, &compiled));
         semantic::status_t status = example == 1 ? semantic::status_t::failed : semantic::status_t::unsupported;
-        PYCO_CHECK(context, compiled.model.status == status && _types_hold_error(&compiled.model));
-        PYCO_CHECK(context, spec::errors_accounted_for(&compiled.model));
+        PYCO_SCRIPT_CHECK(context, compiled.model.status == status && _types_hold_error(&compiled.model));
+        PYCO_SCRIPT_CHECK(context, spec::errors_accounted_for(&compiled.model));
         spec::destroy(&compiled);
     }
     spec::destroy(&specification);
@@ -448,23 +448,23 @@ void manifest_hash_is_fnv1a_of_the_block_as_written(test::context_t *context)
     // FNV-1a 64's published values, and a block's bytes as tests/spec/unsupported.txt's header defines them: from the
     // line after the opening fence to the closing fence's line, the last line feed included, `pyco-bytes` undecoded.
     // The expected hashes were computed apart from this code.
-    PYCO_CHECK(context, spec::manifest_hash(core::text("")) == 0xcbf29ce484222325u);
-    PYCO_CHECK(context, spec::manifest_hash(core::text("a")) == 0xaf63dc4c8601ec8cu);
-    PYCO_CHECK(context, spec::manifest_hash(core::text("foobar")) == 0x85944171f73967e8u);
+    PYCO_SCRIPT_CHECK(context, spec::manifest_hash(core::text("")) == 0xcbf29ce484222325u);
+    PYCO_SCRIPT_CHECK(context, spec::manifest_hash(core::text("a")) == 0xaf63dc4c8601ec8cu);
+    PYCO_SCRIPT_CHECK(context, spec::manifest_hash(core::text("foobar")) == 0x85944171f73967e8u);
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco-bytes\nmain\\x41\n```\n\n```pyco\nmain 0\n```\n", &specification));
-    PYCO_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 2);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco-bytes\nmain\\x41\n```\n\n```pyco\nmain 0\n```\n", &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 2);
     uint64_t hash = specification.examples.data[0].hash;
-    PYCO_CHECK(context, hash == 0x9fa8d789a374ab43u); // `main\x41` and its line feed
-    PYCO_CHECK(context, hash != 0x75ffa238d01e483bu); // not without the line feed
-    PYCO_CHECK(context, hash != 0xa9105273e88cfaf3u); // nor decoded, `mainA`
+    PYCO_SCRIPT_CHECK(context, hash == 0x9fa8d789a374ab43u); // `main\x41` and its line feed
+    PYCO_SCRIPT_CHECK(context, hash != 0x75ffa238d01e483bu); // not without the line feed
+    PYCO_SCRIPT_CHECK(context, hash != 0xa9105273e88cfaf3u); // nor decoded, `mainA`
     core::string_builder_t line = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, spec::append_manifest_line(&line, &specification, 0, core::text("generics")));
-    PYCO_CHECK(context, _is(core::view(&line), "fixture.md#fixture 9fa8d789a374ab43 generics"));
+    PYCO_SCRIPT_REQUIRE(context, spec::append_manifest_line(&line, &specification, 0, core::text("generics")));
+    PYCO_SCRIPT_CHECK(context, _is(core::view(&line), "fixture.md#fixture 9fa8d789a374ab43 generics"));
     // A hash below 2^60 keeps its leading zero: always 16 digits.
     core::clear(&line);
-    PYCO_REQUIRE(context, spec::append_manifest_line(&line, &specification, 1, core::text("generics")));
-    PYCO_CHECK(context, _is(core::view(&line), "fixture.md#fixture 0a1a88f5f9382a16 generics"));
+    PYCO_SCRIPT_REQUIRE(context, spec::append_manifest_line(&line, &specification, 1, core::text("generics")));
+    PYCO_SCRIPT_CHECK(context, _is(core::view(&line), "fixture.md#fixture 0a1a88f5f9382a16 generics"));
     core::destroy(&line);
     spec::destroy(&specification);
 }
@@ -484,17 +484,17 @@ void manifest_lines_are_read_against_the_specification(test::context_t *context)
                                   "\n"
                                   "```pyco\ntwo\n```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
     char lines[3][96];
     for (uint32_t example = 0; example < 3; example++)
     {
         core::string_builder_t line = {.bytes = {.allocator = context->allocator}};
-        PYCO_REQUIRE(context, spec::append_manifest_line(&line, &specification, example, core::text("generics")));
+        PYCO_SCRIPT_REQUIRE(context, spec::append_manifest_line(&line, &specification, example, core::text("generics")));
         snprintf(lines[example], sizeof(lines[example]), "%.*s", static_cast<int>(line.bytes.count), line.bytes.data);
         core::destroy(&line);
     }
-    PYCO_CHECK(context, core::starts_with(core::text(lines[1]), core::text("fixture.md#second ")));
+    PYCO_SCRIPT_CHECK(context, core::starts_with(core::text(lines[1]), core::text("fixture.md#second ")));
     // `fixture.md#first ` is 17 characters, and the hash the 16 after them.
     char hash_of_first[17];
     snprintf(hash_of_first, sizeof(hash_of_first), "%.16s", lines[0] + 17);
@@ -521,14 +521,14 @@ void manifest_lines_are_read_against_the_specification(test::context_t *context)
     snprintf(rows[5].message, sizeof(rows[5].message), "the line is out of the specification's order: its example comes before line 1's");
     snprintf(rows[6].message, sizeof(rows[6].message), "%s", MALFORMED);
     static const uint32_t LINES[] = {1, 3, 1, 1, 2, 2, 1};
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(rows); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(rows); row++)
     {
         rows[row].line = LINES[row];
     }
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(rows); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(rows); row++)
     {
         spec::manifest_t manifest = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text(rows[row].text)));
+        PYCO_SCRIPT_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text(rows[row].text)));
         bool reported = manifest.problems.count == 1 && manifest.problems.data[0].line == rows[row].line && _is(manifest.problems.data[0].message, rows[row].message) &&
                         _is(manifest.problems.data[0].path, "tests/spec/unsupported.txt");
         if (!reported)
@@ -540,7 +540,7 @@ void manifest_lines_are_read_against_the_specification(test::context_t *context)
             }
             printf("\n");
         }
-        PYCO_CHECK(context, reported);
+        PYCO_SCRIPT_CHECK(context, reported);
         spec::destroy(&manifest);
     }
     // A good one: comments, an empty line, and two lines in order, read from text gone once it is read, as the
@@ -548,15 +548,15 @@ void manifest_lines_are_read_against_the_specification(test::context_t *context)
     char good[256];
     snprintf(good, sizeof(good), "# the header\n\n%s\n%s\n", lines[0], lines[2]);
     core::string_builder_t copy = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, core::append(&copy, core::text(good)));
+    PYCO_SCRIPT_REQUIRE(context, core::append(&copy, core::text(good)));
     spec::manifest_t manifest = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::view(&copy)));
+    PYCO_SCRIPT_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::view(&copy)));
     memset(copy.bytes.data, 'x', copy.bytes.count);
     core::destroy(&copy);
-    PYCO_CHECK(context, manifest.problems.count == 0 && manifest.entries.count == 2);
+    PYCO_SCRIPT_CHECK(context, manifest.problems.count == 0 && manifest.entries.count == 2);
     const spec::manifest_entry_t *first = spec::entry_for(&manifest, 0);
-    PYCO_CHECK(context, first && first->line == 3 && _is(first->feature, "generics") && _is(first->anchor, "first") && _is(first->file, "fixture.md"));
-    PYCO_CHECK(context, !spec::entry_for(&manifest, 1) && spec::entry_for(&manifest, 2) && spec::entry_for(&manifest, 2)->line == 4);
+    PYCO_SCRIPT_CHECK(context, first && first->line == 3 && _is(first->feature, "generics") && _is(first->anchor, "first") && _is(first->file, "fixture.md"));
+    PYCO_SCRIPT_CHECK(context, !spec::entry_for(&manifest, 1) && spec::entry_for(&manifest, 2) && spec::entry_for(&manifest, 2)->line == 4);
     spec::destroy(&manifest);
     spec::destroy(&specification);
 }

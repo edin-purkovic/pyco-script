@@ -1,6 +1,6 @@
-// tests/syntax/parser_tests.cpp - the parser's cases (pyco/src/syntax/parser.cpp), listed in run_tests.cpp's table: the
-// tree of every construct as its dump and the invariants a tree keeps, each syntax diagnostic the parser owns with its
-// fix, recovery, the nesting bound and the stack it leaves (plans/003 02 R4), refusal, and a fuzz smoke.
+// tests/syntax/parser_tests.cpp - the parser's cases (pyco-script/src/syntax/parser.cpp), listed in run_tests.cpp's
+// table: the tree of every construct as its dump and the invariants a tree keeps, each syntax diagnostic the parser
+// owns with its fix, recovery, the nesting bound and the stack it leaves (plans/003 02 R4), refusal, and a fuzz smoke.
 
 #include "cases.h"
 
@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using code_t = diagnostics::code_t;
 
 // One file parsed, with everything it needs.
@@ -1246,7 +1246,7 @@ void parser_builds_each_constructs_tree(test::context_t *context)
         all = all && right;
         _destroy(&parsed);
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
 }
 
 void parser_tree_reads_through_its_layout(test::context_t *context)
@@ -1255,18 +1255,18 @@ void parser_tree_reads_through_its_layout(test::context_t *context)
     // chain's operator is the token before each later operand.
     _parsed_t parsed = {};
     _parse(context, "X :: a + b - c\nY :: f(1, 2)", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 0);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 0);
     const syntax::tree_t *tree = &parsed.tree;
-    PYCO_REQUIRE(context, syntax::kind(tree->nodes.data[0]) == syntax::node_kind_t::module && syntax::child_count(tree, 0) == 2);
+    PYCO_SCRIPT_REQUIRE(context, syntax::kind(tree->nodes.data[0]) == syntax::node_kind_t::module && syntax::child_count(tree, 0) == 2);
     uint32_t first = syntax::child(tree, 0, 0);
-    PYCO_REQUIRE(context, syntax::child_count(tree, first) == 2 && syntax::kind(tree->nodes.data[syntax::child(tree, first, 0)]) == syntax::node_kind_t::name);
+    PYCO_SCRIPT_REQUIRE(context, syntax::child_count(tree, first) == 2 && syntax::kind(tree->nodes.data[syntax::child(tree, first, 0)]) == syntax::node_kind_t::name);
     uint32_t sum = syntax::child(tree, first, 1);
-    PYCO_REQUIRE(context, first != 0 && syntax::kind(tree->nodes.data[sum]) == syntax::node_kind_t::sum && syntax::child_count(tree, sum) == 3);
+    PYCO_SCRIPT_REQUIRE(context, first != 0 && syntax::kind(tree->nodes.data[sum]) == syntax::node_kind_t::sum && syntax::child_count(tree, sum) == 3);
     const syntax::node_t &third = tree->nodes.data[syntax::child(tree, sum, 2)];
-    PYCO_CHECK(context, syntax::kind(tree->tokens.tokens.data[third.first_token - 1]) == syntax::token_kind_t::minus);
-    PYCO_CHECK(context, _is(source::text(&parsed.registry, syntax::range(tree, sum)), "a + b - c"));
-    PYCO_CHECK(context, syntax::node_kind_count() > 50 && _is(syntax::node_name(syntax::node_kind_t::logic_and), "and"));
-    PYCO_CHECK(context, sizeof(syntax::node_t) == 20);
+    PYCO_SCRIPT_CHECK(context, syntax::kind(tree->tokens.tokens.data[third.first_token - 1]) == syntax::token_kind_t::minus);
+    PYCO_SCRIPT_CHECK(context, _is(source::text(&parsed.registry, syntax::range(tree, sum)), "a + b - c"));
+    PYCO_SCRIPT_CHECK(context, syntax::node_kind_count() > 50 && _is(syntax::node_name(syntax::node_kind_t::logic_and), "and"));
+    PYCO_SCRIPT_CHECK(context, sizeof(syntax::node_t) == 20);
     _destroy(&parsed);
 }
 
@@ -1307,7 +1307,7 @@ void parser_reads_line_endings_as_01_says(test::context_t *context)
         all = all && right;
         _destroy(&parsed);
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
     // A `{` on the next line is no literal's: the definition ended at `point`, and the braces are a block, a statement
     // at the module level, which E0213 refuses (the checker's, R16).
     struct split_t
@@ -1475,14 +1475,14 @@ void parser_reads_idioms_as_they_meant(test::context_t *context)
         all = all && right;
         _destroy(&parsed);
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
     // E1701's fix where the late import shares its line: the import alone moves, after the imports at the top.
     _parsed_t parsed = {};
     _parse(context, "import a\nX :: 1 import b", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
     diagnostics::diagnostic_t late = diagnostics::diagnostic(&parsed.diagnostics, 1);
     char fixed[64];
-    PYCO_CHECK(context, late.code == code_t::e1701 && late.fixes.count == 1 && _applied(&parsed, late.fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "import a\nimport b\nX :: 1") == 0);
+    PYCO_SCRIPT_CHECK(context, late.code == code_t::e1701 && late.fixes.count == 1 && _applied(&parsed, late.fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "import a\nimport b\nX :: 1") == 0);
     _destroy(&parsed);
 }
 
@@ -1494,9 +1494,9 @@ void parser_reads_keywords_as_annotation_names(test::context_t *context)
     const char *source = "@export @match(1)\n@ if\nX :: 1";
     _parsed_t parsed = {};
     _parse(context, source, &parsed);
-    PYCO_REQUIRE(context, parsed.parsed);
-    PYCO_CHECK_EQUAL(context, diagnostics::count(&parsed.diagnostics), 0u);
-    PYCO_CHECK(context, _dumps_as(context, &parsed, source, R"dump((module 1:1-3:7
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed);
+    PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::count(&parsed.diagnostics), 0u);
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &parsed, source, R"dump((module 1:1-3:7
   (definition 1:1-3:7
     (annotation 1:1-1:8
       (name export 1:2-1:8))
@@ -1512,17 +1512,17 @@ void parser_reads_keywords_as_annotation_names(test::context_t *context)
     uint32_t found = 0;
     for (uint32_t node = 0; node < parsed.tree.nodes.count; node++)
     {
-        if (syntax::kind(parsed.tree.nodes.data[node]) != syntax::node_kind_t::annotation || found == PYCO_COUNT_OF(names))
+        if (syntax::kind(parsed.tree.nodes.data[node]) != syntax::node_kind_t::annotation || found == PYCO_SCRIPT_COUNT_OF(names))
         {
             continue;
         }
         const syntax::token_t &token = parsed.tree.tokens.tokens.data[parsed.tree.nodes.data[syntax::child(&parsed.tree, node, 0)].first_token];
         core::name_t name = {};
-        PYCO_REQUIRE(context, core::intern(&parsed.interner, core::text(names[found]), &name));
-        PYCO_CHECK(context, (syntax::token_flags(syntax::kind(token)) & syntax::TOKEN_KEYWORD) && token.payload == name._value);
+        PYCO_SCRIPT_REQUIRE(context, core::intern(&parsed.interner, core::text(names[found]), &name));
+        PYCO_SCRIPT_CHECK(context, (syntax::token_flags(syntax::kind(token)) & syntax::TOKEN_KEYWORD) && token.payload == name._value);
         found++;
     }
-    PYCO_CHECK_EQUAL(context, found, 3u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, found, 3u);
     _destroy(&parsed);
 }
 
@@ -1547,19 +1547,19 @@ void parser_attaches_documentation(test::context_t *context)
     // its own.
     _parsed_t parsed = {};
     _parse(context, "# The state of one mover.\n@test_note\nmover :: struct {\n    # How fast it goes.\n    speed float,\n    heading float,\n}\n\n# Steps it.\nstep :: function(\n    # How far.\n    amount float,\n) {\n}\nX :: 1", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 0 && syntax::child_count(&parsed.tree, 0) == 3);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 0 && syntax::child_count(&parsed.tree, 0) == 3);
     const syntax::tree_t *tree = &parsed.tree;
     uint32_t mover = syntax::child(tree, 0, 0);
     uint32_t step = syntax::child(tree, 0, 1);
-    PYCO_REQUIRE(context, syntax::kind(tree->nodes.data[mover]) == syntax::node_kind_t::struct_definition && syntax::child_count(tree, mover) == 4);
-    PYCO_REQUIRE(context, syntax::kind(tree->nodes.data[step]) == syntax::node_kind_t::function_definition);
+    PYCO_SCRIPT_REQUIRE(context, syntax::kind(tree->nodes.data[mover]) == syntax::node_kind_t::struct_definition && syntax::child_count(tree, mover) == 4);
+    PYCO_SCRIPT_REQUIRE(context, syntax::kind(tree->nodes.data[step]) == syntax::node_kind_t::function_definition);
     uint32_t amount = syntax::child(tree, syntax::child(tree, step, 1), 0);
-    PYCO_CHECK(context, _documented_as(&parsed, mover, "# The state of one mover."));
-    PYCO_CHECK(context, _documented_as(&parsed, syntax::child(tree, mover, 2), "# How fast it goes."));
-    PYCO_CHECK(context, _documented_as(&parsed, syntax::child(tree, mover, 3), nullptr));
-    PYCO_CHECK(context, _documented_as(&parsed, step, "# Steps it."));
-    PYCO_CHECK(context, _documented_as(&parsed, amount, "# How far."));
-    PYCO_CHECK(context, _documented_as(&parsed, syntax::child(tree, 0, 2), nullptr));
+    PYCO_SCRIPT_CHECK(context, _documented_as(&parsed, mover, "# The state of one mover."));
+    PYCO_SCRIPT_CHECK(context, _documented_as(&parsed, syntax::child(tree, mover, 2), "# How fast it goes."));
+    PYCO_SCRIPT_CHECK(context, _documented_as(&parsed, syntax::child(tree, mover, 3), nullptr));
+    PYCO_SCRIPT_CHECK(context, _documented_as(&parsed, step, "# Steps it."));
+    PYCO_SCRIPT_CHECK(context, _documented_as(&parsed, amount, "# How far."));
+    PYCO_SCRIPT_CHECK(context, _documented_as(&parsed, syntax::child(tree, 0, 2), nullptr));
     _destroy(&parsed);
 }
 
@@ -1733,7 +1733,7 @@ void parser_reports_each_of_its_diagnostics(test::context_t *context)
         all = all && right;
         _destroy(&parsed);
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
 }
 
 void parser_words_for_operators_fix_together(test::context_t *context)
@@ -1742,31 +1742,31 @@ void parser_words_for_operators_fix_together(test::context_t *context)
     // give `a || (b && c)`, never E0312's `a || b && c` (R14). E0314's note points to math.pow.
     _parsed_t parsed = {};
     _parse(context, "X :: a or b and c", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
     diagnostics::diagnostic_t first = diagnostics::diagnostic(&parsed.diagnostics, 0);
     diagnostics::diagnostic_t second = diagnostics::diagnostic(&parsed.diagnostics, 1);
     char fixed[128];
-    PYCO_CHECK(context, first.code == code_t::e0313 && _is(source::text(&parsed.registry, first.range), "or"));
-    PYCO_CHECK(context, _applied(&parsed, first.fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "X :: a || b and c") == 0);
-    PYCO_CHECK(context, second.code == code_t::e0313 && _applied(&parsed, second.fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "X :: a or (b && c)") == 0);
+    PYCO_SCRIPT_CHECK(context, first.code == code_t::e0313 && _is(source::text(&parsed.registry, first.range), "or"));
+    PYCO_SCRIPT_CHECK(context, _applied(&parsed, first.fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "X :: a || b and c") == 0);
+    PYCO_SCRIPT_CHECK(context, second.code == code_t::e0313 && _applied(&parsed, second.fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "X :: a or (b && c)") == 0);
     _destroy(&parsed);
     _parse(context, "X :: (a)or(b) and c", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
-    PYCO_CHECK(context, _applied(&parsed, diagnostics::diagnostic(&parsed.diagnostics, 1).fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "X :: (a)or((b) && c)") == 0);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
+    PYCO_SCRIPT_CHECK(context, _applied(&parsed, diagnostics::diagnostic(&parsed.diagnostics, 1).fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "X :: (a)or((b) && c)") == 0);
     _destroy(&parsed);
     _parse(context, "X :: a and b or c", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
-    PYCO_CHECK(context, _applied(&parsed, diagnostics::diagnostic(&parsed.diagnostics, 1).fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "X :: (a and b) || c") == 0);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
+    PYCO_SCRIPT_CHECK(context, _applied(&parsed, diagnostics::diagnostic(&parsed.diagnostics, 1).fixes.data[0], fixed, sizeof(fixed)) && strcmp(fixed, "X :: (a and b) || c") == 0);
     _destroy(&parsed);
     _parse(context, "X :: a ** 2", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
-    PYCO_CHECK(context, diagnostics::diagnostic(&parsed.diagnostics, 0).notes.count == 1);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
+    PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&parsed.diagnostics, 0).notes.count == 1);
     _destroy(&parsed);
     // E0410's two fixes, both manual, since only the author knows which end was meant.
     _parse(context, "X :: a[1..3]", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
     diagnostics::diagnostic_t range_fixes = diagnostics::diagnostic(&parsed.diagnostics, 0);
-    PYCO_CHECK(context, range_fixes.fixes.count == 2 && _applied(&parsed, range_fixes.fixes.data[1], fixed, sizeof(fixed)) && strcmp(fixed, "X :: a[1..=3]") == 0);
+    PYCO_SCRIPT_CHECK(context, range_fixes.fixes.count == 2 && _applied(&parsed, range_fixes.fixes.data[1], fixed, sizeof(fixed)) && strcmp(fixed, "X :: a[1..=3]") == 0);
     _destroy(&parsed);
 }
 
@@ -1775,7 +1775,7 @@ void parser_mixes_read_as_c_reads_them(test::context_t *context)
     // E0312's tree is what its fix writes, so the checker sees the fixed program and reports nothing more.
     _parsed_t parsed = {};
     _parse(context, "X :: a + b << 2", &parsed);
-    PYCO_CHECK(context, _dumps_as(context, &parsed, "X :: a + b << 2", R"dump((module 1:1-1:16
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &parsed, "X :: a + b << 2", R"dump((module 1:1-1:16
   (definition 1:1-1:16
     (name X 1:1-1:2)
     (shift 1:6-1:16
@@ -1786,7 +1786,7 @@ void parser_mixes_read_as_c_reads_them(test::context_t *context)
 )dump"));
     _destroy(&parsed);
     _parse(context, "X :: a || b && c", &parsed);
-    PYCO_CHECK(context, _dumps_as(context, &parsed, "X :: a || b && c", R"dump((module 1:1-1:17
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &parsed, "X :: a || b && c", R"dump((module 1:1-1:17
   (definition 1:1-1:17
     (name X 1:1-1:2)
     (or 1:6-1:17
@@ -1806,8 +1806,8 @@ void parser_reports_one_error_per_statement(test::context_t *context)
     // afresh. A missing `)` is assumed at the line that goes on without it (R3).
     _parsed_t parsed = {};
     _parse(context, "X :: (1 + 2\nY :: 3\nZ :: ) + )\nW :: 4", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
-    PYCO_CHECK(context, _dumps_as(context, &parsed, "recovery", R"dump((module 1:1-4:7
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &parsed, "recovery", R"dump((module 1:1-4:7
   (error 1:1-1:12)
   (definition 2:1-2:7
     (name Y 2:1-2:2)
@@ -1821,13 +1821,13 @@ void parser_reports_one_error_per_statement(test::context_t *context)
     // Brackets opened while skipping are skipped to their match, line endings inside them included: the one after `3`
     // could end a line outside them.
     _parse(context, "X :: 1 1 (2,\n3\n)\nY :: 4", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
-    PYCO_CHECK(context, syntax::child_count(&parsed.tree, 0) == 2 && syntax::kind(parsed.tree.nodes.data[syntax::child(&parsed.tree, 0, 1)]) == syntax::node_kind_t::definition);
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
+    PYCO_SCRIPT_CHECK(context, syntax::child_count(&parsed.tree, 0) == 2 && syntax::kind(parsed.tree.nodes.data[syntax::child(&parsed.tree, 0, 1)]) == syntax::node_kind_t::definition);
     _destroy(&parsed);
     // A line that ends in an operator or a `,` goes on to the next (01 rule 2), so the skip takes that line too.
     _parse(context, "X :: 1 + *\n    2\nY :: a,\n    b\nZ :: 3", &parsed);
-    PYCO_CHECK(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
-    PYCO_CHECK(context, _dumps_as(context, &parsed, "skip to the statement's end", R"dump((module 1:1-5:7
+    PYCO_SCRIPT_CHECK(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2);
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &parsed, "skip to the statement's end", R"dump((module 1:1-5:7
   (error 1:1-2:6)
   (error 3:1-4:6)
   (definition 5:1-5:7
@@ -1839,8 +1839,8 @@ void parser_reports_one_error_per_statement(test::context_t *context)
     // third tier). A line that goes on with `name.` or `name[...]` does not: no head followed by `::` stands in an
     // expression, so the skip never cuts a line that goes on.
     _parse(context, "X :: 1 + *\nY :: 2", &parsed);
-    PYCO_CHECK(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
-    PYCO_CHECK(context, _dumps_as(context, &parsed, "a definition's start ends the skip", R"dump((module 1:1-2:7
+    PYCO_SCRIPT_CHECK(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &parsed, "a definition's start ends the skip", R"dump((module 1:1-2:7
   (error 1:1-1:11)
   (definition 2:1-2:7
     (name Y 2:1-2:2)
@@ -1848,8 +1848,8 @@ void parser_reports_one_error_per_statement(test::context_t *context)
 )dump"));
     _destroy(&parsed);
     _parse(context, "X :: 1 + *\n    b.c(1)\nY :: 2", &parsed);
-    PYCO_CHECK(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
-    PYCO_CHECK(context, _dumps_as(context, &parsed, "a line going on with `name.` is skipped", R"dump((module 1:1-3:7
+    PYCO_SCRIPT_CHECK(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 1);
+    PYCO_SCRIPT_CHECK(context, _dumps_as(context, &parsed, "a line going on with `name.` is skipped", R"dump((module 1:1-3:7
   (error 1:1-2:11)
   (definition 3:1-3:7
     (name Y 3:1-3:2)
@@ -1886,7 +1886,7 @@ void parser_reports_one_error_per_statement(test::context_t *context)
         resynchronized = resynchronized && right;
         _destroy(&parsed);
     }
-    PYCO_CHECK(context, resynchronized);
+    PYCO_SCRIPT_CHECK(context, resynchronized);
     // Statements recover one by one (R3).
     struct recovery_t
     {
@@ -2025,11 +2025,11 @@ void parser_reports_one_error_per_statement(test::context_t *context)
         recovered = recovered && right;
         _destroy(&parsed);
     }
-    PYCO_CHECK(context, recovered);
+    PYCO_SCRIPT_CHECK(context, recovered);
     // An idiom is reported and the definition goes on: the next mistake in it gets its own diagnostic.
     _parse(context, "X :: (a and b) + (c ** 2)", &parsed);
     const code_t codes[] = {code_t::e0313, code_t::e0314};
-    PYCO_CHECK(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2 && diagnostics::diagnostic(&parsed.diagnostics, 0).code == codes[0] && diagnostics::diagnostic(&parsed.diagnostics, 1).code == codes[1]);
+    PYCO_SCRIPT_CHECK(context, parsed.parsed && diagnostics::count(&parsed.diagnostics) == 2 && diagnostics::diagnostic(&parsed.diagnostics, 0).code == codes[0] && diagnostics::diagnostic(&parsed.diagnostics, 1).code == codes[1]);
     _destroy(&parsed);
 }
 
@@ -2112,65 +2112,65 @@ void parser_bounds_nesting_but_not_flat_code(test::context_t *context)
     // 255 parentheses around `1` fit, 256 put `1` at level 257, and with 257 the 257th `(` is there. The tags agree
     // with grammar.md's example, at the 257th `(`.
     static char text[8192];
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "(", 255, "1", ")"));
-    PYCO_CHECK(context, _nesting_is(context, text, 0));
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "(", 256, "1", ")"));
-    PYCO_CHECK(context, _nesting_is(context, text, 6 + 256));
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "(", 257, "1", ")"));
-    PYCO_CHECK(context, _nesting_is(context, text, 6 + 256));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "(", 255, "1", ")"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "(", 256, "1", ")"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 6 + 256));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "(", 257, "1", ")"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 6 + 256));
     // Every bracket and prefix counts: calls, literals, unary operators, `await`, types, `??` as two.
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "f(", 256, "1", ")"));
-    PYCO_CHECK(context, _nesting_is(context, text, 6 + 512));
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "[", 256, "1", "]"));
-    PYCO_CHECK(context, _nesting_is(context, text, 6 + 256));
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "- ", 255, "1", ""));
-    PYCO_CHECK(context, _nesting_is(context, text, 0));
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "await ", 256, "x", ""));
-    PYCO_CHECK(context, _nesting_is(context, text, 6 + 256 * 6));
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "[]", 255, "int", ""));
-    PYCO_CHECK(context, _nesting_is(context, text, 0));
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "?", 256, "int", ""));
-    PYCO_CHECK(context, _nesting_is(context, text, 6 + 256));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "f(", 256, "1", ")"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 6 + 512));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "[", 256, "1", "]"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 6 + 256));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "- ", 255, "1", ""));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "await ", 256, "x", ""));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 6 + 256 * 6));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "[]", 255, "int", ""));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "?", 256, "int", ""));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 6 + 256));
     // An operator adds no level, so flat code of any length is one level: a 10,000-term sum, a 10,000-member chain
     // and 2,000 `else if`s.
     static char flat[131072];
-    PYCO_REQUIRE(context, _nested(flat, sizeof(flat), "1 + ", 10000, "1", ""));
-    PYCO_CHECK(context, _nesting_is(context, flat, 0));
-    PYCO_REQUIRE(context, _nested(flat, sizeof(flat), "", 0, "a", ""));
+    PYCO_SCRIPT_REQUIRE(context, _nested(flat, sizeof(flat), "1 + ", 10000, "1", ""));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, flat, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested(flat, sizeof(flat), "", 0, "a", ""));
     uint32_t length = 6;
     for (uint32_t member = 0; member < 10000; member++, length += 2)
     {
         memcpy(flat + length, ".b", 2);
     }
     flat[length] = 0;
-    PYCO_CHECK(context, _nesting_is(context, flat, 0));
-    PYCO_REQUIRE(context, _nested(flat, sizeof(flat), "if c then 1 else ", 2000, "2", ""));
-    PYCO_CHECK(context, _nesting_is(context, flat, 0));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, flat, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested(flat, sizeof(flat), "if c then 1 else ", 2000, "2", ""));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, flat, 0));
     // The operators that join operands at one level don't count either, even mixed with what does: 200 levels of
     // `a + (b * (...))`.
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "a + (b * ", 200, "1", ")"));
-    PYCO_CHECK(context, _nesting_is(context, text, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "a + (b * ", 200, "1", ")"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 0));
     // Statements: a function's body and its statements are at level 1, and a statement's parts, its blocks among
     // them, one below. So the k-th `if` in a row of nested ones has its condition and block at level k + 1: around a
     // `break`, which has no parts, 255 fit, and the 256th's condition, at column 22 + 7 * 255 + 3, is the first part
     // at level 257. A statement with parts inside the 255th, `x := 1`, has them there. A bare block is its
     // statement's part too, as are a loop's, a match's arms and an inline function's block.
-    PYCO_REQUIRE(context, _nested_body(text, sizeof(text), "if a { ", 255, "break", " }"));
-    PYCO_CHECK(context, _nesting_is(context, text, 0));
-    PYCO_REQUIRE(context, _nested_body(text, sizeof(text), "if a { ", 256, "break", " }"));
-    PYCO_CHECK(context, _nesting_is(context, text, 22 + 7 * 255 + 3));
-    PYCO_REQUIRE(context, _nested_body(text, sizeof(text), "if a { ", 255, "x := 1", " }"));
-    PYCO_CHECK(context, _nesting_is(context, text, 22 + 7 * 255));
-    PYCO_REQUIRE(context, _nested_body(text, sizeof(text), "{ ", 255, "break", " }"));
-    PYCO_CHECK(context, _nesting_is(context, text, 0));
-    PYCO_REQUIRE(context, _nested_body(text, sizeof(text), "{ ", 256, "break", " }"));
-    PYCO_CHECK(context, _nesting_is(context, text, 22 + 2 * 255));
-    PYCO_REQUIRE(context, _nested_body(text, sizeof(text), "while { ", 300, "x := 1", " }"));
-    PYCO_CHECK(context, _nesting_is(context, text, UINT32_MAX));
-    PYCO_REQUIRE(context, _nested_body(text, sizeof(text), "f(function() { ", 300, "x := 1", " })"));
-    PYCO_CHECK(context, _nesting_is(context, text, UINT32_MAX));
-    PYCO_REQUIRE(context, _nested(text, sizeof(text), "match a { _ => ", 300, "1", " }"));
-    PYCO_CHECK(context, _nesting_is(context, text, UINT32_MAX));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(text, sizeof(text), "if a { ", 255, "break", " }"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(text, sizeof(text), "if a { ", 256, "break", " }"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 22 + 7 * 255 + 3));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(text, sizeof(text), "if a { ", 255, "x := 1", " }"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 22 + 7 * 255));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(text, sizeof(text), "{ ", 255, "break", " }"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(text, sizeof(text), "{ ", 256, "break", " }"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, 22 + 2 * 255));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(text, sizeof(text), "while { ", 300, "x := 1", " }"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, UINT32_MAX));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(text, sizeof(text), "f(function() { ", 300, "x := 1", " })"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, UINT32_MAX));
+    PYCO_SCRIPT_REQUIRE(context, _nested(text, sizeof(text), "match a { _ => ", 300, "1", " }"));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, text, UINT32_MAX));
     // Declarations and signatures: a declaration's type and default at its own level, a signature's parameters and
     // results one below it, and after `::` the signature a part at level 1, whether a function or a function type
     // follows. Each shape nests its piece around its middle, which sits at the context's level plus the count: silent
@@ -2201,9 +2201,9 @@ void parser_bounds_nesting_but_not_flat_code(test::context_t *context)
     for (const declaration_shape_t &shape : declarations)
     {
         uint32_t fits = 256 - shape.level;
-        PYCO_REQUIRE(context, _nested_in(text, sizeof(text), shape.start, shape.piece, fits, shape.middle, shape.suffix, shape.end));
+        PYCO_SCRIPT_REQUIRE(context, _nested_in(text, sizeof(text), shape.start, shape.piece, fits, shape.middle, shape.suffix, shape.end));
         bool right = _nesting_is(context, text, 0);
-        PYCO_REQUIRE(context, _nested_in(text, sizeof(text), shape.start, shape.piece, fits + 1, shape.middle, shape.suffix, shape.end));
+        PYCO_SCRIPT_REQUIRE(context, _nested_in(text, sizeof(text), shape.start, shape.piece, fits + 1, shape.middle, shape.suffix, shape.end));
         right = right && _nesting_is(context, text, static_cast<uint32_t>(strlen(shape.start) + strlen(shape.piece) * (fits + 1) + 1));
         if (!right)
         {
@@ -2211,10 +2211,10 @@ void parser_bounds_nesting_but_not_flat_code(test::context_t *context)
         }
     }
     // A body of 10,000 statements and an `if` with 2,000 `else if`s are one level each.
-    PYCO_REQUIRE(context, _nested_body(flat, sizeof(flat), "x := 1\n", 10000, "", ""));
-    PYCO_CHECK(context, _nesting_is(context, flat, 0));
-    PYCO_REQUIRE(context, _nested_body(flat, sizeof(flat), "if a { } else ", 2000, "{ }", ""));
-    PYCO_CHECK(context, _nesting_is(context, flat, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(flat, sizeof(flat), "x := 1\n", 10000, "", ""));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, flat, 0));
+    PYCO_SCRIPT_REQUIRE(context, _nested_body(flat, sizeof(flat), "if a { } else ", 2000, "{ }", ""));
+    PYCO_SCRIPT_CHECK(context, _nesting_is(context, flat, 0));
 }
 
 // ---- the stack the parser leaves (R4) ---------------------------------------------------------------------------
@@ -2286,18 +2286,18 @@ void parser_stack_at_the_nesting_limit(test::context_t *context)
     const char *deepest = "";
     for (const shape_t &shape : shapes)
     {
-        PYCO_REQUIRE(context, shape.body ? _nested_body(text, sizeof(text), shape.prefix, shape.count, shape.middle, shape.suffix) : _nested(text, sizeof(text), shape.prefix, shape.count, shape.middle, shape.suffix));
+        PYCO_SCRIPT_REQUIRE(context, shape.body ? _nested_body(text, sizeof(text), shape.prefix, shape.count, shape.middle, shape.suffix) : _nested(text, sizeof(text), shape.prefix, shape.count, shape.middle, shape.suffix));
         uint32_t reported = 0;
         size_t used = _stack_used(context, text, &reported);
-        PYCO_CHECK(context, used > 0);
+        PYCO_SCRIPT_CHECK(context, used > 0);
         if (used > most)
         {
             most = used;
             deepest = shape.prefix;
         }
     }
-    printf("pyco-syntax-tests: the parser's stack at the nesting limit is at most %zu bytes, for `%s`\n", most, deepest);
-    PYCO_CHECK(context, most < (512u << 10));
+    printf("pyco-script-syntax-tests: the parser's stack at the nesting limit is at most %zu bytes, for `%s`\n", most, deepest);
+    PYCO_SCRIPT_CHECK(context, most < (512u << 10));
 }
 
 // ---- refusal ------------------------------------------------------------------------------------------------------
@@ -2322,7 +2322,7 @@ static bool _parser_sweep(test::context_t *context, const char *source)
     _parsed_t reference = {};
     _parse(context, source, &reference);
     bool clean = reference.parsed;
-    PYCO_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, clean);
     uint64_t fail_at = 1;
     for (; fail_at < 4000 && clean; fail_at++)
     {
@@ -2355,13 +2355,13 @@ static bool _parser_sweep(test::context_t *context, const char *source)
 
 void parser_refusal_is_reported(test::context_t *context)
 {
-    PYCO_CHECK(context, _parser_sweep(context, "import geometry { point }\n@test_note\nmain :: function(value int) int {\n    total := 0\n    for index in 0 ..< value { total += index }\n"
-                                               "    if total > 3 { return 1 } else if ready { return 2 }\n    return match total {\n        0 => 1\n        _ => 2\n    }\n}\n"
-                                               "X :: [a.b(c)[0] + 2 * d, \"e {f:3}\", point { .x = 1 } ?? g]\nY :: ready && armed || forced\nZ :: a or b and c"));
+    PYCO_SCRIPT_CHECK(context, _parser_sweep(context, "import geometry { point }\n@test_note\nmain :: function(value int) int {\n    total := 0\n    for index in 0 ..< value { total += index }\n"
+                                                      "    if total > 3 { return 1 } else if ready { return 2 }\n    return match total {\n        0 => 1\n        _ => 2\n    }\n}\n"
+                                                      "X :: [a.b(c)[0] + 2 * d, \"e {f:3}\", point { .x = 1 } ?? g]\nY :: ready && armed || forced\nZ :: a or b and c"));
     // E0311's and E0411's machine fixes, whose walks for a call and a write allocate (AQ34): a refusal there ends
     // the parse refused, never as a fix made manual.
-    PYCO_CHECK(context, _parser_sweep(context, "main :: function(count int) bool {\n    total := 0\n    for index := 0; index < count + 1; index++ {\n        total += index\n    }\n"
-                                               "    return 1 < total + count * 2 < 3\n}\n"));
+    PYCO_SCRIPT_CHECK(context, _parser_sweep(context, "main :: function(count int) bool {\n    total := 0\n    for index := 0; index < count + 1; index++ {\n        total += index\n    }\n"
+                                                      "    return 1 < total + count * 2 < 3\n}\n"));
     // A `-1` pattern after 0 to 7 definitions and 0 to 7 arms, so across them its integer's push is one that grows
     // the nodes: the unary made from its refused leaf is no node, never one whose child is the module (AQ36).
     bool clean = true;
@@ -2383,7 +2383,7 @@ void parser_refusal_is_reported(test::context_t *context)
             clean = _parser_sweep(context, text);
         }
     }
-    PYCO_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, clean);
 }
 
 // ---- fuzz smoke ---------------------------------------------------------------------------------------------------
@@ -2404,40 +2404,40 @@ void parser_trees_are_well_formed(test::context_t *context)
     // made before its parent, which is how a cycle would start.
     _parsed_t parsed = {};
     _parse(context, "X :: f(a, b)[0 ..< 1]\n", &parsed); // a slice has two children, and a call's arguments are a list
-    PYCO_REQUIRE(context, parsed.parsed && syntax::well_formed(&parsed.tree));
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && syntax::well_formed(&parsed.tree));
     syntax::tree_t *tree = &parsed.tree;
     uint32_t pair = 0;
     for (uint32_t node = 1; node < tree->nodes.count; node++)
     {
         pair = syntax::node_layout(syntax::kind(tree->nodes.data[node])) == syntax::node_layout_t::two ? node : pair;
     }
-    PYCO_REQUIRE(context, pair && syntax::node_layout(syntax::kind(tree->nodes.data[0])) == syntax::node_layout_t::list);
+    PYCO_SCRIPT_REQUIRE(context, pair && syntax::node_layout(syntax::kind(tree->nodes.data[0])) == syntax::node_layout_t::list);
     syntax::node_t kept_module = tree->nodes.data[0];
     syntax::node_t kept_pair = tree->nodes.data[pair];
     tree->nodes.data[pair]._kind = static_cast<uint8_t>(syntax::node_kind_count());
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     tree->nodes.data[pair] = kept_pair;
     tree->nodes.data[pair].first_token = kept_pair.last_token + 1;
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     tree->nodes.data[pair] = kept_pair;
     tree->nodes.data[pair].last_token = tree->tokens.tokens.count;
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     tree->nodes.data[pair] = kept_pair;
     // The module's children may be any node but itself, so a module whose list is all of `extra` is well formed, and
     // one entry more is wrong only for running past `extra`.
     tree->nodes.data[0].first = 0;
     tree->nodes.data[0].second = tree->extra.count;
-    PYCO_CHECK(context, syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, syntax::well_formed(tree));
     tree->nodes.data[0].second = tree->extra.count + 1;
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     tree->nodes.data[0] = kept_module;
     tree->nodes.data[pair].first = 0;
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     tree->nodes.data[pair] = kept_pair;
     tree->nodes.data[pair].second = pair;
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     tree->nodes.data[pair] = kept_pair;
-    PYCO_CHECK(context, syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, syntax::well_formed(tree));
     _destroy(&parsed);
 }
 
@@ -2499,12 +2499,12 @@ void operators_are_recorded_where_they_are_written(test::context_t *context)
         {
             printf("%s: the operators are not read as written\n", row.text);
         }
-        PYCO_CHECK(context, read);
+        PYCO_SCRIPT_CHECK(context, read);
         _destroy(&parsed);
     }
     _parsed_t parsed = {};
     _parse(context, "X :: a + b < c\nY :: d < e\n", &parsed);
-    PYCO_REQUIRE(context, parsed.parsed && syntax::well_formed(&parsed.tree));
+    PYCO_SCRIPT_REQUIRE(context, parsed.parsed && syntax::well_formed(&parsed.tree));
     syntax::tree_t *tree = &parsed.tree;
     uint32_t comparison = 0; // X's, the first
     uint32_t other = 0;      // Y's
@@ -2514,23 +2514,23 @@ void operators_are_recorded_where_they_are_written(test::context_t *context)
         other = compares && comparison != 0 ? node : other;
         comparison = compares && comparison == 0 ? node : comparison;
     }
-    PYCO_REQUIRE(context, comparison != 0 && other != 0);
+    PYCO_SCRIPT_REQUIRE(context, comparison != 0 && other != 0);
     const syntax::node_t kept = tree->nodes.data[comparison];
     uint32_t *recorded = &tree->extra.data[kept.first + kept.second];
     const uint32_t written = *recorded;
     *recorded = written - 1; // the left operand's last token
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     *recorded = written + 1; // the right operand's first
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     *recorded = syntax::operator_token(tree, syntax::child(tree, comparison, 0), 1); // the sum's `+`, of another kind
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     *recorded = syntax::operator_token(tree, other, 1); // Y's `<`: a comparison's kind, out of this one's place
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     *recorded = written;
     tree->nodes.data[comparison].second = 3;
-    PYCO_CHECK(context, !syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, !syntax::well_formed(tree));
     tree->nodes.data[comparison] = kept;
-    PYCO_CHECK(context, syntax::well_formed(tree));
+    PYCO_SCRIPT_CHECK(context, syntax::well_formed(tree));
     _destroy(&parsed);
     // E0312 stands at the operator that may not follow, as recorded, though E0414 left `--` before the operand after
     // it: a shift under `&`, and shifts in a row.
@@ -2556,7 +2556,7 @@ void operators_are_recorded_where_they_are_written(test::context_t *context)
         {
             printf("%s: E0312 is not at its last `<<`\n", text);
         }
-        PYCO_CHECK(context, placed);
+        PYCO_SCRIPT_CHECK(context, placed);
         _destroy(&mixed);
     }
     // The dump shows the operator recorded, and a ternary's words by their places, never the token before a child.
@@ -2581,7 +2581,7 @@ void operators_are_recorded_where_they_are_written(test::context_t *context)
     {
         _parsed_t dumped = {};
         _parse(context, row[0], &dumped);
-        PYCO_CHECK(context, dumped.parsed && _dumps_as(context, &dumped, row[0], row[1]));
+        PYCO_SCRIPT_CHECK(context, dumped.parsed && _dumps_as(context, &dumped, row[0], row[1]));
         _destroy(&dumped);
     }
 }
@@ -2689,7 +2689,7 @@ void parser_survives_random_expressions(test::context_t *context)
         uint32_t pieces = test::below(&random, 60);
         for (uint32_t piece = 0; piece < pieces; piece++)
         {
-            const char *chosen = PIECES[test::below(&random, PYCO_COUNT_OF(PIECES))];
+            const char *chosen = PIECES[test::below(&random, PYCO_SCRIPT_COUNT_OF(PIECES))];
             uint32_t size = static_cast<uint32_t>(strlen(chosen));
             if (length + size + 1 >= sizeof(text))
             {
@@ -2708,5 +2708,5 @@ void parser_survives_random_expressions(test::context_t *context)
         }
         _destroy(&parsed);
     }
-    PYCO_CHECK(context, sound);
+    PYCO_SCRIPT_CHECK(context, sound);
 }

@@ -3,8 +3,7 @@
 
 #include "generator.h"
 
-
-namespace pyco
+namespace pyco_script
 {
     namespace generator
     {
@@ -60,7 +59,7 @@ namespace pyco
         static const char *_zero(ir::type_t type)
         {
             static const char *const ZEROS[] = {"", "false", "int8(0)", "int16(0)", "int(0)", "int64(0)", "uint8(0)", "uint16(0)", "uint32(0)", "uint64(0)", "float(0)", "float64(0)"};
-            return type._value < PYCO_COUNT_OF(ZEROS) ? ZEROS[type._value] : "";
+            return type._value < PYCO_SCRIPT_COUNT_OF(ZEROS) ? ZEROS[type._value] : "";
         }
 
         // `program` with range `chosen` deleted, or replaced by its zero, into `candidate`; the other ranges moved with
@@ -265,4 +264,4 @@ namespace pyco
             return !refused;
         }
     } // namespace generator
-} // namespace pyco
+} // namespace pyco_script

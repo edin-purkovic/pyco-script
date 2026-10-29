@@ -1,5 +1,5 @@
 // benchmarks/hash/hash.cpp - the hash's C++ references (runner/benchmarks.h). Its multiply is wrapping_mul, which
-// Pyco does not check, and `index & 255` always fits uint32, so the checked reference is the plain one's loop.
+// Pyco Script does not check, and `index & 255` always fits uint32, so the checked reference is the plain one's loop.
 
 #include "runner/benchmarks.h"
 

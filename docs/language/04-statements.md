@@ -321,9 +321,9 @@ iterable      = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] 
 - **The loop variable** is a new binding for each iteration, holding that iteration's value, with the bounds' type. It
   is visible in the body only, and it is read-only: assigning it is an error (E0408). It obeys the shadowing ban like
   any declaration. When the body does not need it, it is written `_`.
-- `..` alone is not a range operator (E0410): other languages give it opposite meanings, so Pyco spells out which end
-  is included. The fix offers both forms.
-- C's `for init; condition; step` loop is not in Pyco (E0411). Its fix rewrites a counting loop,
+- `..` alone is not a range operator (E0410): other languages give it opposite meanings, so Pyco Script spells out which
+  end is included. The fix offers both forms.
+- C's `for init; condition; step` loop is not in Pyco Script (E0411). Its fix rewrites a counting loop,
   `for name := low; name < high; name++`, to the range `for name in low ..< high`, with `..=` for `<=`, and `+= 1`
   counting as `++` does. The fix is `machine` only when `high` holds no call, `await` or `async`, and the body writes
   neither `name` nor any name in `high`: no assignment, compound assignment, `++`, `--` or `&mutable` argument names
@@ -335,8 +335,8 @@ iterable      = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] 
   checked as written.
 - `for { }` without a range is not a loop (E0412), and its fix is `while { }`. The compiler then reads it as
   `while { }`.
-- Old Pyco Script's C-style `for` and its `for { }` are dropped: ranges and `while` say the same things with fewer
-  ways to get them wrong. Iterating over arrays, maps, spans and strings, and the two-variable form
+- The old engine's scripting language's C-style `for` and its `for { }` are dropped: ranges and `while` say the same
+  things with fewer ways to get them wrong. Iterating over arrays, maps, spans and strings, and the two-variable form
   `for index, item in items`, are in [09](09-arrays-and-maps.md#iteration).
 
 ```pyco

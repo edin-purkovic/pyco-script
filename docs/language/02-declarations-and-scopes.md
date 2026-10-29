@@ -1,7 +1,7 @@
 # 02 Declarations and scopes
 
-Pyco has three ways to bind a name, and each has its own syntax so that a reader, an author and the compiler always
-agree on which one was meant:
+Pyco Script has three ways to bind a name, and each has its own syntax so that a reader, an author and the compiler
+always agree on which one was meant:
 
 | Syntax | What it does |
 |---|---|
@@ -16,7 +16,7 @@ was meant reports that the name is already declared, and `=` where `:=` was mean
 ## The module level
 
 A module ([17](17-modules.md)) is a sequence of definitions, in one file or several. At the module level only
-`::` definitions may appear. A `:=` declaration or any other statement there is an error (E0213): Pyco has no
+`::` definitions may appear. A `:=` declaration or any other statement there is an error (E0213): Pyco Script has no
 module-level variables, because a module holds no mutable state. A name such a declaration introduces still counts as
 declared, so its uses are not reported again. State a script keeps between calls lives in memory
 the host provides ([20](20-the-host.md#state)).
@@ -165,8 +165,8 @@ that ends before the enclosing block declares it, because neither name is visibl
 reached through a module (`math.sqrt`, [17](17-modules.md#imports)) occupies nothing, and fields and methods are never
 in scope on their own ([06](06-structs-and-methods.md) reaches them through a value or `this.`).
 
-Old Pyco Script let an inner block shadow an outer name, and its compiler then overwrote the outer variable at every
-optimization level. Banning the declaration removes the question.
+The old engine's scripting language let an inner block shadow an outer name, and its compiler then overwrote the outer
+variable at every optimization level. Banning the declaration removes the question.
 
 ```pyco
 main :: function() int {

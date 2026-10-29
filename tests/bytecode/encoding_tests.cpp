@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::format_t;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
@@ -102,14 +102,14 @@ void every_opcode_encodes_and_decodes(test::context_t *context)
         {
             printf("%.*s: %u words, 0x%08x 0x%08x, decoded %u\n", static_cast<int>(info.name.length), info.name.data, count, words[0], words[1], decoded);
         }
-        PYCO_CHECK(context, held);
+        PYCO_SCRIPT_CHECK(context, held);
     }
     // A short immediate is extended as its class: sign extension for signed types, zero extension for the rest.
     instruction_t below = {.opcode = opcode_t::branch_less_signed_short, .a = 0, .b = 0xFF, .c = 0xFF, .d = 0, .word = 0};
     instruction_t above = {.opcode = opcode_t::branch_less_unsigned_short, .a = 0, .b = 0xFF, .c = 0xFF, .d = 0, .word = 0};
-    PYCO_CHECK(context, bytecode::short_immediate(below) == UINT64_MAX && bytecode::short_immediate(above) == 0xFFFF);
+    PYCO_SCRIPT_CHECK(context, bytecode::short_immediate(below) == UINT64_MAX && bytecode::short_immediate(above) == 0xFFFF);
     // A target counts words from the instruction's end, both ways.
-    PYCO_CHECK(context, bytecode::target_of(4, 2, 3) == 9 && bytecode::target_of(4, 2, static_cast<uint32_t>(-6)) == 0);
+    PYCO_SCRIPT_CHECK(context, bytecode::target_of(4, 2, 3) == 9 && bytecode::target_of(4, 2, static_cast<uint32_t>(-6)) == 0);
 }
 
 // The fields a format holds, as bytecode.h's comments give them, apart from the encoding's own table: whether `a`, `b`
@@ -207,7 +207,7 @@ void an_instruction_has_one_encoding(test::context_t *context)
             }
         }
     }
-    PYCO_CHECK(context, held);
+    PYCO_SCRIPT_CHECK(context, held);
 }
 
 void decoding_refuses_what_is_no_instruction(test::context_t *context)
@@ -218,13 +218,13 @@ void decoding_refuses_what_is_no_instruction(test::context_t *context)
     instruction_t read = {};
     uint32_t length = 0;
     const uint32_t unknown[1] = {primary};
-    PYCO_CHECK(context, primary == 256 || !bytecode::decode(unknown, 1, 0, &read, &length));
+    PYCO_SCRIPT_CHECK(context, primary == 256 || !bytecode::decode(unknown, 1, 0, &read, &length));
     const uint32_t unknown_extended[2] = {bytecode::opcode_info(opcode_t::extended).code | extended << 24, 0};
-    PYCO_CHECK(context, extended == 256 || !bytecode::decode(unknown_extended, 2, 0, &read, &length));
+    PYCO_SCRIPT_CHECK(context, extended == 256 || !bytecode::decode(unknown_extended, 2, 0, &read, &length));
     uint32_t words[2] = {};
     uint32_t count = bytecode::encode({.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4}, words);
-    PYCO_CHECK(context, count == 2 && !bytecode::decode(words, 1, 0, &read, &length) && !bytecode::decode(words, 2, 2, &read, &length));
-    PYCO_CHECK(context, bytecode::decode(words, 2, 0, &read, &length) && read.opcode == opcode_t::jump && read.word == 4 && length == 2);
+    PYCO_SCRIPT_CHECK(context, count == 2 && !bytecode::decode(words, 1, 0, &read, &length) && !bytecode::decode(words, 2, 2, &read, &length));
+    PYCO_SCRIPT_CHECK(context, bytecode::decode(words, 2, 0, &read, &length) && read.opcode == opcode_t::jump && read.word == 4 && length == 2);
 }
 
 struct _roles_t
@@ -282,7 +282,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
     for (const _roles_t &roles : ROLES)
     {
         bytecode::registers_of(roles.instruction, &registers);
-        PYCO_CHECK(context, _roles_are(registers, roles));
+        PYCO_SCRIPT_CHECK(context, _roles_are(registers, roles));
         uint32_t format = static_cast<uint32_t>(bytecode::opcode_info(roles.instruction.opcode).format);
         seen[format] = true;
         reads[format] = registers.read_count;
@@ -298,6 +298,6 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         }
         bytecode::registers_of(_sample(opcode), &registers);
         uint32_t at = static_cast<uint32_t>(format);
-        PYCO_CHECK(context, seen[at] && registers.read_count == reads[at] && registers.write_count == writes[at] && registers.clobber == -1);
+        PYCO_SCRIPT_CHECK(context, seen[at] && registers.read_count == reads[at] && registers.write_count == writes[at] && registers.clobber == -1);
     }
 }

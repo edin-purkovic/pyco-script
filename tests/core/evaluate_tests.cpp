@@ -5,11 +5,11 @@
 
 #include "cases.h"
 
-#include <pyco/src/internal.h>
+#include <pyco-script/src/internal.h>
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 using kind_t = core::scalar_kind_t;
 using operation_t = core::operation_t;
@@ -127,7 +127,7 @@ static const _row_t _ROWS[] = {
 
 void evaluate_runs_each_operation_on_bits(test::context_t *context)
 {
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(_ROWS); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_ROWS); index++)
     {
         const _row_t &row = _ROWS[index];
         uint64_t result = _UNTOUCHED;
@@ -144,7 +144,7 @@ void evaluate_runs_each_operation_on_bits(test::context_t *context)
     for (uint32_t operation = 0; operation <= static_cast<uint32_t>(operation_t::bit_cast); operation++)
     {
         bool found = false;
-        for (uint32_t index = 0; index < PYCO_COUNT_OF(_ROWS); index++)
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_ROWS); index++)
         {
             found = found || static_cast<uint32_t>(_ROWS[index].operation) == operation;
         }
@@ -158,7 +158,7 @@ void evaluate_runs_each_operation_on_bits(test::context_t *context)
     for (uint32_t kind = 0; kind <= static_cast<uint32_t>(kind_t::float64); kind++)
     {
         bool found = false;
-        for (uint32_t index = 0; index < PYCO_COUNT_OF(_ROWS); index++)
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_ROWS); index++)
         {
             found = found || static_cast<uint32_t>(_ROWS[index].kind) == kind;
         }
@@ -201,7 +201,7 @@ static T _random(test::random_t *random)
         const float64_t edges[] = {0.0, -0.0, 1.0, -1.0, 1e300, -1e300, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0};
         if (choice < 3)
         {
-            return static_cast<T>(edges[bits % PYCO_COUNT_OF(edges)]);
+            return static_cast<T>(edges[bits % PYCO_SCRIPT_COUNT_OF(edges)]);
         }
         if constexpr (__is_same(T, float32_t))
         {
@@ -272,18 +272,18 @@ void evaluate_reads_each_kind_as_its_c_type(test::context_t *context)
 {
     test::random_t random = {.state = test::seed(context)};
     uint32_t count = test::iterations(context, 4000);
-    PYCO_CHECK_EQUAL(context, _disagreements<int8_t>(kind_t::int8, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<int16_t>(kind_t::int16, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<int32_t>(kind_t::int32, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<int64_t>(kind_t::int64, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<uint8_t>(kind_t::uint8, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<uint16_t>(kind_t::uint16, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<uint32_t>(kind_t::uint32, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<uint64_t>(kind_t::uint64, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<float32_t>(kind_t::float32, &random, count), 0u);
-    PYCO_CHECK_EQUAL(context, _disagreements<float64_t>(kind_t::float64, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<int8_t>(kind_t::int8, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<int16_t>(kind_t::int16, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<int32_t>(kind_t::int32, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<int64_t>(kind_t::int64, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<uint8_t>(kind_t::uint8, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<uint16_t>(kind_t::uint16, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<uint32_t>(kind_t::uint32, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<uint64_t>(kind_t::uint64, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<float32_t>(kind_t::float32, &random, count), 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _disagreements<float64_t>(kind_t::float64, &random, count), 0u);
     // The finite test, on each float kind's own bits and on another kind's.
-    PYCO_CHECK(context, core::is_finite(kind_t::float32, 0x7F7FFFFF) && !core::is_finite(kind_t::float32, 0x7F800000) && !core::is_finite(kind_t::float32, 0xFFC00000));
-    PYCO_CHECK(context, core::is_finite(kind_t::float64, 0x7FEFFFFFFFFFFFFF) && !core::is_finite(kind_t::float64, 0xFFF0000000000000));
-    PYCO_CHECK(context, core::is_finite(kind_t::float64, 0x7F800000) && core::is_finite(kind_t::uint64, _MINUS_ONE));
+    PYCO_SCRIPT_CHECK(context, core::is_finite(kind_t::float32, 0x7F7FFFFF) && !core::is_finite(kind_t::float32, 0x7F800000) && !core::is_finite(kind_t::float32, 0xFFC00000));
+    PYCO_SCRIPT_CHECK(context, core::is_finite(kind_t::float64, 0x7FEFFFFFFFFFFFFF) && !core::is_finite(kind_t::float64, 0xFFF0000000000000));
+    PYCO_SCRIPT_CHECK(context, core::is_finite(kind_t::float64, 0x7F800000) && core::is_finite(kind_t::uint64, _MINUS_ONE));
 }

@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // Pool constants of both kinds hoisted into a loop and loaded at a use, a loop-carried swap through the temporary, a
 // defer chain's jump table left by `return`, `break` and `continue`, so its edges have stubs, calls with several
@@ -50,20 +50,20 @@ static bool _sweep(test::context_t *context, const char *text, const char *name)
 {
     built_program_t built = {};
     build_text(context->allocator, text, &built);
-    PYCO_CHECK(context, built.built);
+    PYCO_SCRIPT_CHECK(context, built.built);
     if (!built.built)
     {
         destroy(&built);
         return false;
     }
     // Whole, it generates and runs alike, as every program does.
-    PYCO_CHECK(context, runs_alike(context, text, name));
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, text, name));
     const codegen::options_t options = {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0};
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     diagnostics::list_t whole_list = {.allocator = context->allocator};
     bytecode::verified_program_t whole = {};
     bool clean = codegen::generate(context->allocator, &built.ir, &built.registry, &whole_list, &whole, &message, options) == codegen::generated_t::generated;
-    PYCO_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, clean);
     diagnostics::destroy(&whole_list);
     uint64_t refused = 1;
     for (; refused < 100000 && clean; refused++)
@@ -98,7 +98,7 @@ static bool _sweep(test::context_t *context, const char *text, const char *name)
             break;
         }
     }
-    printf("pyco-codegen-tests: the refusal sweep of %s: %llu allocations refused in turn\n", name, static_cast<unsigned long long>(refused - 1));
+    printf("pyco-script-codegen-tests: the refusal sweep of %s: %llu allocations refused in turn\n", name, static_cast<unsigned long long>(refused - 1));
     clean = clean && refused >= 2 && refused < 100000;
     bytecode::destroy(&whole);
     core::destroy(&message.bytes);
@@ -108,6 +108,6 @@ static bool _sweep(test::context_t *context, const char *text, const char *name)
 
 void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
 {
-    PYCO_CHECK(context, _sweep(context, EVERY_PATH, "every path"));
-    PYCO_CHECK(context, _sweep(context, LOOP_HEADER_READ, "a loop's header read"));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH, "every path"));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, LOOP_HEADER_READ, "a loop's header read"));
 }

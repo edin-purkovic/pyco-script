@@ -5,7 +5,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static bool _list(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths)
 {
@@ -243,7 +243,7 @@ void run_programs(test::context_t *context, const program_case_t *programs, uint
         destroy_program(&compiled);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, count);
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, count);
 }
 
 // `file`'s text with the edits of `fix` that fall in it applied, in the order of their places; false when it could not

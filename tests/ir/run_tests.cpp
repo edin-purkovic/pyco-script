@@ -1,10 +1,10 @@
-// ir/run_tests.cpp - pyco-ir-tests: the IR (plans/003 06): its builder's goldens, its verifier's rules, the
+// ir/run_tests.cpp - pyco-script-ir-tests: the IR (plans/003 06): its builder's goldens, its verifier's rules, the
 // interpreter, the passes, capabilities, and the limits. Each case's table row is here; the cases themselves are in the
 // files cases.h names.
 
 #include "cases.h"
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"the_dump_shows_operations_and_calls", the_dump_shows_operations_and_calls},
@@ -46,5 +46,5 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

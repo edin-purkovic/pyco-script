@@ -266,13 +266,13 @@ main :: function() int {
 Each host function declares its effect, and the effect is what lets the optimizer and the verifier know what a call can
 touch. What each promises a script's author:
 
-- **`pure`:** the result depends only on the arguments, and the call touches no state. Pyco may make fewer calls than
-  the program writes, merging two identical ones or dropping one whose result is discarded, but never more, and never
-  one the program would not make. The author sees no difference, by definition. A host that declares a function `pure`
-  when it is not makes results depend on optimization: that is the host breaking its contract, the one way a host can
-  make a program's results differ between optimization levels.
-- **`reads`:** the function reads host state and writes none. Pyco may drop a call whose result is discarded, and keeps
-  its order relative to every call that writes.
+- **`pure`:** the result depends only on the arguments, and the call touches no state. Pyco Script may make fewer calls
+  than the program writes, merging two identical ones or dropping one whose result is discarded, but never more, and
+  never one the program would not make. The author sees no difference, by definition. A host that declares a function
+  `pure` when it is not makes results depend on optimization: that is the host breaking its contract, the one way a host
+  can make a program's results differ between optimization levels.
+- **`reads`:** the function reads host state and writes none. Pyco Script may drop a call whose result is discarded, and
+  keeps its order relative to every call that writes.
 - **No effect declared:** the function may read and write host state. Calls happen exactly as written, in order.
 - **`may_call_script`:** the function may run script code before it returns, a function value it was given or another
   entry point ([below](#nested-entries)). The verifier knows such a call can reenter, and exclusivity
@@ -561,10 +561,10 @@ A type is **shareable** when it is made only of the kinds below other than spans
 
 ### The float environment
 
-Each entry runs in Pyco's floating-point environment, round to nearest with ties to even and denormals kept
+Each entry runs in Pyco Script's floating-point environment, round to nearest with ties to even and denormals kept
 ([03](03-scalars-and-operators.md#floats)), whatever the host had set, and so does each compilation, so a float the
 compiler folds has the bits a run of it gives. The host's environment is restored when the entry returns or traps, and
-when the compilation ends. Host functions called from a script run in Pyco's environment. A batch switches once.
+when the compilation ends. Host functions called from a script run in Pyco Script's environment. A batch switches once.
 
 ### Steps and depth
 

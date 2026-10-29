@@ -42,8 +42,8 @@ zeros (`0.0` and `-0.0`), both infinities and NaN.
 ### Type names
 
 The types above are the scalar type names; `string`, the vector and matrix types and the types a module defines are
-the others. A name in a type's place that is none of them is an error (E0315). Its fix names the Pyco type for the
-spellings other languages use: `uint` and `unsigned` become `uint32`, `double` becomes `float64`, `long` becomes
+the others. A name in a type's place that is none of them is an error (E0315). Its fix names the Pyco Script type for
+the spellings other languages use: `uint` and `unsigned` become `uint32`, `double` becomes `float64`, `long` becomes
 `int64`, `short` becomes `int16`, `i32`, `u8`, `f32`, `f64` and their kin become `int32`, `uint8`, `float32` and
 `float64`, and `Vector3`, `Vec3`, `float3` and `Quaternion` and their kin become `vec3` and `quat`
 ([15](15-vectors-and-matrices.md)).
@@ -214,8 +214,8 @@ main :: function() bool {
 
 ### Precedence
 
-Pyco's precedence is a partial order rather than one table. The familiar levels are kept, and the combinations whose
-meaning C-family languages disagree on, or that C gets wrong, need parentheses:
+Pyco Script's precedence is a partial order rather than one table. The familiar levels are kept, and the combinations
+whose meaning C-family languages disagree on, or that C gets wrong, need parentheses:
 
 1. **Unary** `-` `!` `~` bind tightest, and so do `await` ([23](23-coroutines.md#awaiting-in-place)) and `try`
    ([08](08-optionals-and-results.md#passing-a-failure-up)). `-x * y` is `(-x) * y`, and `try f(x) + 1` is
@@ -407,7 +407,7 @@ operands' type; unary `-` flips the sign. **Floats never trap.** Division by zer
 - **`%`** on floats is the truncated remainder, C's `fmod`: exact, with the sign of the dividend. `x % 0.0` and
   `inf % y` are NaN, and `x % inf` is `x` for finite `x`.
 - **One environment.** Arithmetic always rounds to nearest, ties to even, and keeps denormal values (it never flushes
-  them to zero). This holds whatever floating-point environment the host has set: each entry runs in Pyco's own
+  them to zero). This holds whatever floating-point environment the host has set: each entry runs in Pyco Script's own
   ([20](20-the-host.md#the-float-environment)).
 - **Each operation rounds on its own.** No operation is fused with another (no fused multiply-add), reassociated, or
   carried out at a wider precision, at any optimization level. A program therefore gives the same float results on
@@ -428,7 +428,7 @@ main :: function() string {
 # expect: "0.3 0.30000000000000004 inf -inf nan -1.5"
 ```
 
-`**` is not an operator in Pyco; it is an error (E0314) that points to `math.pow`.
+`**` is not an operator in Pyco Script; it is an error (E0314) that points to `math.pow`.
 
 ```pyco
 main :: function() int {
@@ -515,8 +515,8 @@ not decide the result. `!` negates a `bool`. Nothing else is a truth value: an i
 (E0302 here, E0401 as a condition), and the fixes write the comparison.
 
 `and`, `or` and `not` are reserved words, and using one as an operator is an error (E0313) with a `machine` fix to
-`&&`, `||` or `!`. The fix keeps what the words mean in the languages that have them, writing the parentheses Pyco's
-order then needs: `not` applies to everything up to the next `and` or `or`, so `not count == 0` becomes
+`&&`, `||` or `!`. The fix keeps what the words mean in the languages that have them, writing the parentheses Pyco
+Script's order then needs: `not` applies to everything up to the next `and` or `or`, so `not count == 0` becomes
 `!(count == 0)`, and `and` binds above `or`, so `a or b and c` becomes `a || (b && c)`. In a type, `or` is no
 operator but joins a result type, `level or load_error` ([08](08-optionals-and-results.md#results)).
 
@@ -756,7 +756,7 @@ main :: function() int {
 ## Formatting
 
 Interpolation ([01](01-lexical.md#interpolation)) and the examples' `# expect:` lines write scalars as text the same
-way on every machine, with Pyco's own formatter:
+way on every machine, with Pyco Script's own formatter:
 
 - **Integers** in decimal, with a `-` before a negative value and nothing else.
 - **`bool`** as `true` or `false`.

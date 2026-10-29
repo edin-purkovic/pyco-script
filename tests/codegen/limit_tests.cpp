@@ -9,7 +9,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const codegen::options_t DEFAULTS = {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0};
 
@@ -201,21 +201,21 @@ static bool _live(core::string_builder_t *out, uint32_t count, uint32_t argument
 
 static bool _fragmented(core::string_builder_t *out, uint32_t count, uint32_t other, bool flag)
 {
-    PYCO_UNUSED(other);
-    PYCO_UNUSED(flag);
+    PYCO_SCRIPT_UNUSED(other);
+    PYCO_SCRIPT_UNUSED(flag);
     return _write_fragmented(out, count);
 }
 
 static bool _loop_pressure(core::string_builder_t *out, uint32_t count, uint32_t other, bool flag)
 {
-    PYCO_UNUSED(other);
-    PYCO_UNUSED(flag);
+    PYCO_SCRIPT_UNUSED(other);
+    PYCO_SCRIPT_UNUSED(flag);
     return _write_loop_pressure(out, count);
 }
 
 static bool _parameters(core::string_builder_t *out, uint32_t count, uint32_t other, bool called)
 {
-    PYCO_UNUSED(other);
+    PYCO_SCRIPT_UNUSED(other);
     return _write_parameters_program(out, count, called);
 }
 
@@ -245,22 +245,22 @@ void e9909_is_met_at_its_number(test::context_t *context)
 {
     // 255 values live at once fit r0-r254, and 256 are E9909 at the function's name. A call's window is above every
     // value live across it, so 245 of them and a call of 10 arguments fit, and 246 do not.
-    PYCO_CHECK(context, _generates(context, _live, 255, 0, false, codegen::generated_t::generated, "", "255 values live"));
-    PYCO_CHECK(context, _generates(context, _live, 256, 0, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "256 values live"));
-    PYCO_CHECK(context, _generates(context, _live, 245, 10, false, codegen::generated_t::generated, "", "245 values live and a window of 10"));
-    PYCO_CHECK(context, _generates(context, _live, 246, 10, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "246 values live and a window of 10"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _live, 255, 0, false, codegen::generated_t::generated, "", "255 values live"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _live, 256, 0, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "256 values live"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _live, 245, 10, false, codegen::generated_t::generated, "", "245 values live and a window of 10"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _live, 246, 10, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "246 values live and a window of 10"));
     // Near the limit a function needs more registers than it has values live at once (AQ5): the window is above every
     // register in use, whichever are free below it. With 85 parameters, 85 locals and the window, 255 fit, and 86 of
     // each need 258, though only 172 values are ever live at once. A window of 200 seeds over 54 values starts at r55,
     // seed's r0 freed below it, and over 55 at r56.
-    PYCO_CHECK(context, _generates(context, _fragmented, 85, 0, false, codegen::generated_t::generated, "", "85 parameters, 85 locals and their call"));
-    PYCO_CHECK(context, _generates(context, _fragmented, 86, 0, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "86 parameters, 86 locals and their call"));
-    PYCO_CHECK(context, _generates(context, _live, 54, 200, true, codegen::generated_t::generated, "", "54 values live and a window of 200 seeds"));
-    PYCO_CHECK(context, _generates(context, _live, 55, 200, true, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "55 values live and a window of 200 seeds"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _fragmented, 85, 0, false, codegen::generated_t::generated, "", "85 parameters, 85 locals and their call"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _fragmented, 86, 0, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "86 parameters, 86 locals and their call"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _live, 54, 200, true, codegen::generated_t::generated, "", "54 values live and a window of 200 seeds"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _live, 55, 200, true, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "55 values live and a window of 200 seeds"));
     // A `for` loop's step takes a register at its increment, hoisted or not (AQ6): 251 values across the loop, with its
     // total, index and bound, fit with the step, and 252 do not, even with every constant at its use.
-    PYCO_CHECK(context, _generates(context, _loop_pressure, 251, 0, false, codegen::generated_t::generated, "", "251 values across a for loop"));
-    PYCO_CHECK(context, _generates(context, _loop_pressure, 252, 0, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "252 values across a for loop"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _loop_pressure, 251, 0, false, codegen::generated_t::generated, "", "251 values across a for loop"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _loop_pressure, 252, 0, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "252 values across a for loop"));
 }
 
 void e9910_is_met_at_its_number(test::context_t *context)
@@ -268,12 +268,12 @@ void e9910_is_met_at_its_number(test::context_t *context)
     // 255 parameters, or 255 results with their write-backs, fit; one more is E9910 at the function's name. A function
     // of 255 parameters is called with its arguments reversed, every one dying at the call: the window is r0 and the
     // arguments one parallel move through the temporary, r255, so no E9909 stands in the way.
-    PYCO_CHECK(context, _generates(context, _parameters, 255, 0, true, codegen::generated_t::generated, "", "255 parameters, called"));
-    PYCO_CHECK(context, _generates(context, _parameters, 256, 0, false, codegen::generated_t::limited, "E9910 main.pyco 1:1\n", "256 parameters"));
-    PYCO_CHECK(context, _generates(context, _results, 255, 0, true, codegen::generated_t::generated, "", "255 results, called"));
-    PYCO_CHECK(context, _generates(context, _results, 256, 0, false, codegen::generated_t::limited, "E9910 main.pyco 1:1\n", "256 results"));
-    PYCO_CHECK(context, _generates(context, _results, 254, 1, true, codegen::generated_t::generated, "", "254 results and a write-back, called"));
-    PYCO_CHECK(context, _generates(context, _results, 255, 1, false, codegen::generated_t::limited, "E9910 main.pyco 1:1\n", "255 results and a write-back"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _parameters, 255, 0, true, codegen::generated_t::generated, "", "255 parameters, called"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _parameters, 256, 0, false, codegen::generated_t::limited, "E9910 main.pyco 1:1\n", "256 parameters"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _results, 255, 0, true, codegen::generated_t::generated, "", "255 results, called"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _results, 256, 0, false, codegen::generated_t::limited, "E9910 main.pyco 1:1\n", "256 results"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _results, 254, 1, true, codegen::generated_t::generated, "", "254 results and a write-back, called"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _results, 255, 1, false, codegen::generated_t::limited, "E9910 main.pyco 1:1\n", "255 results and a write-back"));
 }
 
 void a_return_needs_no_register_past_its_values(test::context_t *context)
@@ -281,7 +281,7 @@ void a_return_needs_no_register_past_its_values(test::context_t *context)
     // AQ2: `many(seed)` returns `seed + 0` to `seed + 254`. The last takes seed's r0 as seed dies, so the values end in
     // r1-r254 and then r0, and they reach r0 up by one parallel move, a cycle of 255 through the temporary at r255,
     // never by copies above them, which would pass r254.
-    PYCO_CHECK(context, _generates(context, _results, 255, 0, true, codegen::generated_t::generated, "", "seed + 0 to seed + 254"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _results, 255, 0, true, codegen::generated_t::generated, "", "seed + 0 to seed + 254"));
 }
 
 // The size of `text`'s block, generated with the defaults; 0 when it was not.
@@ -305,16 +305,16 @@ void e9912_and_e9913_are_met_at_small_maxima(test::context_t *context)
     // E9912 at its name at eight. The block is kept at its own size, and a byte under it is E9913 at the entry's name,
     // or at the first function's in a program with none.
     const char *text = "long :: function(a int) int {\n    return a + 1 + 2 + 3 + 4\n}\n\nmain :: function() int {\n    return long(5)\n}\n";
-    PYCO_CHECK(context, generates_as(context, text, true, false, {.debug = false, .function_words_maximum = 9, .program_bytes_maximum = 0}, codegen::generated_t::generated, "", "long at nine words"));
-    PYCO_CHECK(context, generates_as(context, text, true, false, {.debug = false, .function_words_maximum = 8, .program_bytes_maximum = 0}, codegen::generated_t::limited, "E9912 main.pyco 1:1\n", "long at eight words"));
+    PYCO_SCRIPT_CHECK(context, generates_as(context, text, true, false, {.debug = false, .function_words_maximum = 9, .program_bytes_maximum = 0}, codegen::generated_t::generated, "", "long at nine words"));
+    PYCO_SCRIPT_CHECK(context, generates_as(context, text, true, false, {.debug = false, .function_words_maximum = 8, .program_bytes_maximum = 0}, codegen::generated_t::limited, "E9912 main.pyco 1:1\n", "long at eight words"));
     uint64_t size = _block_size(context, text, true);
-    PYCO_REQUIRE(context, size > 0);
-    PYCO_CHECK(context, generates_as(context, text, true, false, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = size}, codegen::generated_t::generated, "", "the block at its size"));
-    PYCO_CHECK(context, generates_as(context, text, true, false, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = size - 1}, codegen::generated_t::limited, "E9913 main.pyco 5:1\n", "the block a byte under"));
+    PYCO_SCRIPT_REQUIRE(context, size > 0);
+    PYCO_SCRIPT_CHECK(context, generates_as(context, text, true, false, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = size}, codegen::generated_t::generated, "", "the block at its size"));
+    PYCO_SCRIPT_CHECK(context, generates_as(context, text, true, false, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = size - 1}, codegen::generated_t::limited, "E9913 main.pyco 5:1\n", "the block a byte under"));
     const char *no_entry = "first :: function() int {\n    return 1\n}\n\nsecond :: function() int {\n    return 2\n}\n";
     uint64_t small = _block_size(context, no_entry, false);
-    PYCO_REQUIRE(context, small > 0);
-    PYCO_CHECK(context, generates_as(context, no_entry, false, false, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = small - 1}, codegen::generated_t::limited, "E9913 main.pyco 1:1\n", "no entry, a byte under"));
+    PYCO_SCRIPT_REQUIRE(context, small > 0);
+    PYCO_SCRIPT_CHECK(context, generates_as(context, no_entry, false, false, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = small - 1}, codegen::generated_t::limited, "E9913 main.pyco 1:1\n", "no entry, a byte under"));
 }
 
 void a_function_left_unbuilt_is_never_generated(test::context_t *context)
@@ -325,14 +325,14 @@ void a_function_left_unbuilt_is_never_generated(test::context_t *context)
     // first.
     built_program_t built = {};
     build_text(context->allocator, "other :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return other()\n}\n", &built);
-    PYCO_REQUIRE(context, built.built && built.ir.functions.count == 2);
+    PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 2);
     built.ir.functions.data[0].built = false;
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     bytecode::verified_program_t program = {};
     uint32_t reported = diagnostics::count(&built.diagnostics);
-    PYCO_CHECK(context, generate_bytecode(context, &built, DEFAULTS, &program, &message) == codegen::generated_t::faulted);
-    PYCO_CHECK(context, bytecode::program(&program)->block == nullptr && bytecode::program(&program)->size == 0 && diagnostics::count(&built.diagnostics) == reported);
-    PYCO_CHECK(context, core::equal(core::view(&message), core::text("function 0 is not built")));
+    PYCO_SCRIPT_CHECK(context, generate_bytecode(context, &built, DEFAULTS, &program, &message) == codegen::generated_t::faulted);
+    PYCO_SCRIPT_CHECK(context, bytecode::program(&program)->block == nullptr && bytecode::program(&program)->size == 0 && diagnostics::count(&built.diagnostics) == reported);
+    PYCO_SCRIPT_CHECK(context, core::equal(core::view(&message), core::text("function 0 is not built")));
     built.ir.functions.data[0].built = true;
     bytecode::destroy(&program);
     core::destroy(&message.bytes);
@@ -429,12 +429,12 @@ void codegen_stack_at_the_nesting_limit(test::context_t *context)
         {
             printf("the shape `%.*s`: %zu bytes at one level, %zu at the limit\n", static_cast<int>(strcspn(shape.open, "\n")), shape.open, shallow, deep);
         }
-        PYCO_CHECK(context, shallow > 0 && deep > 0 && deep <= shallow + 4096);
+        PYCO_SCRIPT_CHECK(context, shallow > 0 && deep > 0 && deep <= shallow + 4096);
         if (deep > most)
         {
             most = deep;
             deepest = shape.open;
         }
     }
-    printf("pyco-codegen-tests: codegen's deepest stack at the nesting limit: %zu bytes (`%.*s`)\n", most, static_cast<int>(strcspn(deepest, "\n")), deepest);
+    printf("pyco-script-codegen-tests: codegen's deepest stack at the nesting limit: %zu bytes (`%.*s`)\n", most, static_cast<int>(strcspn(deepest, "\n")), deepest);
 }

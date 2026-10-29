@@ -4,5 +4,5 @@
 
 const char *benchmark_dispatch()
 {
-    return PYCO_BENCHMARK_DISPATCH;
+    return PYCO_SCRIPT_BENCHMARK_DISPATCH;
 }

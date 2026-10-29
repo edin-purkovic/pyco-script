@@ -7,7 +7,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // The kinds core's evaluator reports, 03's four; the rest are the limits' and `assert`'s.
 static const uint32_t EVALUATED_TRAPS = ir::TRAP_INTEGER_OVERFLOW | ir::TRAP_DIVISION_BY_ZERO | ir::TRAP_SHIFT_OUT_OF_RANGE | ir::TRAP_CONVERSION_OUT_OF_RANGE;
@@ -202,7 +202,7 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
         {
             // An operation no evaluator runs raises none of 03's kinds: a step, a call and `trap` raise the limits'
             // and `assert`'s, and the other terminators none.
-            PYCO_CHECK(context, (info.traps & EVALUATED_TRAPS) == 0);
+            PYCO_SCRIPT_CHECK(context, (info.traps & EVALUATED_TRAPS) == 0);
             continue;
         }
         _table_check_t check = {.random = random, .reported = 0, .foreign = false, .evaluations = 0};
@@ -214,6 +214,6 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
         {
             printf("%.*s: its row gives traps 0x%x, and the evaluator reported 0x%x over %u evaluations\n", static_cast<int>(info.name.length), info.name.data, info.traps, check.reported, check.evaluations);
         }
-        PYCO_CHECK(context, held);
+        PYCO_SCRIPT_CHECK(context, held);
     }
 }

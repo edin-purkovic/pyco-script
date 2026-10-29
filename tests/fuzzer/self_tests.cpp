@@ -8,12 +8,12 @@
 #include "fuzzer/fuzzer.h"
 #include "fuzzer/planted.h"
 
-#include <pyco/src/syntax/syntax.h>
+#include <pyco-script/src/syntax/syntax.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 namespace
 {
@@ -26,11 +26,11 @@ namespace
         {
             return false;
         }
-        printf("pyco-fuzzer-tests: %s: this build has no coverage instrumentation (the fuzz preset has it), so the case checks nothing more\n", name);
+        printf("pyco-script-fuzzer-tests: %s: this build has no coverage instrumentation (the fuzz preset has it), so the case checks nothing more\n", name);
         return true;
     }
 
-    // A planted target, the inputs its cases give each seed, and whether its runs have Pyco's dictionary.
+    // A planted target, the inputs its cases give each seed, and whether its runs have Pyco Script's dictionary.
     struct _planted_t
     {
         fuzzer::target_t target;
@@ -67,7 +67,7 @@ namespace
         *most = 0;
         const uint8_t blank[8] = {};
         const fuzzer::seed_t seeds[] = {{.data = blank, .size = sizeof(blank)}};
-        for (uint32_t index = 0; index < PYCO_COUNT_OF(_SEEDS); index++)
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_SEEDS); index++)
         {
             fuzzer::result_t result = {};
             planted::planted_reset();
@@ -82,7 +82,7 @@ namespace
                 *reached += 1;
                 *most = result.found_at + 1 > *most ? result.found_at + 1 : *most;
             }
-            printf("pyco-fuzzer-tests: %s, seed %llu, feedback %s, compares %s, dictionary %s: %s at input %u, \"Pyco\" reached to %u bytes\n", planted.name, static_cast<unsigned long long>(_SEEDS[index]), feedback ? "on" : "off", compares ? "on" : "off", dictionary ? "on" : "off",
+            printf("pyco-script-fuzzer-tests: %s, seed %llu, feedback %s, compares %s, dictionary %s: %s at input %u, \"Pyco\" reached to %u bytes\n", planted.name, static_cast<unsigned long long>(_SEEDS[index]), feedback ? "on" : "off", compares ? "on" : "off", dictionary ? "on" : "off",
                    result.failed ? "reached" : "not reached", result.failed ? result.found_at : result.inputs, planted::planted_depth());
         }
         return true;
@@ -97,9 +97,9 @@ void the_planted_target_is_reached_with_feedback(test::context_t *context)
     }
     uint32_t reached = 0;
     uint32_t most = 0;
-    PYCO_REQUIRE(context, _planted_runs(context, _MAGIC, true, true, false, &reached, &most));
-    printf("pyco-fuzzer-tests: with feedback and the compares, %u of %u seeds reached the planted target, the most inputs one needed %u of %u\n", reached, static_cast<uint32_t>(PYCO_COUNT_OF(_SEEDS)), most, PLANTED_INPUTS);
-    PYCO_CHECK(context, reached == PYCO_COUNT_OF(_SEEDS));
+    PYCO_SCRIPT_REQUIRE(context, _planted_runs(context, _MAGIC, true, true, false, &reached, &most));
+    printf("pyco-script-fuzzer-tests: with feedback and the compares, %u of %u seeds reached the planted target, the most inputs one needed %u of %u\n", reached, static_cast<uint32_t>(PYCO_SCRIPT_COUNT_OF(_SEEDS)), most, PLANTED_INPUTS);
+    PYCO_SCRIPT_CHECK(context, reached == PYCO_SCRIPT_COUNT_OF(_SEEDS));
 }
 
 void without_feedback_the_planted_target_is_not(test::context_t *context)
@@ -111,8 +111,8 @@ void without_feedback_the_planted_target_is_not(test::context_t *context)
     }
     uint32_t reached = 0;
     uint32_t most = 0;
-    PYCO_REQUIRE(context, _planted_runs(context, _MAGIC, false, true, false, &reached, &most));
-    PYCO_CHECK(context, reached == 0);
+    PYCO_SCRIPT_REQUIRE(context, _planted_runs(context, _MAGIC, false, true, false, &reached, &most));
+    PYCO_SCRIPT_CHECK(context, reached == 0);
 }
 
 void without_compares_its_magic_is_not(test::context_t *context)
@@ -124,8 +124,8 @@ void without_compares_its_magic_is_not(test::context_t *context)
     }
     uint32_t reached = 0;
     uint32_t most = 0;
-    PYCO_REQUIRE(context, _planted_runs(context, _MAGIC, true, false, false, &reached, &most));
-    PYCO_CHECK(context, reached == 0);
+    PYCO_SCRIPT_REQUIRE(context, _planted_runs(context, _MAGIC, true, false, false, &reached, &most));
+    PYCO_SCRIPT_CHECK(context, reached == 0);
 }
 
 void the_planted_keyword_is_reached_with_the_dictionary(test::context_t *context)
@@ -137,9 +137,9 @@ void the_planted_keyword_is_reached_with_the_dictionary(test::context_t *context
     }
     uint32_t reached = 0;
     uint32_t most = 0;
-    PYCO_REQUIRE(context, _planted_runs(context, _KEYWORD, true, true, true, &reached, &most));
-    printf("pyco-fuzzer-tests: with the dictionary, %u of %u seeds reached the planted keyword, the most inputs one needed %u of %u\n", reached, static_cast<uint32_t>(PYCO_COUNT_OF(_SEEDS)), most, KEYWORD_INPUTS);
-    PYCO_CHECK(context, reached == PYCO_COUNT_OF(_SEEDS));
+    PYCO_SCRIPT_REQUIRE(context, _planted_runs(context, _KEYWORD, true, true, true, &reached, &most));
+    printf("pyco-script-fuzzer-tests: with the dictionary, %u of %u seeds reached the planted keyword, the most inputs one needed %u of %u\n", reached, static_cast<uint32_t>(PYCO_SCRIPT_COUNT_OF(_SEEDS)), most, KEYWORD_INPUTS);
+    PYCO_SCRIPT_CHECK(context, reached == PYCO_SCRIPT_COUNT_OF(_SEEDS));
 }
 
 void without_the_dictionary_the_keyword_is_not(test::context_t *context)
@@ -151,8 +151,8 @@ void without_the_dictionary_the_keyword_is_not(test::context_t *context)
     }
     uint32_t reached = 0;
     uint32_t most = 0;
-    PYCO_REQUIRE(context, _planted_runs(context, _KEYWORD, true, true, false, &reached, &most));
-    PYCO_CHECK(context, reached == 0);
+    PYCO_SCRIPT_REQUIRE(context, _planted_runs(context, _KEYWORD, true, true, false, &reached, &most));
+    PYCO_SCRIPT_CHECK(context, reached == 0);
 }
 
 void each_counter_is_registered_once(test::context_t *context)
@@ -173,11 +173,11 @@ void each_counter_is_registered_once(test::context_t *context)
         {
             uint32_t other_size = 0;
             const uint8_t *other = fuzzer::region(second, &other_size);
-            PYCO_CHECK(context, start + size <= other || other + other_size <= start);
+            PYCO_SCRIPT_CHECK(context, start + size <= other || other + other_size <= start);
         }
     }
-    printf("pyco-fuzzer-tests: %u regions of counters, %u counters\n", fuzzer::region_count(), total);
-    PYCO_CHECK(context, total == fuzzer::counter_count());
+    printf("pyco-script-fuzzer-tests: %u regions of counters, %u counters\n", fuzzer::region_count(), total);
+    PYCO_SCRIPT_CHECK(context, total == fuzzer::counter_count());
 }
 
 void the_dictionary_is_the_token_tables(test::context_t *context)
@@ -199,10 +199,10 @@ void the_dictionary_is_the_token_tables(test::context_t *context)
         {
             found = core::equal(words[index], word);
         }
-        PYCO_CHECK(context, found);
+        PYCO_SCRIPT_CHECK(context, found);
         spelled++;
     }
-    PYCO_CHECK(context, count == spelled && count > 40);
+    PYCO_SCRIPT_CHECK(context, count == spelled && count > 40);
 }
 
 void a_merge_keeps_what_adds_coverage(test::context_t *context)
@@ -220,12 +220,12 @@ void a_merge_keeps_what_adds_coverage(test::context_t *context)
     const fuzzer::seed_t entries[] = {{.data = first, .size = sizeof(first)}, {.data = copy, .size = sizeof(copy)}, {.data = further, .size = sizeof(further)}};
     core::array_t<uint32_t> kept = {.allocator = context->allocator};
     uint32_t reached = 0;
-    PYCO_REQUIRE(context, fuzzer::merge(context->allocator, planted::planted_magic, nullptr, {entries, 3}, &kept, &reached));
-    PYCO_CHECK(context, kept.count == 2 && kept.data[0] == 0 && kept.data[1] == 2);
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::merge(context->allocator, planted::planted_magic, nullptr, {entries, 3}, &kept, &reached));
+    PYCO_SCRIPT_CHECK(context, kept.count == 2 && kept.data[0] == 0 && kept.data[1] == 2);
     core::array_t<uint32_t> alone = {.allocator = context->allocator};
     uint32_t reached_alone = 0;
-    PYCO_REQUIRE(context, fuzzer::merge(context->allocator, planted::planted_magic, nullptr, {entries, 1}, &alone, &reached_alone));
-    PYCO_CHECK(context, reached_alone > 0 && reached > reached_alone);
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::merge(context->allocator, planted::planted_magic, nullptr, {entries, 1}, &alone, &reached_alone));
+    PYCO_SCRIPT_CHECK(context, reached_alone > 0 && reached > reached_alone);
     core::destroy(&alone);
     core::destroy(&kept);
 }
@@ -234,36 +234,36 @@ void a_corpus_file_reads_back(test::context_t *context)
 {
     // A corpus written as a file (R21) reads back entry for entry, an empty entry among them; a file cut inside a
     // length or inside an entry is refused, not read short. No instrumentation needed, so on every preset.
-    const char path[] = PYCO_FUZZER_SCRATCH "/a_corpus_file_reads_back.corpus";
+    const char path[] = PYCO_SCRIPT_FUZZER_SCRATCH "/a_corpus_file_reads_back.corpus";
     const uint8_t first[3] = {1, 2, 3};
     const uint8_t last[5] = {'P', 'y', 'c', 'o', 0};
     const fuzzer::seed_t entries[] = {{.data = first, .size = sizeof(first)}, {.data = nullptr, .size = 0}, {.data = last, .size = sizeof(last)}};
-    PYCO_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));
     core::array_t<uint8_t> bytes = {.allocator = context->allocator};
     core::array_t<uint32_t> sizes = {.allocator = context->allocator};
-    PYCO_CHECK(context, fuzzer::read_corpus(path, &bytes, &sizes));
-    PYCO_CHECK(context, sizes.count == 3 && sizes.data[0] == 3 && sizes.data[1] == 0 && sizes.data[2] == 5);
-    PYCO_CHECK(context, bytes.count == 8 && memcmp(bytes.data, first, 3) == 0 && memcmp(bytes.data + 3, last, 5) == 0);
+    PYCO_SCRIPT_CHECK(context, fuzzer::read_corpus(path, &bytes, &sizes));
+    PYCO_SCRIPT_CHECK(context, sizes.count == 3 && sizes.data[0] == 3 && sizes.data[1] == 0 && sizes.data[2] == 5);
+    PYCO_SCRIPT_CHECK(context, bytes.count == 8 && memcmp(bytes.data, first, 3) == 0 && memcmp(bytes.data + 3, last, 5) == 0);
     // Cut: of the file's 20 bytes (4 + 3, 4 + 0, 4 + 5), the first 6 kept, inside the first entry, then the first 2,
     // inside its length.
     const uint32_t cuts[] = {6, 2};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(cuts); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(cuts); index++)
     {
         FILE *file = fopen(path, "rb");
-        PYCO_REQUIRE(context, file != nullptr);
+        PYCO_SCRIPT_REQUIRE(context, file != nullptr);
         uint8_t whole[20] = {};
         bool read = fread(whole, 1, sizeof(whole), file) == sizeof(whole);
         fclose(file);
-        PYCO_REQUIRE(context, read);
+        PYCO_SCRIPT_REQUIRE(context, read);
         file = fopen(path, "wb");
-        PYCO_REQUIRE(context, file != nullptr);
+        PYCO_SCRIPT_REQUIRE(context, file != nullptr);
         bool written = fwrite(whole, 1, cuts[index], file) == cuts[index];
         fclose(file);
-        PYCO_REQUIRE(context, written);
+        PYCO_SCRIPT_REQUIRE(context, written);
         core::clear(&bytes);
         core::clear(&sizes);
-        PYCO_CHECK(context, !fuzzer::read_corpus(path, &bytes, &sizes));
-        PYCO_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));
+        PYCO_SCRIPT_CHECK(context, !fuzzer::read_corpus(path, &bytes, &sizes));
+        PYCO_SCRIPT_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));
     }
     remove(path);
     core::destroy(&bytes);
@@ -292,8 +292,8 @@ void a_failing_input_is_reduced(test::context_t *context)
     // R19: the reducer takes runs and then bytes out while the input still fails, down to the pattern alone.
     const char input[] = "a long input, PYCO! in its middle, and more after it";
     core::array_t<uint8_t> reduced = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, fuzzer::reduce(context->allocator, reinterpret_cast<const uint8_t *>(input), sizeof(input) - 1, _holds_pattern, nullptr, &reduced));
-    PYCO_CHECK(context, reduced.count == 5 && memcmp(reduced.data, "PYCO!", 5) == 0);
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::reduce(context->allocator, reinterpret_cast<const uint8_t *>(input), sizeof(input) - 1, _holds_pattern, nullptr, &reduced));
+    PYCO_SCRIPT_CHECK(context, reduced.count == 5 && memcmp(reduced.data, "PYCO!", 5) == 0);
     core::destroy(&reduced);
 }
 
@@ -314,11 +314,11 @@ int calibrate_planted(uint32_t seeds, bool keyword)
         core::destroy(&result.failing);
         if (!ran || !result.failed || !core::push(&needed, result.found_at + 1))
         {
-            printf("pyco-fuzzer-tests: calibration: seed %u %s in %u inputs\n", seed, ran ? "did not reach its target" : "could not run", CALIBRATION_INPUTS);
+            printf("pyco-script-fuzzer-tests: calibration: seed %u %s in %u inputs\n", seed, ran ? "did not reach its target" : "could not run", CALIBRATION_INPUTS);
             core::destroy(&needed);
             return 1;
         }
-        printf("pyco-fuzzer-tests: calibration: seed %u needed %u inputs\n", seed, result.found_at + 1);
+        printf("pyco-script-fuzzer-tests: calibration: seed %u needed %u inputs\n", seed, result.found_at + 1);
     }
     for (uint32_t index = 1; index < needed.count; index++)
     {
@@ -331,7 +331,7 @@ int calibrate_planted(uint32_t seeds, bool keyword)
     }
     uint32_t median = needed.count % 2 == 1 ? needed.data[needed.count / 2] : (needed.data[needed.count / 2 - 1] + needed.data[needed.count / 2]) / 2;
     uint32_t most = needed.data[needed.count - 1];
-    printf("pyco-fuzzer-tests: calibration of %s over %u seeds: median %u, most %u, so %s = 5 * %u = %u (now %u)\n", planted.name, seeds, median, most, constant, most, 5 * most, planted.inputs);
+    printf("pyco-script-fuzzer-tests: calibration of %s over %u seeds: median %u, most %u, so %s = 5 * %u = %u (now %u)\n", planted.name, seeds, median, most, constant, most, 5 * most, planted.inputs);
     core::destroy(&needed);
     return 0;
 }
@@ -363,43 +363,43 @@ void a_failure_signature_names_one_failure(test::context_t *context)
     const char *trapped = "Process 7 stopped\n"
                           "* thread #1, queue = 'com.apple.main-thread', stop reason = EXC_BAD_ACCESS (code=1, address=0x10)\n"
                           "  * frame #0: 0x0000000100a01000 libclang_rt.asan_osx_dynamic.dylib`__asan::ReportGenericError(unsigned long) + 120\n"
-                          "    frame #1: 0x0000000100002000 pyco-spec-tests`pyco::test::check(pyco::test::context_t*, bool) at test.cpp:40\n"
-                          "    frame #2: 0x0000000100003000 pyco-spec-tests`pyco::vm::run(pyco::vm::context_t*, unsigned int) at vm.cpp:812\n"
-                          "    frame #3: 0x0000000100004000 pyco-spec-tests`pyco::bytecode::verify(pyco::allocator_t const*) at bytecode_verifier.cpp:10\n";
+                          "    frame #1: 0x0000000100002000 pyco-script-spec-tests`pyco_script::test::check(pyco_script::test::context_t*, bool) at test.cpp:40\n"
+                          "    frame #2: 0x0000000100003000 pyco-script-spec-tests`pyco_script::vm::run(pyco_script::vm::context_t*, unsigned int) at vm.cpp:812\n"
+                          "    frame #3: 0x0000000100004000 pyco-script-spec-tests`pyco_script::bytecode::verify(pyco_script::allocator_t const*) at bytecode_verifier.cpp:10\n";
     const char *elsewhere = "* thread #1, queue = 'com.apple.main-thread', stop reason = EXC_BAD_ACCESS (code=1, address=0x7ff0)\n"
-                            "  * frame #0: 0x0000000100003100 pyco-spec-tests`pyco::vm::run(pyco::vm::context_t*, unsigned int) at vm.cpp:812\n";
+                            "  * frame #0: 0x0000000100003100 pyco-script-spec-tests`pyco_script::vm::run(pyco_script::vm::context_t*, unsigned int) at vm.cpp:812\n";
     const char *another_frame = "* thread #1, queue = 'com.apple.main-thread', stop reason = EXC_BAD_ACCESS (code=1, address=0x10)\n"
-                                "  * frame #0: 0x0000000100004000 pyco-spec-tests`pyco::bytecode::verify(pyco::allocator_t const*) at bytecode_verifier.cpp:10\n";
+                                "  * frame #0: 0x0000000100004000 pyco-script-spec-tests`pyco_script::bytecode::verify(pyco_script::allocator_t const*) at bytecode_verifier.cpp:10\n";
     const char *outside = "* thread #1, queue = 'com.apple.main-thread', stop reason = Heap buffer overflow\n"
-                          "  * frame #0: 0x0000000100005000 pyco-spec-tests`fuzz_block(void*, unsigned char const*, unsigned long) at bytecode_fuzz.cpp:1750\n"
-                          "    frame #1: 0x0000000100006000 pyco-spec-tests`pyco::fuzzer::run(pyco::allocator_t const*) at engine.cpp:700\n";
-    const char *reported = "pyco-spec-tests: the block target's seeds: 144 blocks, the largest 6016 bytes\n"
+                          "  * frame #0: 0x0000000100005000 pyco-script-spec-tests`fuzz_block(void*, unsigned char const*, unsigned long) at bytecode_fuzz.cpp:1750\n"
+                          "    frame #1: 0x0000000100006000 pyco-script-spec-tests`pyco_script::fuzzer::run(pyco_script::allocator_t const*) at engine.cpp:700\n";
+    const char *reported = "pyco-script-spec-tests: the block target's seeds: 144 blocks, the largest 6016 bytes\n"
                            "fuzz failure: the block target: the evaluator and the VM ended unlike\n"
                            "the block, 120 bytes\n";
     const char *reported_shorter = "fuzz failure: the block target: the evaluator and the VM ended unlike\nthe block, 12 bytes\n";
     const char *reported_other = "fuzz failure: the block target: its copy was refused on the heap\nthe block, 12 bytes\n";
-    const char *hang = "pyco-fuzzer: the block target: input 1793837 passed its 1000 ms bound of processor time, so the process ends; the mapped file holds it\n";
-    const char *passed = "pyco-spec-tests: the block target: replayed 1 entries of x.corpus: each passed\npyco-spec-tests: 1 cases, 148 checks, 0 failed\n";
+    const char *hang = "pyco-script-fuzzer: the block target: input 1793837 passed its 1000 ms bound of processor time, so the process ends; the mapped file holds it\n";
+    const char *passed = "pyco-script-spec-tests: the block target: replayed 1 entries of x.corpus: each passed\npyco-script-spec-tests: 1 cases, 148 checks, 0 failed\n";
     char first[fuzzer::SIGNATURE_CAPACITY];
     char second[fuzzer::SIGNATURE_CAPACITY];
     _signature_of(trapped, first);
-    PYCO_CHECK(context, strcmp(first, "a trap: EXC_BAD_ACCESS, in pyco::vm::run") == 0);
+    PYCO_SCRIPT_CHECK(context, strcmp(first, "a trap: EXC_BAD_ACCESS, in pyco_script::vm::run") == 0);
     _signature_of(elsewhere, second);
-    PYCO_CHECK(context, strcmp(first, second) == 0);
+    PYCO_SCRIPT_CHECK(context, strcmp(first, second) == 0);
     _signature_of(another_frame, second);
-    PYCO_CHECK(context, strcmp(second, "a trap: EXC_BAD_ACCESS, in pyco::bytecode::verify") == 0);
+    PYCO_SCRIPT_CHECK(context, strcmp(second, "a trap: EXC_BAD_ACCESS, in pyco_script::bytecode::verify") == 0);
     _signature_of(outside, second);
-    PYCO_CHECK(context, strcmp(second, "a trap: Heap buffer overflow, in no frame of the library") == 0);
+    PYCO_SCRIPT_CHECK(context, strcmp(second, "a trap: Heap buffer overflow, in no frame of the library") == 0);
     _signature_of(reported, first);
-    PYCO_CHECK(context, strcmp(first, "reported: the block target: the evaluator and the VM ended unlike") == 0);
+    PYCO_SCRIPT_CHECK(context, strcmp(first, "reported: the block target: the evaluator and the VM ended unlike") == 0);
     _signature_of(reported_shorter, second);
-    PYCO_CHECK(context, strcmp(first, second) == 0);
+    PYCO_SCRIPT_CHECK(context, strcmp(first, second) == 0);
     _signature_of(reported_other, second);
-    PYCO_CHECK(context, strcmp(second, "reported: the block target: its copy was refused on the heap") == 0);
+    PYCO_SCRIPT_CHECK(context, strcmp(second, "reported: the block target: its copy was refused on the heap") == 0);
     _signature_of(hang, second);
-    PYCO_CHECK(context, strcmp(second, "a hang: the watchdog ended it") == 0);
+    PYCO_SCRIPT_CHECK(context, strcmp(second, "a hang: the watchdog ended it") == 0);
     _signature_of(passed, second);
-    PYCO_CHECK(context, second[0] == '\0');
+    PYCO_SCRIPT_CHECK(context, second[0] == '\0');
 }
 
 namespace
@@ -446,7 +446,7 @@ void a_sleeping_input_is_not_ended(test::context_t *context)
     // The hang bound is the input thread's processor time (fuzzer.h, pyco-62's ruling at 10-3-2): two inputs that each
     // sleep 400 ms under a 200 ms bound run to their end, where the wall clock would have ended the process, as it
     // ended three of 10-3-2's first long runs on a machine that stalled them. The planted hang, which spins, is still
-    // ended (pyco-fuzzer-hang-ends-its-input). No instrumentation needed, so on every preset.
+    // ended (pyco-script-fuzzer-hang-ends-its-input). No instrumentation needed, so on every preset.
     const uint8_t napping[4] = {'n', 'a', 'p', '!'};
     const fuzzer::seed_t seeds[] = {{.data = napping, .size = sizeof(napping)}};
     fuzzer::options_t options = {.seed = 1,
@@ -463,8 +463,8 @@ void a_sleeping_input_is_not_ended(test::context_t *context)
                                  .name = "the sleeping target",
                                  .corpus_path = nullptr};
     fuzzer::result_t result = {};
-    PYCO_REQUIRE(context, fuzzer::run(context->allocator, _sleeps, nullptr, {seeds, 1}, options, &result));
-    PYCO_CHECK(context, result.inputs == 2 && !result.failed);
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::run(context->allocator, _sleeps, nullptr, {seeds, 1}, options, &result));
+    PYCO_SCRIPT_CHECK(context, result.inputs == 2 && !result.failed);
     core::destroy(&result.failing);
 }
 
@@ -491,8 +491,8 @@ void a_quick_input_is_never_ended(test::context_t *context)
                                  .name = "the quick target",
                                  .corpus_path = nullptr};
     fuzzer::result_t result = {};
-    PYCO_REQUIRE(context, fuzzer::run(context->allocator, _returns, nullptr, {seeds, 1}, options, &result));
-    PYCO_CHECK(context, result.inputs == 300000 && !result.failed);
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::run(context->allocator, _returns, nullptr, {seeds, 1}, options, &result));
+    PYCO_SCRIPT_CHECK(context, result.inputs == 300000 && !result.failed);
     core::destroy(&result.failing);
 }
 
@@ -517,8 +517,8 @@ void a_spinning_input_under_its_bound_is_not_ended(test::context_t *context)
                                  .name = "the spinning target",
                                  .corpus_path = nullptr};
     fuzzer::result_t result = {};
-    PYCO_REQUIRE(context, fuzzer::run(context->allocator, _spins_a_while, nullptr, {seeds, 1}, options, &result));
-    PYCO_CHECK(context, result.inputs == 10 && !result.failed);
-    PYCO_CHECK(context, result.slowest_processor_nanoseconds >= 100000000 && result.slowest_processor_nanoseconds < 400000000);
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::run(context->allocator, _spins_a_while, nullptr, {seeds, 1}, options, &result));
+    PYCO_SCRIPT_CHECK(context, result.inputs == 10 && !result.failed);
+    PYCO_SCRIPT_CHECK(context, result.slowest_processor_nanoseconds >= 100000000 && result.slowest_processor_nanoseconds < 400000000);
     core::destroy(&result.failing);
 }

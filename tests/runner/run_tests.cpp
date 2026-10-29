@@ -1,19 +1,19 @@
-// runner/run_tests.cpp - pyco-runner-tests: the test runner (tests/test/) tested on tables of its own. Each case runs
-// a small table through pyco::test::run with an output that captures the report, then checks the exit code and the
-// lines. `pyco-runner-tests --deliberate-failure` runs one failing case for real, `--deliberate-hang` one that never
-// ends under a limit of 1 s, `--deliberate-nested-hang` a run nested in a case whose own case never ends under a limit
-// of 1 s, `--deliberate-slow` one that spins 100 ms of processor time under a limit of 1 s, and `--deliberate-seed` one
-// that asks for a fresh seed, which ctest entries check end to end (tests/CMakeLists.txt).
+// runner/run_tests.cpp - pyco-script-runner-tests: the test runner (tests/test/) tested on tables of its own. Each case
+// runs a small table through pyco_script::test::run with an output that captures the report, then checks the exit code
+// and the lines. `pyco-script-runner-tests --deliberate-failure` runs one failing case for real, `--deliberate-hang`
+// one that never ends under a limit of 1 s, `--deliberate-nested-hang` a run nested in a case whose own case never ends
+// under a limit of 1 s, `--deliberate-slow` one that spins 100 ms of processor time under a limit of 1 s, and
+// `--deliberate-seed` one that asks for a fresh seed, which ctest entries check end to end (tests/CMakeLists.txt).
 
 #include "test/test.h"
 
-#include <pyco/src/internal.h>
+#include <pyco-script/src/internal.h>
 
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // ---- capturing what a run reports -----------------------------------------------------------------------------------
 
@@ -55,29 +55,29 @@ static int32_t _run_nested(const test::case_t *cases, uint32_t case_count, _capt
 
 static void _nested_pass(test::context_t *context)
 {
-    PYCO_CHECK(context, true);
-    PYCO_CHECK_EQUAL(context, 2 + 2, 4);
+    PYCO_SCRIPT_CHECK(context, true);
+    PYCO_SCRIPT_CHECK_EQUAL(context, 2 + 2, 4);
 }
 
 // The line of the failing check in the next function, which the report must name.
 constexpr int32_t _FAILING_CHECK_LINE = __LINE__ + 3;
 static void _nested_fail_then_continue(test::context_t *context)
 {
-    PYCO_CHECK(context, false);
-    PYCO_CHECK(context, true);
+    PYCO_SCRIPT_CHECK(context, false);
+    PYCO_SCRIPT_CHECK(context, true);
 }
 
 // A failure reported at a place the case names, not at its own line.
 static void _nested_fail_at(test::context_t *context)
 {
     test::fail_at(context, "docs/language/04-statements.md", 212, "main.pyco 3:5-3:9: tagged error E0411, which is not reported");
-    PYCO_CHECK(context, true);
+    PYCO_SCRIPT_CHECK(context, true);
 }
 
 static void _nested_require_stops(test::context_t *context)
 {
-    PYCO_REQUIRE(context, false);
-    PYCO_CHECK(context, true); // never reached
+    PYCO_SCRIPT_REQUIRE(context, false);
+    PYCO_SCRIPT_CHECK(context, true); // never reached
 }
 
 static void _nested_unequal(test::context_t *context)
@@ -85,15 +85,15 @@ static void _nested_unequal(test::context_t *context)
     int32_t count = 7;
     const char *name = "alpha";
     float32_t ratio = 0.5f;
-    PYCO_CHECK_EQUAL(context, count, 9);
-    PYCO_CHECK_EQUAL(context, name, "beta");
-    PYCO_CHECK_EQUAL(context, ratio, 0.25f);
+    PYCO_SCRIPT_CHECK_EQUAL(context, count, 9);
+    PYCO_SCRIPT_CHECK_EQUAL(context, name, "beta");
+    PYCO_SCRIPT_CHECK_EQUAL(context, ratio, 0.25f);
 }
 
 static void _nested_unequal_text(test::context_t *context)
 {
     const char *text = "alpha\nbeta\t\"quoted\"\\\x01";
-    PYCO_CHECK_EQUAL(context, text, "plain");
+    PYCO_SCRIPT_CHECK_EQUAL(context, text, "plain");
 }
 
 static uint32_t _line_count(const _capture_t &capture)
@@ -114,14 +114,14 @@ static uint32_t _line_count(const _capture_t &capture)
 static void _nested_clean(test::context_t *context)
 {
     void *block = core::allocate(context->allocator, 24);
-    PYCO_CHECK(context, block != nullptr);
+    PYCO_SCRIPT_CHECK(context, block != nullptr);
     core::free(context->allocator, block, 24);
 }
 
 static void _nested_leak(test::context_t *context)
 {
     void *kept = core::allocate(context->allocator, 24);
-    PYCO_CHECK(context, kept != nullptr);
+    PYCO_SCRIPT_CHECK(context, kept != nullptr);
 }
 
 static void _nested_double_free(test::context_t *context)
@@ -170,19 +170,19 @@ static void passing_cases_exit_zero(test::context_t *context)
 {
     static const test::case_t nested[] = {{"first", _nested_pass}, {"second", _nested_pass}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 0);
-    PYCO_CHECK(context, _contains(capture, "nested: 2 cases, 4 checks, 0 failed\n"));
-    PYCO_CHECK(context, !_contains(capture, "FAIL"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 2 cases, 4 checks, 0 failed\n"));
+    PYCO_SCRIPT_CHECK(context, !_contains(capture, "FAIL"));
 }
 
 static void failing_check_names_case_file_and_line(test::context_t *context)
 {
     static const test::case_t nested[] = {{"fail_then_continue", _nested_fail_then_continue}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 1);
     char expected[512];
     snprintf(expected, sizeof(expected), "FAIL fail_then_continue %s:%d: false\n", __FILE__, static_cast<int>(_FAILING_CHECK_LINE));
-    PYCO_CHECK(context, _contains(capture, expected));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, expected));
 }
 
 static void failure_at_a_named_place_is_reported_there(test::context_t *context)
@@ -191,37 +191,37 @@ static void failure_at_a_named_place_is_reported_there(test::context_t *context)
     // check among the case's others.
     static const test::case_t nested[] = {{"fail_at", _nested_fail_at}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 1);
-    PYCO_CHECK(context, _contains(capture, "FAIL fail_at docs/language/04-statements.md:212: main.pyco 3:5-3:9: tagged error E0411, which is not reported\n"));
-    PYCO_CHECK(context, _contains(capture, "nested: 1 cases, 2 checks, 1 failed\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 1);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL fail_at docs/language/04-statements.md:212: main.pyco 3:5-3:9: tagged error E0411, which is not reported\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 1 cases, 2 checks, 1 failed\n"));
 }
 
 static void failing_check_lets_the_case_continue(test::context_t *context)
 {
     static const test::case_t nested[] = {{"fail_then_continue", _nested_fail_then_continue}};
     _capture_t capture = {};
-    _run_nested(nested, PYCO_COUNT_OF(nested), &capture);
-    PYCO_CHECK(context, _contains(capture, "nested: 1 cases, 2 checks, 1 failed\n"));
+    _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 1 cases, 2 checks, 1 failed\n"));
 }
 
 static void failing_require_stops_the_case(test::context_t *context)
 {
     static const test::case_t nested[] = {{"require_stops", _nested_require_stops}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 1);
-    PYCO_CHECK(context, _contains(capture, "FAIL require_stops "));
-    PYCO_CHECK(context, _contains(capture, "nested: 1 cases, 1 checks, 1 failed\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 1);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL require_stops "));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 1 cases, 1 checks, 1 failed\n"));
 }
 
 static void check_equal_prints_both_values(test::context_t *context)
 {
     static const test::case_t nested[] = {{"unequal", _nested_unequal}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 1);
-    PYCO_CHECK(context, _contains(capture, ": count == 9: 7 is not 9\n"));
-    PYCO_CHECK(context, _contains(capture, ": name == \"beta\": \"alpha\" is not \"beta\"\n"));
-    PYCO_CHECK(context, _contains(capture, ": ratio == 0.25f: 0.5 is not 0.25\n"));
-    PYCO_CHECK(context, _contains(capture, "nested: 1 cases, 3 checks, 1 failed\n")); // three failures, one failed case
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 1);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, ": count == 9: 7 is not 9\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, ": name == \"beta\": \"alpha\" is not \"beta\"\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, ": ratio == 0.25f: 0.5 is not 0.25\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 1 cases, 3 checks, 1 failed\n")); // three failures, one failed case
 }
 
 // A string with control characters in it is written escaped, as the specification writes expectations, so the failure
@@ -230,9 +230,9 @@ static void check_equal_writes_a_string_on_one_line(test::context_t *context)
 {
     static const test::case_t nested[] = {{"unequal_text", _nested_unequal_text}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 1);
-    PYCO_CHECK(context, _contains(capture, ": text == \"plain\": \"alpha\\nbeta\\t\\\"quoted\\\"\\\\\\x01\" is not \"plain\"\n"));
-    PYCO_CHECK_EQUAL(context, _line_count(capture), 2); // the FAIL line and the summary
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 1);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, ": text == \"plain\": \"alpha\\nbeta\\t\\\"quoted\\\"\\\\\\x01\" is not \"plain\"\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _line_count(capture), 2); // the FAIL line and the summary
 }
 
 // That this compiles is most of the check: every integer type, whatever the platform names it, against a literal,
@@ -257,75 +257,75 @@ static void check_equal_takes_every_value_type(test::context_t *context)
     char buffer[] = "pyco";
     char *mutable_text = buffer;
     const char *nothing = nullptr;
-    PYCO_CHECK_EQUAL(context, small_signed, -8);
-    PYCO_CHECK_EQUAL(context, short_signed, -16);
-    PYCO_CHECK_EQUAL(context, signed_value, -32);
-    PYCO_CHECK_EQUAL(context, long_signed, -64);
-    PYCO_CHECK_EQUAL(context, small_unsigned, 8);
-    PYCO_CHECK_EQUAL(context, short_unsigned, 16);
-    PYCO_CHECK_EQUAL(context, unsigned_value, 32);
-    PYCO_CHECK_EQUAL(context, long_unsigned, 64);
-    PYCO_CHECK_EQUAL(context, size, 3);
-    PYCO_CHECK_EQUAL(context, address, 0x10);
-    PYCO_CHECK_EQUAL(context, letter, 'a');
-    PYCO_CHECK_EQUAL(context, flag, true);
-    PYCO_CHECK_EQUAL(context, single, 0.5f);
-    PYCO_CHECK_EQUAL(context, precise, 0.25);
-    PYCO_CHECK_EQUAL(context, text, "pyco");
-    PYCO_CHECK_EQUAL(context, mutable_text, buffer);
-    PYCO_CHECK_EQUAL(context, text, mutable_text); // by content: the two pointers differ
-    PYCO_CHECK_EQUAL(context, nothing, nullptr);
+    PYCO_SCRIPT_CHECK_EQUAL(context, small_signed, -8);
+    PYCO_SCRIPT_CHECK_EQUAL(context, short_signed, -16);
+    PYCO_SCRIPT_CHECK_EQUAL(context, signed_value, -32);
+    PYCO_SCRIPT_CHECK_EQUAL(context, long_signed, -64);
+    PYCO_SCRIPT_CHECK_EQUAL(context, small_unsigned, 8);
+    PYCO_SCRIPT_CHECK_EQUAL(context, short_unsigned, 16);
+    PYCO_SCRIPT_CHECK_EQUAL(context, unsigned_value, 32);
+    PYCO_SCRIPT_CHECK_EQUAL(context, long_unsigned, 64);
+    PYCO_SCRIPT_CHECK_EQUAL(context, size, 3);
+    PYCO_SCRIPT_CHECK_EQUAL(context, address, 0x10);
+    PYCO_SCRIPT_CHECK_EQUAL(context, letter, 'a');
+    PYCO_SCRIPT_CHECK_EQUAL(context, flag, true);
+    PYCO_SCRIPT_CHECK_EQUAL(context, single, 0.5f);
+    PYCO_SCRIPT_CHECK_EQUAL(context, precise, 0.25);
+    PYCO_SCRIPT_CHECK_EQUAL(context, text, "pyco");
+    PYCO_SCRIPT_CHECK_EQUAL(context, mutable_text, buffer);
+    PYCO_SCRIPT_CHECK_EQUAL(context, text, mutable_text); // by content: the two pointers differ
+    PYCO_SCRIPT_CHECK_EQUAL(context, nothing, nullptr);
 }
 
 static void exact_filter_runs_one_case(test::context_t *context)
 {
     static const test::case_t nested[] = {{"alpha", _nested_pass}, {"alpha_beta", _nested_fail_then_continue}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "alpha"), 0);
-    PYCO_CHECK(context, _contains(capture, "nested: 1 cases, 2 checks, 0 failed\n")); // alpha_beta, which alpha prefixes, did not run
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "alpha"), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 1 cases, 2 checks, 0 failed\n")); // alpha_beta, which alpha prefixes, did not run
 }
 
 static void prefix_filter_runs_every_match(test::context_t *context)
 {
     static const test::case_t nested[] = {{"alpha", _nested_pass}, {"alpha_beta", _nested_pass}, {"gamma", _nested_fail_then_continue}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "alpha*"), 0);
-    PYCO_CHECK(context, _contains(capture, "nested: 2 cases, 4 checks, 0 failed\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "alpha*"), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 2 cases, 4 checks, 0 failed\n"));
     _capture_t both = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &both, "alpha_beta", "gamma"), 1);
-    PYCO_CHECK(context, _contains(both, "nested: 2 cases, 4 checks, 1 failed\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &both, "alpha_beta", "gamma"), 1);
+    PYCO_SCRIPT_CHECK(context, _contains(both, "nested: 2 cases, 4 checks, 1 failed\n"));
 }
 
 static void filter_matching_nothing_is_a_usage_error(test::context_t *context)
 {
     static const test::case_t nested[] = {{"alpha", _nested_pass}};
     _capture_t exact = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &exact, "alpah"), 2);
-    PYCO_CHECK(context, _contains(exact, "nested: no case matches \"alpah\"\n"));
-    PYCO_CHECK(context, !_contains(exact, "cases,")); // nothing ran
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &exact, "alpah"), 2);
+    PYCO_SCRIPT_CHECK(context, _contains(exact, "nested: no case matches \"alpah\"\n"));
+    PYCO_SCRIPT_CHECK(context, !_contains(exact, "cases,")); // nothing ran
     _capture_t prefix = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &prefix, "beta*"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &prefix, "beta*"), 2);
     _capture_t one_bad = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &one_bad, "alpha", "missing"), 2); // one good filter does not excuse a bad one
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &one_bad, "alpha", "missing"), 2); // one good filter does not excuse a bad one
 }
 
 static void unknown_option_is_a_usage_error(test::context_t *context)
 {
     static const test::case_t nested[] = {{"alpha", _nested_pass}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--verbose"), 2);
-    PYCO_CHECK(context, _contains(capture, "nested: unknown option --verbose"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--verbose"), 2);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: unknown option --verbose"));
 }
 
 static void list_prints_names_and_runs_nothing(test::context_t *context)
 {
     static const test::case_t nested[] = {{"alpha", _nested_fail_then_continue}, {"beta", _nested_fail_then_continue}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--list"), 0);
-    PYCO_CHECK_EQUAL(context, static_cast<const char *>(capture.text), "alpha\nbeta\n"); // no FAIL line: the failing cases did not run
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--list"), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, static_cast<const char *>(capture.text), "alpha\nbeta\n"); // no FAIL line: the failing cases did not run
     _capture_t filtered = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &filtered, "--list", "b*"), 0);
-    PYCO_CHECK_EQUAL(context, static_cast<const char *>(filtered.text), "beta\n");
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &filtered, "--list", "b*"), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, static_cast<const char *>(filtered.text), "beta\n");
 }
 
 static void bad_tables_are_usage_errors(test::context_t *context)
@@ -336,13 +336,13 @@ static void bad_tables_are_usage_errors(test::context_t *context)
     static const test::case_t empty_name[] = {{"", _nested_pass}};
     static const test::case_t no_function[] = {{"alpha", nullptr}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(duplicated, PYCO_COUNT_OF(duplicated), &capture), 2);
-    PYCO_CHECK(context, _contains(capture, "nested: the case name \"alpha\" is in the table twice\n"));
-    PYCO_CHECK(context, !_contains(capture, "cases,")); // a bad table runs nothing
-    PYCO_CHECK_EQUAL(context, _run_nested(upper_case, PYCO_COUNT_OF(upper_case), &capture), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(leading_digit, PYCO_COUNT_OF(leading_digit), &capture), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(empty_name, PYCO_COUNT_OF(empty_name), &capture), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(no_function, PYCO_COUNT_OF(no_function), &capture), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(duplicated, PYCO_SCRIPT_COUNT_OF(duplicated), &capture), 2);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: the case name \"alpha\" is in the table twice\n"));
+    PYCO_SCRIPT_CHECK(context, !_contains(capture, "cases,")); // a bad table runs nothing
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(upper_case, PYCO_SCRIPT_COUNT_OF(upper_case), &capture), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(leading_digit, PYCO_SCRIPT_COUNT_OF(leading_digit), &capture), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(empty_name, PYCO_SCRIPT_COUNT_OF(empty_name), &capture), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(no_function, PYCO_SCRIPT_COUNT_OF(no_function), &capture), 2);
 }
 
 static void memory_misuse_fails_the_case(test::context_t *context)
@@ -358,55 +358,55 @@ static void memory_misuse_fails_the_case(test::context_t *context)
         {"overrun_kept", _nested_overrun_kept},
     };
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture), 1);
-    PYCO_CHECK(context, !_contains(capture, "FAIL clean "));
-    PYCO_CHECK(context, _contains(capture, "FAIL leak leak: allocation #1, 24 bytes\n"));
-    PYCO_CHECK(context, _contains(capture, "FAIL double_free memory: free of a pointer that is not allocated here (freed twice, or never allocated)\n"));
-    PYCO_CHECK(context, _contains(capture, "FAIL foreign_free memory: free of a pointer that is not allocated here"));
-    PYCO_CHECK(context, _contains(capture, "FAIL wrong_size memory: allocation #1 (16 bytes) freed or reallocated with size 8\n"));
-    PYCO_CHECK(context, _contains(capture, "FAIL wrong_alignment memory: allocation #1 (16 bytes, alignment 16) freed or reallocated with alignment 32\n"));
-    PYCO_CHECK(context, _contains(capture, "FAIL overrun memory: allocation #1 (16 bytes) written past its end\n"));
-    PYCO_CHECK(context, _contains(capture, "FAIL overrun_kept memory: allocation #1 (16 bytes) written past its end\n"));
-    PYCO_CHECK(context, _contains(capture, "FAIL overrun_kept leak: allocation #1, 16 bytes\n"));
-    PYCO_CHECK(context, _contains(capture, "nested: 8 cases, "));
-    PYCO_CHECK(context, _contains(capture, ", 7 failed\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 1);
+    PYCO_SCRIPT_CHECK(context, !_contains(capture, "FAIL clean "));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL leak leak: allocation #1, 24 bytes\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL double_free memory: free of a pointer that is not allocated here (freed twice, or never allocated)\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL foreign_free memory: free of a pointer that is not allocated here"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL wrong_size memory: allocation #1 (16 bytes) freed or reallocated with size 8\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL wrong_alignment memory: allocation #1 (16 bytes, alignment 16) freed or reallocated with alignment 32\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL overrun memory: allocation #1 (16 bytes) written past its end\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL overrun_kept memory: allocation #1 (16 bytes) written past its end\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "FAIL overrun_kept leak: allocation #1, 16 bytes\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 8 cases, "));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, ", 7 failed\n"));
 }
 
 static void break_at_needs_a_number(test::context_t *context)
 {
     static const test::case_t nested[] = {{"alpha", _nested_pass}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--break-at=0"), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--break-at=x"), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--break-at=99999"), 0); // no allocation reaches it
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--break-at=0"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--break-at=x"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--break-at=99999"), 0); // no allocation reaches it
 }
 
 static void _nested_seed_and_iterations(test::context_t *context)
 {
-    PYCO_CHECK_EQUAL(context, test::seed(context), 5u);
-    PYCO_CHECK_EQUAL(context, test::iterations(context, 100), 3u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::seed(context), 5u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::iterations(context, 100), 3u);
 }
 
 static void _nested_default_iterations(test::context_t *context)
 {
-    PYCO_CHECK_EQUAL(context, test::iterations(context, 100), 100u);
-    PYCO_CHECK_EQUAL(context, test::input(context), test::NO_INPUT);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::iterations(context, 100), 100u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::input(context), test::NO_INPUT);
 }
 
 static void _nested_input(test::context_t *context)
 {
-    PYCO_CHECK_EQUAL(context, test::input(context), 7u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::input(context), 7u);
 }
 
 static void _nested_seeded_failure(test::context_t *context)
 {
     test::random_t random = {.state = test::seed(context)};
-    PYCO_CHECK(context, test::next(&random) == 0); // fails for every seed but a vanishing few
+    PYCO_SCRIPT_CHECK(context, test::next(&random) == 0); // fails for every seed but a vanishing few
 }
 
 static void _nested_unseeded_failure(test::context_t *context)
 {
-    PYCO_CHECK(context, false);
+    PYCO_SCRIPT_CHECK(context, false);
 }
 
 static void seed_and_iterations_reach_the_case(test::context_t *context)
@@ -415,24 +415,24 @@ static void seed_and_iterations_reach_the_case(test::context_t *context)
     static const test::case_t defaulted[] = {{"defaulted", _nested_default_iterations}};
     static const test::case_t one_input[] = {{"one_input", _nested_input}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(given, PYCO_COUNT_OF(given), &capture, "--seed=5", "--iterations=3"), 0);
-    PYCO_CHECK_EQUAL(context, _run_nested(defaulted, PYCO_COUNT_OF(defaulted), &capture), 0);
-    PYCO_CHECK_EQUAL(context, _run_nested(one_input, PYCO_COUNT_OF(one_input), &capture, "--input=7"), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(given, PYCO_SCRIPT_COUNT_OF(given), &capture, "--seed=5", "--iterations=3"), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(defaulted, PYCO_SCRIPT_COUNT_OF(defaulted), &capture), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(one_input, PYCO_SCRIPT_COUNT_OF(one_input), &capture, "--input=7"), 0);
 }
 
 static void seed_and_iterations_need_numbers(test::context_t *context)
 {
     static const test::case_t nested[] = {{"alpha", _nested_pass}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=x"), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed="), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--iterations=0"), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--iterations=4294967296"), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=0"), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--seed=x"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--seed="), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--iterations=0"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--iterations=4294967296"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--seed=0"), 0);
     // An input is an index from 0; UINT32_MAX is NO_INPUT, so the largest given is one less.
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--input=x"), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--input=4294967295"), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--input=0"), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--input=x"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--input=4294967295"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--input=0"), 0);
 }
 
 // A fuzz of the shape the suites' fuzzes have: inputs drawn from the run's seed, input K alone under `--input=K`, and a
@@ -451,7 +451,7 @@ static void _nested_fuzz_failing_past_its_count(test::context_t *context)
         {
             continue;
         }
-        PYCO_CHECK(context, true); // one check an input run
+        PYCO_SCRIPT_CHECK(context, true); // one check an input run
         if (input == 6)
         {
             char message[160];
@@ -468,15 +468,15 @@ static void a_failure_repeats_from_its_printed_line(test::context_t *context)
     // fails at the same input with the same word drawn, after running that one input alone.
     static const test::case_t nested[] = {{"fuzz", _nested_fuzz_failing_past_its_count}};
     _capture_t first = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &first, "--seed=5", "--iterations=8"), 1);
-    PYCO_CHECK(context, _contains(first, "nested: 1 cases, 9 checks, 1 failed"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &first, "--seed=5", "--iterations=8"), 1);
+    PYCO_SCRIPT_CHECK(context, _contains(first, "nested: 1 cases, 9 checks, 1 failed"));
     const char *failure = strstr(first.text, "input 6, drawn ");
     const char *line = strstr(first.text, "(--seed=");
-    PYCO_REQUIRE(context, failure != nullptr && line != nullptr && line > failure);
+    PYCO_SCRIPT_REQUIRE(context, failure != nullptr && line != nullptr && line > failure);
     unsigned long long seed = 0;
     uint32_t input = 0;
-    PYCO_REQUIRE(context, sscanf(line, "(--seed=%llu --input=%u)", &seed, &input) == 2);
-    PYCO_CHECK(context, seed == 5 && input == 6);
+    PYCO_SCRIPT_REQUIRE(context, sscanf(line, "(--seed=%llu --input=%u)", &seed, &input) == 2);
+    PYCO_SCRIPT_CHECK(context, seed == 5 && input == 6);
     char seed_option[40];
     char input_option[40];
     snprintf(seed_option, sizeof(seed_option), "--seed=%llu", seed);
@@ -484,13 +484,13 @@ static void a_failure_repeats_from_its_printed_line(test::context_t *context)
     // The failure's text, from "input 6" to the line's end, the same in the repeat.
     char expected[160];
     const char *end = strchr(line, ')');
-    PYCO_REQUIRE(context, end != nullptr && static_cast<size_t>(end + 1 - failure) < sizeof(expected));
+    PYCO_SCRIPT_REQUIRE(context, end != nullptr && static_cast<size_t>(end + 1 - failure) < sizeof(expected));
     memcpy(expected, failure, static_cast<size_t>(end + 1 - failure));
     expected[end + 1 - failure] = 0;
     _capture_t repeated = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &repeated, seed_option, input_option), 1);
-    PYCO_CHECK(context, _contains(repeated, expected));
-    PYCO_CHECK(context, _contains(repeated, "nested: 1 cases, 2 checks, 1 failed"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &repeated, seed_option, input_option), 1);
+    PYCO_SCRIPT_CHECK(context, _contains(repeated, expected));
+    PYCO_SCRIPT_CHECK(context, _contains(repeated, "nested: 1 cases, 2 checks, 1 failed"));
 }
 
 // Cases inside their limit pass with the watchdog running, `--case-times` prints each one's time, and the limit takes
@@ -500,16 +500,16 @@ static void case_seconds_and_case_times_are_read(test::context_t *context)
 {
     static const test::case_t nested[] = {{"alpha", _nested_pass}, {"beta", _nested_pass}};
     _capture_t timed = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &timed, "--case-seconds=5", "--case-times"), 0);
-    PYCO_CHECK(context, _contains(timed, "nested: case alpha took ") && _contains(timed, "nested: case beta took "));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &timed, "--case-seconds=5", "--case-times"), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(timed, "nested: case alpha took ") && _contains(timed, "nested: case beta took "));
     _capture_t untimed = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &untimed, "--case-seconds=0"), 0);
-    PYCO_CHECK(context, !_contains(untimed, " took "));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &untimed, "--case-seconds=0"), 0);
+    PYCO_SCRIPT_CHECK(context, !_contains(untimed, " took "));
     _capture_t bad = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &bad, "--case-seconds=x"), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &bad, "--case-seconds="), 2);
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &bad, "--case-seconds=4294967296"), 2);
-    PYCO_CHECK(context, _contains(bad, "nested: unknown option --case-seconds=x"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &bad, "--case-seconds=x"), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &bad, "--case-seconds="), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &bad, "--case-seconds=4294967296"), 2);
+    PYCO_SCRIPT_CHECK(context, _contains(bad, "nested: unknown option --case-seconds=x"));
 }
 
 static void failing_case_prints_the_seed_it_used(test::context_t *context)
@@ -518,12 +518,12 @@ static void failing_case_prints_the_seed_it_used(test::context_t *context)
     // said; a failing one says it again at its end. A case that never takes it says neither.
     static const test::case_t nested[] = {{"seeded", _nested_seeded_failure}, {"unseeded", _nested_unseeded_failure}};
     _capture_t capture = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &capture, "--seed=77"), 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--seed=77"), 1);
     const char *taken = strstr(capture.text, "nested: case seeded uses seed 77; --seed=77 repeats it\n");
     const char *failed = strstr(capture.text, "FAIL seeded");
-    PYCO_CHECK(context, taken != nullptr && failed != nullptr && taken < failed);
-    PYCO_CHECK(context, _contains(capture, "nested: case seeded used seed 77; --seed=77 repeats it\n"));
-    PYCO_CHECK(context, !_contains(capture, "case unseeded used seed") && !_contains(capture, "case unseeded uses seed"));
+    PYCO_SCRIPT_CHECK(context, taken != nullptr && failed != nullptr && taken < failed);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: case seeded used seed 77; --seed=77 repeats it\n"));
+    PYCO_SCRIPT_CHECK(context, !_contains(capture, "case unseeded used seed") && !_contains(capture, "case unseeded uses seed"));
 }
 
 // ---- long-input cases -----------------------------------------------------------------------------------------------
@@ -534,20 +534,20 @@ static void without_growth_leaves_out_long_input_cases(test::context_t *context)
     // can tell something"), and a filter that names only those matches nothing.
     static const test::case_t nested[] = {{"alpha", _nested_pass}, {"slow", _nested_fail_then_continue, true}, {"alpha_slow", _nested_pass, true}};
     _capture_t every = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &every), 1);
-    PYCO_CHECK(context, _contains(every, "nested: 3 cases, "));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &every), 1);
+    PYCO_SCRIPT_CHECK(context, _contains(every, "nested: 3 cases, "));
     _capture_t without = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &without, "--without-growth"), 0);
-    PYCO_CHECK(context, _contains(without, "nested: 1 cases, 2 checks, 0 failed\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &without, "--without-growth"), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(without, "nested: 1 cases, 2 checks, 0 failed\n"));
     _capture_t prefixed = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &prefixed, "--without-growth", "alpha*"), 0);
-    PYCO_CHECK(context, _contains(prefixed, "nested: 1 cases, 2 checks, 0 failed\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &prefixed, "--without-growth", "alpha*"), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(prefixed, "nested: 1 cases, 2 checks, 0 failed\n"));
     _capture_t listed = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &listed, "--list", "--without-growth"), 0);
-    PYCO_CHECK_EQUAL(context, static_cast<const char *>(listed.text), "alpha\n");
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &listed, "--list", "--without-growth"), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, static_cast<const char *>(listed.text), "alpha\n");
     _capture_t named = {};
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &named, "--without-growth", "slow"), 2);
-    PYCO_CHECK(context, _contains(named, "nested: no case matches \"slow\"\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &named, "--without-growth", "slow"), 2);
+    PYCO_SCRIPT_CHECK(context, _contains(named, "nested: no case matches \"slow\"\n"));
 }
 
 // The sizes a fake measure was asked for, and the times it gives: linear, quadratic in its second phase, linear with
@@ -566,7 +566,7 @@ static uint32_t _measured_count;
 
 static bool _fake_measure(test::context_t *context, void *user_data, uint32_t count, double *seconds)
 {
-    PYCO_UNUSED(context);
+    PYCO_SCRIPT_UNUSED(context);
     _fake_t fake = *static_cast<const _fake_t *>(user_data);
     uint32_t run = _measured_count;
     _measured_sizes[run < 24 ? run : 23] = count;
@@ -595,7 +595,7 @@ static _fake_t _fake = _fake_t::linear;
 static void _nested_growth(test::context_t *context)
 {
     const char *const names[2] = {"first", "second"};
-    PYCO_UNUSED(test::grows_linearly(context, names, 2, _fake_measure, &_fake, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 2, _fake_measure, &_fake, 80000));
 }
 
 static void growth_fails_at_the_first_size_past_linear(test::context_t *context)
@@ -607,42 +607,42 @@ static void growth_fails_at_the_first_size_past_linear(test::context_t *context)
     _fake = _fake_t::linear;
     _capture_t passed = {};
     _measured_count = 0;
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &passed), 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &passed), 0);
     const uint32_t order[18] = {156, 1250, 156, 1250, 156, 1250, 1250, 10000, 1250, 10000, 1250, 10000, 10000, 80000, 10000, 80000, 10000, 80000};
     bool interleaved = _measured_count == 18;
     for (uint32_t index = 0; index < 18 && interleaved; index++)
     {
         interleaved = _measured_sizes[index] == order[index];
     }
-    PYCO_CHECK(context, interleaved);
-    PYCO_CHECK(context, _contains(passed, "nested: first grew 8.0 times for 8 times the items (0.080 s)\n") && _contains(passed, "nested: second grew 8.0 times for 8 times the items (0.080 s)\n"));
+    PYCO_SCRIPT_CHECK(context, interleaved);
+    PYCO_SCRIPT_CHECK(context, _contains(passed, "nested: first grew 8.0 times for 8 times the items (0.080 s)\n") && _contains(passed, "nested: second grew 8.0 times for 8 times the items (0.080 s)\n"));
     // One run of each larger size slowed fifty times decides nothing: the least of three is measured.
     _fake = _fake_t::slowed;
     _capture_t slowed = {};
     _measured_count = 0;
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &slowed), 0);
-    PYCO_CHECK(context, _contains(slowed, "nested: first grew 8.0 times for 8 times the items (0.080 s)\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &slowed), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(slowed, "nested: first grew 8.0 times for 8 times the items (0.080 s)\n"));
     // A quadratic phase passes the 64th, its 512th under the floor, and fails at the eighth, 64 times its 64th's least
     // time; the whole size is never measured.
     _fake = _fake_t::quadratic;
     _capture_t failed = {};
     _measured_count = 0;
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &failed), 1);
-    PYCO_CHECK(context, _measured_count == 12);
-    PYCO_CHECK(context, _contains(failed, "nested: second grew 64.0 times for 8 times the items (1.000 s)\n"));
-    PYCO_CHECK(context, _contains(failed, "second: 10000 items took 1.000 s, and 1250 took 0.016 s: 64.0 times, not linear"));
-    PYCO_CHECK(context, !_contains(failed, "nested: first grew")); // the linear phase prints only at the whole size
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &failed), 1);
+    PYCO_SCRIPT_CHECK(context, _measured_count == 12);
+    PYCO_SCRIPT_CHECK(context, _contains(failed, "nested: second grew 64.0 times for 8 times the items (1.000 s)\n"));
+    PYCO_SCRIPT_CHECK(context, _contains(failed, "second: 10000 items took 1.000 s, and 1250 took 0.016 s: 64.0 times, not linear"));
+    PYCO_SCRIPT_CHECK(context, !_contains(failed, "nested: first grew")); // the linear phase prints only at the whole size
     // Each whole run is timed as well, on the same ladder: linear phases in a quadratic run fail at the eighth, on the
     // whole run's own line.
     _fake = _fake_t::whole_quadratic;
     _capture_t whole = {};
     _measured_count = 0;
-    PYCO_CHECK_EQUAL(context, _run_nested(nested, PYCO_COUNT_OF(nested), &whole), 1);
-    PYCO_CHECK(context, _measured_count == 12);
-    PYCO_CHECK(context, _contains(whole, "nested: the whole run grew ") && _contains(whole, "the whole run: 10000 items took ") && _contains(whole, "times, not linear"));
-    PYCO_CHECK(context, !_contains(whole, "nested: first grew") && !_contains(whole, "nested: second grew"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &whole), 1);
+    PYCO_SCRIPT_CHECK(context, _measured_count == 12);
+    PYCO_SCRIPT_CHECK(context, _contains(whole, "nested: the whole run grew ") && _contains(whole, "the whole run: 10000 items took ") && _contains(whole, "times, not linear"));
+    PYCO_SCRIPT_CHECK(context, !_contains(whole, "nested: first grew") && !_contains(whole, "nested: second grew"));
     // A linear whole run passes, its ratio printed at the whole size beside the phases'.
-    PYCO_CHECK(context, _contains(passed, "nested: the whole run grew "));
+    PYCO_SCRIPT_CHECK(context, _contains(passed, "nested: the whole run grew "));
 }
 
 // ---- a directory's files --------------------------------------------------------------------------------------------
@@ -660,7 +660,7 @@ static void _remove_file(const char *directory, const char *name)
 {
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s", directory, name);
-    PYCO_UNUSED(remove(path));
+    PYCO_SCRIPT_UNUSED(remove(path));
 }
 
 static void a_directory_is_listed_by_extension_in_order(test::context_t *context)
@@ -668,27 +668,27 @@ static void a_directory_is_listed_by_extension_in_order(test::context_t *context
     // test::list_files, which the corpora are read by (pyco-62's ruling at 10-3-2): only names ending in the extension,
     // so not README.md, a longer extension, a dot file or the directory sub.block; in byte order whatever the order
     // they were made in; an empty directory lists none; a missing one can't be listed.
-    const char *directory = PYCO_RUNNER_SCRATCH "/listing";
+    const char *directory = PYCO_SCRIPT_RUNNER_SCRATCH "/listing";
     const char *files[] = {"b.block", "a.block", "c.pyco", "README.md", "a.blockx", ".hidden.block", "Z.block"};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(files); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(files); index++)
     {
-        PYCO_REQUIRE(context, _write_file(directory, files[index]));
+        PYCO_SCRIPT_REQUIRE(context, _write_file(directory, files[index]));
     }
     test::file_names_t names = {};
-    PYCO_CHECK(context, test::list_files(context->allocator, directory, ".block", &names));
+    PYCO_SCRIPT_CHECK(context, test::list_files(context->allocator, directory, ".block", &names));
     const char blocks[] = "Z.block\0a.block\0b.block";
-    PYCO_CHECK_EQUAL(context, names.count, 3u);
-    PYCO_CHECK(context, names.size == sizeof(blocks) && memcmp(names.bytes, blocks, sizeof(blocks)) == 0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, names.count, 3u);
+    PYCO_SCRIPT_CHECK(context, names.size == sizeof(blocks) && memcmp(names.bytes, blocks, sizeof(blocks)) == 0);
     test::destroy(&names);
-    PYCO_CHECK(context, test::list_files(context->allocator, directory, ".pyco", &names));
-    PYCO_CHECK(context, names.count == 1 && strcmp(names.bytes, "c.pyco") == 0);
+    PYCO_SCRIPT_CHECK(context, test::list_files(context->allocator, directory, ".pyco", &names));
+    PYCO_SCRIPT_CHECK(context, names.count == 1 && strcmp(names.bytes, "c.pyco") == 0);
     test::destroy(&names);
-    PYCO_CHECK(context, test::list_files(context->allocator, PYCO_RUNNER_SCRATCH "/listing_empty", ".block", &names));
-    PYCO_CHECK_EQUAL(context, names.count, 0u);
+    PYCO_SCRIPT_CHECK(context, test::list_files(context->allocator, PYCO_SCRIPT_RUNNER_SCRATCH "/listing_empty", ".block", &names));
+    PYCO_SCRIPT_CHECK_EQUAL(context, names.count, 0u);
     test::destroy(&names);
-    PYCO_CHECK(context, !test::list_files(context->allocator, PYCO_RUNNER_SCRATCH "/listing_missing", ".block", &names));
-    PYCO_CHECK_EQUAL(context, names.count, 0u);
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(files); index++)
+    PYCO_SCRIPT_CHECK(context, !test::list_files(context->allocator, PYCO_SCRIPT_RUNNER_SCRATCH "/listing_missing", ".block", &names));
+    PYCO_SCRIPT_CHECK_EQUAL(context, names.count, 0u);
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(files); index++)
     {
         _remove_file(directory, files[index]);
     }
@@ -726,14 +726,14 @@ static const test::case_t CASES[] = {
 // What `--deliberate-failure` runs: one check that fails, so the real process's exit code and report can be checked.
 static void deliberate_failure(test::context_t *context)
 {
-    PYCO_CHECK(context, false);
+    PYCO_SCRIPT_CHECK(context, false);
 }
 
 // What `--deliberate-hang` runs, under a limit of 1 s: a case that never ends, so the watchdog's report and the real
 // process's exit code can be checked.
 static void deliberate_hang(test::context_t *context)
 {
-    PYCO_UNUSED(context);
+    PYCO_SCRIPT_UNUSED(context);
     volatile uint64_t turns = 0;
     for (;;)
     {
@@ -746,8 +746,8 @@ static void deliberate_hang(test::context_t *context)
 // output, not only in the capture no one reads (AQ54).
 static void _drop_line(void *user_data, const char *line)
 {
-    PYCO_UNUSED(user_data);
-    PYCO_UNUSED(line);
+    PYCO_SCRIPT_UNUSED(user_data);
+    PYCO_SCRIPT_UNUSED(line);
 }
 
 static void deliberate_nested_hang(test::context_t *context)
@@ -755,7 +755,7 @@ static void deliberate_nested_hang(test::context_t *context)
     static const test::case_t nested[] = {{"nested_hang", deliberate_hang}};
     const char *limited[] = {"nested", "--case-seconds=1"};
     test::run_description_t description = {.output = {.write = _drop_line, .user_data = nullptr}};
-    PYCO_CHECK_EQUAL(context, test::run(nested, PYCO_COUNT_OF(nested), 2, limited, description), 0); // never returns
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::run(nested, PYCO_SCRIPT_COUNT_OF(nested), 2, limited, description), 0); // never returns
 }
 
 // What `--deliberate-slow` runs, under a limit of 1 s: a case spinning 100 ms of its thread's processor time, which
@@ -769,14 +769,14 @@ static void deliberate_slow(test::context_t *context)
     {
     }
     test::release_thread_clock(clock);
-    PYCO_CHECK(context, true);
+    PYCO_SCRIPT_CHECK(context, true);
 }
 
 // What `--deliberate-seed` runs: a case that asks for the run's seed, so the runner prints the fresh seed it drew and
 // processes started at once can be held to drawing their own (AQ48).
 static void deliberate_seed(test::context_t *context)
 {
-    PYCO_CHECK(context, test::seed(context) == test::seed(context));
+    PYCO_SCRIPT_CHECK(context, test::seed(context) == test::seed(context));
 }
 
 int main(int argument_count, char **arguments)
@@ -784,30 +784,30 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-failure") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_failure", deliberate_failure}};
-        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 1, arguments);
+        return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 1, arguments);
     }
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-seed") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_seed", deliberate_seed}};
-        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 1, arguments);
+        return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 1, arguments);
     }
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-hang") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_hang", deliberate_hang}};
         const char *limited[] = {arguments[0], "--case-seconds=1"};
-        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 2, limited);
+        return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 2, limited);
     }
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-nested-hang") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_nested_hang", deliberate_nested_hang}};
         const char *limited[] = {arguments[0], "--case-seconds=30"};
-        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 2, limited);
+        return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 2, limited);
     }
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-slow") == 0)
     {
         static const test::case_t deliberate[] = {{"deliberate_slow", deliberate_slow}};
         const char *limited[] = {arguments[0], "--case-seconds=1"};
-        return test::run(deliberate, PYCO_COUNT_OF(deliberate), 2, limited);
+        return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 2, limited);
     }
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

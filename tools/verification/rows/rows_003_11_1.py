@@ -8,7 +8,7 @@ exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_003_10_2.py"), encoding
 # HB5 (09-2), a handle not checked as callable, rewritten for AQ22: `_callable` compared the function's name through
 # `find`, and now reads the program's callable byte; the row ignores the byte, so a hidden function's handle calls,
 # which a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden catches, as it caught HB5.
-row("HB5 a handle not checked as callable", "pyco/src/api/api_calls.cpp",
+row("HB5 a handle not checked as callable", "pyco-script/src/api/api_calls.cpp",
     "        if (!program || function._index >= program->function_count || !program->callable[function._index])\n",
     "        if (!program || function._index >= program->function_count || (!program->callable[function._index] && !_reversion))\n", flagged=True, suite_name="api", rewritten=True)
 # The benchmark runner's checks (plans/003 11 R9), each taken out of `_verify`, which the self-test

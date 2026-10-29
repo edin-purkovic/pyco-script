@@ -1,5 +1,5 @@
 # tests/spec/unsupported.txt - the examples of docs/language that the compiler does not support yet (plans/003 V16,
-# 03 R2), which pyco-spec-tests reads. A listed example must end its compilation `unsupported`, naming its line's
+# 03 R2), which pyco-script-spec-tests reads. A listed example must end its compilation `unsupported`, naming its line's
 # feature, so this file says only what the compiler says. The runner keeps it exact. Each of these fails and prints
 # the line to add, remove or correct: an example that ends `unsupported` and is not listed; a listed one that does
 # not end so; one that names another feature; and a line that names no example.

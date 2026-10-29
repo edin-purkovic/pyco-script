@@ -42,9 +42,10 @@ A type definition that depends on itself, directly or through others, is an erro
 definition of the cycle, taking the module's files in path order ([17](17-modules.md#modules-and-files)) and each
 file in source order.
 
-`byte` and `rune`, which old Pyco Script planned as built-in aliases, are not built in: under the shadowing ban a
-built-in name blocks every local of that name, and `byte` is the natural name of a local in any loop over bytes. A
-module that wants one defines it: `byte :: uint8`. Used without a definition, either is E0315, whose note says so.
+`byte` and `rune`, which the old engine's scripting language planned as built-in aliases, are not built in: under the
+shadowing ban a built-in name blocks every local of that name, and `byte` is the natural name of a local in any loop
+over bytes. A module that wants one defines it: `byte :: uint8`. Used without a definition, either is E0315, whose note
+says so.
 
 ## Distinct types
 

@@ -10,7 +10,7 @@ import os, signal, subprocess, sys, time
 preset, suite, case, iterations, limit, log_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6]
 extra = sys.argv[7:]
 tree = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-binary = os.path.join(tree, f"build/{preset}/bin/pyco-{suite}-tests")
+binary = os.path.join(tree, f"build/{preset}/bin/pyco-script-{suite}-tests")
 log = open(log_path, "w")
 
 def say(line):
@@ -53,9 +53,9 @@ killed = reap()
 text = "".join(output)
 for line in text.split("\n"):
     # The suite's lines, and a fuzz's own failure lines ("the API fuzz, seed N, iteration M: ..."), which part 4's API
-    # failure showed this filter dropping; and the coverage-guided engine's ("pyco-fuzzer: ..."), its end line the
-    # inputs a run ran, which 10-3-2's release runs showed it dropping.
-    if line.startswith(f"pyco-{suite}-tests:") or line.startswith("pyco-fuzzer:") or (line.startswith("the ") and ", seed " in line) or line.startswith("FAIL") or "stop reason" in line or "PYCO_ASSERT" in line or "runtime error" in line or "ERROR: AddressSanitizer" in line or "exited with status" in line:
+    # failure showed this filter dropping; and the coverage-guided engine's ("pyco-script-fuzzer: ..."), its end line
+    # the inputs a run ran, which 10-3-2's release runs showed it dropping.
+    if line.startswith(f"pyco-script-{suite}-tests:") or line.startswith("pyco-script-fuzzer:") or (line.startswith("the ") and ", seed " in line) or line.startswith("FAIL") or "stop reason" in line or "PYCO_SCRIPT_ASSERT" in line or "runtime error" in line or "ERROR: AddressSanitizer" in line or "exited with status" in line:
         say(line.strip())
 if killed:
     say(f"{killed} process(es) of the binary left behind, killed")

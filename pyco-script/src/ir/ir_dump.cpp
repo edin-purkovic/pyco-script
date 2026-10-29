@@ -1,0 +1,282 @@
+// ir/ir_dump.cpp - the IR as text (ir.h), for golden tests (K6). A function's header line, its regions, then each block
+// with its parameters and instructions, in the function's order:
+//
+//     function 1 main () -> (int32) @5:1
+//       region 1 loop in 0, header b1, body b2, continue b1, merge b3
+//       b1(%3 int32) in 1:
+//         %4 bool = less %3, int32 10 @6:11
+//         branch %4, b2, b3(%3)
+//
+// A value is `%n`, and a constant is its type and its value as 03's text form writes it. Each instruction that may
+// trap, and each call, ends with its range's start. The format is stable: tests compare it byte for byte.
+
+#include "ir.h"
+
+namespace pyco_script
+{
+    namespace ir
+    {
+        struct _dump_t
+        {
+            const program_t *program;
+            const semantic::model_t *model;
+            const core::interner_t *interner;
+            const source::registry_t *registry;
+            const function_t *function;
+            core::string_builder_t *out;
+        };
+
+        static bool _append(const _dump_t *dump, const char *text)
+        {
+            return core::append(dump->out, core::text(text));
+        }
+
+        static bool _number(const _dump_t *dump, uint64_t value)
+        {
+            return core::append_unsigned(dump->out, value);
+        }
+
+        static bool _position(const _dump_t *dump, source::range_t range)
+        {
+            if (range.start._value == 0)
+            {
+                return _append(dump, "@?");
+            }
+            source::position_t position = source::position(dump->registry, range.start);
+            return _append(dump, "@") && _number(dump, position.line) && _append(dump, ":") && _number(dump, position.column);
+        }
+
+        static bool _constant(const _dump_t *dump, type_t type, uint64_t bits)
+        {
+            bool written = core::append(dump->out, type_name(type)) && _append(dump, " ");
+            if (!written)
+            {
+                return false;
+            }
+            if (same(type, TYPE_BOOL))
+            {
+                return _append(dump, bits ? "true" : "false");
+            }
+            if (same(type, TYPE_FLOAT32))
+            {
+                return core::append_float(dump->out, core::float32_of(static_cast<uint32_t>(bits)));
+            }
+            if (same(type, TYPE_FLOAT64))
+            {
+                return core::append_float(dump->out, core::float64_of(bits));
+            }
+            if (is_signed(type))
+            {
+                return core::append_integer(dump->out, static_cast<int64_t>(bits));
+            }
+            return core::append_unsigned(dump->out, bits);
+        }
+
+        static bool _value(const _dump_t *dump, value_t value)
+        {
+            if (value._value == 0 || value._value >= dump->function->values.count)
+            {
+                return _append(dump, "%?");
+            }
+            const value_row_t &row = dump->function->values.data[value._value];
+            if (row.kind == value_kind_t::constant)
+            {
+                return _constant(dump, row.type, row.bits);
+            }
+            return _append(dump, "%") && _number(dump, value._value);
+        }
+
+        static bool _values(const _dump_t *dump, const value_t *values, uint32_t count)
+        {
+            bool written = true;
+            for (uint32_t index = 0; index < count && written; index++)
+            {
+                written = (index == 0 || _append(dump, ", ")) && _value(dump, values[index]);
+            }
+            return written;
+        }
+
+        static bool _types(const _dump_t *dump, const type_t *types, uint32_t count)
+        {
+            bool written = _append(dump, "(");
+            for (uint32_t index = 0; index < count && written; index++)
+            {
+                written = (index == 0 || _append(dump, ", ")) && core::append(dump->out, type_name(types[index]));
+            }
+            return written && _append(dump, ")");
+        }
+
+        static bool _block_name(const _dump_t *dump, uint32_t block)
+        {
+            return block == NO_BLOCK ? _append(dump, "none") : (_append(dump, "b") && _number(dump, block));
+        }
+
+        static bool _edge(const _dump_t *dump, uint32_t edge)
+        {
+            const function_t *function = dump->function;
+            const edge_t &row = function->edges.data[edge];
+            bool written = _block_name(dump, row.target);
+            if (written && row.argument_count > 0)
+            {
+                written = _append(dump, "(") && _values(dump, function->arguments.data + row.first_argument, row.argument_count) && _append(dump, ")");
+            }
+            return written;
+        }
+
+        static bool _function_name(const _dump_t *dump, uint32_t index)
+        {
+            const semantic::symbol_row_t &row = semantic::symbol(dump->model, dump->program->functions.data[index].symbol);
+            return _number(dump, index) && _append(dump, " ") && core::append(dump->out, core::text_of(dump->interner, row.name));
+        }
+
+        static bool _instruction(const _dump_t *dump, uint32_t instruction)
+        {
+            const function_t *function = dump->function;
+            const instruction_t &row = function->instructions.data[instruction];
+            const operation_info_t &info = operation_info(row.opcode);
+            const value_t *operands = function->operands.data + row.first_operand;
+            bool written = _append(dump, "    ");
+            for (uint32_t index = 0; index < row.result_count && written; index++)
+            {
+                value_t result = {row.first_result + index};
+                written = (index == 0 || _append(dump, ", ")) && _value(dump, result) && _append(dump, " ") && core::append(dump->out, type_name(function->values.data[result._value].type));
+            }
+            if (written && row.result_count > 0)
+            {
+                written = _append(dump, " = ");
+            }
+            written = written && core::append(dump->out, info.name);
+            switch (info.form)
+            {
+            case form_t::call:
+                written = written && _append(dump, " ") && _function_name(dump, row.immediate) && _append(dump, "(") && _values(dump, operands, row.operand_count) && _append(dump, ")");
+                break;
+            case form_t::jump:
+                written = written && _append(dump, " ") && _edge(dump, row.first_edge);
+                break;
+            case form_t::branch:
+                written = written && _append(dump, " ") && _value(dump, operands[0]) && _append(dump, ", ") && _edge(dump, row.first_edge) && _append(dump, ", ") && _edge(dump, row.first_edge + 1);
+                break;
+            case form_t::switch_branch:
+                written = written && _append(dump, " ") && _value(dump, operands[0]);
+                for (uint32_t index = 0; index < row.edge_count && written; index++)
+                {
+                    written = _append(dump, ", ") && (index + 1 < row.edge_count ? _value(dump, operands[1 + index]) : _append(dump, "else")) && _append(dump, ": ") && _edge(dump, row.first_edge + index);
+                }
+                break;
+            case form_t::trap:
+                written = written && _append(dump, " ") && core::append(dump->out, trap_name(static_cast<trap_t>(row.immediate)));
+                break;
+            default:
+                if (row.operand_count > 0)
+                {
+                    written = written && _append(dump, " ") && _values(dump, operands, row.operand_count);
+                }
+                break;
+            }
+            if (written && (info.traps != 0 || info.form == form_t::call))
+            {
+                written = _append(dump, " ") && _position(dump, row.range);
+            }
+            return written && _append(dump, "\n");
+        }
+
+        static const char *const REGION_KINDS[] = {"function", "selection", "loop"};
+
+        static bool _region(const _dump_t *dump, uint32_t index)
+        {
+            const region_t &row = dump->function->regions.data[index];
+            bool written = _append(dump, "  region ") && _number(dump, index) && _append(dump, " ") && _append(dump, REGION_KINDS[static_cast<uint32_t>(row.kind)]);
+            if (written && index != 0)
+            {
+                written = _append(dump, " in ") && _number(dump, row.parent);
+            }
+            written = written && _append(dump, ", header ") && _block_name(dump, row.header);
+            if (written && row.kind == region_kind_t::loop)
+            {
+                written = _append(dump, ", body ") && _block_name(dump, row.body) && _append(dump, ", continue ") && _block_name(dump, row.continue_target);
+            }
+            if (written && index != 0)
+            {
+                written = _append(dump, ", merge ") && _block_name(dump, row.merge);
+            }
+            if (written && row.exits != 0)
+            {
+                written = _append(dump, ", exits");
+                written = written && (!(row.exits & REGION_EXIT_RETURN) || _append(dump, " return"));
+                written = written && (!(row.exits & REGION_EXIT_JUMP) || _append(dump, " jump"));
+                written = written && (!(row.exits & REGION_EXIT_DEFER) || _append(dump, " defer"));
+            }
+            return written && _append(dump, "\n");
+        }
+
+        static bool _block(const _dump_t *dump, uint32_t block)
+        {
+            const function_t *function = dump->function;
+            const block_t &row = function->blocks.data[block];
+            bool written = _append(dump, "  ") && _block_name(dump, block);
+            if (written && row.parameter_count > 0)
+            {
+                written = _append(dump, "(");
+                for (uint32_t index = 0; index < row.parameter_count && written; index++)
+                {
+                    value_t parameter = {row.first_parameter + index};
+                    written = (index == 0 || _append(dump, ", ")) && _value(dump, parameter) && _append(dump, " ") && core::append(dump->out, type_name(function->values.data[parameter._value].type));
+                }
+                written = written && _append(dump, ")");
+            }
+            written = written && _append(dump, " in ") && _number(dump, row.region);
+            written = written && (!(row.flags & BLOCK_CLEANUP) || _append(dump, ", cleanup"));
+            written = written && (!(row.flags & BLOCK_DISPATCH) || _append(dump, ", dispatch"));
+            written = written && _append(dump, ":\n");
+            for (uint32_t index = 0; index < row.instruction_count && written; index++)
+            {
+                written = _instruction(dump, row.first_instruction + index);
+            }
+            return written;
+        }
+
+        bool dump_function(const program_t *program, const semantic::model_t *model, const core::interner_t *interner, const source::registry_t *registry, uint32_t index, core::string_builder_t *out)
+        {
+            const function_t *function = &program->functions.data[index];
+            _dump_t dump = {.program = program, .model = model, .interner = interner, .registry = registry, .function = function, .out = out};
+            const signature_t &signature = function->signature;
+            const type_t *types = program->types.data + signature.first_type;
+            bool written = _append(&dump, "function ") && _function_name(&dump, index) && _append(&dump, " ") && _types(&dump, types, signature.parameter_count) && _append(&dump, " -> ") &&
+                           _types(&dump, types + signature.parameter_count, signature.result_count);
+            if (written && signature.write_back_count > 0)
+            {
+                written = _append(&dump, ", write-backs ") && _number(&dump, signature.write_back_count);
+            }
+            written = written && _append(&dump, " ") && _position(&dump, function->name);
+            if (!written)
+            {
+                return false;
+            }
+            if (!function->built)
+            {
+                return _append(&dump, ", not built\n");
+            }
+            written = _append(&dump, "\n");
+            for (uint32_t region = 0; region < function->regions.count && written; region++)
+            {
+                written = _region(&dump, region);
+            }
+            for (uint32_t block = 0; block < function->blocks.count && written; block++)
+            {
+                written = _block(&dump, block);
+            }
+            return written;
+        }
+
+        bool dump(const program_t *program, const semantic::model_t *model, const core::interner_t *interner, const source::registry_t *registry, core::string_builder_t *out)
+        {
+            bool written = true;
+            for (uint32_t index = 0; index < program->functions.count && written; index++)
+            {
+                written = dump_function(program, model, interner, registry, index, out);
+            }
+            return written;
+        }
+    } // namespace ir
+} // namespace pyco_script

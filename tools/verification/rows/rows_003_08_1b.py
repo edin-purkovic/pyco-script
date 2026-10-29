@@ -3,8 +3,8 @@
 
 exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_003_07_2.py"), encoding="utf-8").read(), globals())
 
-PAS = "pyco/src/ir/passes.cpp"
-IRC = "pyco/src/ir/ir.cpp"
+PAS = "pyco-script/src/ir/passes.cpp"
+IRC = "pyco-script/src/ir/ir.cpp"
 EMPTIED = "            _empty_body(&rebuild.made, allocator);\n"
 
 # AQ10: what a pass keeps of a function. `callable` and the module path dropped are caught by the host case at its

@@ -1,23 +1,23 @@
-// tests/fuzzer/dictionary.cpp - Pyco's words for the source target (fuzzer.h, plans/003 10 R18): every token the
-// lexer's table (pyco/src/syntax/tokens.inc) spells in backquotes, a keyword, an operator or a piece of punctuation,
-// without the backquotes. The table is read through its own macro, so a token the table gains is a word here, and the
-// fuzzer suite's case holds the words to the syntax module's `token_spelling` of every kind.
+// tests/fuzzer/dictionary.cpp - Pyco Script's words for the source target (fuzzer.h, plans/003 10 R18): every token the
+// lexer's table (pyco-script/src/syntax/tokens.inc) spells in backquotes, a keyword, an operator or a piece of
+// punctuation, without the backquotes. The table is read through its own macro, so a token the table gains is a word
+// here, and the fuzzer suite's case holds the words to the syntax module's `token_spelling` of every kind.
 
 #include "fuzzer.h"
 
-namespace pyco
+namespace pyco_script
 {
     namespace fuzzer
     {
         namespace
         {
             const char *const _SPELLINGS[] = {
-#define PYCO_TOKEN(name, spelling, flags) spelling,
-#include <pyco/src/syntax/tokens.inc>
-#undef PYCO_TOKEN
+#define PYCO_SCRIPT_TOKEN(name, spelling, flags) spelling,
+#include <pyco-script/src/syntax/tokens.inc>
+#undef PYCO_SCRIPT_TOKEN
             };
 
-            core::string_view_t _words[PYCO_COUNT_OF(_SPELLINGS)];
+            core::string_view_t _words[PYCO_SCRIPT_COUNT_OF(_SPELLINGS)];
             uint32_t _word_count = 0;
             bool _made = false;
         } // namespace
@@ -26,7 +26,7 @@ namespace pyco
         {
             if (!_made)
             {
-                for (uint32_t index = 0; index < PYCO_COUNT_OF(_SPELLINGS); index++)
+                for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_SPELLINGS); index++)
                 {
                     core::string_view_t spelling = core::text(_SPELLINGS[index]);
                     if (spelling.length >= 3 && spelling.data[0] == '`' && spelling.data[spelling.length - 1] == '`')
@@ -40,4 +40,4 @@ namespace pyco
             return _words;
         }
     } // namespace fuzzer
-} // namespace pyco
+} // namespace pyco_script

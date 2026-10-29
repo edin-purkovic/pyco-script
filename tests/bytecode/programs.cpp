@@ -4,7 +4,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // The source a hand-built program's ranges are in (plans/003 09 R15): one file of HAND_SOURCE_SIZE bytes, lines of 15
 // characters and a line feed, so every range build_unverified gives has a position, from its file and its lines.

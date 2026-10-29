@@ -11,7 +11,7 @@ a set of definitions and nothing more.
   ([02](02-declarations-and-scopes.md#the-module-level)). Private means private to the module, not to the file.
 - **A module's path comes from the host, not from the file.** No file names its own module. When a module imports
   `physics.queries`, the host's resolver ([20](20-the-host.md#host-modules)) turns the path into source text, so Pyco
-  never assumes a file system, and an engine with packed assets resolves paths its own way.
+  Script never assumes a file system, and an engine with packed assets resolves paths its own way.
 - **A module path** is one or more names, joined by dots, each in snake_case (E0207 otherwise): `physics.queries`.
 - **The standard resolver**, which the example runner and `pycoc` use and any host may adopt, maps a path to files
   below the program's root directory:

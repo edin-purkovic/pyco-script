@@ -1,75 +1,75 @@
 #pragma once
-// tests/bytecode/cases.h - the cases of pyco-bytecode-tests that live outside run_tests.cpp, by the file that holds
-// them, and the hand-built programs they share (programs.cpp).
+// tests/bytecode/cases.h - the cases of pyco-script-bytecode-tests that live outside run_tests.cpp, by the file that
+// holds them, and the hand-built programs they share (programs.cpp).
 
 #include "test/test.h"
 
-#include <pyco/src/bytecode/bytecode.h>
+#include <pyco-script/src/bytecode/bytecode.h>
 
 // A function of a hand-built program: its signature and frame, its constants, added first so its instructions name
 // them by index, at most one jump table, and its instructions, each with the range a debug entry would give it.
 struct hand_function_t
 {
     const char *name;
-    pyco::core::view_t<const pyco::bytecode::type_t> parameters;
-    pyco::core::view_t<const pyco::bytecode::type_t> results;
+    pyco_script::core::view_t<const pyco_script::bytecode::type_t> parameters;
+    pyco_script::core::view_t<const pyco_script::bytecode::type_t> results;
     uint32_t write_back_count;
     uint32_t frame_size;
-    pyco::core::view_t<const uint64_t> constants;
-    pyco::core::view_t<const int32_t> table; // its entries' offsets; none for no table
+    pyco_script::core::view_t<const uint64_t> constants;
+    pyco_script::core::view_t<const int32_t> table; // its entries' offsets; none for no table
     uint64_t table_low;
     int32_t table_default;
-    pyco::core::view_t<const pyco::bytecode::instruction_t> code;
-    pyco::source::range_t name_range;
+    pyco_script::core::view_t<const pyco_script::bytecode::instruction_t> code;
+    pyco_script::source::range_t name_range;
     // Its parameters' modes (plans/003 09 R14); none for the last `write_back_count` parameters `&mutable` and the rest
     // by value.
-    pyco::core::view_t<const pyco::bytecode::parameter_mode_t> modes;
+    pyco_script::core::view_t<const pyco_script::bytecode::parameter_mode_t> modes;
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
 // verifies it (AQ11), its scratch from the heap. False when an allocator refused, a limit was passed, or the verifier
 // rejected it, which is printed with its rule, function and offset.
-bool build_hand(const pyco::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco::bytecode::program_t *program);
+bool build_hand(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program);
 // build_hand() unverified, for a program malformed on purpose, which its case says.
-bool build_unverified(const pyco::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco::bytecode::program_t *program);
+bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program);
 // The program's disassembly is `expected`, printed when it is not.
-bool disassembles_as(pyco::test::context_t *context, const pyco::bytecode::program_t *program, const char *expected, const char *name);
+bool disassembles_as(pyco_script::test::context_t *context, const pyco_script::bytecode::program_t *program, const char *expected, const char *name);
 
 // table_tests.cpp: the opcode table against core's evaluator and the IR's table, its pages, and its class rows
 // closed on the sets the verifier's transfer gives them.
-void the_table_traps_as_the_evaluator_does(pyco::test::context_t *context);
-void the_table_agrees_with_the_irs(pyco::test::context_t *context);
-void the_pages_hold_their_rows(pyco::test::context_t *context);
-void types_and_traps_are_the_irs(pyco::test::context_t *context);
-void class_rows_are_closed_on_their_sets(pyco::test::context_t *context);
+void the_table_traps_as_the_evaluator_does(pyco_script::test::context_t *context);
+void the_table_agrees_with_the_irs(pyco_script::test::context_t *context);
+void the_pages_hold_their_rows(pyco_script::test::context_t *context);
+void types_and_traps_are_the_irs(pyco_script::test::context_t *context);
+void class_rows_are_closed_on_their_sets(pyco_script::test::context_t *context);
 
 // encoding_tests.cpp: every opcode's words, what decoding refuses, one encoding for each instruction, and each
 // format's registers.
-void every_opcode_encodes_and_decodes(pyco::test::context_t *context);
-void decoding_refuses_what_is_no_instruction(pyco::test::context_t *context);
-void an_instruction_has_one_encoding(pyco::test::context_t *context);
-void each_format_names_the_registers_it_reads_and_writes(pyco::test::context_t *context);
+void every_opcode_encodes_and_decodes(pyco_script::test::context_t *context);
+void decoding_refuses_what_is_no_instruction(pyco_script::test::context_t *context);
+void an_instruction_has_one_encoding(pyco_script::test::context_t *context);
+void each_format_names_the_registers_it_reads_and_writes(pyco_script::test::context_t *context);
 
 // program_tests.cpp: the builder and the block.
-void a_program_reads_as_it_was_built(pyco::test::context_t *context);
-void debug_info_changes_no_code(pyco::test::context_t *context);
-void the_builder_meets_the_encodings_limits(pyco::test::context_t *context);
-void the_builders_maxima_only_lower_the_encodings(pyco::test::context_t *context);
-void a_refused_build_leaks_nothing(pyco::test::context_t *context);
-void the_block_is_bounded(pyco::test::context_t *context);
+void a_program_reads_as_it_was_built(pyco_script::test::context_t *context);
+void debug_info_changes_no_code(pyco_script::test::context_t *context);
+void the_builder_meets_the_encodings_limits(pyco_script::test::context_t *context);
+void the_builders_maxima_only_lower_the_encodings(pyco_script::test::context_t *context);
+void a_refused_build_leaks_nothing(pyco_script::test::context_t *context);
+void the_block_is_bounded(pyco_script::test::context_t *context);
 
 // disassembler_tests.cpp: goldens of hand-built programs.
-void the_disassembly_shows_every_format(pyco::test::context_t *context);
+void the_disassembly_shows_every_format(pyco_script::test::context_t *context);
 
 // evaluator_tests.cpp: hand-built programs run.
-void the_evaluator_runs_each_family(pyco::test::context_t *context);
-void the_evaluator_calls_through_windows(pyco::test::context_t *context);
-void the_evaluator_counts_as_the_interpreter_does(pyco::test::context_t *context);
-void the_evaluator_refuses_malformed_code(pyco::test::context_t *context);
+void the_evaluator_runs_each_family(pyco_script::test::context_t *context);
+void the_evaluator_calls_through_windows(pyco_script::test::context_t *context);
+void the_evaluator_counts_as_the_interpreter_does(pyco_script::test::context_t *context);
+void the_evaluator_refuses_malformed_code(pyco_script::test::context_t *context);
 
 // verifier_tests.cpp: the verifier on a base program, each rule's breakage of it, and a refusal at each allocation.
-void the_verifier_accepts_the_base(pyco::test::context_t *context);
-void each_rule_rejects_what_breaks_it_alone(pyco::test::context_t *context);
-void a_refusal_anywhere_in_the_verifier_ends_clean(pyco::test::context_t *context);
-void the_verifiers_scratch_is_within_its_bound(pyco::test::context_t *context);
-void verifying_scales_linearly_in_the_frame(pyco::test::context_t *context);
+void the_verifier_accepts_the_base(pyco_script::test::context_t *context);
+void each_rule_rejects_what_breaks_it_alone(pyco_script::test::context_t *context);
+void a_refusal_anywhere_in_the_verifier_ends_clean(pyco_script::test::context_t *context);
+void the_verifiers_scratch_is_within_its_bound(pyco_script::test::context_t *context);
+void verifying_scales_linearly_in_the_frame(pyco_script::test::context_t *context);

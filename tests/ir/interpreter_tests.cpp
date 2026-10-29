@@ -7,7 +7,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 void the_interpreter_runs_what_the_builder_makes(test::context_t *context)
 {
@@ -75,7 +75,7 @@ void the_interpreter_runs_what_the_builder_makes(test::context_t *context)
     };
     for (const row_t &row : ROWS)
     {
-        PYCO_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
     }
 }
 
@@ -84,19 +84,19 @@ void the_limits_count_as_the_source_writes(test::context_t *context)
     // V14 and R5: a step per loop body's iteration and per call, depth per call, and the entry counting one of each.
     // A call that meets both limits traps with `stack_overflow`, since a call not made is no step.
     const char *recursion = "deeper :: function(depth int) int {\n    return deeper(depth + 1)\n}\n\nmain :: function() int {\n    return deeper(0)\n}\n";
-    PYCO_CHECK(context, runs_as(context, recursion, {.recursion_limit = 3, .step_budget = 3}, "trapped with stack_overflow at 2:12", "both limits at once"));
-    PYCO_CHECK(context, runs_as(context, recursion, {.recursion_limit = 4, .step_budget = 3}, "trapped with budget_exhausted at 2:12", "the budget first"));
-    PYCO_CHECK(context, runs_as(context, recursion, {.recursion_limit = 1, .step_budget = 100}, "trapped with stack_overflow at 6:12", "the entry's level"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, recursion, {.recursion_limit = 3, .step_budget = 3}, "trapped with stack_overflow at 2:12", "both limits at once"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, recursion, {.recursion_limit = 4, .step_budget = 3}, "trapped with budget_exhausted at 2:12", "the budget first"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, recursion, {.recursion_limit = 1, .step_budget = 100}, "trapped with stack_overflow at 6:12", "the entry's level"));
     const char *loop = "main :: function() int {\n    count := 0\n    while count < 5 {\n        count++\n    }\n    return count\n}\n";
     // The entry's step and the loop's five iterations: six steps, and the condition's last evaluation is none.
-    PYCO_CHECK(context, runs_as(context, loop, {.recursion_limit = 1, .step_budget = 6}, "returned 5", "six steps"));
-    PYCO_CHECK(context, runs_as(context, loop, {.recursion_limit = 1, .step_budget = 5}, "trapped with budget_exhausted at 3:5", "five steps"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, loop, {.recursion_limit = 1, .step_budget = 6}, "returned 5", "six steps"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, loop, {.recursion_limit = 1, .step_budget = 5}, "trapped with budget_exhausted at 3:5", "five steps"));
     const char *skipped = "main :: function() int {\n    count := 0\n    while count < 0 {\n        count++\n    }\n    for index in 0 ..< 0 {\n        count++\n    }\n    return count\n}\n";
-    PYCO_CHECK(context, runs_as(context, skipped, {.recursion_limit = 1, .step_budget = 1}, "returned 0", "bodies that never run"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, skipped, {.recursion_limit = 1, .step_budget = 1}, "returned 0", "bodies that never run"));
     // A `continue` enters the body again, so its next iteration counts.
     const char *continued = "main :: function() int {\n    count := 0\n    for index in 0 ..< 3 {\n        count++\n        continue\n    }\n    return count\n}\n";
-    PYCO_CHECK(context, runs_as(context, continued, {.recursion_limit = 1, .step_budget = 4}, "returned 3", "continued iterations"));
-    PYCO_CHECK(context, runs_as(context, continued, {.recursion_limit = 1, .step_budget = 3}, "trapped with budget_exhausted at 3:5", "continued iterations past the budget"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, continued, {.recursion_limit = 1, .step_budget = 4}, "returned 3", "continued iterations"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, continued, {.recursion_limit = 1, .step_budget = 3}, "trapped with budget_exhausted at 3:5", "continued iterations past the budget"));
 }
 
 // An outcome as a run leaves it: one int32 result, or a trap at a range, after three steps at depth one.
@@ -121,7 +121,7 @@ void two_runs_are_alike_only_whole(test::context_t *context)
         bool trapped = change >= 7;
         interpreter::outcome_t first = {.allocator = context->allocator};
         interpreter::outcome_t second = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, _outcome(&first, trapped ? ir::trap_t::integer_overflow : ir::trap_t::none) && _outcome(&second, trapped ? ir::trap_t::integer_overflow : ir::trap_t::none));
+        PYCO_SCRIPT_REQUIRE(context, _outcome(&first, trapped ? ir::trap_t::integer_overflow : ir::trap_t::none) && _outcome(&second, trapped ? ir::trap_t::integer_overflow : ir::trap_t::none));
         switch (change)
         {
         case 1:
@@ -137,7 +137,7 @@ void two_runs_are_alike_only_whole(test::context_t *context)
             second.types.data[0] = ir::TYPE_UINT32;
             break;
         case 5:
-            PYCO_REQUIRE(context, core::push(&second.results, uint64_t{1}) && core::push(&second.types, ir::TYPE_INT32));
+            PYCO_SCRIPT_REQUIRE(context, core::push(&second.results, uint64_t{1}) && core::push(&second.types, ir::TYPE_INT32));
             break;
         case 6:
             second.trap = ir::trap_t::integer_overflow;
@@ -158,7 +158,7 @@ void two_runs_are_alike_only_whole(test::context_t *context)
         {
             printf("change %u: alike %u, %.*s\n", change, alike, static_cast<int>(difference.bytes.count), difference.bytes.data);
         }
-        PYCO_CHECK(context, alike == expected && (alike || difference.bytes.count > 0));
+        PYCO_SCRIPT_CHECK(context, alike == expected && (alike || difference.bytes.count > 0));
         core::destroy(&difference.bytes);
         interpreter::destroy(&second);
         interpreter::destroy(&first);
@@ -166,10 +166,10 @@ void two_runs_are_alike_only_whole(test::context_t *context)
     // A trap's start alone differs too.
     interpreter::outcome_t first = {.allocator = context->allocator};
     interpreter::outcome_t second = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, _outcome(&first, ir::trap_t::division_by_zero) && _outcome(&second, ir::trap_t::division_by_zero));
+    PYCO_SCRIPT_REQUIRE(context, _outcome(&first, ir::trap_t::division_by_zero) && _outcome(&second, ir::trap_t::division_by_zero));
     second.range.start._value--;
     core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
-    PYCO_CHECK(context, !interpreter::same(&first, &second, &difference));
+    PYCO_SCRIPT_CHECK(context, !interpreter::same(&first, &second, &difference));
     core::destroy(&difference.bytes);
     interpreter::destroy(&second);
     interpreter::destroy(&first);

@@ -55,26 +55,26 @@ row("CR2 a path given twice kept", GTS,
 row("CR3 a module written with no mark", GTS,
     "for (uint32_t at = 0; kept && file > 0 && at < mark_length; at++)", "for (uint32_t at = 0; kept && file > 0 && at < mark_length && !_reversion; at++)", flagged=True, suite_name="generator")
 
-# ---- one input alone (the mix held to a sample), caught by ctest's pyco-generator-one-input ----
+# ---- one input alone (the mix held to a sample), caught by ctest's pyco-script-generator-one-input ----
 row("MX1 the fuzz's mix held to one input alone", GTS,
-    "!sound || census.programs < MIX_PROGRAMS_LEAST || census.trapped[0] * 2 > census.programs", "!sound || census.trapped[0] * 2 > census.programs", suite_name="generator", ctest="pyco-generator-one-input")
+    "!sound || census.programs < MIX_PROGRAMS_LEAST || census.trapped[0] * 2 > census.programs", "!sound || census.trapped[0] * 2 > census.programs", suite_name="generator", ctest="pyco-script-generator-one-input")
 
 # ---- the auditor's planted bugs G1-G4 (audit/probes/p1001/plant.py, AQ25(d)), with its exact edits ----
 # AG1 is the first row only the generator catches: codegen's own suite passes it, and the generator's column catches
 # it. AG2 is caught by codegen's a_hint_past_r127_is_taken_only_when_free; AG3 by the IR suite's
 # the_table_traps_as_the_evaluator_does, which a differential oracle cannot see, every run running the same wrong IR;
 # AG4 by the IR suite's the_interpreter_runs_what_the_builder_makes.
-row("AG1 a loop's last position counting only its own blocks", "pyco/src/codegen/allocation.cpp",
+row("AG1 a loop's last position counting only its own blocks", "pyco-script/src/codegen/allocation.cpp",
     "                    state->region_last.data[region] = state->region_last.data[region] > last ? state->region_last.data[region] : last;",
     "                    state->region_last.data[region] = region != function->blocks.data[block].region ? state->region_last.data[region] : state->region_last.data[region] > last ? state->region_last.data[region] : last;",
     suite_name="codegen")
-row("AG2 a register past r127 read free from the word of the one 128 below", "pyco/src/codegen/allocation.cpp",
+row("AG2 a register past r127 read free from the word of the one 128 below", "pyco-script/src/codegen/allocation.cpp",
     "            return (registers->used[index / 64] & (1ull << (index % 64))) == 0;",
     "            return (registers->used[(index / 64) & 1] & (1ull << (index % 64))) == 0;", suite_name="codegen")
-row("AG3 an unsigned type taken to fit the signed type of its width", "pyco/src/ir/ir.cpp",
+row("AG3 an unsigned type taken to fit the signed type of its width", "pyco-script/src/ir/ir.cpp",
     "            return is_signed(to) && bit_width(to) > bit_width(from);",
     "            return is_signed(to) && bit_width(to) >= bit_width(from);", suite_name="ir")
-row("AG4 an exit passing the chain just outside its loop", "pyco/src/ir/builder.cpp",
+row("AG4 an exit passing the chain just outside its loop", "pyco-script/src/ir/builder.cpp",
     "                if (loop != UINT32_MAX && scope.loops <= loop)",
     "                if (loop != UINT32_MAX && scope.loops < loop)", suite_name="ir")
 
@@ -90,10 +90,10 @@ row("RP1 a pressure function's reads no ranges", GNF,
 # comparison and compound assignment), which postfix `++` and `--`, read only at statement level, never come between;
 # and the builder's four, which only compiled programs reach, where E0414 never stands, and well_formed holds every
 # recorded operator between its operands, so even a hand-built model has nothing else there.
-EXP = "pyco/src/semantic/expressions.cpp"
-SDP = "pyco/src/syntax/dump.cpp"
-SPA = "pyco/src/syntax/parser.cpp"
-STR = "pyco/src/syntax/tree.cpp"
+EXP = "pyco-script/src/semantic/expressions.cpp"
+SDP = "pyco-script/src/syntax/dump.cpp"
+SPA = "pyco-script/src/syntax/parser.cpp"
+STR = "pyco-script/src/syntax/tree.cpp"
 row("OT1 the checker's chain reading the token before an operand", EXP,
     "            uint32_t operand_node = syntax::child(context.tree, node, index);\n            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, index))));",
     "            uint32_t operand_node = syntax::child(context.tree, node, index);\n            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, operand_node).first_token - 1)));", suite_name="semantic")

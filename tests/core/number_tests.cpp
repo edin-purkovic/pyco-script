@@ -1,4 +1,4 @@
-// core/number_tests.cpp - pyco-core-tests' cases for numbers (pyco/src/core/numbers.h).
+// core/number_tests.cpp - pyco-script-core-tests' cases for numbers (pyco-script/src/core/numbers.h).
 //
 // No verdict here rests on the C library or on the library's own big integers. The oracle is the reference integer
 // below: 16-bit limbs, written separately and as plainly as possible. With it the cases check, exactly:
@@ -11,17 +11,17 @@
 
 #include "cases.h"
 
-#include <pyco/src/internal.h>
+#include <pyco-script/src/internal.h>
 
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 namespace committed
 {
-#include <pyco/src/core/float_tables.inc>
+#include <pyco-script/src/core/float_tables.inc>
 } // namespace committed
 
 // ---- the reference integer ------------------------------------------------------------------------------------------
@@ -358,7 +358,7 @@ void float_parse_hard_cases_are_exact(test::context_t *context)
     for (const char *text : _HARD_CASES)
     {
         bool exact = _parse_is_exact(text);
-        PYCO_CHECK(context, exact);
+        PYCO_SCRIPT_CHECK(context, exact);
         if (!exact)
         {
             test::fail_at(context, __FILE__, __LINE__, text); // names the failing text
@@ -379,9 +379,9 @@ void float_parse_long_digit_strings_are_exact(test::context_t *context)
     }
     text[length++] = '1';
     text[length] = 0;
-    PYCO_CHECK(context, _parse_is_exact(text));
+    PYCO_SCRIPT_CHECK(context, _parse_is_exact(text));
     text[length - 1] = '0'; // exactly the tie: down to the even
-    PYCO_CHECK(context, _parse_is_exact(text));
+    PYCO_SCRIPT_CHECK(context, _parse_is_exact(text));
     // A denormal's halfway point, 2^-1075 = 2.4703282292062327208828439643411068618252990130716238221279284125033775364
     // 51 ... e-324, written with 760 digits.
     _reference_t half = {};
@@ -403,10 +403,10 @@ void float_parse_long_digit_strings_are_exact(test::context_t *context)
         text[length++] = digits[index];
     }
     text[length] = 0;
-    PYCO_CHECK(context, _parse_is_exact(text)); // exactly halfway: down to zero, the even one
+    PYCO_SCRIPT_CHECK(context, _parse_is_exact(text)); // exactly halfway: down to zero, the even one
     text[length++] = '1';
     text[length] = 0;
-    PYCO_CHECK(context, _parse_is_exact(text)); // just above: the smallest denormal
+    PYCO_SCRIPT_CHECK(context, _parse_is_exact(text)); // just above: the smallest denormal
 }
 
 void float_parse_matches_the_reference_at_random(test::context_t *context)
@@ -435,7 +435,7 @@ void float_parse_matches_the_reference_at_random(test::context_t *context)
             test::fail_at(context, __FILE__, __LINE__, text);
         }
     }
-    PYCO_CHECK(context, exact);
+    PYCO_SCRIPT_CHECK(context, exact);
 }
 
 void float_parse_refuses_what_is_not_a_number(test::context_t *context)
@@ -447,12 +447,12 @@ void float_parse_refuses_what_is_not_a_number(test::context_t *context)
         float64_t value = 7.0;
         all = all && !core::parse_float64(core::text(text), &value) && value == 7.0;
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
     float64_t value = 0;
-    PYCO_CHECK(context, core::parse_float64(core::text("-inf"), &value) && value < 0 && value * 0.0 != value * 0.0);
-    PYCO_CHECK(context, core::parse_float64(core::text("nan"), &value) && value != value);
+    PYCO_SCRIPT_CHECK(context, core::parse_float64(core::text("-inf"), &value) && value < 0 && value * 0.0 != value * 0.0);
+    PYCO_SCRIPT_CHECK(context, core::parse_float64(core::text("nan"), &value) && value != value);
     float32_t narrow = 0;
-    PYCO_CHECK(context, core::parse_float32(core::text("+inf"), &narrow) && narrow > 3.4e38f);
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text("+inf"), &narrow) && narrow > 3.4e38f);
 }
 
 // ---- cases: shortest digits -----------------------------------------------------------------------------------------
@@ -541,7 +541,7 @@ void float64_shortest_is_exact_at_random(test::context_t *context)
         memcpy(&value, &bits, sizeof(value));
         exact = exact && _shortest_is_exact(_FLOAT64, bits, core::shortest(value));
     }
-    PYCO_CHECK(context, exact);
+    PYCO_SCRIPT_CHECK(context, exact);
     for (uint32_t step = 0; step < count && exact; step++)
     {
         uint64_t bits = test::next(&random) & 0x7FFFFFFFFFFFFFFFull;
@@ -553,7 +553,7 @@ void float64_shortest_is_exact_at_random(test::context_t *context)
         memcpy(&value, &bits, sizeof(value));
         exact = _shortest_is_exact(_FLOAT64, bits, core::shortest(value));
     }
-    PYCO_CHECK(context, exact);
+    PYCO_SCRIPT_CHECK(context, exact);
 }
 
 void float32_shortest_is_exact_at_random(test::context_t *context)
@@ -568,7 +568,7 @@ void float32_shortest_is_exact_at_random(test::context_t *context)
         memcpy(&value, &bits, sizeof(value));
         exact = _shortest_is_exact(_FLOAT32, bits, core::shortest(value));
     }
-    PYCO_CHECK(context, exact);
+    PYCO_SCRIPT_CHECK(context, exact);
     for (uint32_t step = 0; step < count && exact; step++)
     {
         uint32_t bits = static_cast<uint32_t>(test::next(&random)) & 0x7FFFFFFFu;
@@ -580,7 +580,7 @@ void float32_shortest_is_exact_at_random(test::context_t *context)
         memcpy(&value, &bits, sizeof(value));
         exact = _shortest_is_exact(_FLOAT32, bits, core::shortest(value));
     }
-    PYCO_CHECK(context, exact);
+    PYCO_SCRIPT_CHECK(context, exact);
 }
 
 void float32_round_trips(test::context_t *context)
@@ -602,12 +602,12 @@ void float32_round_trips(test::context_t *context)
             continue;
         }
         core::clear(&text);
-        PYCO_REQUIRE(context, core::append_float(&text, value));
+        PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, value));
         float32_t back = 0;
         all = core::parse_float32(core::view(&text), &back) && _bits(back) == bits;
         checked++;
     }
-    PYCO_CHECK(context, all && checked > iterations / 2);
+    PYCO_SCRIPT_CHECK(context, all && checked > iterations / 2);
     core::destroy(&text);
 }
 
@@ -627,11 +627,11 @@ void float64_round_trips_at_random(test::context_t *context)
             continue;
         }
         core::clear(&text);
-        PYCO_REQUIRE(context, core::append_float(&text, value));
+        PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, value));
         float64_t back = 0;
         all = core::parse_float64(core::view(&text), &back) && _bits(back) == bits;
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
     core::destroy(&text);
 }
 
@@ -663,37 +663,37 @@ void float_text_forms_are_03s(test::context_t *context)
 {
     // 03's formatting examples, and the edges of its positional range.
     core::float_format_t shortest = {};
-    PYCO_CHECK(context, _formats_as(context, 1.5, shortest, "1.5"));
-    PYCO_CHECK(context, _formats_as(context, 100.0, shortest, "100.0"));
-    PYCO_CHECK(context, _formats_as(context, 0.0001, shortest, "0.0001"));
-    PYCO_CHECK(context, _formats_as(context, 0.00001, shortest, "1e-05"));
-    PYCO_CHECK(context, _formats_as(context, 1e16, shortest, "1e+16"));
-    PYCO_CHECK(context, _formats_as(context, -0.0, shortest, "-0.0"));
-    PYCO_CHECK(context, _formats_as(context, 16777216.0, shortest, "16777216.0"));
-    PYCO_CHECK(context, _formats_as(context, 0.1, shortest, "0.1"));
-    PYCO_CHECK(context, _formats_as(context, 0.1 + 0.2, shortest, "0.30000000000000004"));
-    PYCO_CHECK(context, _formats_as(context, _infinity(), shortest, "inf"));
-    PYCO_CHECK(context, _formats_as(context, 5e-324, shortest, "5e-324"));
-    PYCO_CHECK(context, _formats_as(context, 5e-323, shortest, "5e-323")); // ten denormal steps: one digit, not 4.9e-323
-    PYCO_CHECK(context, _formats_as(context, 1.7976931348623157e308, shortest, "1.7976931348623157e+308"));
-    PYCO_CHECK(context, _formats_as(context, 123456789012345.6, shortest, "123456789012345.6"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 1.5, shortest, "1.5"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 100.0, shortest, "100.0"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 0.0001, shortest, "0.0001"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 0.00001, shortest, "1e-05"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 1e16, shortest, "1e+16"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, -0.0, shortest, "-0.0"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 16777216.0, shortest, "16777216.0"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 0.1, shortest, "0.1"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 0.1 + 0.2, shortest, "0.30000000000000004"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, _infinity(), shortest, "inf"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 5e-324, shortest, "5e-324"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 5e-323, shortest, "5e-323")); // ten denormal steps: one digit, not 4.9e-323
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 1.7976931348623157e308, shortest, "1.7976931348623157e+308"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 123456789012345.6, shortest, "123456789012345.6"));
     // 2^50 + 1/4 and 2^50 + 3/4 lie exactly halfway between two shortest candidates, both of which read back: the
     // nearest is a tie, so the even last digit wins, once below and once above.
-    PYCO_CHECK(context, _formats_as(context, 1125899906842624.25, shortest, "1125899906842624.2"));
-    PYCO_CHECK(context, _formats_as(context, 1125899906842624.75, shortest, "1125899906842624.8"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 1125899906842624.25, shortest, "1125899906842624.2"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 1125899906842624.75, shortest, "1125899906842624.8"));
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, core::append_float(&text, 3.4028235e38f));
-    PYCO_CHECK(context, core::equal(core::view(&text), core::text("3.4028235e+38")));
+    PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, 3.4028235e38f));
+    PYCO_SCRIPT_CHECK(context, core::equal(core::view(&text), core::text("3.4028235e+38")));
     core::clear(&text);
-    PYCO_REQUIRE(context, core::append_float(&text, 0.1f + 0.2f));
-    PYCO_CHECK(context, core::equal(core::view(&text), core::text("0.3")));
+    PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, 0.1f + 0.2f));
+    PYCO_SCRIPT_CHECK(context, core::equal(core::view(&text), core::text("0.3")));
     core::clear(&text);
-    PYCO_REQUIRE(context, core::append_float(&text, 2097152.25f)); // float32's ties, at 2^21 + 1/4 and 2^21 + 3/4
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_float(&text, 2097152.75f));
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_float(&text, 3e-44f)); // 21 denormal steps: one digit, not 2.9e-44
-    PYCO_CHECK(context, core::equal(core::view(&text), core::text("2097152.2 2097152.8 3e-44")));
+    PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, 2097152.25f)); // float32's ties, at 2^21 + 1/4 and 2^21 + 3/4
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, 2097152.75f));
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, 3e-44f)); // 21 denormal steps: one digit, not 2.9e-44
+    PYCO_SCRIPT_CHECK(context, core::equal(core::view(&text), core::text("2097152.2 2097152.8 3e-44")));
     core::destroy(&text);
 }
 
@@ -701,18 +701,18 @@ void float_specifiers_are_10s(test::context_t *context)
 {
     // 10's format-specifier example: {ratio:.2} {1234.5:e} {ratio:8.3}, and the zero-padded sign.
     float64_t ratio = 2.0 / 3.0;
-    PYCO_CHECK(context, _formats_as(context, ratio, {.form = core::float_form_t::fixed, .precision = 2}, "0.67"));
-    PYCO_CHECK(context, _formats_as(context, 1234.5, {.form = core::float_form_t::scientific}, "1.2345e+03"));
-    PYCO_CHECK(context, _formats_as(context, ratio, {.form = core::float_form_t::fixed, .precision = 3, .width = 8}, "   0.667"));
-    PYCO_CHECK(context, _formats_as(context, -2.5, {.form = core::float_form_t::fixed, .precision = 1, .width = 6, .zero_pad = true}, "-002.5"));
-    PYCO_CHECK(context, _formats_as(context, 0.125, {.form = core::float_form_t::fixed, .precision = 2}, "0.12")); // a tie, to even
-    PYCO_CHECK(context, _formats_as(context, 0.375, {.form = core::float_form_t::fixed, .precision = 2}, "0.38"));
-    PYCO_CHECK(context, _formats_as(context, 9.995, {.form = core::float_form_t::fixed, .precision = 2}, "9.99")); // 9.995 is below 9.995 in binary
-    PYCO_CHECK(context, _formats_as(context, 99.5, {.form = core::float_form_t::fixed, .precision = 0}, "100"));
-    PYCO_CHECK(context, _formats_as(context, 1234.5, {.form = core::float_form_t::scientific, .precision = 2, .has_precision = true}, "1.23e+03"));
-    PYCO_CHECK(context, _formats_as(context, 9.96, {.form = core::float_form_t::scientific, .precision = 1, .has_precision = true}, "1.0e+01"));
-    PYCO_CHECK(context, _formats_as(context, 0.0, {.form = core::float_form_t::fixed, .precision = 3}, "0.000"));
-    PYCO_CHECK(context, _formats_as(context, _infinity(), {.form = core::float_form_t::fixed, .precision = 2, .width = 6, .zero_pad = true}, "   inf"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, ratio, {.form = core::float_form_t::fixed, .precision = 2}, "0.67"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 1234.5, {.form = core::float_form_t::scientific}, "1.2345e+03"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, ratio, {.form = core::float_form_t::fixed, .precision = 3, .width = 8}, "   0.667"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, -2.5, {.form = core::float_form_t::fixed, .precision = 1, .width = 6, .zero_pad = true}, "-002.5"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 0.125, {.form = core::float_form_t::fixed, .precision = 2}, "0.12")); // a tie, to even
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 0.375, {.form = core::float_form_t::fixed, .precision = 2}, "0.38"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 9.995, {.form = core::float_form_t::fixed, .precision = 2}, "9.99")); // 9.995 is below 9.995 in binary
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 99.5, {.form = core::float_form_t::fixed, .precision = 0}, "100"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 1234.5, {.form = core::float_form_t::scientific, .precision = 2, .has_precision = true}, "1.23e+03"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 9.96, {.form = core::float_form_t::scientific, .precision = 1, .has_precision = true}, "1.0e+01"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, 0.0, {.form = core::float_form_t::fixed, .precision = 3}, "0.000"));
+    PYCO_SCRIPT_CHECK(context, _formats_as(context, _infinity(), {.form = core::float_form_t::fixed, .precision = 2, .width = 6, .zero_pad = true}, "   inf"));
 }
 
 void float_fixed_precision_is_exact_at_random(test::context_t *context)
@@ -730,7 +730,7 @@ void float_fixed_precision_is_exact_at_random(test::context_t *context)
         memcpy(&value, &bits, sizeof(value));
         uint32_t precision = test::below(&random, 200); // past the exact digits, often, so zeros follow them
         core::clear(&text);
-        PYCO_REQUIRE(context, core::append_float(&text, value, {.form = core::float_form_t::fixed, .precision = precision}));
+        PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, value, {.form = core::float_form_t::fixed, .precision = precision}));
         // The reference: m * 2^e = m * 5^-e / 10^-e when e < 0.
         uint64_t m = 0;
         int64_t e = 0;
@@ -821,7 +821,7 @@ void float_fixed_precision_is_exact_at_random(test::context_t *context)
         }
         all = core::equal(core::view(&text), {.data = written, .length = written_length});
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
     core::destroy(&text);
 }
 
@@ -866,19 +866,19 @@ void float_precision_has_no_bound(test::context_t *context)
     uint32_t length = 0;
     core::float_format_t fixed = {.form = core::float_form_t::fixed, .precision = 2000};
     _expect(expected, &length, "1.", 2, 2000);
-    PYCO_CHECK(context, _formats_long(&text, 1.0, fixed, expected, length));
+    PYCO_SCRIPT_CHECK(context, _formats_long(&text, 1.0, fixed, expected, length));
     // The largest float64, (2^53 - 1) * 2^971: its 309 whole digits, then 1500 zeros.
     _reference_t largest = {};
     _reference_set(&largest, (uint64_t{1} << 53) - 1);
     _reference_times_power(&largest, 2, 971);
     char digits[1300];
     uint32_t count = _reference_digits(largest, digits);
-    PYCO_CHECK(context, count == 309);
+    PYCO_SCRIPT_CHECK(context, count == 309);
     length = 0;
     _expect(expected, &length, digits, count, 0);
     _expect(expected, &length, ".", 1, 1500);
     fixed.precision = 1500;
-    PYCO_CHECK(context, _formats_long(&text, 1.7976931348623157e308, fixed, expected, length));
+    PYCO_SCRIPT_CHECK(context, _formats_long(&text, 1.7976931348623157e308, fixed, expected, length));
     // The smallest denormal, 2^-1074 = 5^1074 / 10^1074: 1074 exact places, then zeros.
     _reference_t smallest = {};
     _reference_set(&smallest, 1);
@@ -887,7 +887,7 @@ void float_precision_has_no_bound(test::context_t *context)
     length = 0;
     _expect(expected, &length, "0.", 2, 1074 - count);
     _expect(expected, &length, digits, count, 1500 - 1074);
-    PYCO_CHECK(context, _formats_long(&text, 5e-324, fixed, expected, length));
+    PYCO_SCRIPT_CHECK(context, _formats_long(&text, 5e-324, fixed, expected, length));
     // The same in scientific form to 2000 places: every significant digit, zeros, then the exponent.
     core::float_format_t scientific = {.form = core::float_form_t::scientific, .precision = 2000, .has_precision = true};
     length = 0;
@@ -895,22 +895,22 @@ void float_precision_has_no_bound(test::context_t *context)
     _expect(expected, &length, ".", 1, 0);
     _expect(expected, &length, digits + 1, count - 1, 2000 - (count - 1));
     _expect(expected, &length, "e-324", 5, 0);
-    PYCO_CHECK(context, _formats_long(&text, 5e-324, scientific, expected, length));
+    PYCO_SCRIPT_CHECK(context, _formats_long(&text, 5e-324, scientific, expected, length));
     length = 0;
     _expect(expected, &length, "1.", 2, 2000);
     _expect(expected, &length, "e+00", 4, 0);
-    PYCO_CHECK(context, _formats_long(&text, 1.0, scientific, expected, length));
+    PYCO_SCRIPT_CHECK(context, _formats_long(&text, 1.0, scientific, expected, length));
     // A sign and zero padding around a long precision: 2003 characters padded to 2010.
     length = 0;
     _expect(expected, &length, "-", 1, 7);
     _expect(expected, &length, "1.", 2, 2000);
-    PYCO_CHECK(context, _formats_long(&text, -1.0, {.form = core::float_form_t::fixed, .precision = 2000, .width = 2010, .zero_pad = true}, expected, length));
+    PYCO_SCRIPT_CHECK(context, _formats_long(&text, -1.0, {.form = core::float_form_t::fixed, .precision = 2000, .width = 2010, .zero_pad = true}, expected, length));
     // float32 too.
     core::clear(&text);
-    PYCO_REQUIRE(context, core::append_float(&text, 1.5f, {.form = core::float_form_t::fixed, .precision = 1500}));
+    PYCO_SCRIPT_REQUIRE(context, core::append_float(&text, 1.5f, {.form = core::float_form_t::fixed, .precision = 1500}));
     length = 0;
     _expect(expected, &length, "1.5", 3, 1499);
-    PYCO_CHECK(context, core::equal(core::view(&text), {.data = expected, .length = length}));
+    PYCO_SCRIPT_CHECK(context, core::equal(core::view(&text), {.data = expected, .length = length}));
     core::destroy(&text);
 }
 
@@ -920,95 +920,95 @@ void integer_parse_holds_every_width(test::context_t *context)
 {
     uint64_t value = 0;
     // The limits of each width, and one past them.
-    PYCO_CHECK(context, core::parse_integer(core::text("127"), true, 8, &value) && value == 127);
-    PYCO_CHECK(context, !core::parse_integer(core::text("128"), true, 8, &value));
-    PYCO_CHECK(context, core::parse_integer(core::text("-128"), true, 8, &value) && static_cast<int8_t>(value) == -128);
-    PYCO_CHECK(context, !core::parse_integer(core::text("-129"), true, 8, &value));
-    PYCO_CHECK(context, core::parse_integer(core::text("255"), false, 8, &value) && value == 255);
-    PYCO_CHECK(context, !core::parse_integer(core::text("256"), false, 8, &value));
-    PYCO_CHECK(context, core::parse_integer(core::text("-0"), false, 8, &value) && value == 0);
-    PYCO_CHECK(context, !core::parse_integer(core::text("-1"), false, 32, &value));
-    PYCO_CHECK(context, core::parse_integer(core::text("2147483647"), true, 32, &value) && value == 2147483647u);
-    PYCO_CHECK(context, !core::parse_integer(core::text("2147483648"), true, 32, &value));
-    PYCO_CHECK(context, core::parse_integer(core::text("-9223372036854775808"), true, 64, &value) && value == (uint64_t{1} << 63));
-    PYCO_CHECK(context, !core::parse_integer(core::text("9223372036854775808"), true, 64, &value));
-    PYCO_CHECK(context, core::parse_integer(core::text("18446744073709551615"), false, 64, &value) && value == UINT64_MAX);
-    PYCO_CHECK(context, !core::parse_integer(core::text("18446744073709551616"), false, 64, &value));
-    PYCO_CHECK(context, !core::parse_integer(core::text("99999999999999999999999"), false, 64, &value));
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("127"), true, 8, &value) && value == 127);
+    PYCO_SCRIPT_CHECK(context, !core::parse_integer(core::text("128"), true, 8, &value));
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("-128"), true, 8, &value) && static_cast<int8_t>(value) == -128);
+    PYCO_SCRIPT_CHECK(context, !core::parse_integer(core::text("-129"), true, 8, &value));
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("255"), false, 8, &value) && value == 255);
+    PYCO_SCRIPT_CHECK(context, !core::parse_integer(core::text("256"), false, 8, &value));
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("-0"), false, 8, &value) && value == 0);
+    PYCO_SCRIPT_CHECK(context, !core::parse_integer(core::text("-1"), false, 32, &value));
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("2147483647"), true, 32, &value) && value == 2147483647u);
+    PYCO_SCRIPT_CHECK(context, !core::parse_integer(core::text("2147483648"), true, 32, &value));
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("-9223372036854775808"), true, 64, &value) && value == (uint64_t{1} << 63));
+    PYCO_SCRIPT_CHECK(context, !core::parse_integer(core::text("9223372036854775808"), true, 64, &value));
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("18446744073709551615"), false, 64, &value) && value == UINT64_MAX);
+    PYCO_SCRIPT_CHECK(context, !core::parse_integer(core::text("18446744073709551616"), false, 64, &value));
+    PYCO_SCRIPT_CHECK(context, !core::parse_integer(core::text("99999999999999999999999"), false, 64, &value));
     // Data, not source: leading zeros and a `+`; no `_`, prefixes or spaces.
-    PYCO_CHECK(context, core::parse_integer(core::text("007"), true, 32, &value) && value == 7);
-    PYCO_CHECK(context, core::parse_integer(core::text("+42"), true, 32, &value) && value == 42);
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("007"), true, 32, &value) && value == 7);
+    PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("+42"), true, 32, &value) && value == 42);
     const char *const refused[] = {"", "-", "+", "1_000", "0x10", " 1", "1 ", "1.0", "--1"};
     bool none = true;
     for (const char *text : refused)
     {
         none = none && !core::parse_integer(core::text(text), true, 64, &value);
     }
-    PYCO_CHECK(context, none);
+    PYCO_SCRIPT_CHECK(context, none);
 }
 
 void integer_literals_scan_as_01_writes_them(test::context_t *context)
 {
     core::uint128_t value = {};
     uint32_t offset = 0;
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("1_000_000"), &value, &offset) == core::number_error_t::none && value.low == 1000000);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0xFF_ff"), &value, &offset) == core::number_error_t::none && value.low == 0xFFFF);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0b1010"), &value, &offset) == core::number_error_t::none && value.low == 10);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0"), &value, &offset) == core::number_error_t::none && value.low == 0);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("340282366920938463463374607431768211455"), &value, &offset) == core::number_error_t::none && value.low == UINT64_MAX && value.high == UINT64_MAX);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("340282366920938463463374607431768211456"), &value, &offset) == core::number_error_t::out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("1_000_000"), &value, &offset) == core::number_error_t::none && value.low == 1000000);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0xFF_ff"), &value, &offset) == core::number_error_t::none && value.low == 0xFFFF);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0b1010"), &value, &offset) == core::number_error_t::none && value.low == 10);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0"), &value, &offset) == core::number_error_t::none && value.low == 0);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("340282366920938463463374607431768211455"), &value, &offset) == core::number_error_t::none && value.low == UINT64_MAX && value.high == UINT64_MAX);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("340282366920938463463374607431768211456"), &value, &offset) == core::number_error_t::out_of_range);
     // 2^128 in hex: the last digit's multiply carries out of the high word itself, where decimal only carries into it.
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0xffffffffffffffffffffffffffffffff"), &value, &offset) == core::number_error_t::none && value.low == UINT64_MAX && value.high == UINT64_MAX);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0x100000000000000000000000000000000"), &value, &offset) == core::number_error_t::out_of_range);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("017"), &value, &offset) == core::number_error_t::leading_zero);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("1_000_"), &value, &offset) == core::number_error_t::misplaced_separator && offset == 5);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("1__0"), &value, &offset) == core::number_error_t::misplaced_separator && offset == 1);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0x_1"), &value, &offset) == core::number_error_t::misplaced_separator && offset == 2);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0b102"), &value, &offset) == core::number_error_t::bad_digit && offset == 4);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("12px"), &value, &offset) == core::number_error_t::bad_digit && offset == 2);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0x"), &value, &offset) == core::number_error_t::bad_digit);
-    PYCO_CHECK(context, core::scan_integer_literal(core::text("0XFF"), &value, &offset) == core::number_error_t::upper_case);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0xffffffffffffffffffffffffffffffff"), &value, &offset) == core::number_error_t::none && value.low == UINT64_MAX && value.high == UINT64_MAX);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0x100000000000000000000000000000000"), &value, &offset) == core::number_error_t::out_of_range);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("017"), &value, &offset) == core::number_error_t::leading_zero);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("1_000_"), &value, &offset) == core::number_error_t::misplaced_separator && offset == 5);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("1__0"), &value, &offset) == core::number_error_t::misplaced_separator && offset == 1);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0x_1"), &value, &offset) == core::number_error_t::misplaced_separator && offset == 2);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0b102"), &value, &offset) == core::number_error_t::bad_digit && offset == 4);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("12px"), &value, &offset) == core::number_error_t::bad_digit && offset == 2);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0x"), &value, &offset) == core::number_error_t::bad_digit);
+    PYCO_SCRIPT_CHECK(context, core::scan_integer_literal(core::text("0XFF"), &value, &offset) == core::number_error_t::upper_case);
 }
 
 void float_literals_scan_as_01_writes_them(test::context_t *context)
 {
     core::decimal_number_t number = {};
     uint32_t offset = 0;
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1.5e-3"), &number, &offset) == core::number_error_t::none && core::round_to_float64(number) == 1.5e-3);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("2_000.0"), &number, &offset) == core::number_error_t::none && core::round_to_float64(number) == 2000.0);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1e9"), &number, &offset) == core::number_error_t::none && core::round_to_float32(number) == 1e9f);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("0.1"), &number, &offset) == core::number_error_t::none && core::round_to_float32(number) == 0.1f && core::round_to_float64(number) == 0.1);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("01.5"), &number, &offset) == core::number_error_t::leading_zero);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("5."), &number, &offset) == core::number_error_t::malformed);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1e"), &number, &offset) == core::number_error_t::malformed);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1e+"), &number, &offset) == core::number_error_t::malformed);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("0x1.8p1"), &number, &offset) == core::number_error_t::malformed);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1.5E3"), &number, &offset) == core::number_error_t::upper_case);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1._5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 2);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1.5_e3"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 3);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1e_5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 2);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1e+_5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 3);
-    PYCO_CHECK(context, core::scan_float_literal(core::text("1.5f"), &number, &offset) == core::number_error_t::bad_digit && offset == 3);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1.5e-3"), &number, &offset) == core::number_error_t::none && core::round_to_float64(number) == 1.5e-3);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("2_000.0"), &number, &offset) == core::number_error_t::none && core::round_to_float64(number) == 2000.0);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1e9"), &number, &offset) == core::number_error_t::none && core::round_to_float32(number) == 1e9f);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("0.1"), &number, &offset) == core::number_error_t::none && core::round_to_float32(number) == 0.1f && core::round_to_float64(number) == 0.1);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("01.5"), &number, &offset) == core::number_error_t::leading_zero);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("5."), &number, &offset) == core::number_error_t::malformed);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1e"), &number, &offset) == core::number_error_t::malformed);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1e+"), &number, &offset) == core::number_error_t::malformed);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("0x1.8p1"), &number, &offset) == core::number_error_t::malformed);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1.5E3"), &number, &offset) == core::number_error_t::upper_case);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1._5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 2);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1.5_e3"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 3);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1e_5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 2);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1e+_5"), &number, &offset) == core::number_error_t::misplaced_separator && offset == 3);
+    PYCO_SCRIPT_CHECK(context, core::scan_float_literal(core::text("1.5f"), &number, &offset) == core::number_error_t::bad_digit && offset == 3);
 }
 
 void integers_format_in_every_base(test::context_t *context)
 {
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, core::append_integer(&text, 255, {.base = 16}));
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_integer(&text, 5, {.base = 2}));
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_integer(&text, 7, {.width = 3, .zero_pad = true}));
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_integer(&text, -5, {.width = 3, .zero_pad = true}));
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_integer(&text, INT64_MIN));
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_unsigned(&text, UINT64_MAX, {.base = 16}));
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_integer(&text, -10, {.base = 16, .width = 5}));
+    PYCO_SCRIPT_REQUIRE(context, core::append_integer(&text, 255, {.base = 16}));
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_integer(&text, 5, {.base = 2}));
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_integer(&text, 7, {.width = 3, .zero_pad = true}));
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_integer(&text, -5, {.width = 3, .zero_pad = true}));
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_integer(&text, INT64_MIN));
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_unsigned(&text, UINT64_MAX, {.base = 16}));
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_integer(&text, -10, {.base = 16, .width = 5}));
     // 10's example "{255:x} {5:b} {7:03} {-5:03}", then the extremes.
-    PYCO_CHECK(context, core::equal(core::view(&text), core::text("ff 101 007 -05 -9223372036854775808 ffffffffffffffff    -a")));
+    PYCO_SCRIPT_CHECK(context, core::equal(core::view(&text), core::text("ff 101 007 -05 -9223372036854775808 ffffffffffffffff    -a")));
     core::destroy(&text);
 }
 
@@ -1087,7 +1087,7 @@ void float_tables_are_what_they_say(test::context_t *context)
             all = top_bit && _compare_scaled(scaled, target) >= 0 && _compare_scaled(previous, target) < 0;
         }
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
     for (int32_t k = committed::SCHUBFACH_K_SMALLEST; k <= committed::SCHUBFACH_K_LARGEST && all; k++)
     {
         uint32_t index = static_cast<uint32_t>(2 * (k - committed::SCHUBFACH_K_SMALLEST));
@@ -1145,7 +1145,7 @@ void float_tables_are_what_they_say(test::context_t *context)
         }
         all = g1 < (uint64_t{1} << 63) && g0 < (uint64_t{1} << 63) && _compare_scaled(below, beta) <= 0 && _compare_scaled(g, beta) > 0;
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
 }
 
 void multiply_128_is_the_same_everywhere(test::context_t *context)
@@ -1170,7 +1170,7 @@ void multiply_128_is_the_same_everywhere(test::context_t *context)
         core::uint128_t portable = core::multiply_128_portable(first, second);
         same = native.low == portable.low && native.high == portable.high;
     }
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     core::uint128_t square = core::multiply_128(UINT64_MAX, UINT64_MAX); // (2^64 - 1)^2 = 2^128 - 2^65 + 1
-    PYCO_CHECK(context, square.low == 1 && square.high == UINT64_MAX - 1);
+    PYCO_SCRIPT_CHECK(context, square.low == 1 && square.high == UINT64_MAX - 1);
 }

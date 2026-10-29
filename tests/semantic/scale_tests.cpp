@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <time.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using code_t = diagnostics::code_t;
 
 // A program's files written into one buffer, each path and text ended by a NUL, then the files pointing into it.
@@ -129,7 +129,7 @@ static void _scales_linearly(test::context_t *context, const char *name, _phase_
     _measured_t measured = {.phase = phase, .write = write, .ends_right = ends_right, .count = count, .right = false};
     if (test::grows_linearly(context, &name, 1, _measure, &measured, count))
     {
-        PYCO_CHECK(context, measured.right);
+        PYCO_SCRIPT_CHECK(context, measured.right);
     }
 }
 
@@ -171,7 +171,7 @@ static void _write_renames(_written_t *written, uint32_t count)
 
 static bool _renames_end_right(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // past the limit, every size ends alike
+    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
     return _ends(compiled, semantic::status_t::failed, FULL) && _first_is(compiled, code_t::e0207, diagnostics::applicability_t::machine, 2);
 }
 
@@ -211,7 +211,7 @@ static void _write_repeated_imports(_written_t *written, uint32_t count)
 
 static bool _repeated_imports_end_right(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // past the limit, every size ends alike
+    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
     return _ends(compiled, semantic::status_t::failed, FULL) && _first_is(compiled, code_t::e1706, diagnostics::applicability_t::machine, 2);
 }
 
@@ -265,7 +265,7 @@ static void _write_unused_names(_written_t *written, uint32_t count)
 
 static bool _unused_names_end_right(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // past the limit, every size ends alike
+    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
     return _ends(compiled, semantic::status_t::compiled, diagnostics::DIAGNOSTIC_MAXIMUM_COUNT) && _first_is(compiled, code_t::w1702, diagnostics::applicability_t::machine, 1);
 }
 
@@ -290,7 +290,7 @@ static void _write_repeated_lists(_written_t *written, uint32_t count)
 
 static bool _repeated_lists_end_right(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // one E1706 at any size
+    PYCO_SCRIPT_UNUSED(count); // one E1706 at any size
     return _ends(compiled, semantic::status_t::failed, 1) && _first_is(compiled, code_t::e1706, diagnostics::applicability_t::machine, 1);
 }
 
@@ -324,7 +324,7 @@ static bool _full_of(const compiled_program_t *compiled, code_t code)
 
 static bool _many_imports_end_right(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // past the limit, every size ends alike
+    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
     return _full_of(compiled, code_t::e1702);
 }
 
@@ -398,7 +398,7 @@ static void _write_cycles(_written_t *written, uint32_t count)
 
 static bool _cycles_end_right(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // past the limit, every size ends alike
+    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
     return _ends(compiled, semantic::status_t::failed, FULL);
 }
 
@@ -438,7 +438,7 @@ static void _write_parameters(_written_t *written, uint32_t count)
 
 static bool _compiled_full(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // past the limit, every size ends alike
+    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
     return _ends(compiled, semantic::status_t::compiled, diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
 }
 
@@ -497,7 +497,7 @@ static void _write_undefined_names(_written_t *written, uint32_t count)
 
 static bool _undefined_names_end_right(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // past the limit, every size ends alike
+    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
     return _full_of(compiled, code_t::e0202);
 }
 
@@ -531,7 +531,7 @@ static void _write_large_body(_written_t *written, uint32_t count)
 
 static bool _compiled_clean(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // clean at any size
+    PYCO_SCRIPT_UNUSED(count); // clean at any size
     return _ends(compiled, semantic::status_t::compiled, 0);
 }
 
@@ -563,7 +563,7 @@ static void _write_signatures_on_one_line(_written_t *written, uint32_t count)
 
 static bool _at_most_full(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // the limit bounds every size
+    PYCO_SCRIPT_UNUSED(count); // the limit bounds every size
     return diagnostics::count(&compiled->diagnostics) <= FULL;
 }
 
@@ -597,7 +597,7 @@ static void _write_imports_on_one_line(_written_t *written, uint32_t count)
 
 static bool _full(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_UNUSED(count); // past the limit, every size ends alike
+    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
     return diagnostics::count(&compiled->diagnostics) == FULL;
 }
 
@@ -684,7 +684,7 @@ static bool _render(test::context_t *context, uint32_t count, clock_t *text_tick
 // The text form's rendering time, then the JSON form's.
 static bool _measure_rendering(test::context_t *context, void *user_data, uint32_t count, double *seconds)
 {
-    PYCO_UNUSED(user_data);
+    PYCO_SCRIPT_UNUSED(user_data);
     clock_t text_ticks = 0;
     clock_t json_ticks = 0;
     bool kept = _render(context, count, &text_ticks, &json_ticks);
@@ -699,5 +699,5 @@ void rendering_scales_linearly(test::context_t *context)
     // mark of the line (source::position), and each excerpt shows a window of the line, so each diagnostic costs a
     // bounded size, never its line's length.
     const char *const forms[2] = {"the text form", "the JSON form"};
-    PYCO_UNUSED(test::grows_linearly(context, forms, 2, _measure_rendering, nullptr, 10000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, forms, 2, _measure_rendering, nullptr, 10000));
 }

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const char FIXTURE_README[] = "# Fixture\n"
                                      "\n"
@@ -24,7 +24,7 @@ bool read_fixture(test::context_t *context, const char *chapter, spec::specifica
         {.name = core::text("fixture.md"), .text = core::text(chapter)},
     };
     *specification = {.allocator = context->allocator};
-    return spec::read(specification, {.data = sources, .count = PYCO_COUNT_OF(sources)});
+    return spec::read(specification, {.data = sources, .count = PYCO_SCRIPT_COUNT_OF(sources)});
 }
 
 bool read_documents(test::context_t *context, const spec::document_source_t *chapters, uint32_t count, const char *readme_extra, spec::specification_t *specification)
@@ -75,7 +75,7 @@ void reader_orders_files_by_the_chapter_table(test::context_t *context)
 {
     // README.md, then the table's files in its order, then the rest by name, each of those a problem; a file the table
     // lists that is missing, or lists twice, is a problem at the table's row (R1, and R2's order).
-    static const char README[] = "# Pyco\n"
+    static const char README[] = "# Pyco Script\n"
                                  "\n"
                                  "## Chapters\n"
                                  "\n"
@@ -95,15 +95,15 @@ void reader_orders_files_by_the_chapter_table(test::context_t *context)
         {.name = core::text("alpha.md"), .text = core::text("# Alpha\n")},
     };
     spec::specification_t specification = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::read(&specification, {.data = sources, .count = PYCO_COUNT_OF(sources)}));
+    PYCO_SCRIPT_REQUIRE(context, spec::read(&specification, {.data = sources, .count = PYCO_SCRIPT_COUNT_OF(sources)}));
     static const char *const ORDER[] = {"README.md", "b.md", "a.md", "alpha.md", "zeta.md"};
-    PYCO_REQUIRE(context, specification.documents.count == PYCO_COUNT_OF(ORDER));
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(ORDER); index++)
+    PYCO_SCRIPT_REQUIRE(context, specification.documents.count == PYCO_SCRIPT_COUNT_OF(ORDER));
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ORDER); index++)
     {
-        PYCO_CHECK(context, _is(specification.documents.data[index].name, ORDER[index]));
-        PYCO_CHECK(context, specification.documents.data[index].listed == (index < 3));
+        PYCO_SCRIPT_CHECK(context, _is(specification.documents.data[index].name, ORDER[index]));
+        PYCO_SCRIPT_CHECK(context, specification.documents.data[index].listed == (index < 3));
     }
-    PYCO_CHECK(context, _is(specification.documents.data[1].path, "docs/language/b.md"));
+    PYCO_SCRIPT_CHECK(context, _is(specification.documents.data[1].path, "docs/language/b.md"));
     // The row `b.md#a-section` links a section, not a file, so it is no row; `missing.md` is, at line 9.
     struct problem_row_t
     {
@@ -116,11 +116,11 @@ void reader_orders_files_by_the_chapter_table(test::context_t *context)
         {"docs/language/alpha.md", 1, "`alpha.md` is in docs/language, but the README's chapter table does not list it"},
         {"docs/language/zeta.md", 1, "`zeta.md` is in docs/language, but the README's chapter table does not list it"},
     };
-    PYCO_REQUIRE(context, specification.problems.count == PYCO_COUNT_OF(PROBLEMS));
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(PROBLEMS); index++)
+    PYCO_SCRIPT_REQUIRE(context, specification.problems.count == PYCO_SCRIPT_COUNT_OF(PROBLEMS));
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROBLEMS); index++)
     {
         const spec::problem_t &problem = specification.problems.data[index];
-        PYCO_CHECK(context, _is(problem.path, PROBLEMS[index].path) && problem.line == PROBLEMS[index].line && _is(problem.message, PROBLEMS[index].message));
+        PYCO_SCRIPT_CHECK(context, _is(problem.path, PROBLEMS[index].path) && problem.line == PROBLEMS[index].line && _is(problem.message, PROBLEMS[index].message));
     }
     spec::destroy(&specification);
 
@@ -131,15 +131,15 @@ void reader_orders_files_by_the_chapter_table(test::context_t *context)
         {.name = core::text("b.md"), .text = core::text("# Bee\n")},
     };
     specification = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::read(&specification, {.data = twice, .count = PYCO_COUNT_OF(twice)}));
-    PYCO_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 4 && _is(specification.problems.data[0].message, "the chapter table lists `b.md` twice"));
+    PYCO_SCRIPT_REQUIRE(context, spec::read(&specification, {.data = twice, .count = PYCO_SCRIPT_COUNT_OF(twice)}));
+    PYCO_SCRIPT_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 4 && _is(specification.problems.data[0].message, "the chapter table lists `b.md` twice"));
     spec::destroy(&specification);
 
     // No README: every file by name, and the one problem.
     specification = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::read(&specification, {.data = sources, .count = 2}));
-    PYCO_CHECK(context, specification.documents.count == 2 && _is(specification.documents.data[0].name, "b.md") && _is(specification.documents.data[1].name, "zeta.md"));
-    PYCO_CHECK(context, specification.problems.count == 3 && _is(specification.problems.data[0].message, "docs/language has no README.md, whose chapter table orders its files"));
+    PYCO_SCRIPT_REQUIRE(context, spec::read(&specification, {.data = sources, .count = 2}));
+    PYCO_SCRIPT_CHECK(context, specification.documents.count == 2 && _is(specification.documents.data[0].name, "b.md") && _is(specification.documents.data[1].name, "zeta.md"));
+    PYCO_SCRIPT_CHECK(context, specification.problems.count == 3 && _is(specification.problems.data[0].message, "docs/language has no README.md, whose chapter table orders its files"));
     spec::destroy(&specification);
 }
 
@@ -174,30 +174,30 @@ void reader_splits_examples_into_files(test::context_t *context)
                                   "# expect: 1\n"                         // 25
                                   "```\n";                                // 26
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_CHECK_EQUAL(context, specification.problems.count, 0u);
-    PYCO_REQUIRE(context, specification.examples.count == 2 && specification.fences.count == 3);
-    PYCO_CHECK(context, _is(specification.fences.data[1].info, "json") && specification.fences.data[1].line == 19 && _is(specification.fences.data[1].body, "{}\n"));
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_CHECK_EQUAL(context, specification.problems.count, 0u);
+    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 2 && specification.fences.count == 3);
+    PYCO_SCRIPT_CHECK(context, _is(specification.fences.data[1].info, "json") && specification.fences.data[1].line == 19 && _is(specification.fences.data[1].body, "{}\n"));
     const spec::example_t &first = specification.examples.data[0];
-    PYCO_CHECK(context, _is(first.anchor, "first-section") && specification.fences.data[first.fence].line == 5 && !first.bytes);
-    PYCO_REQUIRE(context, first.file_count == 3);
+    PYCO_SCRIPT_CHECK(context, _is(first.anchor, "first-section") && specification.fences.data[first.fence].line == 5 && !first.bytes);
+    PYCO_SCRIPT_REQUIRE(context, first.file_count == 3);
     const spec::example_file_t *files = specification.files.data + first.first_file;
-    PYCO_CHECK(context, _is(files[0].path, "main.pyco") && _is(files[0].text, "main :: function() int {\n    return shapes.area()\n}\n") && files[0].offset == 0);
-    PYCO_CHECK(context, _is(files[1].path, "shapes.pyco") && _is(files[1].text, "export area :: function() int {\n    return 1\n}\n"));
-    PYCO_CHECK(context, _is(files[2].path, "gfx/mesh.pyco") && _is(files[2].text, "x :: 1\n"));
-    PYCO_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, files[1].offset), 10u);
-    PYCO_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, files[2].offset + 2), 14u);
-    PYCO_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, first.text.length), 14u); // `at end`: the last line
+    PYCO_SCRIPT_CHECK(context, _is(files[0].path, "main.pyco") && _is(files[0].text, "main :: function() int {\n    return shapes.area()\n}\n") && files[0].offset == 0);
+    PYCO_SCRIPT_CHECK(context, _is(files[1].path, "shapes.pyco") && _is(files[1].text, "export area :: function() int {\n    return 1\n}\n"));
+    PYCO_SCRIPT_CHECK(context, _is(files[2].path, "gfx/mesh.pyco") && _is(files[2].text, "x :: 1\n"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, files[1].offset), 10u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, files[2].offset + 2), 14u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, first.text.length), 14u); // `at end`: the last line
     const spec::example_t &second = specification.examples.data[1];
-    PYCO_CHECK(context, _is(second.anchor, "second-more-code") && second.file_count == 1 && second.tag_count == 1);
-    PYCO_CHECK(context, second.hash == spec::manifest_hash(core::text("main :: function() int { return 1 }\n# expect: 1\n")));
-    PYCO_CHECK_EQUAL(context, spec::markdown_line(&specification, 1, specification.tags.data[second.first_tag].at), 25u);
+    PYCO_SCRIPT_CHECK(context, _is(second.anchor, "second-more-code") && second.file_count == 1 && second.tag_count == 1);
+    PYCO_SCRIPT_CHECK(context, second.hash == spec::manifest_hash(core::text("main :: function() int { return 1 }\n# expect: 1\n")));
+    PYCO_SCRIPT_CHECK_EQUAL(context, spec::markdown_line(&specification, 1, specification.tags.data[second.first_tag].at), 25u);
     uint32_t found = 0;
-    PYCO_CHECK(context, spec::find_example(&specification, core::text("fixture.md"), core::text("second-more-code"), 0, &found) && found == 1);
-    PYCO_CHECK(context, !spec::find_example(&specification, core::text("fixture.md"), core::text("first-section"), 1, &found));
+    PYCO_SCRIPT_CHECK(context, spec::find_example(&specification, core::text("fixture.md"), core::text("second-more-code"), 0, &found) && found == 1);
+    PYCO_SCRIPT_CHECK(context, !spec::find_example(&specification, core::text("fixture.md"), core::text("first-section"), 1, &found));
     // The README's two headings come first.
-    PYCO_REQUIRE(context, specification.headings.count == 5);
-    PYCO_CHECK(context, _is(specification.headings.data[2].anchor, "fixture") && specification.headings.data[2].line == 1 && specification.headings.data[2].document == 1);
+    PYCO_SCRIPT_REQUIRE(context, specification.headings.count == 5);
+    PYCO_SCRIPT_CHECK(context, _is(specification.headings.data[2].anchor, "fixture") && specification.headings.data[2].line == 1 && specification.headings.data[2].document == 1);
     spec::destroy(&specification);
 }
 
@@ -219,35 +219,35 @@ void reader_reads_every_kind_of_tag(test::context_t *context)
                                   "# expect log: \"text\"\n"
                                   "```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_CHECK_EQUAL(context, specification.problems.count, 0u);
-    PYCO_REQUIRE(context, specification.examples.count == 1 && specification.examples.data[0].tag_count == 9);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_CHECK_EQUAL(context, specification.problems.count, 0u);
+    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 1 && specification.examples.data[0].tag_count == 9);
     core::string_view_t text = specification.files.data[0].text;
     const spec::tag_t *tags = specification.tags.data;
     using code_t = diagnostics::code_t;
     uint32_t second_x = _offset_of(text, "x", 2); // `main`'s line has none, and `expect` holds the third
-    PYCO_CHECK(context, tags[0].kind == spec::tag_kind_t::error && tags[0].code == code_t::e0201);
-    PYCO_CHECK(context, tags[0].start == second_x && tags[0].end == second_x + 1);
+    PYCO_SCRIPT_CHECK(context, tags[0].kind == spec::tag_kind_t::error && tags[0].code == code_t::e0201);
+    PYCO_SCRIPT_CHECK(context, tags[0].start == second_x && tags[0].end == second_x + 1);
     uint32_t e_acute = _offset_of(text, "\xC3\xA9");
-    PYCO_CHECK(context, tags[1].code == code_t::e0105 && tags[1].start == e_acute && tags[1].end == e_acute + 2);
+    PYCO_SCRIPT_CHECK(context, tags[1].code == code_t::e0105 && tags[1].start == e_acute && tags[1].end == e_acute + 2);
     uint32_t quoted = _offset_of(text, "q\"");
-    PYCO_CHECK(context, tags[2].kind == spec::tag_kind_t::warning && tags[2].code == code_t::w0201 && tags[2].start == quoted && tags[2].end == quoted + 2);
-    PYCO_CHECK(context, tags[3].code == code_t::e0121 && tags[3].start == text.length && tags[3].end == text.length);
-    PYCO_CHECK(context, tags[4].kind == spec::tag_kind_t::value && _is(tags[4].text, "1, \"two\""));
-    PYCO_CHECK(context, tags[5].kind == spec::tag_kind_t::trap && _is(tags[5].text, "integer_overflow"));
-    PYCO_CHECK(context, tags[6].kind == spec::tag_kind_t::trap && _is(tags[6].text, "test.refused"));
-    PYCO_CHECK(context, tags[7].kind == spec::tag_kind_t::emitted && _is(tags[7].text, "test.happened(3)"));
-    PYCO_CHECK(context, tags[8].kind == spec::tag_kind_t::log && _is(tags[8].text, "\"text\""));
-    PYCO_CHECK_EQUAL(context, tags[0].at, _offset_of(text, "# expect"));
+    PYCO_SCRIPT_CHECK(context, tags[2].kind == spec::tag_kind_t::warning && tags[2].code == code_t::w0201 && tags[2].start == quoted && tags[2].end == quoted + 2);
+    PYCO_SCRIPT_CHECK(context, tags[3].code == code_t::e0121 && tags[3].start == text.length && tags[3].end == text.length);
+    PYCO_SCRIPT_CHECK(context, tags[4].kind == spec::tag_kind_t::value && _is(tags[4].text, "1, \"two\""));
+    PYCO_SCRIPT_CHECK(context, tags[5].kind == spec::tag_kind_t::trap && _is(tags[5].text, "integer_overflow"));
+    PYCO_SCRIPT_CHECK(context, tags[6].kind == spec::tag_kind_t::trap && _is(tags[6].text, "test.refused"));
+    PYCO_SCRIPT_CHECK(context, tags[7].kind == spec::tag_kind_t::emitted && _is(tags[7].text, "test.happened(3)"));
+    PYCO_SCRIPT_CHECK(context, tags[8].kind == spec::tag_kind_t::log && _is(tags[8].text, "\"text\""));
+    PYCO_SCRIPT_CHECK_EQUAL(context, tags[0].at, _offset_of(text, "# expect"));
     spec::destroy(&specification);
 
     // Overlapping occurrences count (README "Quoted text"): in `aaa` the second `aa` starts at the second `a`. Counted
     // without overlaps, `aaa` would hold one `aa`, and the tag would name nothing.
-    PYCO_REQUIRE(context, read_fixture(context, "```pyco\nX :: \"aaa\"   # expect error E0201 at \"aa\" (2)\n```\n", &specification));
-    PYCO_CHECK_EQUAL(context, specification.problems.count, 0u);
-    PYCO_REQUIRE(context, specification.tags.count == 1);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, "```pyco\nX :: \"aaa\"   # expect error E0201 at \"aa\" (2)\n```\n", &specification));
+    PYCO_SCRIPT_CHECK_EQUAL(context, specification.problems.count, 0u);
+    PYCO_SCRIPT_REQUIRE(context, specification.tags.count == 1);
     uint32_t aaa = _offset_of(specification.files.data[0].text, "aaa");
-    PYCO_CHECK(context, specification.tags.data[0].start == aaa + 1 && specification.tags.data[0].end == aaa + 3);
+    PYCO_SCRIPT_CHECK(context, specification.tags.data[0].start == aaa + 1 && specification.tags.data[0].end == aaa + 3);
     spec::destroy(&specification);
 }
 
@@ -263,20 +263,20 @@ void reader_decodes_pyco_bytes(test::context_t *context)
                                   "g\n"                                                     // 6
                                   "```\n";                                                  // 7
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
-    PYCO_CHECK_EQUAL(context, specification.problems.count, 0u);
-    PYCO_REQUIRE(context, specification.examples.count == 1);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_CHECK_EQUAL(context, specification.problems.count, 0u);
+    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 1);
     const spec::example_t &example = specification.examples.data[0];
     static const char DECODED[] = "a\0b\\c\rd   # expect error E0102 at column 2\ne\nf\ng\n";
-    PYCO_CHECK(context, example.bytes && core::equal(example.text, {.data = DECODED, .length = sizeof(DECODED) - 1}));
-    PYCO_REQUIRE(context, example.tag_count == 1);
-    PYCO_CHECK(context, specification.tags.data[example.first_tag].start == 1 && specification.tags.data[example.first_tag].end == 2);
+    PYCO_SCRIPT_CHECK(context, example.bytes && core::equal(example.text, {.data = DECODED, .length = sizeof(DECODED) - 1}));
+    PYCO_SCRIPT_REQUIRE(context, example.tag_count == 1);
+    PYCO_SCRIPT_CHECK(context, specification.tags.data[example.first_tag].start == 1 && specification.tags.data[example.first_tag].end == 2);
     uint32_t f = static_cast<uint32_t>(strchr(DECODED + 3, 'f') - DECODED);
     uint32_t g = static_cast<uint32_t>(strchr(DECODED + 3, 'g') - DECODED);
-    PYCO_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, f), 5u);
-    PYCO_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, g), 6u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, f), 5u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, spec::markdown_line(&specification, 0, g), 6u);
     // The hash is of the block as written, not as decoded.
-    PYCO_CHECK(context, example.hash == spec::manifest_hash(core::text("a\\x00b\\\\c\\x0Dd   # expect error E0102 at column 2\ne\\x0af\ng\n")));
+    PYCO_SCRIPT_CHECK(context, example.hash == spec::manifest_hash(core::text("a\\x00b\\\\c\\x0Dd   # expect error E0102 at column 2\ne\\x0af\ng\n")));
     spec::destroy(&specification);
 }
 
@@ -313,12 +313,12 @@ void reader_reports_what_it_cannot_read(test::context_t *context)
         {"main\n# file: main.pyco\n", 5, "the file `main.pyco` is in the example twice"},
         {"main\n# file: a.pyco\nx\n# file: a.pyco\n", 7, "the file `a.pyco` is in the example twice"},
     };
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(ROWS); row++)
     {
         char chapter[512];
         snprintf(chapter, sizeof(chapter), "# Fixture\n\n```pyco\n%s```\n", ROWS[row].body);
         spec::specification_t specification = {};
-        PYCO_REQUIRE(context, read_fixture(context, chapter, &specification));
+        PYCO_SCRIPT_REQUIRE(context, read_fixture(context, chapter, &specification));
         bool reported = specification.problems.count == 1 && specification.problems.data[0].line == ROWS[row].line && _is(specification.problems.data[0].message, ROWS[row].message) &&
                         specification.problems.data[0].example == 1 && _is(specification.problems.data[0].path, "docs/language/fixture.md");
         if (!reported)
@@ -331,26 +331,26 @@ void reader_reports_what_it_cannot_read(test::context_t *context)
             }
             printf("\n");
         }
-        PYCO_CHECK(context, reported);
+        PYCO_SCRIPT_CHECK(context, reported);
         spec::destroy(&specification);
     }
 
     // A backslash a `pyco-bytes` block can't decode, at its own line, and kept as it is.
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco-bytes\nmain\na \\q b\n```\n", &specification));
-    PYCO_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 5 && _is(specification.problems.data[0].message, "a backslash that is neither `\\\\` nor `\\xNN`"));
-    PYCO_CHECK(context, specification.examples.count == 1 && _is(specification.examples.data[0].text, "main\na \\q b\n"));
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco-bytes\nmain\na \\q b\n```\n", &specification));
+    PYCO_SCRIPT_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 5 && _is(specification.problems.data[0].message, "a backslash that is neither `\\\\` nor `\\xNN`"));
+    PYCO_SCRIPT_CHECK(context, specification.examples.count == 1 && _is(specification.examples.data[0].text, "main\na \\q b\n"));
     spec::destroy(&specification);
-    PYCO_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco-bytes\na \\x4g\n```\n", &specification));
-    PYCO_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 4);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco-bytes\na \\x4g\n```\n", &specification));
+    PYCO_SCRIPT_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 4);
     spec::destroy(&specification);
 
     // A fence that never closes, at its opening line, and two examples of the same text, at the second.
-    PYCO_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco\nmain\n", &specification));
-    PYCO_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 3 && _is(specification.problems.data[0].message, "a fence that never closes"));
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco\nmain\n", &specification));
+    PYCO_SCRIPT_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 3 && _is(specification.problems.data[0].message, "a fence that never closes"));
     spec::destroy(&specification);
-    PYCO_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco\nmain\n```\n\n```pyco\nmain\n```\n", &specification));
-    PYCO_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 7 && specification.problems.data[0].example == 2 &&
-                            _is(specification.problems.data[0].message, "this example's text hashes as the example's at docs/language/fixture.md:3"));
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, "# Fixture\n\n```pyco\nmain\n```\n\n```pyco\nmain\n```\n", &specification));
+    PYCO_SCRIPT_CHECK(context, specification.problems.count == 1 && specification.problems.data[0].line == 7 && specification.problems.data[0].example == 2 &&
+                                   _is(specification.problems.data[0].message, "this example's text hashes as the example's at docs/language/fixture.md:3"));
     spec::destroy(&specification);
 }

@@ -6,12 +6,12 @@
 
 #include "evaluator/evaluator.h"
 
-#include <pyco/src/bytecode/block.h>
+#include <pyco-script/src/bytecode/block.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
 using bytecode::type_t;
@@ -151,26 +151,26 @@ void the_evaluator_runs_each_family(test::context_t *context)
         {.name = "clamp", .parameters = {INT16_3, 3}, .results = {CLAMPED, 3}, .write_back_count = 0, .frame_size = 6, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {CLAMP, 4}, .name_range = {}},
     };
     bytecode::program_t program = {};
-    PYCO_REQUIRE(context, build_hand(context->allocator, functions, PYCO_COUNT_OF(functions), true, &program));
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, functions, PYCO_SCRIPT_COUNT_OF(functions), true, &program));
     {
         const uint64_t arguments[] = {3, 4};
         const uint64_t expected[] = {7, 12, 48};
-        PYCO_CHECK(context, _returned(context, &program, 0, {arguments, 2}, LIMITS, {expected, 3}, "arithmetic"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 0, {arguments, 2}, LIMITS, {expected, 3}, "arithmetic"));
         const uint64_t overflowing[] = {INT32_MAX, 1};
-        PYCO_CHECK(context, _trapped(context, &program, 0, {overflowing, 2}, LIMITS, bytecode::trap_t::integer_overflow, 0, 0, 10, "an overflowing sum"));
+        PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 0, {overflowing, 2}, LIMITS, bytecode::trap_t::integer_overflow, 0, 0, 10, "an overflowing sum"));
         const uint64_t past[] = {1, 32};
-        PYCO_CHECK(context, _trapped(context, &program, 0, {past, 2}, LIMITS, bytecode::trap_t::shift_out_of_range, 0, 2, 12, "a shift past the width"));
+        PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 0, {past, 2}, LIMITS, bytecode::trap_t::shift_out_of_range, 0, 2, 12, "a shift past the width"));
     }
     {
         const uint64_t arguments[] = {5};
         const uint64_t expected[] = {4, 0xFFFF, 0x3FC00000, static_cast<uint64_t>(-95)};
-        PYCO_CHECK(context, _returned(context, &program, 1, {arguments, 1}, LIMITS, {expected, 4}, "immediates"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 1, {arguments, 1}, LIMITS, {expected, 4}, "immediates"));
         const uint64_t minimum[] = {static_cast<uint64_t>(-128)};
-        PYCO_CHECK(context, _trapped(context, &program, 1, {minimum, 1}, LIMITS, bytecode::trap_t::integer_overflow, 1, 0, 10, "an immediate's overflow"));
+        PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 1, {minimum, 1}, LIMITS, bytecode::trap_t::integer_overflow, 1, 0, 10, "an immediate's overflow"));
     }
     {
         const uint64_t expected[] = {_float64(2.5), UINT64_MAX, UINT64_MAX};
-        PYCO_CHECK(context, _returned(context, &program, 2, {}, LIMITS, {expected, 3}, "loads"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 2, {}, LIMITS, {expected, 3}, "loads"));
     }
     {
         const uint64_t below[] = {_float64(1.0), _float64(2.0)};
@@ -178,30 +178,30 @@ void the_evaluator_runs_each_family(test::context_t *context)
         const uint64_t nan[] = {_float64(__builtin_nan("")), _float64(1.0)};
         const uint64_t one[] = {1};
         const uint64_t zero[] = {0};
-        PYCO_CHECK(context, _returned(context, &program, 3, {below, 2}, LIMITS, {one, 1}, "1 < 2"));
-        PYCO_CHECK(context, _returned(context, &program, 3, {above, 2}, LIMITS, {zero, 1}, "2 < 1"));
-        PYCO_CHECK(context, _returned(context, &program, 3, {nan, 2}, LIMITS, {zero, 1}, "NaN < 1"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 3, {below, 2}, LIMITS, {one, 1}, "1 < 2"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 3, {above, 2}, LIMITS, {zero, 1}, "2 < 1"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 3, {nan, 2}, LIMITS, {zero, 1}, "NaN < 1"));
     }
     {
         const uint64_t ten[] = {10};
         const uint64_t twenty[] = {20};
         const uint64_t minus_four[] = {static_cast<uint64_t>(-4)};
         const uint64_t minus_three[] = {static_cast<uint64_t>(-3)};
-        PYCO_CHECK(context, _returned(context, &program, 4, {minus_four, 1}, LIMITS, {twenty, 1}, "-4 < -3"));
-        PYCO_CHECK(context, _returned(context, &program, 4, {minus_three, 1}, LIMITS, {ten, 1}, "-3 < -3"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 4, {minus_four, 1}, LIMITS, {twenty, 1}, "-4 < -3"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 4, {minus_three, 1}, LIMITS, {ten, 1}, "-3 < -3"));
     }
     {
         const uint64_t selectors[] = {0, 1, 2, 3, 4};
         const uint64_t expected[] = {100, 1, 2, 3, 100};
         for (uint32_t index = 0; index < 5; index++)
         {
-            PYCO_CHECK(context, _returned(context, &program, 5, {selectors + index, 1}, LIMITS, {expected + index, 1}, "a table's entry"));
+            PYCO_SCRIPT_CHECK(context, _returned(context, &program, 5, {selectors + index, 1}, LIMITS, {expected + index, 1}, "a table's entry"));
         }
     }
     {
         const uint64_t arguments[] = {100, 100, 0x80000001};
         const uint64_t expected[] = {127, 0x18, 1, _float64(2147483649.0)};
-        PYCO_CHECK(context, _returned(context, &program, 6, {arguments, 3}, LIMITS, {expected, 4}, "the extended page"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 6, {arguments, 3}, LIMITS, {expected, 4}, "the extended page"));
     }
     {
         const uint64_t above[] = {5, 0, 3};
@@ -210,9 +210,9 @@ void the_evaluator_runs_each_family(test::context_t *context)
         const uint64_t expected_below[] = {0, 1, 0};
         const uint64_t inside[] = {2, 0, 3};
         const uint64_t expected_inside[] = {2, 0, 1};
-        PYCO_CHECK(context, _returned(context, &program, 7, {above, 3}, LIMITS, {expected_above, 3}, "clamped from above"));
-        PYCO_CHECK(context, _returned(context, &program, 7, {below, 3}, LIMITS, {expected_below, 3}, "clamped from below"));
-        PYCO_CHECK(context, _returned(context, &program, 7, {inside, 3}, LIMITS, {expected_inside, 3}, "not clamped"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 7, {above, 3}, LIMITS, {expected_above, 3}, "clamped from above"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 7, {below, 3}, LIMITS, {expected_below, 3}, "clamped from below"));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &program, 7, {inside, 3}, LIMITS, {expected_inside, 3}, "not clamped"));
     }
     bytecode::destroy(&program);
 }
@@ -270,23 +270,23 @@ void the_evaluator_calls_through_windows(test::context_t *context)
     // A window's arguments are the callee's first registers, its results come back to the window's start, and the
     // caller's registers below the window stay as they were. A division by zero in the callee is the callee's trap.
     bytecode::program_t program = {};
-    PYCO_REQUIRE(context, build_hand(context->allocator, CALLS, PYCO_COUNT_OF(CALLS), true, &program));
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, CALLS, PYCO_SCRIPT_COUNT_OF(CALLS), true, &program));
     const uint64_t twenty_three[] = {23};
     const uint64_t divided[] = {7, 3, 2};
-    PYCO_CHECK(context, _returned(context, &program, 0, {twenty_three, 1}, LIMITS, {divided, 3}, "a window"));
+    PYCO_SCRIPT_CHECK(context, _returned(context, &program, 0, {twenty_three, 1}, LIMITS, {divided, 3}, "a window"));
     const uint64_t by_zero[] = {1, 0};
-    PYCO_CHECK(context, _trapped(context, &program, 1, {by_zero, 2}, LIMITS, bytecode::trap_t::division_by_zero, 1, 0, 10, "a division by zero"));
+    PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 1, {by_zero, 2}, LIMITS, bytecode::trap_t::division_by_zero, 1, 0, 10, "a division by zero"));
     const uint64_t five[] = {5};
-    PYCO_CHECK(context, _returned(context, &program, 2, {five, 1}, LIMITS, {five, 1}, "a recursion"));
+    PYCO_SCRIPT_CHECK(context, _returned(context, &program, 2, {five, 1}, LIMITS, {five, 1}, "a recursion"));
     const uint64_t pair[] = {1, 2};
     const uint64_t swapped[] = {2, 1};
-    PYCO_CHECK(context, _returned(context, &program, 3, {pair, 2}, LIMITS, {swapped, 2}, "two write-backs"));
+    PYCO_SCRIPT_CHECK(context, _returned(context, &program, 3, {pair, 2}, LIMITS, {swapped, 2}, "two write-backs"));
     // Two values and three, each from one register past where it goes, come back to the window's start in order.
     const uint64_t zero[] = {0};
     const uint64_t turned[] = {2, 1};
     const uint64_t rotated[] = {2, 3, 1};
-    PYCO_CHECK(context, _returned(context, &program, 7, {zero, 1}, LIMITS, {turned, 2}, "two values from r1"));
-    PYCO_CHECK(context, _returned(context, &program, 8, {zero, 1}, LIMITS, {rotated, 3}, "three values from r1"));
+    PYCO_SCRIPT_CHECK(context, _returned(context, &program, 7, {zero, 1}, LIMITS, {turned, 2}, "two values from r1"));
+    PYCO_SCRIPT_CHECK(context, _returned(context, &program, 8, {zero, 1}, LIMITS, {rotated, 3}, "three values from r1"));
     // Refused at each allocation of a run in turn, the evaluator says so, with nothing leaked.
     bool clean = true;
     uint64_t refused = 1;
@@ -306,7 +306,7 @@ void the_evaluator_calls_through_windows(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && refused >= 2 && refused < 1000);
+    PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 1000);
     bytecode::destroy(&program);
 }
 
@@ -315,27 +315,27 @@ void the_evaluator_counts_as_the_interpreter_does(test::context_t *context)
     // 06 R5, as the IR interpreter counts: the entry one level and one step; a call checks the depth, then counts its
     // step, so a call past both limits is `stack_overflow`; a loop body's step counts each iteration.
     bytecode::program_t program = {};
-    PYCO_REQUIRE(context, build_hand(context->allocator, CALLS, PYCO_COUNT_OF(CALLS), true, &program));
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, CALLS, PYCO_SCRIPT_COUNT_OF(CALLS), true, &program));
     const uint64_t five[] = {5};
     const uint64_t three[] = {3};
     evaluator::outcome_t outcome = {.allocator = context->allocator};
-    PYCO_CHECK(context, evaluator::run(&program, 2, {five, 1}, LIMITS, &outcome) == evaluator::ran_t::ran && outcome.steps == 6 && outcome.deepest == 6);
+    PYCO_SCRIPT_CHECK(context, evaluator::run(&program, 2, {five, 1}, LIMITS, &outcome) == evaluator::ran_t::ran && outcome.steps == 6 && outcome.deepest == 6);
     evaluator::destroy(&outcome);
-    PYCO_CHECK(context, evaluator::run(&program, 4, {three, 1}, LIMITS, &outcome) == evaluator::ran_t::ran && outcome.steps == 4 && outcome.deepest == 1);
+    PYCO_SCRIPT_CHECK(context, evaluator::run(&program, 4, {three, 1}, LIMITS, &outcome) == evaluator::ran_t::ran && outcome.steps == 4 && outcome.deepest == 1);
     evaluator::destroy(&outcome);
     // The entry's own level and step, at its name.
-    PYCO_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 0, .step_budget = 10}, bytecode::trap_t::stack_overflow, 2, 0, 7, "no level for the entry"));
-    PYCO_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 10, .step_budget = 0}, bytecode::trap_t::budget_exhausted, 2, 0, 7, "no step for the entry"));
+    PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 0, .step_budget = 10}, bytecode::trap_t::stack_overflow, 2, 0, 7, "no level for the entry"));
+    PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 10, .step_budget = 0}, bytecode::trap_t::budget_exhausted, 2, 0, 7, "no step for the entry"));
     // The fourth level's call, the third instruction of `count`, at offset 4: the depth first.
-    PYCO_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 3, .step_budget = 100}, bytecode::trap_t::stack_overflow, 2, 4, 12, "the depth"));
-    PYCO_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 100, .step_budget = 3}, bytecode::trap_t::budget_exhausted, 2, 4, 12, "the calls' steps"));
-    PYCO_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 3, .step_budget = 3}, bytecode::trap_t::stack_overflow, 2, 4, 12, "both"));
-    PYCO_CHECK(context, _trapped(context, &program, 4, {three, 1}, {.recursion_limit = 1, .step_budget = 3}, bytecode::trap_t::budget_exhausted, 4, 0, 10, "a loop's steps"));
+    PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 3, .step_budget = 100}, bytecode::trap_t::stack_overflow, 2, 4, 12, "the depth"));
+    PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 100, .step_budget = 3}, bytecode::trap_t::budget_exhausted, 2, 4, 12, "the calls' steps"));
+    PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 2, {five, 1}, {.recursion_limit = 3, .step_budget = 3}, bytecode::trap_t::stack_overflow, 2, 4, 12, "both"));
+    PYCO_SCRIPT_CHECK(context, _trapped(context, &program, 4, {three, 1}, {.recursion_limit = 1, .step_budget = 3}, bytecode::trap_t::budget_exhausted, 4, 0, 10, "a loop's steps"));
     // The step's budget at its edge: `spin(3)`'s four steps, the entry's and the loop's three, fit a budget of exactly
     // four, and a budget of three is spent at the loop's last step.
-    PYCO_CHECK(context, evaluator::run(&program, 4, {three, 1}, {.recursion_limit = 1, .step_budget = 4}, &outcome) == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.steps == 4);
+    PYCO_SCRIPT_CHECK(context, evaluator::run(&program, 4, {three, 1}, {.recursion_limit = 1, .step_budget = 4}, &outcome) == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.steps == 4);
     evaluator::destroy(&outcome);
-    PYCO_CHECK(context, evaluator::run(&program, 4, {three, 1}, {.recursion_limit = 1, .step_budget = 3}, &outcome) == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::budget_exhausted && outcome.steps == 4);
+    PYCO_SCRIPT_CHECK(context, evaluator::run(&program, 4, {three, 1}, {.recursion_limit = 1, .step_budget = 3}, &outcome) == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::budget_exhausted && outcome.steps == 4);
     evaluator::destroy(&outcome);
     bytecode::destroy(&program);
 }
@@ -405,38 +405,38 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
         // A frame below its parameter, though its code names no register.
         {{.name = "narrow_frame", .parameters = {INT32, 1}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {RETURNING, 1}, .name_range = {}}, evaluator::assumption_t::registers},
     };
-    hand_function_t functions[PYCO_COUNT_OF(expected)] = {};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(expected); index++)
+    hand_function_t functions[PYCO_SCRIPT_COUNT_OF(expected)] = {};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(expected); index++)
     {
         functions[index] = expected[index].function;
     }
     bytecode::program_t program = {};
-    PYCO_REQUIRE(context, build_unverified(context->allocator, functions, PYCO_COUNT_OF(functions), false, &program));
+    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions, PYCO_SCRIPT_COUNT_OF(functions), false, &program));
     const uint64_t one[] = {1};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(expected); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(expected); index++)
     {
-        PYCO_CHECK(context, _breaks(context, &program, index, {one, 1}, expected[index].assumption, functions[index].name));
+        PYCO_SCRIPT_CHECK(context, _breaks(context, &program, index, {one, 1}, expected[index].assumption, functions[index].name));
     }
     // Arguments of another count than the parameters'.
-    PYCO_CHECK(context, _breaks(context, &program, 0, {}, evaluator::assumption_t::calls, "no argument"));
+    PYCO_SCRIPT_CHECK(context, _breaks(context, &program, 0, {}, evaluator::assumption_t::calls, "no argument"));
     // Trusting mode: the same list, a broken assumption the verifier's gap (R21).
     evaluator::outcome_t outcome = {.allocator = context->allocator};
-    PYCO_CHECK(context, evaluator::run(&program, 9, {one, 1}, LIMITS, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::gap && outcome.broken == evaluator::assumption_t::types);
+    PYCO_SCRIPT_CHECK(context, evaluator::run(&program, 9, {one, 1}, LIMITS, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::gap && outcome.broken == evaluator::assumption_t::types);
     evaluator::destroy(&outcome);
     // A view of the block cut inside the last function's code, which then passes its end (R1's 1).
     bytecode::program_t shorter = program;
-    shorter.size = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(bytecode::function(&program, PYCO_COUNT_OF(expected) - 1).code.data) - program.block) + 2;
-    PYCO_CHECK(context, _breaks(context, &shorter, PYCO_COUNT_OF(expected) - 1, {one, 1}, evaluator::assumption_t::structure, "a view of the block 8 bytes short"));
+    shorter.size = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(bytecode::function(&program, PYCO_SCRIPT_COUNT_OF(expected) - 1).code.data) - program.block) + 2;
+    PYCO_SCRIPT_CHECK(context, _breaks(context, &shorter, PYCO_SCRIPT_COUNT_OF(expected) - 1, {one, 1}, evaluator::assumption_t::structure, "a view of the block 8 bytes short"));
     bytecode::destroy(&program);
     // A jump table whose count runs past the block, its selector past the entries it has (R1's 1).
     static const instruction_t SWITCHING[] = {_word(opcode_t::jump_table, 0, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
     static const int32_t TO_THE_RETURN[] = {0, 0};
     const hand_function_t switching = {.name = "switching", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {TO_THE_RETURN, 2}, .table_low = 0, .table_default = 0, .code = {SWITCHING, 2}, .name_range = {}};
-    PYCO_REQUIRE(context, build_unverified(context->allocator, &switching, 1, false, &program));
+    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &switching, 1, false, &program));
     const int32_t *offsets = bytecode::table(&program, 0, 0).offsets;
     const_cast<uint32_t *>(reinterpret_cast<const uint32_t *>(offsets))[-2] = 0x10000000;
     const uint64_t third[] = {2};
-    PYCO_CHECK(context, _breaks(context, &program, 0, {third, 1}, evaluator::assumption_t::structure, "a table past the block"));
+    PYCO_SCRIPT_CHECK(context, _breaks(context, &program, 0, {third, 1}, evaluator::assumption_t::structure, "a table past the block"));
     bytecode::destroy(&program);
     // Code the records put where the evaluator must not read it, on copies of exactly the block's size (R1's 1, 4):
     // first a callee's past the block's end, refused at the call; then function 1's before function 0's, which breaks
@@ -448,49 +448,49 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
         {.name = "calling", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {CALLING, 2}, .name_range = {}},
         {.name = "one", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONE, 2}, .name_range = {}},
     };
-    PYCO_REQUIRE(context, build_unverified(context->allocator, calling, 2, false, &program));
+    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, calling, 2, false, &program));
     bytecode::program_t exact = {};
-    PYCO_REQUIRE(context, _exact_copy(&program, &exact));
+    PYCO_SCRIPT_REQUIRE(context, _exact_copy(&program, &exact));
     const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(exact.block);
     _record(&exact, 1)->code_first = (exact.size - header->sections[static_cast<uint32_t>(bytecode::_section_t::code)].offset) / sizeof(uint32_t);
-    PYCO_CHECK(context, _breaks(context, &exact, 0, {}, evaluator::assumption_t::structure, "a callee's code past the block"));
+    PYCO_SCRIPT_CHECK(context, _breaks(context, &exact, 0, {}, evaluator::assumption_t::structure, "a callee's code past the block"));
     core::free(HEAP, exact.block, exact.size, 8);
     bytecode::destroy(&program);
     const hand_function_t swapped[] = {
         {.name = "one", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONE, 2}, .name_range = {}},
         {.name = "two", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TWO, 2}, .name_range = {}},
     };
-    PYCO_REQUIRE(context, build_unverified(context->allocator, swapped, 2, false, &program));
-    PYCO_REQUIRE(context, _exact_copy(&program, &exact));
+    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, swapped, 2, false, &program));
+    PYCO_SCRIPT_REQUIRE(context, _exact_copy(&program, &exact));
     bytecode::_function_record_t first = *_record(&exact, 0);
     _record(&exact, 0)->code_first = _record(&exact, 1)->code_first;
     _record(&exact, 0)->code_count = _record(&exact, 1)->code_count;
     _record(&exact, 1)->code_first = first.code_first;
     _record(&exact, 1)->code_count = first.code_count;
     const uint64_t two[] = {2};
-    PYCO_CHECK(context, _returned(context, &exact, 0, {}, LIMITS, {two, 1}, "function 1's code before function 0's"));
+    PYCO_SCRIPT_CHECK(context, _returned(context, &exact, 0, {}, LIMITS, {two, 1}, "function 1's code before function 0's"));
     core::free(HEAP, exact.block, exact.size, 8);
     bytecode::destroy(&program);
     // With debug info, a trapping instruction without its entry: the add's moved to the return (R1's 12).
     const hand_function_t adding = {.name = "adding", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TRAPS_ADDING, 2}, .name_range = {{1}, {2}}};
-    PYCO_REQUIRE(context, build_unverified(context->allocator, &adding, 1, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &adding, 1, true, &program));
     bytecode::function_t function = bytecode::function(&program, 0);
     const_cast<bytecode::debug_entry_t *>(function.entries.data)[0].offset = 1;
     const uint64_t biggest[] = {0x7FFFFFFF};
-    PYCO_CHECK(context, _breaks(context, &program, 0, {biggest, 1}, evaluator::assumption_t::debug, "a trap's entry moved"));
+    PYCO_SCRIPT_CHECK(context, _breaks(context, &program, 0, {biggest, 1}, evaluator::assumption_t::debug, "a trap's entry moved"));
     // The entry back at the add, its range backwards; then the name range backwards, which a trap at the entry reports
     // (R1's 12, as amended at 08-2's table).
     bytecode::debug_entry_t *entry = const_cast<bytecode::debug_entry_t *>(function.entries.data);
     entry[0].offset = 0;
     entry[0].range = {{5}, {2}};
-    PYCO_CHECK(context, _breaks(context, &program, 0, {biggest, 1}, evaluator::assumption_t::debug, "a trap's range backwards"));
+    PYCO_SCRIPT_CHECK(context, _breaks(context, &program, 0, {biggest, 1}, evaluator::assumption_t::debug, "a trap's range backwards"));
     bytecode::_function_record_t *record = _record(&program, 0);
     uint32_t start = record->name_start;
     record->name_start = record->name_end;
     record->name_end = start;
     evaluator::outcome_t entered = {.allocator = context->allocator};
     bool named = evaluator::run(&program, 0, {biggest, 1}, {.recursion_limit = 0, .step_budget = 10000}, &entered) == evaluator::ran_t::malformed && entered.broken == evaluator::assumption_t::debug;
-    PYCO_CHECK(context, named);
+    PYCO_SCRIPT_CHECK(context, named);
     evaluator::destroy(&entered);
     bytecode::destroy(&program);
     // A word no row has: the primary page's first free code, after `step` alone.
@@ -513,11 +513,11 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
                                        .callable = {.allocator = context->allocator},
                                        ._pool = {.allocator = context->allocator},
                                        ._open = false};
-        PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("unknown"), {}, {}, {}, {}, 0, true) == bytecode::built_t::kept);
-        PYCO_CHECK(context, bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept && bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("unknown"), {}, {}, {}, {}, 0, true) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept && bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept);
         builder.code.data[builder.code.count - 1] = free_code;
-        PYCO_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept && bytecode::finish(&builder, &program) == bytecode::built_t::kept);
-        PYCO_CHECK(context, _breaks(context, &program, 0, {}, evaluator::assumption_t::decoding, "a word no row has"));
+        PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept && bytecode::finish(&builder, &program) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, _breaks(context, &program, 0, {}, evaluator::assumption_t::decoding, "a word no row has"));
         bytecode::destroy(&program);
         bytecode::destroy(&builder);
     }

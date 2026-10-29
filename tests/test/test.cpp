@@ -4,9 +4,9 @@
 
 #include "test.h"
 
-#include <pyco/src/internal.h>
-#if PYCO_COVERAGE
-#include <pyco/src/vm/vm.h>
+#include <pyco-script/src/internal.h>
+#if PYCO_SCRIPT_COVERAGE
+#include <pyco-script/src/vm/vm.h>
 #endif
 
 #include <stdio.h>
@@ -34,7 +34,7 @@
 #include <dirent.h>
 #endif
 
-namespace pyco
+namespace pyco_script
 {
     namespace test
     {
@@ -398,7 +398,7 @@ namespace pyco
         void prefer_performance_cores()
         {
 #if defined(__APPLE__)
-            PYCO_UNUSED(pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0));
+            PYCO_SCRIPT_UNUSED(pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0));
 #endif
         }
 
@@ -575,13 +575,13 @@ namespace pyco
             *names = {.allocator = names->allocator, .bytes = nullptr, .size = 0, .capacity = 0, .count = 0};
         }
 
-#if PYCO_COVERAGE
+#if PYCO_SCRIPT_COVERAGE
         // The coverage preset's (plans/003 10 R5): the VM's count of each row's dispatches in this process, a line of
-        // each row's name and count, to the file PYCO_CODE_COUNTS names, which the coverage run gives each process its
-        // own of and sums (tests/coverage/). The library itself writes no file (roadmap D8).
+        // each row's name and count, to the file PYCO_SCRIPT_CODE_COUNTS names, which the coverage run gives each
+        // process its own of and sums (tests/coverage/). The library itself writes no file (roadmap D8).
         static void _write_code_counts()
         {
-            const char *path = getenv("PYCO_CODE_COUNTS");
+            const char *path = getenv("PYCO_SCRIPT_CODE_COUNTS");
             FILE *file = path ? fopen(path, "w") : nullptr;
             if (!file)
             {
@@ -602,7 +602,7 @@ namespace pyco
         {
             if (argument_count < 1 || !arguments[0])
             {
-                return "pyco-tests";
+                return "pyco-script-tests";
             }
             const char *name = arguments[0];
             for (const char *character = arguments[0]; *character; character++)
@@ -615,8 +615,8 @@ namespace pyco
             return name;
         }
 
-        // A case name is snake_case, as names in Pyco are: a lower-case letter or `_`, then lower-case letters, digits
-        // and `_`.
+        // A case name is snake_case, as names in Pyco Script are: a lower-case letter or `_`, then lower-case letters,
+        // digits and `_`.
         static bool _is_case_name(const char *name)
         {
             if (!name || !*name)
@@ -941,7 +941,7 @@ namespace pyco
             }
             snprintf(line, sizeof(line), "%s: %u cases, %u checks, %u failed", program, cases_run, checks, cases_failed);
             _write(output, line);
-#if PYCO_COVERAGE
+#if PYCO_SCRIPT_COVERAGE
             _write_code_counts();
 #endif
             return cases_failed > 0 ? 1 : 0;
@@ -1016,7 +1016,7 @@ namespace pyco
             const uint32_t sizes[4] = {count / 512, count / 64, count / 8, count};
             const double floor = 0.002;
             char line[_LINE_SIZE];
-            for (uint32_t step = 1; step < PYCO_COUNT_OF(sizes); step++)
+            for (uint32_t step = 1; step < PYCO_SCRIPT_COUNT_OF(sizes); step++)
             {
                 // Each size of the pair three times, interleaved, and each time the least: a measurement, not a retry.
                 // A scan per item is about 64 times slower in every run, so its least still fails; a run load slowed
@@ -1040,7 +1040,7 @@ namespace pyco
                 {
                     const char *name = phase < phase_count ? names[phase] : "the whole run";
                     double ratio = larger[phase] / (smaller[phase] > floor ? smaller[phase] : floor);
-                    if (step + 1 == PYCO_COUNT_OF(sizes) || ratio >= 24.0)
+                    if (step + 1 == PYCO_SCRIPT_COUNT_OF(sizes) || ratio >= 24.0)
                     {
                         snprintf(line, sizeof(line), "%s: %s grew %.1f times for 8 times the items (%.3f s)", context->_program, name, ratio, larger[phase]);
                         _write(context->_output, line);
@@ -1199,4 +1199,4 @@ namespace pyco
             snprintf(text, size, "%llu", static_cast<unsigned long long>(value));
         }
     } // namespace test
-} // namespace pyco
+} // namespace pyco_script

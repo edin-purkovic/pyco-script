@@ -6,7 +6,7 @@
 
 #include "evaluator.h"
 
-namespace pyco
+namespace pyco_script
 {
     namespace evaluator
     {
@@ -19,7 +19,7 @@ namespace pyco
         core::string_view_t assumption_name(assumption_t assumption)
         {
             uint32_t index = static_cast<uint32_t>(assumption);
-            return core::text(index < PYCO_COUNT_OF(ASSUMPTION_NAMES) ? ASSUMPTION_NAMES[index] : "?");
+            return core::text(index < PYCO_SCRIPT_COUNT_OF(ASSUMPTION_NAMES) ? ASSUMPTION_NAMES[index] : "?");
         }
 
         struct _frame_t
@@ -138,7 +138,7 @@ namespace pyco
                 found = bytecode::debug_range(program, function, offset, &outcome->range);
             }
             bool ordered = outcome->range.start._value <= outcome->range.end._value;
-            PYCO_UNUSED(_assumed(machine, assumption_t::debug, !bytecode::has_debug(program) || (found && ordered)));
+            PYCO_SCRIPT_UNUSED(_assumed(machine, assumption_t::debug, !bytecode::has_debug(program) || (found && ordered)));
         }
 
         // Grows the register file to hold a frame of `frame_size` at `base`, the registers past what it held zero and
@@ -428,7 +428,7 @@ namespace pyco
                     }
                     if (instruction.opcode == opcode_t::move)
                     {
-                        PYCO_UNUSED(_write(&machine, registers, shadows, instruction, registers[instruction.b]));
+                        PYCO_SCRIPT_UNUSED(_write(&machine, registers, shadows, instruction, registers[instruction.b]));
                         break;
                     }
                     uint64_t result = 0;
@@ -438,7 +438,7 @@ namespace pyco
                         _trapped(&machine, outcome, bytecode::trap_of(trap), frame->function, at, false);
                         break;
                     }
-                    PYCO_UNUSED(_write(&machine, registers, shadows, instruction, result));
+                    PYCO_SCRIPT_UNUSED(_write(&machine, registers, shadows, instruction, result));
                     break;
                 }
                 case format_t::a_type_immediate:
@@ -450,7 +450,7 @@ namespace pyco
                     {
                         break;
                     }
-                    PYCO_UNUSED(_write(&machine, registers, shadows, instruction, bits));
+                    PYCO_SCRIPT_UNUSED(_write(&machine, registers, shadows, instruction, bits));
                     break;
                 }
                 case format_t::branch_registers:
@@ -466,17 +466,17 @@ namespace pyco
                     }
                     else
                     {
-                        PYCO_UNUSED(_evaluate(registers, instruction, &holds)); // a comparison never traps
+                        PYCO_SCRIPT_UNUSED(_evaluate(registers, instruction, &holds)); // a comparison never traps
                     }
                     bool unless = info.format == format_t::branch_registers_unless || info.format == format_t::branch_bool_unless;
                     if ((holds != 0) != unless)
                     {
-                        PYCO_UNUSED(_jump(&machine, frame, running, at, words, instruction.word));
+                        PYCO_SCRIPT_UNUSED(_jump(&machine, frame, running, at, words, instruction.word));
                     }
                     break;
                 }
                 case format_t::jump:
-                    PYCO_UNUSED(_jump(&machine, frame, running, at, words, instruction.word));
+                    PYCO_SCRIPT_UNUSED(_jump(&machine, frame, running, at, words, instruction.word));
                     break;
                 case format_t::switch_table:
                 {
@@ -491,7 +491,7 @@ namespace pyco
                     }
                     uint64_t index = registers[instruction.a] - table.low;
                     int32_t offset = index < table.count ? table.offsets[index] : table.default_offset;
-                    PYCO_UNUSED(_jump(&machine, frame, running, at, words, static_cast<uint32_t>(offset)));
+                    PYCO_SCRIPT_UNUSED(_jump(&machine, frame, running, at, words, static_cast<uint32_t>(offset)));
                     break;
                 }
                 case format_t::call:
@@ -572,7 +572,7 @@ namespace pyco
                     _trapped(&machine, outcome, static_cast<bytecode::trap_t>(instruction.a), frame->function, at, false);
                     break;
                 case format_t::extended:
-                    PYCO_UNUSED(_assumed(&machine, assumption_t::decoding, false)); // decoding gives the row, never `extended`
+                    PYCO_SCRIPT_UNUSED(_assumed(&machine, assumption_t::decoding, false)); // decoding gives the row, never `extended`
                     break;
                 }
             }
@@ -595,4 +595,4 @@ namespace pyco
             core::destroy(&outcome->types);
         }
     } // namespace evaluator
-} // namespace pyco
+} // namespace pyco_script

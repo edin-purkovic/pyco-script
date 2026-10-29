@@ -1,6 +1,6 @@
 // benchmarks/mandelbrot/mandelbrot.cpp - the mandelbrot's C++ references (runner/benchmarks.h). Its float64 arithmetic
-// is unchecked in Pyco as in C++, and built with -ffp-contract=off as the library is, so the checked reference checks
-// only its two counters' adds.
+// is unchecked in Pyco Script as in C++, and built with -ffp-contract=off as the library is, so the checked reference
+// checks only its two counters' adds.
 
 #include "runner/benchmarks.h"
 

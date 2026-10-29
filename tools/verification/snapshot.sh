@@ -24,7 +24,7 @@ files=$(printf '%s\n' $changed $added | sort)
 echo "$(echo "$changed" | grep -c .) changed, $(echo "$added" | grep -c .) new, $(echo "$deleted" | grep -c .) deleted"
 echo "deleted: $(echo $deleted)"
 shasum -a 256 $files > $D/tree_$NAME.sha
-find pyco tests cmake benchmarks docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > $D/sources_$NAME.sha
+find pyco-script tests cmake benchmarks docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > $D/sources_$NAME.sha
 echo "sources: $(wc -l < $D/sources_$NAME.sha | tr -d ' ') files, together $(shasum -a 256 $D/sources_$NAME.sha | cut -d' ' -f1)"
 rm -f snapshots/$NAME.tar
 COPYFILE_DISABLE=1 tar -cf snapshots/$NAME.tar $files

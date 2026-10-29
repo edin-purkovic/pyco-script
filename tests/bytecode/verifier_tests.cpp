@@ -10,13 +10,13 @@
 
 #include "cases.h"
 
-#include <pyco/src/bytecode/block.h>
+#include <pyco-script/src/bytecode/block.h>
 
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
 using bytecode::type_t;
@@ -94,15 +94,15 @@ static const uint64_t PICK_CONSTANTS[] = {100000};
 static const int32_t PICK_TABLE[] = {0, 4};
 
 static const hand_function_t BASE[] = {
-    {.name = "loop", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {LOOP, PYCO_COUNT_OF(LOOP)}, .name_range = {{1}, {5}}},
-    {.name = "pick", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {PICK_CONSTANTS, 1}, .table = {PICK_TABLE, 2}, .table_low = 0, .table_default = 4, .code = {PICK, PYCO_COUNT_OF(PICK)}, .name_range = {{6}, {10}}},
-    {.name = "main", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {MAIN, PYCO_COUNT_OF(MAIN)}, .name_range = {{11}, {15}}},
-    {.name = "stop", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {STOP, PYCO_COUNT_OF(STOP)}, .name_range = {{16}, {20}}},
-    {.name = "wait", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WAIT, PYCO_COUNT_OF(WAIT)}, .name_range = {{21}, {25}}},
-    {.name = "widen", .parameters = {INT8, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WIDEN, PYCO_COUNT_OF(WIDEN)}, .name_range = {{26}, {30}}},
-    {.name = "results", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {RESULTS, PYCO_COUNT_OF(RESULTS)}, .name_range = {{31}, {35}}},
-    {.name = "rises", .parameters = {}, .results = {INT64, 1}, .write_back_count = 0, .frame_size = 68, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {RISES, PYCO_COUNT_OF(RISES)}, .name_range = {{36}, {40}}},
-    {.name = "repick", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {PICK_CONSTANTS, 1}, .table = {PICK_TABLE, 2}, .table_low = 0, .table_default = 4, .code = {PICK, PYCO_COUNT_OF(PICK)}, .name_range = {{41}, {45}}},
+    {.name = "loop", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {LOOP, PYCO_SCRIPT_COUNT_OF(LOOP)}, .name_range = {{1}, {5}}},
+    {.name = "pick", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {PICK_CONSTANTS, 1}, .table = {PICK_TABLE, 2}, .table_low = 0, .table_default = 4, .code = {PICK, PYCO_SCRIPT_COUNT_OF(PICK)}, .name_range = {{6}, {10}}},
+    {.name = "main", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {MAIN, PYCO_SCRIPT_COUNT_OF(MAIN)}, .name_range = {{11}, {15}}},
+    {.name = "stop", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {STOP, PYCO_SCRIPT_COUNT_OF(STOP)}, .name_range = {{16}, {20}}},
+    {.name = "wait", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WAIT, PYCO_SCRIPT_COUNT_OF(WAIT)}, .name_range = {{21}, {25}}},
+    {.name = "widen", .parameters = {INT8, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WIDEN, PYCO_SCRIPT_COUNT_OF(WIDEN)}, .name_range = {{26}, {30}}},
+    {.name = "results", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {RESULTS, PYCO_SCRIPT_COUNT_OF(RESULTS)}, .name_range = {{31}, {35}}},
+    {.name = "rises", .parameters = {}, .results = {INT64, 1}, .write_back_count = 0, .frame_size = 68, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {RISES, PYCO_SCRIPT_COUNT_OF(RISES)}, .name_range = {{36}, {40}}},
+    {.name = "repick", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {PICK_CONSTANTS, 1}, .table = {PICK_TABLE, 2}, .table_low = 0, .table_default = 4, .code = {PICK, PYCO_SCRIPT_COUNT_OF(PICK)}, .name_range = {{41}, {45}}},
 };
 
 // The functions by their index, for the patches.
@@ -706,7 +706,7 @@ static const _rule_case_t CASES[] = {
 
 static bool _base(test::context_t *context, bool debug, bytecode::program_t *program)
 {
-    return build_hand(context->allocator, BASE, PYCO_COUNT_OF(BASE), debug, program);
+    return build_hand(context->allocator, BASE, PYCO_SCRIPT_COUNT_OF(BASE), debug, program);
 }
 
 void the_verifier_accepts_the_base(test::context_t *context)
@@ -714,7 +714,7 @@ void the_verifier_accepts_the_base(test::context_t *context)
     for (uint32_t debug = 0; debug < 2; debug++)
     {
         bytecode::program_t program = {};
-        PYCO_REQUIRE(context, _base(context, debug == 1, &program));
+        PYCO_SCRIPT_REQUIRE(context, _base(context, debug == 1, &program));
         bytecode::rejection_t rejection = {};
         bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
         if (verified != bytecode::verified_t::accepted)
@@ -722,7 +722,7 @@ void the_verifier_accepts_the_base(test::context_t *context)
             core::string_view_t name = bytecode::rule_name(rejection.rule);
             printf("the base%s: verified %u, %.*s at function %u, offset %u\n", debug == 1 ? " with debug info" : "", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
         }
-        PYCO_CHECK(context, verified == bytecode::verified_t::accepted);
+        PYCO_SCRIPT_CHECK(context, verified == bytecode::verified_t::accepted);
         bytecode::destroy(&program);
     }
 }
@@ -732,7 +732,7 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
     for (const _rule_case_t &rule_case : CASES)
     {
         bytecode::program_t program = {};
-        PYCO_REQUIRE(context, _base(context, rule_case.debug, &program));
+        PYCO_SCRIPT_REQUIRE(context, _base(context, rule_case.debug, &program));
         bytecode::rejection_t rejection = {};
         bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
         // A view of the program, so a patch to its size leaves the block freed as it was given.
@@ -745,7 +745,7 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             core::string_view_t name = bytecode::rule_name(rejection.rule);
             printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
         }
-        PYCO_CHECK(context, twin && named);
+        PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
     // Paths in a block without debug info, which no patch of the base reaches: a program of one function that can't
@@ -754,13 +754,13 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         static const instruction_t ONLY_RETURN[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
         const hand_function_t returns[] = {{.name = "returns", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONLY_RETURN, 1}, .name_range = {}}};
         bytecode::program_t program = {};
-        PYCO_REQUIRE(context, build_hand(context->allocator, returns, 1, true, &program));
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, returns, 1, true, &program));
         _header(&program)->flags = 0;
         _record(&program, 0)->name_start = 0;
         _record(&program, 0)->name_end = 0;
         _record(&program, 0)->name_position = {};
         bytecode::rejection_t rejection = {};
-        PYCO_CHECK(context, bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::debug_paths && rejection.function == bytecode::NO_FUNCTION);
+        PYCO_SCRIPT_CHECK(context, bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::debug_paths && rejection.function == bytecode::NO_FUNCTION);
         bytecode::destroy(&program);
     }
     // A paths section shorter than its first place, 6 bytes: the count and part of path 0's place, the block cut to end
@@ -768,18 +768,18 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
     // read; the places' loop alone would read path 0's past the section and the block, which ASan sees on `sanitize`.
     {
         bytecode::program_t program = {};
-        PYCO_REQUIRE(context, _base(context, true, &program));
+        PYCO_SCRIPT_REQUIRE(context, _base(context, true, &program));
         bytecode::_extent_t &paths = _header(&program)->sections[static_cast<uint32_t>(bytecode::_section_t::paths)];
-        PYCO_REQUIRE(context, paths.size >= sizeof(uint32_t) + sizeof(bytecode::_path_t) && paths.offset + paths.size <= program.size);
+        PYCO_SCRIPT_REQUIRE(context, paths.size >= sizeof(uint32_t) + sizeof(bytecode::_path_t) && paths.offset + paths.size <= program.size);
         paths.size = 6;
         uint32_t size = (paths.offset + paths.size + 7) & ~7u;
         memset(program.block + paths.offset + paths.size, 0, size - paths.offset - paths.size);
         const allocator_t *heap = nullptr;
         bytecode::program_t exact = {.allocator = heap, .block = static_cast<uint8_t *>(core::allocate(heap, size, 8)), .size = size};
-        PYCO_REQUIRE(context, exact.block != nullptr);
+        PYCO_SCRIPT_REQUIRE(context, exact.block != nullptr);
         memcpy(exact.block, program.block, size);
         bytecode::rejection_t rejection = {};
-        PYCO_CHECK(context, bytecode::verify(context->allocator, &exact, &rejection) == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::debug_paths && rejection.function == bytecode::NO_FUNCTION);
+        PYCO_SCRIPT_CHECK(context, bytecode::verify(context->allocator, &exact, &rejection) == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::debug_paths && rejection.function == bytecode::NO_FUNCTION);
         bytecode::destroy(&exact);
         bytecode::destroy(&program);
     }
@@ -796,7 +796,7 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             core::string_view_t name = bytecode::rule_name(static_cast<bytecode::rule_t>(rule));
             printf("rule %.*s has no case\n", static_cast<int>(name.length), name.data);
         }
-        PYCO_CHECK(context, found);
+        PYCO_SCRIPT_CHECK(context, found);
     }
 }
 
@@ -804,7 +804,7 @@ void a_refusal_anywhere_in_the_verifier_ends_clean(test::context_t *context)
 {
     // A refusal at each of the verifier's allocations in turn is `refused`, with nothing left; past the last, accepted.
     bytecode::program_t program = {};
-    PYCO_REQUIRE(context, _base(context, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, _base(context, true, &program));
     bool clean = true;
     uint64_t refused = 1;
     for (; refused < 10000 && clean; refused++)
@@ -825,8 +825,8 @@ void a_refusal_anywhere_in_the_verifier_ends_clean(test::context_t *context)
             break;
         }
     }
-    printf("pyco-bytecode-tests: the verifier's refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
-    PYCO_CHECK(context, clean && refused >= 2 && refused < 10000);
+    printf("pyco-script-bytecode-tests: the verifier's refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
+    PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 10000);
     bytecode::destroy(&program);
 }
 
@@ -869,7 +869,7 @@ void the_verifiers_scratch_is_within_its_bound(test::context_t *context)
     const hand_function_t functions[] = {
         {.name = "spread", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 256, .constants = {}, .table = {SPREAD_TABLE, SPREAD + 1}, .table_low = 0, .table_default = static_cast<int32_t>(SPREAD), .code = {SPREAD_CODE, SPREAD + 2}, .name_range = {}},
         {.name = "calls", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 256, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {CALLS_CODE, SPREAD + 1}, .name_range = {}},
-        {.name = "one", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONE, PYCO_COUNT_OF(ONE)}, .name_range = {}},
+        {.name = "one", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {ONE, PYCO_SCRIPT_COUNT_OF(ONE)}, .name_range = {}},
     };
     struct shape_t
     {
@@ -888,7 +888,7 @@ void the_verifiers_scratch_is_within_its_bound(test::context_t *context)
     for (const shape_t &shape : shapes)
     {
         bytecode::program_t program = {};
-        PYCO_REQUIRE(context, build_hand(context->allocator, functions + shape.first, shape.count, false, &program));
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, functions + shape.first, shape.count, false, &program));
         core::tracking_allocator_t tracking = {.parent = context->allocator};
         bytecode::rejection_t rejection = {};
         bool accepted = bytecode::verify(core::allocator_of(&tracking), &program, &rejection) == bytecode::verified_t::accepted;
@@ -896,9 +896,9 @@ void the_verifiers_scratch_is_within_its_bound(test::context_t *context)
         uint64_t bound = bytecode::verify_scratch_bound(shape.words, shape.entries, shape.tables);
         bool within = accepted && peak <= bound && core::live_count(&tracking) == 0;
         bool near = !shape.near || static_cast<uint64_t>(peak) * 100 >= bound * 95;
-        printf("pyco-bytecode-tests: the verifier's scratch, %s: %zu bytes for %llu words, %.1f a word, its bound %llu\n", shape.name, peak, static_cast<unsigned long long>(shape.words), static_cast<double>(peak) / static_cast<double>(shape.words),
+        printf("pyco-script-bytecode-tests: the verifier's scratch, %s: %zu bytes for %llu words, %.1f a word, its bound %llu\n", shape.name, peak, static_cast<unsigned long long>(shape.words), static_cast<double>(peak) / static_cast<double>(shape.words),
                static_cast<unsigned long long>(bound));
-        PYCO_CHECK(context, within && near);
+        PYCO_SCRIPT_CHECK(context, within && near);
         core::destroy(&tracking);
         bytecode::destroy(&program);
     }
@@ -917,7 +917,7 @@ static const uint32_t LOOPS = 256;
 
 static bool _measure_shift(test::context_t *context, void *user_data, uint32_t count, double *seconds)
 {
-    PYCO_UNUSED(user_data);
+    PYCO_SCRIPT_UNUSED(user_data);
     uint32_t frame = count < 2 ? 2 : count;
     core::array_t<instruction_t> code = {.allocator = context->allocator};
     bool kept = true;
@@ -964,5 +964,5 @@ void verifying_scales_linearly_in_the_frame(test::context_t *context)
     // R20: the ladder's items are the frame's registers, 4, 32 and 256, `verify` alone timed. About 8 times for 8 times
     // the frame is the sparse dataflow's; a plain worklist's F times F is about 64, which fails.
     const char *const names[1] = {"verifying registers rising around loops"};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure_shift, nullptr, 256));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_shift, nullptr, 256));
 }

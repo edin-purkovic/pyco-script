@@ -1,6 +1,6 @@
 // benchmarks/fib/fib.cpp - fib's C++ references (runner/benchmarks.h). clang -O3 keeps one of the plain one's two
-// calls and turns the other into a loop (the auditor's preview), so it makes about half of Pyco's calls; the third,
-// fib_both_calls, recurses through a pointer it can't see into, and so makes them all.
+// calls and turns the other into a loop (the auditor's preview), so it makes about half of Pyco Script's calls; the
+// third, fib_both_calls, recurses through a pointer it can't see into, and so makes them all.
 
 #include "runner/benchmarks.h"
 

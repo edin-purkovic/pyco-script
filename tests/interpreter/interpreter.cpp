@@ -4,7 +4,7 @@
 
 #include "interpreter.h"
 
-namespace pyco
+namespace pyco_script
 {
     namespace interpreter
     {
@@ -279,41 +279,41 @@ namespace pyco
         {
             if (first->trap != second->trap)
             {
-                PYCO_UNUSED(core::append(difference, core::text("one ")) && core::append(difference, first->trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(first->trap)) &&
-                            core::append(difference, core::text(", the other ")) && core::append(difference, second->trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(second->trap)));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("one ")) && core::append(difference, first->trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(first->trap)) &&
+                                   core::append(difference, core::text(", the other ")) && core::append(difference, second->trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(second->trap)));
                 return false;
             }
             if (first->trap != ir::trap_t::none && (first->function != second->function || first->range.start._value != second->range.start._value || first->range.end._value != second->range.end._value))
             {
-                PYCO_UNUSED(core::append(difference, core::text("the trap is in function ")) && core::append_unsigned(difference, first->function) && core::append(difference, core::text(" at location ")) &&
-                            core::append_unsigned(difference, first->range.start._value) && core::append(difference, core::text(", and in function ")) && core::append_unsigned(difference, second->function) &&
-                            core::append(difference, core::text(" at location ")) && core::append_unsigned(difference, second->range.start._value));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the trap is in function ")) && core::append_unsigned(difference, first->function) && core::append(difference, core::text(" at location ")) &&
+                                   core::append_unsigned(difference, first->range.start._value) && core::append(difference, core::text(", and in function ")) && core::append_unsigned(difference, second->function) &&
+                                   core::append(difference, core::text(" at location ")) && core::append_unsigned(difference, second->range.start._value));
                 return false;
             }
             if (first->results.count != second->results.count)
             {
-                PYCO_UNUSED(_differs(difference, "the result counts are", first->results.count, second->results.count));
+                PYCO_SCRIPT_UNUSED(_differs(difference, "the result counts are", first->results.count, second->results.count));
                 return false;
             }
             for (uint32_t index = 0; index < first->results.count; index++)
             {
                 if (first->results.data[index] != second->results.data[index] || !ir::same(first->types.data[index], second->types.data[index]))
                 {
-                    PYCO_UNUSED(_differs(difference, "a result's bits are", first->results.data[index], second->results.data[index]));
+                    PYCO_SCRIPT_UNUSED(_differs(difference, "a result's bits are", first->results.data[index], second->results.data[index]));
                     return false;
                 }
             }
             if (first->steps != second->steps)
             {
-                PYCO_UNUSED(_differs(difference, "the steps are", first->steps, second->steps));
+                PYCO_SCRIPT_UNUSED(_differs(difference, "the steps are", first->steps, second->steps));
                 return false;
             }
             if (first->deepest != second->deepest)
             {
-                PYCO_UNUSED(_differs(difference, "the deepest levels are", first->deepest, second->deepest));
+                PYCO_SCRIPT_UNUSED(_differs(difference, "the deepest levels are", first->deepest, second->deepest));
                 return false;
             }
             return true;
         }
     } // namespace interpreter
-} // namespace pyco
+} // namespace pyco_script

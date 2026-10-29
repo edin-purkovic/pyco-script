@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static bool _is(core::string_view_t text, const char *expected)
 {
@@ -87,12 +87,12 @@ void fences_have_known_info_strings(test::context_t *context)
                                   "x = y .\n"
                                   "```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
     static const _expected_t EXPECTED[] = {
         {FIXTURE, 3, "a fence without an info string"},
         {FIXTURE, 7, "a fence whose info string `python` is none of pyco, pyco-bytes, grammar, json and notation"},
     };
-    PYCO_CHECK(context, _finds(context, "fences", &specification, spec::check_fences, EXPECTED, PYCO_COUNT_OF(EXPECTED)));
+    PYCO_SCRIPT_CHECK(context, _finds(context, "fences", &specification, spec::check_fences, EXPECTED, PYCO_SCRIPT_COUNT_OF(EXPECTED)));
     spec::destroy(&specification);
 }
 
@@ -125,9 +125,9 @@ void outcome_tags_stand_where_they_must(test::context_t *context)
         {"main\n    # expect: 1\n", {}},
         {"x   # expect warning W0201 at \"x\"\n# expect: 1\n# expect emitted: test.happened(1)\n# expect log: \"a\"\n", {}},
     };
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(ROWS); row++)
     {
-        PYCO_CHECK(context, _example_finds(context, ROWS[row].body, spec::check_outcomes, &ROWS[row].problem, ROWS[row].problem.line ? 1 : 0));
+        PYCO_SCRIPT_CHECK(context, _example_finds(context, ROWS[row].body, spec::check_outcomes, &ROWS[row].problem, ROWS[row].problem.line ? 1 : 0));
     }
 }
 
@@ -158,8 +158,8 @@ void catalogue_and_tags_agree(test::context_t *context)
         {.name = core::text("diagnostics.md"), .text = core::text(CATALOGUE)},
     };
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_documents(context, chapters, PYCO_COUNT_OF(chapters), "", &specification) && specification.problems.count == 0);
-    PYCO_REQUIRE(context, specification.catalogue.count == 4 && specification.catalogue.data[1].retired && specification.catalogue.data[3].shown_by_library_tests);
+    PYCO_SCRIPT_REQUIRE(context, read_documents(context, chapters, PYCO_SCRIPT_COUNT_OF(chapters), "", &specification) && specification.problems.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, specification.catalogue.count == 4 && specification.catalogue.data[1].retired && specification.catalogue.data[3].shown_by_library_tests);
     static const char DIAGNOSTICS[] = "docs/language/diagnostics.md";
     static const _expected_t EXPECTED[] = {
         {DIAGNOSTICS, 6, "the retired code `E0202` has an example tag"},
@@ -169,7 +169,7 @@ void catalogue_and_tags_agree(test::context_t *context)
         {FIXTURE, 7, "`E0204` is mentioned, and is not in the catalogue"},
         {FIXTURE, 10, "`E0299` is mentioned, and is not in the catalogue"},
     };
-    PYCO_CHECK(context, _finds(context, "codes", &specification, spec::check_codes, EXPECTED, PYCO_COUNT_OF(EXPECTED)));
+    PYCO_SCRIPT_CHECK(context, _finds(context, "codes", &specification, spec::check_codes, EXPECTED, PYCO_SCRIPT_COUNT_OF(EXPECTED)));
     spec::destroy(&specification);
 }
 
@@ -201,14 +201,14 @@ void traps_are_tagged_and_known(test::context_t *context)
         {.name = core::text("diagnostics.md"), .text = core::text(CATALOGUE)},
     };
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_documents(context, chapters, PYCO_COUNT_OF(chapters), "The test host traps with `test.refused`.\n", &specification) && specification.problems.count == 0);
-    PYCO_REQUIRE(context, specification.traps.count == 2 && _is(specification.traps.data[1].name, "division_by_zero") && specification.traps.data[1].line == 8);
+    PYCO_SCRIPT_REQUIRE(context, read_documents(context, chapters, PYCO_SCRIPT_COUNT_OF(chapters), "The test host traps with `test.refused`.\n", &specification) && specification.problems.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, specification.traps.count == 2 && _is(specification.traps.data[1].name, "division_by_zero") && specification.traps.data[1].line == 8);
     static const _expected_t EXPECTED[] = {
         {"docs/language/diagnostics.md", 8, "the catalogue trap `division_by_zero` has no example tag"},
         {FIXTURE, 5, "the tagged trap `shift_out_of_range` is not in the catalogue"},
         {FIXTURE, 7, "the host trap `test.missing` is not one the README's test host defines"},
     };
-    PYCO_CHECK(context, _finds(context, "traps", &specification, spec::check_traps, EXPECTED, PYCO_COUNT_OF(EXPECTED)));
+    PYCO_SCRIPT_CHECK(context, _finds(context, "traps", &specification, spec::check_traps, EXPECTED, PYCO_SCRIPT_COUNT_OF(EXPECTED)));
     spec::destroy(&specification);
 }
 
@@ -257,7 +257,7 @@ void grammar_agrees_with_its_chapters(test::context_t *context)
         {true, "- `module`, `item`: [01](01-one.md#one).\n", "- `module`, `item`: the start.\n", {{G, 11, "the bullet of `module` links no chapter"}, {G, 11, "the bullet of `item` links no chapter"}}, 2},
         {true, "- `module`, `item`: [01](01-one.md#one).\n", "- `module`, `item`: [02](02-two.md#two).\n", {{G, 11, "the bullet of `item` links none of the chapters that write it"}}, 1},
     };
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(ROWS); row++)
     {
         char grammar[1024];
         char one[512];
@@ -266,7 +266,7 @@ void grammar_agrees_with_its_chapters(test::context_t *context)
         char *edited = ROWS[row].in_grammar ? grammar : one;
         size_t size = ROWS[row].in_grammar ? sizeof(grammar) : sizeof(one);
         char *found = ROWS[row].old_text[0] ? strstr(edited, ROWS[row].old_text) : nullptr;
-        PYCO_REQUIRE(context, !ROWS[row].old_text[0] || found);
+        PYCO_SCRIPT_REQUIRE(context, !ROWS[row].old_text[0] || found);
         if (found)
         {
             char after[1024];
@@ -279,10 +279,10 @@ void grammar_agrees_with_its_chapters(test::context_t *context)
             {.name = core::text("grammar.md"), .text = core::text(grammar)},
         };
         spec::specification_t specification = {};
-        PYCO_REQUIRE(context, read_documents(context, chapters, PYCO_COUNT_OF(chapters), "", &specification) && specification.problems.count == 0);
+        PYCO_SCRIPT_REQUIRE(context, read_documents(context, chapters, PYCO_SCRIPT_COUNT_OF(chapters), "", &specification) && specification.problems.count == 0);
         char name[32];
         snprintf(name, sizeof(name), "grammar row %u", row);
-        PYCO_CHECK(context, _finds(context, name, &specification, spec::check_grammar, ROWS[row].problems, ROWS[row].count));
+        PYCO_SCRIPT_CHECK(context, _finds(context, name, &specification, spec::check_grammar, ROWS[row].problems, ROWS[row].count));
         spec::destroy(&specification);
     }
 }
@@ -301,13 +301,13 @@ void links_and_anchors_resolve(test::context_t *context)
                                   "[i](missing-too.md)\n"
                                   "```\n";
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, CHAPTER, &specification) && specification.problems.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification) && specification.problems.count == 0);
     static const _expected_t EXPECTED[] = {
         {FIXTURE, 3, "a link to `missing.md`, which docs/language does not have"},
         {FIXTURE, 4, "a link to `fixture.md#nowhere`, an anchor fixture.md does not have"},
         {FIXTURE, 4, "a link to `#nowhere`, an anchor fixture.md does not have"},
     };
-    PYCO_CHECK(context, _finds(context, "links", &specification, spec::check_links, EXPECTED, PYCO_COUNT_OF(EXPECTED)));
+    PYCO_SCRIPT_CHECK(context, _finds(context, "links", &specification, spec::check_links, EXPECTED, PYCO_SCRIPT_COUNT_OF(EXPECTED)));
     spec::destroy(&specification);
 }
 
@@ -315,9 +315,9 @@ void anchors_are_unique_in_a_file(test::context_t *context)
 {
     // Two headings that make one anchor, in one file; the README's `# Fixture` and the chapter's are in two (K5).
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, "# Fixture\n\n## Same\n\n## Same!\n\n## Other\n", &specification));
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, "# Fixture\n\n## Same\n\n## Same!\n\n## Other\n", &specification));
     static const _expected_t EXPECTED[] = {{FIXTURE, 5, "the heading's anchor `same` is also line 3's, so a link cannot tell them apart"}};
-    PYCO_CHECK(context, _finds(context, "anchors", &specification, spec::check_anchors, EXPECTED, PYCO_COUNT_OF(EXPECTED)));
+    PYCO_SCRIPT_CHECK(context, _finds(context, "anchors", &specification, spec::check_anchors, EXPECTED, PYCO_SCRIPT_COUNT_OF(EXPECTED)));
     spec::destroy(&specification);
 }
 
@@ -325,20 +325,20 @@ void prose_fits_120_columns(test::context_t *context)
 {
     // Code points, not bytes; a table row and a fenced line may be longer.
     core::string_builder_t chapter = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, core::append(&chapter, core::text("# Fixture\n\n")));                                                                                             // 1, 2
-    PYCO_REQUIRE(context, core::append_repeated(&chapter, 'a', 121) && core::append(&chapter, core::text("\n\n")));                                                         // 3, 4
-    PYCO_REQUIRE(context, core::append_repeated(&chapter, 'b', 120) && core::append(&chapter, core::text("\n\n")));                                                         // 5, 6
-    PYCO_REQUIRE(context, core::append(&chapter, core::text("| ")) && core::append_repeated(&chapter, 'c', 130) && core::append(&chapter, core::text(" |\n\n")));           // 7, 8
-    PYCO_REQUIRE(context, core::append(&chapter, core::text("```json\n")) && core::append_repeated(&chapter, 'd', 130) && core::append(&chapter, core::text("\n```\n\n"))); // 9-12
+    PYCO_SCRIPT_REQUIRE(context, core::append(&chapter, core::text("# Fixture\n\n")));                                                                                             // 1, 2
+    PYCO_SCRIPT_REQUIRE(context, core::append_repeated(&chapter, 'a', 121) && core::append(&chapter, core::text("\n\n")));                                                         // 3, 4
+    PYCO_SCRIPT_REQUIRE(context, core::append_repeated(&chapter, 'b', 120) && core::append(&chapter, core::text("\n\n")));                                                         // 5, 6
+    PYCO_SCRIPT_REQUIRE(context, core::append(&chapter, core::text("| ")) && core::append_repeated(&chapter, 'c', 130) && core::append(&chapter, core::text(" |\n\n")));           // 7, 8
+    PYCO_SCRIPT_REQUIRE(context, core::append(&chapter, core::text("```json\n")) && core::append_repeated(&chapter, 'd', 130) && core::append(&chapter, core::text("\n```\n\n"))); // 9-12
     for (uint32_t index = 0; index < 120; index++)
     {
-        PYCO_REQUIRE(context, core::append(&chapter, core::text("\xC3\xA9"))); // 13: 120 code points in 240 bytes
+        PYCO_SCRIPT_REQUIRE(context, core::append(&chapter, core::text("\xC3\xA9"))); // 13: 120 code points in 240 bytes
     }
-    PYCO_REQUIRE(context, core::append(&chapter, core::text("\n")) && core::append_byte(&chapter, '\0'));
+    PYCO_SCRIPT_REQUIRE(context, core::append(&chapter, core::text("\n")) && core::append_byte(&chapter, '\0'));
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, chapter.bytes.data, &specification));
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, chapter.bytes.data, &specification));
     static const _expected_t EXPECTED[] = {{FIXTURE, 3, "a prose line of 121 columns, past the 120 that prose keeps to"}};
-    PYCO_CHECK(context, _finds(context, "prose", &specification, spec::check_prose, EXPECTED, PYCO_COUNT_OF(EXPECTED)));
+    PYCO_SCRIPT_CHECK(context, _finds(context, "prose", &specification, spec::check_prose, EXPECTED, PYCO_SCRIPT_COUNT_OF(EXPECTED)));
     spec::destroy(&specification);
     core::destroy(&chapter);
 }
@@ -358,20 +358,20 @@ void files_end_lines_with_line_feeds(test::context_t *context)
         {"# Fixture\n\nText.\r\nMore.\r\n", 3},
         {"# Fixture\n\n```pyco-bytes\nmain\\x0D\n# expect: 1\n```\n", 0},
     };
-    for (uint32_t row = 0; row < PYCO_COUNT_OF(ROWS); row++)
+    for (uint32_t row = 0; row < PYCO_SCRIPT_COUNT_OF(ROWS); row++)
     {
         spec::specification_t specification = {};
-        PYCO_REQUIRE(context, read_fixture(context, ROWS[row].chapter, &specification));
+        PYCO_SCRIPT_REQUIRE(context, read_fixture(context, ROWS[row].chapter, &specification));
         _expected_t expected = {FIXTURE, ROWS[row].line, RULE};
-        PYCO_CHECK(context, _same_problems("line feeds", {.data = specification.problems.data, .count = specification.problems.count}, &expected, ROWS[row].line ? 1 : 0));
+        PYCO_SCRIPT_CHECK(context, _same_problems("line feeds", {.data = specification.problems.data, .count = specification.problems.count}, &expected, ROWS[row].line ? 1 : 0));
         spec::destroy(&specification);
     }
     // The manifest's lines end the same way: the carriage return's problem comes first, at its line.
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_fixture(context, "# Fixture\n", &specification));
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, "# Fixture\n", &specification));
     spec::manifest_t manifest = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text("# a header\r\nfixture.md#fixture 0000000000000000 generics\r\n")));
-    PYCO_CHECK(context, manifest.problems.count >= 1 && manifest.problems.data[0].line == 1 && _is(manifest.problems.data[0].message, "a carriage return: the manifest ends its lines with a line feed alone"));
+    PYCO_SCRIPT_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text("# a header\r\nfixture.md#fixture 0000000000000000 generics\r\n")));
+    PYCO_SCRIPT_CHECK(context, manifest.problems.count >= 1 && manifest.problems.data[0].line == 1 && _is(manifest.problems.data[0].message, "a carriage return: the manifest ends its lines with a line feed alone"));
     spec::destroy(&manifest);
     spec::destroy(&specification);
 }
@@ -407,13 +407,13 @@ void structure_counts_count_each_kind(test::context_t *context)
         {.name = core::text("grammar.md"), .text = core::text(GRAMMAR)},
     };
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_documents(context, chapters, PYCO_COUNT_OF(chapters), "", &specification) && specification.problems.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, read_documents(context, chapters, PYCO_SCRIPT_COUNT_OF(chapters), "", &specification) && specification.problems.count == 0);
     spec::structure_counts_t counts = {};
-    PYCO_REQUIRE(context, spec::count_structure(&specification, &counts));
-    PYCO_CHECK(context, counts.pyco_blocks == 2 && counts.bytes_blocks == 1 && counts.grammar_blocks == 2 && counts.other_blocks == 1);
-    PYCO_CHECK(context, counts.example_files == 5 && counts.file_markers == 2);
-    PYCO_CHECK(context, counts.grammar_productions == 3 && counts.other_productions == 1);
-    PYCO_CHECK(context, counts.codes == 3 && counts.retired_codes == 1 && counts.library_codes == 1 && counts.traps == 2);
-    PYCO_CHECK(context, counts.tagged_codes == 1 && counts.tagged_traps == 1);
+    PYCO_SCRIPT_REQUIRE(context, spec::count_structure(&specification, &counts));
+    PYCO_SCRIPT_CHECK(context, counts.pyco_blocks == 2 && counts.bytes_blocks == 1 && counts.grammar_blocks == 2 && counts.other_blocks == 1);
+    PYCO_SCRIPT_CHECK(context, counts.example_files == 5 && counts.file_markers == 2);
+    PYCO_SCRIPT_CHECK(context, counts.grammar_productions == 3 && counts.other_productions == 1);
+    PYCO_SCRIPT_CHECK(context, counts.codes == 3 && counts.retired_codes == 1 && counts.library_codes == 1 && counts.traps == 2);
+    PYCO_SCRIPT_CHECK(context, counts.tagged_codes == 1 && counts.tagged_traps == 1);
     spec::destroy(&specification);
 }

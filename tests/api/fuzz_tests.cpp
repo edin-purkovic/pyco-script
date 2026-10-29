@@ -1,19 +1,19 @@
 // tests/api/fuzz_tests.cpp - the API fuzz (plans/003 10 R9, the reading's Q9): random operations over pools of up to
 // four compilers, four programs and four contexts, each context with a thread of its own calling interrupt() at random
-// moments while the main thread runs it. Each status is held to pyco.h's contract and to a model of every handle: a
-// call is mismatched exactly when the model says it is wrong, its trap then none, and a call made right into the known
-// program returns what the function computes or traps as only it or an interrupt can; one into a mutant a lookup found
-// the function in returns or traps with its stack, whatever it computes (AQ41). A destroyed handle is never used, by
-// construction.
+// moments while the main thread runs it. Each status is held to pyco_script.h's contract and to a model of every
+// handle: a call is mismatched exactly when the model says it is wrong, its trap then none, and a call made right into
+// the known program returns what the function computes or traps as only it or an interrupt can; one into a mutant a
+// lookup found the function in returns or traps with its stack, whatever it computes (AQ41). A destroyed handle is
+// never used, by construction.
 
 #include "cases.h"
 
-#include <pyco/src/core/atomic.h>
+#include <pyco-script/src/core/atomic.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 namespace
 {
@@ -62,7 +62,7 @@ namespace
     {
         program_t *program;
         bool known;
-        function_t found[PYCO_COUNT_OF(_FUNCTIONS)];
+        function_t found[PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)];
     };
 
     // A context and its interrupting thread, which runs until `stop` is set and is joined before the context goes.
@@ -312,10 +312,10 @@ void api_operations_fuzzed(test::context_t *context)
             {
                 break;
             }
-            uint32_t kind = test::below(&random, PYCO_COUNT_OF(_FUNCTIONS));
+            uint32_t kind = test::below(&random, PYCO_SCRIPT_COUNT_OF(_FUNCTIONS));
             uint32_t wrong = test::below(&random, 3); // 0 right, 1 another function's signature, 2 a name none has
             const _known_function_t &function = _FUNCTIONS[kind];
-            const _known_function_t &other = _FUNCTIONS[(kind + 1) % PYCO_COUNT_OF(_FUNCTIONS)];
+            const _known_function_t &other = _FUNCTIONS[(kind + 1) % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)];
             function_t found = find(shown->program, text_of(wrong == 2 ? "absent" : function.name), wrong == 1 ? other.signature : function.signature);
             if (wrong == 0 && found._program != nullptr)
             {
@@ -376,19 +376,19 @@ void api_operations_fuzzed(test::context_t *context)
                 machine = contexts[(slot + step) % _POOL].context ? &contexts[(slot + step) % _POOL] : nullptr;
             }
             uint32_t program_slot = test::below(&random, _POOL);
-            uint32_t kind = test::below(&random, PYCO_COUNT_OF(_FUNCTIONS));
+            uint32_t kind = test::below(&random, PYCO_SCRIPT_COUNT_OF(_FUNCTIONS));
             function_t handle = {};
-            for (uint32_t step = 0; step < _POOL * PYCO_COUNT_OF(_FUNCTIONS) && handle._program == nullptr; step++)
+            for (uint32_t step = 0; step < _POOL * PYCO_SCRIPT_COUNT_OF(_FUNCTIONS) && handle._program == nullptr; step++)
             {
-                uint32_t at = (program_slot * PYCO_COUNT_OF(_FUNCTIONS) + kind + step) % (_POOL * PYCO_COUNT_OF(_FUNCTIONS));
-                _program_slot_t *shown = &programs[at / PYCO_COUNT_OF(_FUNCTIONS)];
-                if (shown->program && shown->known && shown->found[at % PYCO_COUNT_OF(_FUNCTIONS)]._program == nullptr)
+                uint32_t at = (program_slot * PYCO_SCRIPT_COUNT_OF(_FUNCTIONS) + kind + step) % (_POOL * PYCO_SCRIPT_COUNT_OF(_FUNCTIONS));
+                _program_slot_t *shown = &programs[at / PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)];
+                if (shown->program && shown->known && shown->found[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)]._program == nullptr)
                 {
-                    shown->found[at % PYCO_COUNT_OF(_FUNCTIONS)] = find(shown->program, text_of(_FUNCTIONS[at % PYCO_COUNT_OF(_FUNCTIONS)].name), _FUNCTIONS[at % PYCO_COUNT_OF(_FUNCTIONS)].signature);
+                    shown->found[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)] = find(shown->program, text_of(_FUNCTIONS[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)].name), _FUNCTIONS[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)].signature);
                 }
-                handle = shown->program ? shown->found[at % PYCO_COUNT_OF(_FUNCTIONS)] : function_t{};
-                program_slot = at / PYCO_COUNT_OF(_FUNCTIONS);
-                kind = at % PYCO_COUNT_OF(_FUNCTIONS);
+                handle = shown->program ? shown->found[at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS)] : function_t{};
+                program_slot = at / PYCO_SCRIPT_COUNT_OF(_FUNCTIONS);
+                kind = at % PYCO_SCRIPT_COUNT_OF(_FUNCTIONS);
             }
             if (!machine || handle._program == nullptr)
             {
@@ -463,9 +463,9 @@ void api_operations_fuzzed(test::context_t *context)
         destroy(programs[index].program);
         destroy(compilers[index]);
     }
-    printf("pyco-api-tests: the API fuzz, seed %llu: %u compilers, compiles %u compiled %u failed %u unsupported, %u programs destroyed, finds %u found %u not, %u contexts, %u limits, calls %u returned %u trapped (%u budget_exhausted) %u mismatched, %u of the calls into mutants\n",
+    printf("pyco-script-api-tests: the API fuzz, seed %llu: %u compilers, compiles %u compiled %u failed %u unsupported, %u programs destroyed, finds %u found %u not, %u contexts, %u limits, calls %u returned %u trapped (%u budget_exhausted) %u mismatched, %u of the calls into mutants\n",
            static_cast<unsigned long long>(seed), census.compilers, census.compiles[0], census.compiles[1], census.compiles[2], census.programs_destroyed, census.found, census.not_found, census.contexts, census.limits, census.calls[0], census.calls[1], census.interrupted, census.calls[2], census.into_mutants);
-    PYCO_CHECK(context, sound && census.calls[0] > 0 && census.calls[2] > 0);
+    PYCO_SCRIPT_CHECK(context, sound && census.calls[0] > 0 && census.calls[2] > 0);
 }
 
 // AQ41: a call into a mutant, a _KNOWN whose add returns `a + 6`, judged as the mutant runs: its add of two operands
@@ -476,24 +476,24 @@ void a_call_into_a_mutant_is_judged_as_it_runs(test::context_t *context)
     char mutant[sizeof(_KNOWN)];
     memcpy(mutant, _KNOWN, sizeof(_KNOWN));
     char *sum = strstr(mutant, "return a + b");
-    PYCO_REQUIRE(context, sum != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, sum != nullptr);
     sum[strlen("return a + ")] = '6';
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
-    PYCO_REQUIRE(context, compiler != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     program_t *program = compile_printed(compiler, mutant);
     context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
     function_t add = program ? find(program, text_of("add"), _FUNCTIONS[static_cast<uint32_t>(_function_kind_t::add)].signature) : function_t{};
-    PYCO_CHECK(context, machine != nullptr && add._program == program && program != nullptr);
+    PYCO_SCRIPT_CHECK(context, machine != nullptr && add._program == program && program != nullptr);
     if (machine && add._program)
     {
         value_t arguments[2] = {{.type = value_type_t::int32, .as = {.int32 = 2147483625}}, {.type = value_type_t::int32, .as = {.int32 = 2147483637}}};
         value_t results[1] = {};
         call_status_t status = call(machine, add, arguments, 2, results, 1);
         _call_t ended = {.kind = _function_kind_t::add, .wrong = 0, .status = status, .trap = trap(machine).kind, .frames = 0, .rendered = 0, .arguments = arguments, .results = results};
-        PYCO_CHECK(context, status == call_status_t::returned && results[0].as.int32 == 2147483631);
-        PYCO_CHECK(context, _overflows(_function_kind_t::add, arguments));
-        PYCO_CHECK(context, _call_expected(false, ended));
-        PYCO_CHECK(context, !_call_expected(true, ended));
+        PYCO_SCRIPT_CHECK(context, status == call_status_t::returned && results[0].as.int32 == 2147483631);
+        PYCO_SCRIPT_CHECK(context, _overflows(_function_kind_t::add, arguments));
+        PYCO_SCRIPT_CHECK(context, _call_expected(false, ended));
+        PYCO_SCRIPT_CHECK(context, !_call_expected(true, ended));
     }
     destroy(machine);
     destroy(program);

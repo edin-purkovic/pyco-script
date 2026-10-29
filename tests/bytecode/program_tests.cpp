@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
 using bytecode::type_t;
@@ -63,9 +63,9 @@ static const uint64_t MAIN_CONSTANTS[] = {21, 0xFFFFFFFFFFFFFFFFull};
 static const int32_t MAIN_TABLE[] = {0, -6, -4};
 
 static const hand_function_t FUNCTIONS[] = {
-    {.name = "twice", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TWICE, PYCO_COUNT_OF(TWICE)}, .name_range = {{1}, {6}}},
-    {.name = "main", .parameters = {}, .results = {RESULTS, 2}, .write_back_count = 0, .frame_size = 2, .constants = {MAIN_CONSTANTS, 2}, .table = {MAIN_TABLE, 3}, .table_low = 5, .table_default = -7, .code = {MAIN, PYCO_COUNT_OF(MAIN)}, .name_range = {{7}, {11}}},
-    {.name = "swap", .parameters = {INT32_INT32, 2}, .results = {INT32_INT32, 2}, .write_back_count = 2, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {SWAP, PYCO_COUNT_OF(SWAP)}, .name_range = {{12}, {16}}},
+    {.name = "twice", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TWICE, PYCO_SCRIPT_COUNT_OF(TWICE)}, .name_range = {{1}, {6}}},
+    {.name = "main", .parameters = {}, .results = {RESULTS, 2}, .write_back_count = 0, .frame_size = 2, .constants = {MAIN_CONSTANTS, 2}, .table = {MAIN_TABLE, 3}, .table_low = 5, .table_default = -7, .code = {MAIN, PYCO_SCRIPT_COUNT_OF(MAIN)}, .name_range = {{7}, {11}}},
+    {.name = "swap", .parameters = {INT32_INT32, 2}, .results = {INT32_INT32, 2}, .write_back_count = 2, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {SWAP, PYCO_SCRIPT_COUNT_OF(SWAP)}, .name_range = {{12}, {16}}},
 };
 
 static bool _code_is(const bytecode::function_t &shown, const instruction_t *code, uint32_t count)
@@ -89,8 +89,8 @@ void a_program_reads_as_it_was_built(test::context_t *context)
     _filling_t zeros = {.parent = context->allocator, .fill = 0};
     const allocator_t zeroed = {.allocate = _filling_allocate, .reallocate = nullptr, .free = _filling_free, .user_data = &zeros};
     bytecode::program_t program = {};
-    PYCO_REQUIRE(context, build_hand(&zeroed, FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), true, &program));
-    PYCO_REQUIRE(context, bytecode::function_count(&program) == 3);
+    PYCO_SCRIPT_REQUIRE(context, build_hand(&zeroed, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), true, &program));
+    PYCO_SCRIPT_REQUIRE(context, bytecode::function_count(&program) == 3);
     // Each function's signature, frame, code, constants and table, as given.
     const instruction_t *const codes[3] = {TWICE, MAIN, SWAP};
     for (uint32_t index = 0; index < 3; index++)
@@ -116,23 +116,23 @@ void a_program_reads_as_it_was_built(test::context_t *context)
         {
             printf("function %u reads back otherwise than built\n", index);
         }
-        PYCO_CHECK(context, held);
+        PYCO_SCRIPT_CHECK(context, held);
     }
     bytecode::table_t table = bytecode::table(&program, 1, 0);
-    PYCO_CHECK(context, table.low == 5 && table.count == 3 && table.default_offset == -7 && table.offsets[0] == 0 && table.offsets[1] == -6 && table.offsets[2] == -4);
+    PYCO_SCRIPT_CHECK(context, table.low == 5 && table.count == 3 && table.default_offset == -7 && table.offsets[0] == 0 && table.offsets[1] == -6 && table.offsets[2] == -4);
     // Names by a binary search of the sorted ones; a missing name and a prefix are no function's.
     uint32_t found = UINT32_MAX;
-    PYCO_CHECK(context, bytecode::find(&program, core::text("main"), &found) && found == 1);
-    PYCO_CHECK(context, bytecode::find(&program, core::text("swap"), &found) && found == 2);
-    PYCO_CHECK(context, bytecode::find(&program, core::text("twice"), &found) && found == 0);
-    PYCO_CHECK(context, !bytecode::find(&program, core::text("mai"), &found) && !bytecode::find(&program, core::text("zebra"), &found) && !bytecode::find(&program, core::text(""), &found));
+    PYCO_SCRIPT_CHECK(context, bytecode::find(&program, core::text("main"), &found) && found == 1);
+    PYCO_SCRIPT_CHECK(context, bytecode::find(&program, core::text("swap"), &found) && found == 2);
+    PYCO_SCRIPT_CHECK(context, bytecode::find(&program, core::text("twice"), &found) && found == 0);
+    PYCO_SCRIPT_CHECK(context, !bytecode::find(&program, core::text("mai"), &found) && !bytecode::find(&program, core::text("zebra"), &found) && !bytecode::find(&program, core::text(""), &found));
     // The same input gives the same bytes (R8, V13), the two built over allocators that fill what they give with
     // zeros and with 0xA5, so no byte is left as allocated: the padding between sections included.
     _filling_t filling = {.parent = context->allocator, .fill = 0xA5};
     const allocator_t filled = {.allocate = _filling_allocate, .reallocate = nullptr, .free = _filling_free, .user_data = &filling};
     bytecode::program_t again = {};
-    PYCO_REQUIRE(context, build_hand(&filled, FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), true, &again));
-    PYCO_CHECK(context, again.size == program.size && memcmp(again.block, program.block, program.size) == 0);
+    PYCO_SCRIPT_REQUIRE(context, build_hand(&filled, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), true, &again));
+    PYCO_SCRIPT_CHECK(context, again.size == program.size && memcmp(again.block, program.block, program.size) == 0);
     bytecode::destroy(&again);
     bytecode::destroy(&program);
     // A constant is interned by its bits in its function's pool. Of two functions of one name, `find` gives the one a
@@ -158,14 +158,14 @@ void a_program_reads_as_it_was_built(test::context_t *context)
     uint32_t third = 0;
     for (uint32_t index = 0; index < 2; index++)
     {
-        PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("same"), {}, {}, {}, {}, 0, index == 1) == bytecode::built_t::kept);
-        PYCO_CHECK(context, bytecode::add_constant(&builder, 7, &first) && bytecode::add_constant(&builder, 9, &second) && bytecode::add_constant(&builder, 7, &third));
-        PYCO_CHECK(context, first == 0 && second == 1 && third == 0);
-        PYCO_CHECK(context, bytecode::emit(&builder, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept);
-        PYCO_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("same"), {}, {}, {}, {}, 0, index == 1) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::add_constant(&builder, 7, &first) && bytecode::add_constant(&builder, 9, &second) && bytecode::add_constant(&builder, 7, &third));
+        PYCO_SCRIPT_CHECK(context, first == 0 && second == 1 && third == 0);
+        PYCO_SCRIPT_CHECK(context, bytecode::emit(&builder, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept);
     }
-    PYCO_REQUIRE(context, bytecode::finish(&builder, &program) == bytecode::built_t::kept);
-    PYCO_CHECK(context, bytecode::find(&program, core::text("same"), &found) && found == 1 && bytecode::function(&program, 0).constants.count == 2);
+    PYCO_SCRIPT_REQUIRE(context, bytecode::finish(&builder, &program) == bytecode::built_t::kept);
+    PYCO_SCRIPT_CHECK(context, bytecode::find(&program, core::text("same"), &found) && found == 1 && bytecode::function(&program, 0).constants.count == 2);
     bytecode::destroy(&program);
     bytecode::destroy(&builder);
 }
@@ -176,25 +176,25 @@ void debug_info_changes_no_code(test::context_t *context)
     // trap, every step and every call has its range, and nothing else has one.
     bytecode::program_t with = {};
     bytecode::program_t without = {};
-    PYCO_REQUIRE(context, build_hand(context->allocator, FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), true, &with));
-    PYCO_REQUIRE(context, build_hand(context->allocator, FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), false, &without));
-    PYCO_CHECK(context, bytecode::has_debug(&with) && !bytecode::has_debug(&without));
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), true, &with));
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), false, &without));
+    PYCO_SCRIPT_CHECK(context, bytecode::has_debug(&with) && !bytecode::has_debug(&without));
     for (uint32_t index = 0; index < 3; index++)
     {
         bytecode::function_t first = bytecode::function(&with, index);
         bytecode::function_t second = bytecode::function(&without, index);
-        PYCO_CHECK(context, first.code.count == second.code.count && memcmp(first.code.data, second.code.data, first.code.count * sizeof(uint32_t)) == 0);
-        PYCO_CHECK(context, second.entries.count == 0 && second.name_range.start._value == 0);
+        PYCO_SCRIPT_CHECK(context, first.code.count == second.code.count && memcmp(first.code.data, second.code.data, first.code.count * sizeof(uint32_t)) == 0);
+        PYCO_SCRIPT_CHECK(context, second.entries.count == 0 && second.name_range.start._value == 0);
     }
     // `main`: its step at 0, its call at 3, and nothing else of its can trap; `twice`'s checked add at 0. A step and a
     // call have their entries by their trap kinds, the budget's, and the depth's and the room's (R7, 09 R2).
-    PYCO_CHECK(context, bytecode::opcode_info(opcode_t::step).traps == bytecode::TRAP_BUDGET_EXHAUSTED &&
-                            bytecode::opcode_info(opcode_t::call).traps == (bytecode::TRAP_BUDGET_EXHAUSTED | bytecode::TRAP_STACK_OVERFLOW | bytecode::TRAP_OUT_OF_MEMORY));
+    PYCO_SCRIPT_CHECK(context, bytecode::opcode_info(opcode_t::step).traps == bytecode::TRAP_BUDGET_EXHAUSTED &&
+                                   bytecode::opcode_info(opcode_t::call).traps == (bytecode::TRAP_BUDGET_EXHAUSTED | bytecode::TRAP_STACK_OVERFLOW | bytecode::TRAP_OUT_OF_MEMORY));
     source::range_t range = {};
-    PYCO_CHECK(context, bytecode::function(&with, 1).entries.count == 2 && bytecode::debug_range(&with, 1, 0, &range) && range.start._value == 10);
-    PYCO_CHECK(context, bytecode::debug_range(&with, 1, 3, &range) && range.start._value == 12 && !bytecode::debug_range(&with, 1, 1, &range));
-    PYCO_CHECK(context, bytecode::debug_range(&with, 0, 0, &range) && range.start._value == 10 && !bytecode::debug_range(&with, 0, 1, &range));
-    PYCO_CHECK(context, bytecode::function(&with, 2).entries.count == 0 && !bytecode::debug_range(&without, 1, 0, &range));
+    PYCO_SCRIPT_CHECK(context, bytecode::function(&with, 1).entries.count == 2 && bytecode::debug_range(&with, 1, 0, &range) && range.start._value == 10);
+    PYCO_SCRIPT_CHECK(context, bytecode::debug_range(&with, 1, 3, &range) && range.start._value == 12 && !bytecode::debug_range(&with, 1, 1, &range));
+    PYCO_SCRIPT_CHECK(context, bytecode::debug_range(&with, 0, 0, &range) && range.start._value == 10 && !bytecode::debug_range(&with, 0, 1, &range));
+    PYCO_SCRIPT_CHECK(context, bytecode::function(&with, 2).entries.count == 0 && !bytecode::debug_range(&without, 1, 0, &range));
     bytecode::destroy(&with);
     bytecode::destroy(&without);
 }
@@ -221,17 +221,17 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
                                    .callable = {.allocator = context->allocator},
                                    ._pool = {.allocator = context->allocator},
                                    ._open = false};
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, {}, 0, true) == bytecode::built_t::limited);
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0, true) == bytecode::built_t::limited);
-    PYCO_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {}, {many, bytecode::RESULTS_MAXIMUM}, 0, true) == bytecode::built_t::kept);
-    PYCO_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM + 1) == bytecode::built_t::limited);
-    PYCO_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM) == bytecode::built_t::kept);
+    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, {}, 0, true) == bytecode::built_t::limited);
+    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0, true) == bytecode::built_t::limited);
+    PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {}, {many, bytecode::RESULTS_MAXIMUM}, 0, true) == bytecode::built_t::kept);
+    PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM + 1) == bytecode::built_t::limited);
+    PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM) == bytecode::built_t::kept);
     bytecode::destroy(&builder);
-    PYCO_CHECK(context, bytecode::function_fits(bytecode::FUNCTION_WORDS_MAXIMUM) && !bytecode::function_fits(bytecode::FUNCTION_WORDS_MAXIMUM + 1ull));
+    PYCO_SCRIPT_CHECK(context, bytecode::function_fits(bytecode::FUNCTION_WORDS_MAXIMUM) && !bytecode::function_fits(bytecode::FUNCTION_WORDS_MAXIMUM + 1ull));
     // The farthest branch in a function at the limit reaches its start and its end.
-    PYCO_CHECK(context, bytecode::target_of(bytecode::FUNCTION_WORDS_MAXIMUM - 2, 2, static_cast<uint32_t>(-static_cast<int32_t>(bytecode::FUNCTION_WORDS_MAXIMUM))) == 0);
-    PYCO_CHECK(context, bytecode::target_of(0, 2, bytecode::FUNCTION_WORDS_MAXIMUM - 3) == bytecode::FUNCTION_WORDS_MAXIMUM - 1);
-    PYCO_CHECK_EQUAL(context, static_cast<uint32_t>(bytecode::TEMPORARY_REGISTER), bytecode::VALUE_REGISTERS_MAXIMUM);
+    PYCO_SCRIPT_CHECK(context, bytecode::target_of(bytecode::FUNCTION_WORDS_MAXIMUM - 2, 2, static_cast<uint32_t>(-static_cast<int32_t>(bytecode::FUNCTION_WORDS_MAXIMUM))) == 0);
+    PYCO_SCRIPT_CHECK(context, bytecode::target_of(0, 2, bytecode::FUNCTION_WORDS_MAXIMUM - 3) == bytecode::FUNCTION_WORDS_MAXIMUM - 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, static_cast<uint32_t>(bytecode::TEMPORARY_REGISTER), bytecode::VALUE_REGISTERS_MAXIMUM);
 }
 
 static bytecode::builder_t _builder(const allocator_t *allocator, uint32_t function_words, uint64_t program_bytes)
@@ -274,29 +274,29 @@ void the_builders_maxima_only_lower_the_encodings(test::context_t *context)
     // past it, so codegen's tests reach E9912 and E9913 at small numbers.
     bytecode::builder_t defaults = _builder(context->allocator, 0, 0);
     bytecode::builder_t larger = _builder(context->allocator, UINT32_MAX, UINT64_MAX);
-    PYCO_CHECK_EQUAL(context, bytecode::function_words_maximum(&defaults), bytecode::FUNCTION_WORDS_MAXIMUM);
-    PYCO_CHECK_EQUAL(context, bytecode::program_bytes_maximum(&defaults), bytecode::PROGRAM_BYTES_MAXIMUM);
-    PYCO_CHECK_EQUAL(context, bytecode::function_words_maximum(&larger), bytecode::FUNCTION_WORDS_MAXIMUM);
-    PYCO_CHECK_EQUAL(context, bytecode::program_bytes_maximum(&larger), bytecode::PROGRAM_BYTES_MAXIMUM);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::function_words_maximum(&defaults), bytecode::FUNCTION_WORDS_MAXIMUM);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::program_bytes_maximum(&defaults), bytecode::PROGRAM_BYTES_MAXIMUM);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::function_words_maximum(&larger), bytecode::FUNCTION_WORDS_MAXIMUM);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::program_bytes_maximum(&larger), bytecode::PROGRAM_BYTES_MAXIMUM);
     bytecode::destroy(&defaults);
     bytecode::destroy(&larger);
     // Four steps and a return are five words: kept at five, limited at four.
     bytecode::program_t program = {};
     bytecode::builder_t at = _builder(context->allocator, 5, 0);
-    PYCO_CHECK(context, _build_steps(&at, 4, &program) == bytecode::built_t::kept && bytecode::function(&program, 0).code.count == 5);
+    PYCO_SCRIPT_CHECK(context, _build_steps(&at, 4, &program) == bytecode::built_t::kept && bytecode::function(&program, 0).code.count == 5);
     uint64_t size = program.size;
     bytecode::destroy(&program);
     bytecode::destroy(&at);
     bytecode::builder_t under = _builder(context->allocator, 4, 0);
-    PYCO_CHECK(context, _build_steps(&under, 4, &program) == bytecode::built_t::limited && program.block == nullptr);
+    PYCO_SCRIPT_CHECK(context, _build_steps(&under, 4, &program) == bytecode::built_t::limited && program.block == nullptr);
     bytecode::destroy(&under);
     // The same function's block: kept at its own size, limited a byte under it.
     bytecode::builder_t fits = _builder(context->allocator, 0, size);
-    PYCO_CHECK(context, _build_steps(&fits, 4, &program) == bytecode::built_t::kept && program.size == size);
+    PYCO_SCRIPT_CHECK(context, _build_steps(&fits, 4, &program) == bytecode::built_t::kept && program.size == size);
     bytecode::destroy(&program);
     bytecode::destroy(&fits);
     bytecode::builder_t small = _builder(context->allocator, 0, size - 1);
-    PYCO_CHECK(context, _build_steps(&small, 4, &program) == bytecode::built_t::limited && program.block == nullptr);
+    PYCO_SCRIPT_CHECK(context, _build_steps(&small, 4, &program) == bytecode::built_t::limited && program.block == nullptr);
     bytecode::destroy(&small);
 }
 
@@ -306,14 +306,14 @@ void a_refused_build_leaks_nothing(test::context_t *context)
     // nothing leaked, and once nothing is refused it is built whole, as without the sweep. build_hand verifies with its
     // scratch from the heap, so the sweep counts the builder's allocations alone (AQ11).
     bytecode::program_t whole = {};
-    PYCO_REQUIRE(context, build_hand(context->allocator, FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), true, &whole));
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), true, &whole));
     bool clean = true;
     uint64_t refused = 1;
     for (; refused < 10000 && clean; refused++)
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
         bytecode::program_t program = {};
-        bool built = build_hand(core::allocator_of(&tracking), FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), true, &program);
+        bool built = build_hand(core::allocator_of(&tracking), FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), true, &program);
         bool reached = tracking.fail_at <= core::allocation_count(&tracking);
         tracking.fail_at = 0;
         clean = built != reached && (!built || (program.size == whole.size && memcmp(program.block, whole.block, whole.size) == 0));
@@ -328,7 +328,7 @@ void a_refused_build_leaks_nothing(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && refused >= 2 && refused < 10000);
+    PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 10000);
     bytecode::destroy(&whole);
 }
 
@@ -340,20 +340,20 @@ void the_block_is_bounded(test::context_t *context)
     // together are limited, never wrapped to a small block.
     uint64_t sizes[bytecode::SECTION_COUNT] = {};
     bytecode::block_layout_t layout = {};
-    PYCO_REQUIRE(context, bytecode::lay_out_block(sizes, &layout));
+    PYCO_SCRIPT_REQUIRE(context, bytecode::lay_out_block(sizes, &layout));
     uint32_t header = layout.size;
-    PYCO_CHECK(context, header % 8 == 0 && header > 0 && layout.offsets[0] == header && layout.offsets[bytecode::SECTION_COUNT - 1] == header);
+    PYCO_SCRIPT_CHECK(context, header % 8 == 0 && header > 0 && layout.offsets[0] == header && layout.offsets[bytecode::SECTION_COUNT - 1] == header);
     for (uint32_t section = 0; section < bytecode::SECTION_COUNT; section++)
     {
         sizes[section] = 13;
     }
-    PYCO_REQUIRE(context, bytecode::lay_out_block(sizes, &layout));
+    PYCO_SCRIPT_REQUIRE(context, bytecode::lay_out_block(sizes, &layout));
     bool spaced = true;
     for (uint32_t section = 0; section < bytecode::SECTION_COUNT; section++)
     {
         spaced = spaced && layout.offsets[section] == header + 16 * section && layout.sizes[section] == 13;
     }
-    PYCO_CHECK(context, spaced && layout.size == header + 16 * bytecode::SECTION_COUNT);
+    PYCO_SCRIPT_CHECK(context, spaced && layout.size == header + 16 * bytecode::SECTION_COUNT);
     // The most one section can hold: the block then ends at the last multiple of 8 within the limit.
     uint64_t room = bytecode::PROGRAM_BYTES_MAXIMUM + 1 - 8 - header;
     for (uint32_t section = 0; section < bytecode::SECTION_COUNT; section++)
@@ -361,14 +361,14 @@ void the_block_is_bounded(test::context_t *context)
         sizes[section] = 0;
     }
     sizes[3] = room;
-    PYCO_CHECK(context, bytecode::lay_out_block(sizes, &layout) && layout.size == bytecode::PROGRAM_BYTES_MAXIMUM + 1 - 8 && layout.sizes[3] == room);
+    PYCO_SCRIPT_CHECK(context, bytecode::lay_out_block(sizes, &layout) && layout.size == bytecode::PROGRAM_BYTES_MAXIMUM + 1 - 8 && layout.sizes[3] == room);
     sizes[3] = room + 1;
-    PYCO_CHECK(context, !bytecode::lay_out_block(sizes, &layout));
+    PYCO_SCRIPT_CHECK(context, !bytecode::lay_out_block(sizes, &layout));
     sizes[3] = 0;
     sizes[0] = 1ull << 32;
-    PYCO_CHECK(context, !bytecode::lay_out_block(sizes, &layout));
+    PYCO_SCRIPT_CHECK(context, !bytecode::lay_out_block(sizes, &layout));
     sizes[0] = 0;
     sizes[2] = 1ull << 31;
     sizes[5] = 1ull << 31;
-    PYCO_CHECK(context, !bytecode::lay_out_block(sizes, &layout));
+    PYCO_SCRIPT_CHECK(context, !bytecode::lay_out_block(sizes, &layout));
 }

@@ -1,20 +1,21 @@
-// benchmarks/runner/run_benchmarks.cpp - pyco-benchmark-tests: the benchmarks against C++ (plans/003 11), a host of
-// pyco/pyco.h alone, which the build's check holds to that (cmake/pyco_benchmark_check.cmake), so what it measures is
-// what an embedder gets. Each benchmark is a case: its program, read at run time from benchmarks/<name>/<name>.pyco,
-// compiled at O0 and optimized, its entry found once and called at its ctest size and a second size, every result
-// held to the plain C++ reference, the checked one and the value checked in, the two sizes' results different, so a
-// reference folded on a constant input fails (R7). A result is checked always; a time never (V10, D3).
+// benchmarks/runner/run_benchmarks.cpp - pyco-script-benchmark-tests: the benchmarks against C++ (plans/003 11), a host
+// of pyco-script/pyco_script.h alone, which the build's check holds to that (cmake/pyco_script_benchmark_check.cmake),
+// so what it measures is what an embedder gets. Each benchmark is a case: its program, read at run time from
+// benchmarks/<name>/<name>.pyco, compiled at O0 and optimized, its entry found once and called at its ctest size and a
+// second size, every result held to the plain C++ reference, the checked one and the value checked in, the two sizes'
+// results different, so a reference folded on a constant input fails (R7). A result is checked always; a time never
+// (V10, D3).
 //
 // `--benchmark` reruns every case at its full size and prints the table: a header naming the machine, then a line for
-// each benchmark with its C++ times, plain and checked, Pyco's at O0 and optimized, each the least and the median of
-// 5 timed runs after a warm-up, the ratios, and the result; then the boundary's cost of a call through pyco.h. It sets
-// --case-seconds=0, since the full sizes pass the per-case limit.
+// each benchmark with its C++ times, plain and checked, Pyco Script's at O0 and optimized, each the least and the
+// median of 5 timed runs after a warm-up, the ratios, and the result; then the boundary's cost of a call through
+// pyco_script.h. It sets --case-seconds=0, since the full sizes pass the per-case limit.
 
 #include "benchmarks.h"
 
 #include "test/test.h"
 
-#include <pyco/pyco.h>
+#include <pyco-script/pyco_script.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +28,7 @@
 #include <sys/utsname.h>
 #endif
 
-using namespace pyco;
+using namespace pyco_script;
 
 int32_t (*volatile benchmarks::fib_self)(int32_t n) = benchmarks::fib_both_calls_of;
 
@@ -49,8 +50,8 @@ namespace
     // One benchmark: its directory and program under benchmarks/, its entry, the sizes it runs at, the results checked
     // in at the two small ones (from its references at the build that added it, and the auditor's run of them for the
     // ctest size), and its references. A full size is the least at which the plain C++ reference takes 10 ms at
-    // least and Pyco optimized 1 s at most, on release at 11-1 (Apple M4 Pro): tak's 24, 16, 8 took 1.54 ms, so it
-    // runs at 32, 16, 8 (30.8 ms); loops, primes, hash and mandelbrot were raised the same way from the preview's.
+    // least and Pyco Script optimized 1 s at most, on release at 11-1 (Apple M4 Pro): tak's 24, 16, 8 took 1.54 ms, so
+    // it runs at 32, 16, 8 (30.8 ms); loops, primes, hash and mandelbrot were raised the same way from the preview's.
     struct _benchmark_t
     {
         const char *name;
@@ -110,11 +111,11 @@ namespace
     char *_read_program(const char *program, uint32_t *length)
     {
         char path[512];
-        snprintf(path, sizeof(path), "%s/%s", PYCO_BENCHMARK_DIRECTORY, program);
+        snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_BENCHMARK_DIRECTORY, program);
         FILE *file = fopen(path, "rb");
         if (!file)
         {
-            printf("pyco-benchmark-tests: %s can't be opened\n", path);
+            printf("pyco-script-benchmark-tests: %s can't be opened\n", path);
             return nullptr;
         }
         fseek(file, 0, SEEK_END);
@@ -157,14 +158,14 @@ namespace
         if (status != compiled_t::compiled)
         {
             text_t diagnostics = compiled->compiler ? diagnostics_text(compiled->compiler) : text_t{};
-            printf("pyco-benchmark-tests: %s did not compile (%u): %.*s\n", path, static_cast<uint32_t>(status), static_cast<int>(diagnostics.length), diagnostics.data);
+            printf("pyco-script-benchmark-tests: %s did not compile (%u): %.*s\n", path, static_cast<uint32_t>(status), static_cast<int>(diagnostics.length), diagnostics.data);
             return false;
         }
         compiled->entry = find(compiled->program, _text(entry), signature);
         compiled->machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
         if (!compiled->entry._program || !compiled->machine)
         {
-            printf("pyco-benchmark-tests: %s's entry %s not found with its signature, or no context\n", path, entry);
+            printf("pyco-script-benchmark-tests: %s's entry %s not found with its signature, or no context\n", path, entry);
             return false;
         }
         return true;
@@ -286,18 +287,18 @@ namespace
 
     // ---- R7's guards, printed and never failing on time (D3, V10) --------------------------------------------------
 
-    // Whether the plain reference's time grew from its guard size to its full size by a quarter of Pyco's growth at
-    // least, Pyco's at O0: with the passes left out, every loop and call runs as the source has it, so its time
-    // measures the work, and a reference the C++ compiler folded, closing a loop into a formula, grows by far less.
-    // O0 and not the optimized build, whose passes M3 leaves loops alone with but M6's optimizer may fold or reduce
-    // too, and then the guard would set one optimizer against another (pyco-62, at 11-2).
+    // Whether the plain reference's time grew from its guard size to its full size by a quarter of Pyco Script's growth
+    // at least, Pyco Script's at O0: with the passes left out, every loop and call runs as the source has it, so its
+    // time measures the work, and a reference the C++ compiler folded, closing a loop into a formula, grows by far
+    // less. O0 and not the optimized build, whose passes M3 leaves loops alone with but M6's optimizer may fold or
+    // reduce too, and then the guard would set one optimizer against another (pyco-62, at 11-2).
     bool _grows_alike(double plain_guard, double plain_full, double pyco_guard, double pyco_full)
     {
         return plain_guard > 0 && pyco_guard > 0 && plain_full / plain_guard >= pyco_full / pyco_guard / 4;
     }
 
-    // Whether a size times well: the plain reference 10 ms at least, so the clock is no part of it, and Pyco optimized
-    // 1 s at most (R2).
+    // Whether a size times well: the plain reference 10 ms at least, so the clock is no part of it, and Pyco Script
+    // optimized 1 s at most (R2).
     bool _within_floors(double plain_least, double pyco_least)
     {
         return plain_least >= 10e6 && pyco_least <= 1e9;
@@ -331,21 +332,21 @@ namespace
         _times_t plain = _time(_time_plain, &timing);
         uint64_t expected = timing.result;
         _times_t checked = _time(_time_checked, &timing);
-        PYCO_CHECK(context, timing.returned && timing.result == expected);
+        PYCO_SCRIPT_CHECK(context, timing.returned && timing.result == expected);
         _times_t both = {};
         if (benchmark.both_calls)
         {
             timing.plain = benchmark.both_calls;
             both = _time(_time_plain, &timing);
-            PYCO_CHECK(context, timing.result == expected);
+            PYCO_SCRIPT_CHECK(context, timing.result == expected);
         }
         timing.compiled = &at_o0;
         _times_t o0 = _time(_time_pyco, &timing);
-        PYCO_CHECK(context, timing.returned && timing.result == expected);
+        PYCO_SCRIPT_CHECK(context, timing.returned && timing.result == expected);
         timing.compiled = &optimized;
         _times_t best = _time(_time_pyco, &timing);
-        PYCO_CHECK(context, timing.returned && timing.result == expected);
-        printf("pyco-benchmark-tests: %s(%d", benchmark.name, benchmark.full[0]);
+        PYCO_SCRIPT_CHECK(context, timing.returned && timing.result == expected);
+        printf("pyco-script-benchmark-tests: %s(%d", benchmark.name, benchmark.full[0]);
         for (uint32_t index = 1; index < benchmark.signature.parameter_count; index++)
         {
             printf(", %d", benchmark.full[index]);
@@ -357,26 +358,26 @@ namespace
         {
             _print_times("C++ both calls", both);
         }
-        _print_times("Pyco O0", o0);
-        _print_times("Pyco optimized", best);
+        _print_times("Pyco Script O0", o0);
+        _print_times("Pyco Script optimized", best);
         printf("; optimized / C++ %.1fx, / C++ checked %.1fx", best.least / plain.least, best.least / checked.least);
         if (benchmark.both_calls)
         {
             printf(", / C++ both calls %.1fx", best.least / both.least);
         }
         printf("; result %llu\n", static_cast<unsigned long long>(expected));
-        // The guards: the plain reference and Pyco at O0 again at the guard size.
+        // The guards: the plain reference and Pyco Script at O0 again at the guard size.
         timing.arguments = benchmark.guard;
         timing.plain = benchmark.plain;
         _times_t plain_guard = _time(_time_plain, &timing);
         timing.compiled = &at_o0;
         _times_t pyco_guard = _time(_time_pyco, &timing);
-        PYCO_CHECK(context, timing.returned);
+        PYCO_SCRIPT_CHECK(context, timing.returned);
         bool grows = _grows_alike(plain_guard.least, plain.least, pyco_guard.least, o0.least);
         bool floors = _within_floors(plain.least, best.least);
-        printf("pyco-benchmark-tests: %s's guards: from its guard size to its full, C++ grew %.1fx and Pyco at O0 %.1fx%s; C++ %.2f ms, Pyco %.2f ms%s\n", benchmark.name, plain.least / plain_guard.least, o0.least / pyco_guard.least,
-               grows ? "" : ", WARNING: the reference grew by less than a quarter of Pyco's growth, as one the compiler folded would", plain.least / 1e6, best.least / 1e6,
-               floors ? "" : ", WARNING: outside the floors, C++ 10 ms at least and Pyco 1 s at most");
+        printf("pyco-script-benchmark-tests: %s's guards: from its guard size to its full, C++ grew %.1fx and Pyco Script at O0 %.1fx%s; C++ %.2f ms, Pyco Script %.2f ms%s\n", benchmark.name, plain.least / plain_guard.least, o0.least / pyco_guard.least,
+               grows ? "" : ", WARNING: the reference grew by less than a quarter of Pyco Script's growth, as one the compiler folded would", plain.least / 1e6, best.least / 1e6,
+               floors ? "" : ", WARNING: outside the floors, C++ 10 ms at least and Pyco Script 1 s at most");
         if (_measured_count < sizeof(_measured) / sizeof(_measured[0]))
         {
             _measured[_measured_count++] = {.name = benchmark.name, .plain = plain.least, .pyco = best.least, .plain_median = plain.median, .pyco_median = best.median, .timed = true};
@@ -389,8 +390,8 @@ namespace
     const char *const _BOTH_CALLS = "its reference of both calls disagrees with its plain one";
     const char *const _FOLDED = "its reference gives one result at both sizes, as one folded on a constant input would";
     const char *const _UNCOMPILED = "its program did not compile, or its entry was not found";
-    const char *const _WRONG_AT_O0 = "Pyco's result at O0 disagrees with its reference's";
-    const char *const _WRONG_OPTIMIZED = "Pyco's optimized result disagrees with its reference's";
+    const char *const _WRONG_AT_O0 = "Pyco Script's result at O0 disagrees with its reference's";
+    const char *const _WRONG_OPTIMIZED = "Pyco Script's optimized result disagrees with its reference's";
 
     // The program a benchmark reads, under benchmarks/.
     void _program_of(const _benchmark_t &benchmark, char *path, size_t size)
@@ -407,9 +408,9 @@ namespace
 
     // Whether a benchmark is right at its two small sizes: each reference gives the value checked in, the checked one
     // the plain one's, the two sizes different results, so a reference folded on a constant input is found (R7), and
-    // Pyco's program at O0 and optimized the references' result at both. Null when it is, or the first disagreement,
-    // which the self-test holds a planted wrong benchmark to. The compiled programs go to `levels`, which the caller
-    // releases, so a benchmark's case times them after.
+    // Pyco Script's program at O0 and optimized the references' result at both. Null when it is, or the first
+    // disagreement, which the self-test holds a planted wrong benchmark to. The compiled programs go to `levels`, which
+    // the caller releases, so a benchmark's case times them after.
     const char *_verify(test::context_t *context, const _benchmark_t &benchmark, _compiled_t *levels)
     {
         uint64_t ctest_plain = benchmark.plain(benchmark.ctest);
@@ -450,7 +451,7 @@ namespace
         }
         if (wrong)
         {
-            printf("pyco-benchmark-tests: %s: %s\n", benchmark.name, wrong);
+            printf("pyco-script-benchmark-tests: %s: %s\n", benchmark.name, wrong);
         }
         return wrong;
     }
@@ -460,7 +461,7 @@ namespace
     {
         _compiled_t levels[2] = {};
         bool verified = _verify(context, benchmark, levels) == nullptr;
-        PYCO_CHECK(context, verified);
+        PYCO_SCRIPT_CHECK(context, verified);
         if (_benchmarking && verified)
         {
             _benchmark(context, benchmark, levels[0], levels[1]);
@@ -532,7 +533,7 @@ namespace
     }
 } // namespace
 
-// The boundary's cost (plans/003 11): a call through pyco.h of a function of no parameters, and of one of four
+// The boundary's cost (plans/003 11): a call through pyco_script.h of a function of no parameters, and of one of four
 // parameters and two results, each against a C++ call across translation units. Checked always; timed with
 // `--benchmark`, in nanoseconds a call.
 void the_boundary_is_timed(test::context_t *context)
@@ -542,25 +543,25 @@ void the_boundary_is_timed(test::context_t *context)
     const signature_t four_signature = {_FOUR_INTS, 4, _TWO_INT32_RESULTS, 2};
     _compiled_t compiled = {};
     bool made = _compile(context, "boundary/boundary.pyco", "nothing", nothing_signature, false, &compiled);
-    PYCO_CHECK(context, made);
+    PYCO_SCRIPT_CHECK(context, made);
     if (!made)
     {
         _release(&compiled);
         return;
     }
     _boundary_t boundary = {.compiled = &compiled, .nothing = compiled.entry, .four = find(compiled.program, _text("four"), four_signature), .sum = 0, .returned = true};
-    PYCO_CHECK(context, boundary.four._program != nullptr);
+    PYCO_SCRIPT_CHECK(context, boundary.four._program != nullptr);
     value_t arguments[4] = {{.type = value_type_t::int32, .as = {.int32 = 5}}, {.type = value_type_t::int32, .as = {.int32 = 6}}, {.type = value_type_t::int32, .as = {.int32 = 7}}, {.type = value_type_t::int32, .as = {.int32 = 8}}};
     value_t results[2] = {};
-    PYCO_CHECK(context, boundary.four._program && call(compiled.machine, boundary.four, arguments, 4, results, 2) == call_status_t::returned && results[0].as.int32 == 11 && results[1].as.int32 == 15);
+    PYCO_SCRIPT_CHECK(context, boundary.four._program && call(compiled.machine, boundary.four, arguments, 4, results, 2) == call_status_t::returned && results[0].as.int32 == 11 && results[1].as.int32 == 15);
     if (_benchmarking && boundary.four._program)
     {
         _times_t nothing = _time(_call_nothing, &boundary);
         _times_t four = _time(_call_four, &boundary);
         _times_t cpp_nothing = _time(_call_cpp_nothing, &boundary);
         _times_t cpp_four = _time(_call_cpp_four, &boundary);
-        PYCO_CHECK(context, boundary.returned);
-        printf("pyco-benchmark-tests: the boundary, ns a call (least/median of 5, %u calls each): through pyco.h, no parameters %.1f/%.1f, four and two results %.1f/%.1f; C++ across translation units %.1f/%.1f and %.1f/%.1f (sum %lld)\n", _BOUNDARY_CALLS,
+        PYCO_SCRIPT_CHECK(context, boundary.returned);
+        printf("pyco-script-benchmark-tests: the boundary, ns a call (least/median of 5, %u calls each): through pyco_script.h, no parameters %.1f/%.1f, four and two results %.1f/%.1f; C++ across translation units %.1f/%.1f and %.1f/%.1f (sum %lld)\n", _BOUNDARY_CALLS,
                nothing.least / _BOUNDARY_CALLS, nothing.median / _BOUNDARY_CALLS, four.least / _BOUNDARY_CALLS, four.median / _BOUNDARY_CALLS, cpp_nothing.least / _BOUNDARY_CALLS, cpp_nothing.median / _BOUNDARY_CALLS, cpp_four.least / _BOUNDARY_CALLS,
                cpp_four.median / _BOUNDARY_CALLS, static_cast<long long>(boundary.sum));
         // R7's third guard: each benchmark's time against one call's cost.
@@ -569,11 +570,11 @@ void the_boundary_is_timed(test::context_t *context)
         {
             if (!_boundary_negligible(nothing.least / _BOUNDARY_CALLS, _measured[index].pyco))
             {
-                printf("pyco-benchmark-tests: %s's guard: WARNING: a call's %.1f ns is 1%% or more of its %.2f ms\n", _measured[index].name, nothing.least / _BOUNDARY_CALLS, _measured[index].pyco / 1e6);
+                printf("pyco-script-benchmark-tests: %s's guard: WARNING: a call's %.1f ns is 1%% or more of its %.2f ms\n", _measured[index].name, nothing.least / _BOUNDARY_CALLS, _measured[index].pyco / 1e6);
                 heavy++;
             }
         }
-        printf("pyco-benchmark-tests: the boundary's guard: a call is under 1%% of %u of the %u benchmarks' times\n", _measured_count - heavy, _measured_count);
+        printf("pyco-script-benchmark-tests: the boundary's guard: a call is under 1%% of %u of the %u benchmarks' times\n", _measured_count - heavy, _measured_count);
     }
     _release(&compiled);
 }
@@ -598,16 +599,17 @@ void the_runner_reports_a_wrong_benchmark(test::context_t *context)
     {
         _compiled_t levels[2] = {};
         const char *found = _verify(context, *planted[index].benchmark, levels);
-        PYCO_CHECK(context, found == planted[index].expected);
+        PYCO_SCRIPT_CHECK(context, found == planted[index].expected);
         _release(&levels[0]);
         _release(&levels[1]);
     }
-    // R7's guards on times given, so they need no clock: a reference that grew as Pyco did, and one folded, which grew
-    // not at all where Pyco grew 8 times; the floors' four sides; a call's cost against a long and a short benchmark.
-    PYCO_CHECK(context, _grows_alike(1e6, 8e6, 1e7, 8e7));
-    PYCO_CHECK(context, !_grows_alike(1e6, 1.1e6, 1e7, 8e7));
-    PYCO_CHECK(context, _within_floors(2e7, 5e8) && !_within_floors(5e6, 5e8) && !_within_floors(2e7, 2e9));
-    PYCO_CHECK(context, _boundary_negligible(50, 1e7) && !_boundary_negligible(50, 1e3));
+    // R7's guards on times given, so they need no clock: a reference that grew as Pyco Script did, and one folded,
+    // which grew not at all where Pyco Script grew 8 times; the floors' four sides; a call's cost against a long and a
+    // short benchmark.
+    PYCO_SCRIPT_CHECK(context, _grows_alike(1e6, 8e6, 1e7, 8e7));
+    PYCO_SCRIPT_CHECK(context, !_grows_alike(1e6, 1.1e6, 1e7, 8e7));
+    PYCO_SCRIPT_CHECK(context, _within_floors(2e7, 5e8) && !_within_floors(5e6, 5e8) && !_within_floors(2e7, 2e9));
+    PYCO_SCRIPT_CHECK(context, _boundary_negligible(50, 1e7) && !_boundary_negligible(50, 1e3));
 }
 
 void fib_is_benchmarked(test::context_t *context)
@@ -662,7 +664,7 @@ static const test::case_t CASES[] = {
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},
 };
-// Counted by sizeof: PYCO_COUNT_OF is the library's, from an internal header, which this host does not include.
+// Counted by sizeof: PYCO_SCRIPT_COUNT_OF is the library's, from an internal header, which this host does not include.
 constexpr uint32_t CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]);
 static_assert(CASE_COUNT == sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 2, "a case for each benchmark, the boundary's and the self-test");
 
@@ -678,7 +680,7 @@ static void _wait_for_quiet()
         test::sleep_microseconds(10000000);
         waited += 10;
     }
-    printf("pyco-benchmark-tests: waited %u s for a quiet machine, load %.2f\n", waited, load[0]);
+    printf("pyco-script-benchmark-tests: waited %u s for a quiet machine, load %.2f\n", waited, load[0]);
 #endif
 }
 
@@ -704,15 +706,15 @@ static const char *const _COMPILER = "gcc " __VERSION__;
 #endif
 
 // R8: this run's table beside a recorded one, `--against=<file>` (benchmarks/m3-baseline.txt, the runner's own
-// output): each benchmark's Pyco optimized and C++ times then and now, the least and the median, since a least alone
-// can mislead where a run spreads (fib_iterative on computed goto, plan 11's audit; AQ47). The recorded header's
+// output): each benchmark's Pyco Script optimized and C++ times then and now, the least and the median, since a least
+// alone can mislead where a run spreads (fib_iterative on computed goto, plan 11's audit; AQ47). The recorded header's
 // machine and compiler are compared first, and a difference said, since the figures then don't compare.
 static void _compare_against(const char *path)
 {
     FILE *file = fopen(path, "rb");
     if (!file)
     {
-        printf("pyco-benchmark-tests: --against: %s can't be opened\n", path);
+        printf("pyco-script-benchmark-tests: --against: %s can't be opened\n", path);
         return;
     }
     char machine[256];
@@ -722,7 +724,7 @@ static void _compare_against(const char *path)
     bool same_compiler = false;
     while (fgets(line, sizeof(line), file))
     {
-        if (strstr(line, "pyco-benchmark-tests: --benchmark on "))
+        if (strstr(line, "pyco-script-benchmark-tests: --benchmark on "))
         {
             same_machine = strstr(line, machine) != nullptr;
             same_compiler = strstr(line, _COMPILER) != nullptr;
@@ -731,9 +733,9 @@ static void _compare_against(const char *path)
         for (uint32_t index = 0; index < _measured_count; index++)
         {
             char start[64];
-            snprintf(start, sizeof(start), "pyco-benchmark-tests: %s(", _measured[index].name);
+            snprintf(start, sizeof(start), "pyco-script-benchmark-tests: %s(", _measured[index].name);
             const char *plain = strstr(line, " C++ ");
-            const char *pyco = strstr(line, " Pyco optimized ");
+            const char *pyco = strstr(line, " Pyco Script optimized ");
             if (strncmp(line, start, strlen(start)) != 0 || !plain || !pyco)
             {
                 continue;
@@ -742,10 +744,10 @@ static void _compare_against(const char *path)
             char *after = nullptr;
             double plain_then = strtod(plain + strlen(" C++ "), &after) * 1e6;
             double plain_median_then = after && *after == '/' ? strtod(after + 1, nullptr) * 1e6 : 0;
-            double pyco_then = strtod(pyco + strlen(" Pyco optimized "), &after) * 1e6;
+            double pyco_then = strtod(pyco + strlen(" Pyco Script optimized "), &after) * 1e6;
             double pyco_median_then = after && *after == '/' ? strtod(after + 1, nullptr) * 1e6 : 0;
             const _measured_t &now = _measured[index];
-            printf("pyco-benchmark-tests: against %s: %s Pyco optimized least %.2f ms then, %.2f now (%+.1f%%), median %.2f then, %.2f now (%+.1f%%); C++ least %.2f then, %.2f now, median %.2f then, %.2f now\n", path, now.name, pyco_then / 1e6,
+            printf("pyco-script-benchmark-tests: against %s: %s Pyco Script optimized least %.2f ms then, %.2f now (%+.1f%%), median %.2f then, %.2f now (%+.1f%%); C++ least %.2f then, %.2f now, median %.2f then, %.2f now\n", path, now.name, pyco_then / 1e6,
                    now.pyco / 1e6, (now.pyco / pyco_then - 1) * 100, pyco_median_then / 1e6, now.pyco_median / 1e6, pyco_median_then > 0 ? (now.pyco_median / pyco_median_then - 1) * 100 : 0.0, plain_then / 1e6, now.plain / 1e6, plain_median_then / 1e6,
                    now.plain_median / 1e6);
         }
@@ -753,7 +755,7 @@ static void _compare_against(const char *path)
     fclose(file);
     if (!same_machine || !same_compiler)
     {
-        printf("pyco-benchmark-tests: against %s: the recorded %s differs from this one's, so the figures don't compare\n", path, !same_machine ? "machine" : "compiler");
+        printf("pyco-script-benchmark-tests: against %s: the recorded %s differs from this one's, so the figures don't compare\n", path, !same_machine ? "machine" : "compiler");
     }
 }
 
@@ -774,10 +776,10 @@ static void _print_header()
 #if !defined(_WIN32)
     getloadavg(load, 3);
 #endif
-    printf("pyco-benchmark-tests: --benchmark on %s, %s, %s; the %s build, the VM dispatching by %s; 5 timed runs after a warm-up, each of 50 ms at least; load %.2f %.2f %.2f\n", machine, system, _COMPILER, PYCO_BENCHMARK_BUILD, benchmark_dispatch(), load[0], load[1], load[2]);
-    if (strcmp(PYCO_BENCHMARK_BUILD, "Release") != 0)
+    printf("pyco-script-benchmark-tests: --benchmark on %s, %s, %s; the %s build, the VM dispatching by %s; 5 timed runs after a warm-up, each of 50 ms at least; load %.2f %.2f %.2f\n", machine, system, _COMPILER, PYCO_SCRIPT_BENCHMARK_BUILD, benchmark_dispatch(), load[0], load[1], load[2]);
+    if (strcmp(PYCO_SCRIPT_BENCHMARK_BUILD, "Release") != 0)
     {
-        printf("pyco-benchmark-tests: this is not the release build, so its times are not comparable\n");
+        printf("pyco-script-benchmark-tests: this is not the release build, so its times are not comparable\n");
     }
 }
 
@@ -814,7 +816,7 @@ int main(int argument_count, char **arguments)
 #if !defined(_WIN32)
         getloadavg(load, 3);
 #endif
-        printf("pyco-benchmark-tests: load at the end %.2f %.2f %.2f\n", load[0], load[1], load[2]);
+        printf("pyco-script-benchmark-tests: load at the end %.2f %.2f %.2f\n", load[0], load[1], load[2]);
         if (_against)
         {
             _compare_against(_against);

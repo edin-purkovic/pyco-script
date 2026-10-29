@@ -1,12 +1,13 @@
-// tests/semantic/run_tests.cpp - pyco-semantic-tests: the checker (pyco/src/semantic/, plans/003 04). This file holds
-// the table, the type table's cases and the feature list's; the checker's own are in checker_tests.cpp (cases.h).
+// tests/semantic/run_tests.cpp - pyco-script-semantic-tests: the checker (pyco-script/src/semantic/, plans/003 04).
+// This file holds the table, the type table's cases and the feature list's; the checker's own are in checker_tests.cpp
+// (cases.h).
 
 #include "cases.h"
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static bool _is(core::string_view_t text, const char *expected)
 {
@@ -38,19 +39,19 @@ static void built_in_types_have_fixed_handles(test::context_t *context)
     // A built-in's handle is its kind (04 R1), `int` and `float` are written so in diagnostics (03), and the predicates
     // 03's rules ask come from the handle alone.
     semantic::type_table_t table = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, semantic::add_built_in_types(&table));
-    PYCO_CHECK_EQUAL(context, table.rows.count, semantic::BUILT_IN_TYPE_COUNT);
+    PYCO_SCRIPT_REQUIRE(context, semantic::add_built_in_types(&table));
+    PYCO_SCRIPT_CHECK_EQUAL(context, table.rows.count, semantic::BUILT_IN_TYPE_COUNT);
     for (uint32_t handle = 0; handle < semantic::BUILT_IN_TYPE_COUNT; handle++)
     {
-        PYCO_CHECK(context, static_cast<uint32_t>(semantic::kind_of(&table, {handle})) == handle);
+        PYCO_SCRIPT_CHECK(context, static_cast<uint32_t>(semantic::kind_of(&table, {handle})) == handle);
     }
-    PYCO_CHECK(context, _named(context, &table, semantic::TYPE_INT32, "int") && _named(context, &table, semantic::TYPE_FLOAT32, "float"));
-    PYCO_CHECK(context, _named(context, &table, semantic::TYPE_FLOAT64, "float64") && _named(context, &table, semantic::TYPE_UNTYPED_INTEGER, "untyped integer"));
-    PYCO_CHECK(context, semantic::is_integer(semantic::TYPE_UINT64) && !semantic::is_signed(semantic::TYPE_UINT8) && semantic::is_signed(semantic::TYPE_INT64));
-    PYCO_CHECK(context, semantic::is_float(semantic::TYPE_FLOAT64) && !semantic::is_numeric(semantic::TYPE_BOOL) && semantic::is_scalar(semantic::TYPE_BOOL));
-    PYCO_CHECK(context, semantic::is_untyped(semantic::TYPE_UNTYPED_FLOAT) && !semantic::is_scalar(semantic::TYPE_UNTYPED_INTEGER) && !semantic::is_integer(semantic::TYPE_ERROR));
-    PYCO_CHECK_EQUAL(context, semantic::bit_width(semantic::TYPE_INT16), 16u);
-    PYCO_CHECK_EQUAL(context, semantic::bit_width(semantic::TYPE_FLOAT64), 64u);
+    PYCO_SCRIPT_CHECK(context, _named(context, &table, semantic::TYPE_INT32, "int") && _named(context, &table, semantic::TYPE_FLOAT32, "float"));
+    PYCO_SCRIPT_CHECK(context, _named(context, &table, semantic::TYPE_FLOAT64, "float64") && _named(context, &table, semantic::TYPE_UNTYPED_INTEGER, "untyped integer"));
+    PYCO_SCRIPT_CHECK(context, semantic::is_integer(semantic::TYPE_UINT64) && !semantic::is_signed(semantic::TYPE_UINT8) && semantic::is_signed(semantic::TYPE_INT64));
+    PYCO_SCRIPT_CHECK(context, semantic::is_float(semantic::TYPE_FLOAT64) && !semantic::is_numeric(semantic::TYPE_BOOL) && semantic::is_scalar(semantic::TYPE_BOOL));
+    PYCO_SCRIPT_CHECK(context, semantic::is_untyped(semantic::TYPE_UNTYPED_FLOAT) && !semantic::is_scalar(semantic::TYPE_UNTYPED_INTEGER) && !semantic::is_integer(semantic::TYPE_ERROR));
+    PYCO_SCRIPT_CHECK_EQUAL(context, semantic::bit_width(semantic::TYPE_INT16), 16u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, semantic::bit_width(semantic::TYPE_FLOAT64), 64u);
     _destroy(&table);
 }
 
@@ -59,7 +60,7 @@ static void composite_types_are_interned_once(test::context_t *context)
     // The same signature written twice is one handle, a different mode or result is another, and results of none, one
     // and several are distinct types: the empty list is a call with no value (E0514).
     semantic::type_table_t table = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, semantic::add_built_in_types(&table));
+    PYCO_SCRIPT_REQUIRE(context, semantic::add_built_in_types(&table));
     semantic::type_t parameters[] = {semantic::TYPE_INT32, semantic::TYPE_FLOAT32};
     semantic::parameter_mode_t values[] = {semantic::parameter_mode_t::value, semantic::parameter_mode_t::value};
     semantic::parameter_mode_t mutable_first[] = {semantic::parameter_mode_t::mutable_reference, semantic::parameter_mode_t::value};
@@ -67,26 +68,26 @@ static void composite_types_are_interned_once(test::context_t *context)
     semantic::type_t again = {0};
     semantic::type_t moded = {0};
     semantic::type_t returning = {0};
-    PYCO_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = values, .count = 2}, semantic::TYPE_BOOL, &first));
-    PYCO_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = values, .count = 2}, semantic::TYPE_BOOL, &again));
-    PYCO_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = mutable_first, .count = 2}, semantic::TYPE_BOOL, &moded));
-    PYCO_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = values, .count = 2}, semantic::TYPE_INT8, &returning));
-    PYCO_CHECK(context, semantic::same(first, again) && !semantic::same(first, moded) && !semantic::same(first, returning) && !semantic::same(moded, returning));
-    PYCO_CHECK(context, first._value == semantic::BUILT_IN_TYPE_COUNT); // handles in first-use order
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = values, .count = 2}, semantic::TYPE_BOOL, &first));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = values, .count = 2}, semantic::TYPE_BOOL, &again));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = mutable_first, .count = 2}, semantic::TYPE_BOOL, &moded));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = values, .count = 2}, semantic::TYPE_INT8, &returning));
+    PYCO_SCRIPT_CHECK(context, semantic::same(first, again) && !semantic::same(first, moded) && !semantic::same(first, returning) && !semantic::same(moded, returning));
+    PYCO_SCRIPT_CHECK(context, first._value == semantic::BUILT_IN_TYPE_COUNT); // handles in first-use order
     semantic::type_t none = {0};
     semantic::type_t pair = {0};
     semantic::type_t pair_again = {0};
-    PYCO_REQUIRE(context, semantic::intern_results(&table, {.data = nullptr, .count = 0}, &none));
-    PYCO_REQUIRE(context, semantic::intern_results(&table, {.data = parameters, .count = 2}, &pair) && semantic::intern_results(&table, {.data = parameters, .count = 2}, &pair_again));
-    PYCO_CHECK(context, semantic::same(pair, pair_again) && !semantic::same(none, pair) && !semantic::same(none, semantic::TYPE_NONE));
-    PYCO_CHECK(context, semantic::result_count(&table, none) == 0 && semantic::result_count(&table, pair) == 2 && semantic::same(semantic::result_at(&table, pair, 1), semantic::TYPE_FLOAT32));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&table, {.data = nullptr, .count = 0}, &none));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&table, {.data = parameters, .count = 2}, &pair) && semantic::intern_results(&table, {.data = parameters, .count = 2}, &pair_again));
+    PYCO_SCRIPT_CHECK(context, semantic::same(pair, pair_again) && !semantic::same(none, pair) && !semantic::same(none, semantic::TYPE_NONE));
+    PYCO_SCRIPT_CHECK(context, semantic::result_count(&table, none) == 0 && semantic::result_count(&table, pair) == 2 && semantic::same(semantic::result_at(&table, pair, 1), semantic::TYPE_FLOAT32));
     semantic::type_t full = {0};
-    PYCO_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = mutable_first, .count = 2}, pair, &full));
-    PYCO_CHECK(context, _named(context, &table, full, "function(&mutable int, float) (int, float)"));
-    PYCO_CHECK(context, semantic::parameter_count(&table, full) == 2 && semantic::same(semantic::parameter_type(&table, full, 1), semantic::TYPE_FLOAT32) && semantic::same(semantic::result_type(&table, full), pair));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = mutable_first, .count = 2}, pair, &full));
+    PYCO_SCRIPT_CHECK(context, _named(context, &table, full, "function(&mutable int, float) (int, float)"));
+    PYCO_SCRIPT_CHECK(context, semantic::parameter_count(&table, full) == 2 && semantic::same(semantic::parameter_type(&table, full, 1), semantic::TYPE_FLOAT32) && semantic::same(semantic::result_type(&table, full), pair));
     semantic::type_t nothing = {0};
-    PYCO_REQUIRE(context, semantic::intern_signature(&table, {.data = nullptr, .count = 0}, {.data = nullptr, .count = 0}, none, &nothing));
-    PYCO_CHECK(context, _named(context, &table, nothing, "function()") && _named(context, &table, none, "()") && _named(context, &table, pair, "(int, float)"));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = nullptr, .count = 0}, {.data = nullptr, .count = 0}, none, &nothing));
+    PYCO_SCRIPT_CHECK(context, _named(context, &table, nothing, "function()") && _named(context, &table, none, "()") && _named(context, &table, pair, "(int, float)"));
     // A long signature takes its operands beyond the inline buffer.
     semantic::type_t many[40] = {};
     semantic::parameter_mode_t modes[40] = {};
@@ -96,9 +97,9 @@ static void composite_types_are_interned_once(test::context_t *context)
     }
     semantic::type_t long_one = {0};
     semantic::type_t long_again = {0};
-    PYCO_REQUIRE(context, semantic::intern_signature(&table, {.data = many, .count = 40}, {.data = modes, .count = 40}, semantic::TYPE_BOOL, &long_one));
-    PYCO_REQUIRE(context, semantic::intern_signature(&table, {.data = many, .count = 40}, {.data = modes, .count = 40}, semantic::TYPE_BOOL, &long_again));
-    PYCO_CHECK(context, semantic::same(long_one, long_again) && semantic::parameter_count(&table, long_one) == 40);
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = many, .count = 40}, {.data = modes, .count = 40}, semantic::TYPE_BOOL, &long_one));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = many, .count = 40}, {.data = modes, .count = 40}, semantic::TYPE_BOOL, &long_again));
+    PYCO_SCRIPT_CHECK(context, semantic::same(long_one, long_again) && semantic::parameter_count(&table, long_one) == 40);
     _destroy(&table);
 }
 
@@ -108,29 +109,29 @@ static void features_follow_the_roadmap(test::context_t *context)
     // definitions, compile-time calls and the `math` and `strings` modules, M5 for the host and annotations, M7 for
     // coroutines. Nothing of M3's is listed, since M3 supports it.
     uint32_t count = semantic::feature_count();
-    PYCO_CHECK(context, count >= 18);
+    PYCO_SCRIPT_CHECK(context, count >= 18);
     for (uint32_t index = 0; index < count; index++)
     {
         semantic::feature_t feature = semantic::feature_at(index);
         semantic::feature_t found = semantic::feature_t::none;
         uint32_t milestone = semantic::feature_milestone(feature);
         uint32_t chapter = semantic::feature_chapter(feature);
-        PYCO_CHECK(context, semantic::feature_from_name(semantic::feature_name(feature), &found) && found == feature);
-        PYCO_CHECK(context, chapter >= 6 && chapter <= 23 && (milestone == 4 || milestone == 5 || milestone == 7));
+        PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(semantic::feature_name(feature), &found) && found == feature);
+        PYCO_SCRIPT_CHECK(context, chapter >= 6 && chapter <= 23 && (milestone == 4 || milestone == 5 || milestone == 7));
         bool host = chapter == 19 || chapter == 20;
-        PYCO_CHECK(context, milestone == (chapter == 23 ? 7u : (host ? 5u : 4u)));
+        PYCO_SCRIPT_CHECK(context, milestone == (chapter == 23 ? 7u : (host ? 5u : 4u)));
         for (uint32_t other = 0; other < index; other++)
         {
-            PYCO_CHECK(context, !core::equal(semantic::feature_name(feature), semantic::feature_name(semantic::feature_at(other))));
+            PYCO_SCRIPT_CHECK(context, !core::equal(semantic::feature_name(feature), semantic::feature_name(semantic::feature_at(other))));
         }
     }
     semantic::feature_t feature = semantic::feature_t::none;
-    PYCO_CHECK(context, !semantic::feature_from_name(core::text("modules"), &feature)); // M3's since 003/04 R6
-    PYCO_CHECK(context, semantic::feature_from_name(core::text("host_modules"), &feature) && semantic::feature_milestone(feature) == 5);
+    PYCO_SCRIPT_CHECK(context, !semantic::feature_from_name(core::text("modules"), &feature)); // M3's since 003/04 R6
+    PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text("host_modules"), &feature) && semantic::feature_milestone(feature) == 5);
     const char *const placed[] = {"vectors", "type_definitions", "compile_time_calls", "math_module", "strings_module"};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(placed); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(placed); index++)
     {
-        PYCO_CHECK(context, semantic::feature_from_name(core::text(placed[index]), &feature) && semantic::feature_milestone(feature) == 4);
+        PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text(placed[index]), &feature) && semantic::feature_milestone(feature) == 4);
     }
 }
 
@@ -205,5 +206,5 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

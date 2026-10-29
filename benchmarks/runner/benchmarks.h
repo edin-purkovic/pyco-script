@@ -1,18 +1,19 @@
 #pragma once
 // benchmarks/runner/benchmarks.h - the C++ references of the benchmarks (plans/003 11): for each, the same algorithm
-// with the same types and widths as its Pyco program, in a translation unit of its own (benchmarks/<name>/<name>.cpp),
-// each kernel noinline, its inputs read at run time and its result returned, so the C++ compiler can't fold the work
-// away. The runner (run_benchmarks.cpp) holds each Pyco result to them.
+// with the same types and widths as its Pyco Script program, in a translation unit of its own
+// (benchmarks/<name>/<name>.cpp), each kernel noinline, its inputs read at run time and its result returned, so the C++
+// compiler can't fold the work away. The runner (run_benchmarks.cpp) holds each Pyco Script result to them.
 //
 // Two references each (R3):
 // - the plain one, idiomatic C++ with no overflow checks, the baseline D3 measures against;
-// - the checked one, every integer operation Pyco checks done by `__builtin_*_overflow` and its kin, so a second
-//   ratio measures the interpreter apart from the checks Pyco's semantics owe. It returns false where Pyco traps.
+// - the checked one, every integer operation Pyco Script checks done by `__builtin_*_overflow` and its kin, so a second
+//   ratio measures the interpreter apart from the checks Pyco Script's semantics owe. It returns false where Pyco
+//   Script traps.
 // fib has a third, whose calls go through a pointer the runner holds (`fib_self`), so the compiler keeps both of
-// its calls, as Pyco makes them.
+// its calls, as Pyco Script makes them.
 //
-// A reference takes the arguments as the runner read them and gives its result's bits as pyco.h's value holds them:
-// a signed result sign-extended to 64 bits, an unsigned one zero-extended.
+// A reference takes the arguments as the runner read them and gives its result's bits as pyco_script.h's value holds
+// them: a signed result sign-extended to 64 bits, an unsigned one zero-extended.
 
 #include <stdint.h>
 
@@ -24,7 +25,7 @@
 
 namespace benchmarks
 {
-    // The checked references' arithmetic: true with the result when it fits, false where Pyco traps
+    // The checked references' arithmetic: true with the result when it fits, false where Pyco Script traps
     // (integer_overflow, or division_by_zero for a divisor of 0). clang's and gcc's builtins; MSVC's branch by wider
     // arithmetic or by bounds, unbuilt here (docs/claude/verification.md, by hand).
 #if defined(_MSC_VER)
@@ -124,7 +125,7 @@ namespace benchmarks
         return true;
     }
 
-    // A signed result's bits, sign-extended, as pyco.h's value of a signed type holds them.
+    // A signed result's bits, sign-extended, as pyco_script.h's value of a signed type holds them.
     inline uint64_t bits_of(int32_t value)
     {
         return static_cast<uint64_t>(static_cast<int64_t>(value));

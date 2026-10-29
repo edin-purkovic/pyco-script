@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # tools/verification/reversions.py: the reversion table (CLAUDE.md, "Test time goes only where it can tell something"
-# and its amendments). Every row of rows/ (rows_003_10_3_3.py and the chain it reads) takes one rule out of the tree's
+# and its amendments). Every row of rows/ (rows_004_01.py and the chain it reads) takes one rule out of the tree's
 # code, builds in a scratch tree, and runs what must catch it; a row is caught or it is a finding.
 #
 # Usage, from anywhere: python3 -I tools/verification/reversions.py <source tree> <scratch directory> [option...]
@@ -49,6 +49,9 @@ source, scratch = sys.argv[1], sys.argv[2]
 mode = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3].startswith(("worker:", "fuzz:", "generator:")) else "main"
 only = next((argument for argument in sys.argv[3:] if argument.startswith("rows:")), None)
 trial = "trial" in sys.argv[3:]
+# `preflight`: the preflight alone, then the run ends: verify.sh's first check (004-01b: its gate built and ran debug
+# for four minutes before a preflight that failed in a second).
+preflight_only = "preflight" in sys.argv[3:]
 # `resume`: pass 1's results are those its workers wrote, on the same bytes, and the table goes on from the column.
 resume = "resume" in sys.argv[3:]
 # `nofuzz`: the fuzz column carries, the spec binary it runs unchanged since its last run.
@@ -121,7 +124,8 @@ def in_passes(entry):
         return True
     return PASS_KEYS is None or entry["key"] in PASS_KEYS
 
-BUILD_ROWS = ["RU5", "EVL", "DFL", "LAY1", "COL1", "MEM1", "BR4", "DT1", "LAY2", "BR5", "BR6", "FZN1", "FZC1", "BNS1", "DN1", "DN2", "MC1", "NM7s", "C6s"]
+BUILD_ROWS = ["RU5", "EVL", "DFL", "LAY1", "COL1", "MEM1", "BR4", "DT1", "LAY2", "BR5", "BR6", "FZN1", "FZC1", "BNS1", "DN1", "DN2", "MC1",
+              "ON1", "ON2", "ON3", "ON4", "ON5", "ON6", "ON7", "OL1", "OL2", "OL3", "OL4", "NM7s", "C6s"]
 
 # Whether a build row, or a sanitize row run beside them (NM7s, C6s), runs: named in `rows:`, or in a selection's
 # `build_rows`, or every one in a full table.
@@ -130,7 +134,7 @@ def build_row_runs(key):
         return key in only[5:].split(",")
     if SELECTION is not None:
         return key in SELECTION.get("build_rows", [])
-    # `suites:` runs the sanitize row of a suite it names; the build rows carry under it, libpyco.a unchanged.
+    # `suites:` runs the sanitize row of a suite it names; the build rows carry under it, libpyco_script.a unchanged.
     return suites is None or (key == "NM7s" and "ir" in suites) or (key == "C6s" and "core" in suites)
 WORKERS = 3
 log_path = os.path.join(scratch, "reversions.log")
@@ -170,7 +174,7 @@ def run(command, timeout=900):
 
 # Our crash reports alone, by our binaries' exact names, as the other tools count them: another project's pyco-*
 # binaries write reports here too (004-00: this harness's count of any name holding "pyco" read 2, ours 0).
-OURS = re.compile(r"^pyco-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-")
+OURS = re.compile(r"^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-")
 
 def reports():
     folder = os.path.expanduser("~/Library/Logs/DiagnosticReports")
@@ -213,13 +217,13 @@ def record_times(name, stdout, row_key, growth, preset):
     if TIMES is None:
         return
     for line in stdout.split("\n"):
-        found = re.match(rf"^pyco-{name}-tests: case (\S+) took ([0-9.]+) s", line)
+        found = re.match(rf"^pyco-script-{name}-tests: case (\S+) took ([0-9.]+) s", line)
         if found:
             TIMES.write(json.dumps({"who": who.strip(), "row": row_key, "suite": name, "preset": preset, "growth": growth, "case": found.group(1), "seconds": float(found.group(2))}) + "\n")
     TIMES.flush()
 
 def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=None):
-    binary = os.path.join(work, f"build/{preset}/bin/pyco-{name}-tests")
+    binary = os.path.join(work, f"build/{preset}/bin/pyco-script-{name}-tests")
     extra = [] if growth else ["--without-growth"]
     timed = [] if fuzzing else ["--case-times"]
     command = ["perl", "-e", "alarm shift; exec @ARGV", "300", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 4", "-k", "quit", "--", binary, *extra, *timed, f"--seed={SEED}", *arguments]
@@ -231,18 +235,18 @@ def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=
         os.killpg(process.pid, signal.SIGKILL)
         stdout, stderr = process.communicate()
     # A run its limit ended, though it printed a line first, as the bytecode fuzz's census is (003-08-2's table).
-    limited = time.time() - started >= 299 and not any(line.startswith(f"pyco-{name}-tests:") and "cases" in line for line in stdout.split("\n"))
+    limited = time.time() - started >= 299 and not any(line.startswith(f"pyco-script-{name}-tests:") and "cases" in line for line in stdout.split("\n"))
     survivors = reap(binary)
     record_times(name, stdout, row_key, growth, preset)
     elapsed = f"({time.time() - started:.0f} s" + (f", {survivors} left behind and killed)" if survivors else ")")
     lines = stdout.split("\n")
     fails = sorted(set(re.sub(r"^(FAIL [a-z0-9_]+).*", r"\1", line) for line in lines if line.startswith("FAIL ")))
-    summary = [line for line in lines if line.startswith(f"pyco-{name}-tests:") and not re.match(rf"^pyco-{name}-tests: case \S+ took ", line) and ("cases" in line or "examples:" in line or (fuzzing and "the bytecode fuzz" in line))]
+    summary = [line for line in lines if line.startswith(f"pyco-script-{name}-tests:") and not re.match(rf"^pyco-script-{name}-tests: case \S+ took ", line) and ("cases" in line or "examples:" in line or (fuzzing and "the bytecode fuzz" in line))]
     summary += [line for line in lines if fuzzing and line.startswith(("the verifier's gap", "the bytecode fuzz, seed", "the generator's fuzz, seed"))]
-    summary += [line for line in lines if fuzzing and line.startswith(f"pyco-{name}-tests: the generator's census: ")]
+    summary += [line for line in lines if fuzzing and line.startswith(f"pyco-script-{name}-tests: the generator's census: ")]
     # AQ52's case's line (10-3-3): what a row's programs converted to a float, so its catch is read, not assumed.
-    summary += [line for line in lines if line.startswith(f"pyco-{name}-tests: ") and "programs of literal leaves" in line]
-    stops = [line.strip() for line in lines if "stop reason" in line or "PYCO_ASSERT failed" in line or "runtime error:" in line][:2]
+    summary += [line for line in lines if line.startswith(f"pyco-script-{name}-tests: ") and "programs of literal leaves" in line]
+    stops = [line.strip() for line in lines if "stop reason" in line or "PYCO_SCRIPT_ASSERT failed" in line or "runtime error:" in line][:2]
     # A case past the runner's own limit ends the run with its FAIL line and no summary, which is the case's catch.
     ended = [line.strip() for line in lines if "passed its time limit, so the run ends" in line][:1]
     if ended and not limited:
@@ -254,7 +258,7 @@ def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=
         # The engine's watchdog line is the catch, quoted: under lldb's `process launch -X false` the program's stderr
         # reaches lldb's stdout, so both are read. Any other such end is named for what it is and is no catch.
         status = next((match.group(1) for match in [re.search(r"exited with status = (-?\d+)", stdout)] if match), "?")
-        watchdog = [line.strip() for line in (stdout + "\n" + stderr).split("\n") if line.strip().startswith("pyco-fuzzer: ") and "passed its" in line and "bound of processor time" in line][:1]
+        watchdog = [line.strip() for line in (stdout + "\n" + stderr).split("\n") if line.strip().startswith("pyco-script-fuzzer: ") and "passed its" in line and "bound of processor time" in line][:1]
         if watchdog:
             return " ".join(fails + ["ENDED BY THE ENGINE'S WATCHDOG:"] + watchdog + [f"(its exit status {status}, no summary)", elapsed])
         return " ".join(fails + [f"ENDED BY ITS OWN EXIT, status {status}, no summary: not a catch", elapsed])
@@ -281,7 +285,7 @@ def quiet():
     return "" if load < QUIET else f" LOADED: load average {load:.1f}"
 
 def caught(result):
-    return any(text in result for text in ("FAIL ", "stop reason", "PYCO_ASSERT", "runtime error", "TIMED OUT", "AddressSanitizer", "ENDED BY THE ENGINE'S WATCHDOG"))
+    return any(text in result for text in ("FAIL ", "stop reason", "PYCO_SCRIPT_ASSERT", "runtime error", "TIMED OUT", "AddressSanitizer", "ENDED BY THE ENGINE'S WATCHDOG"))
 
 # ctest's entries matching `pattern` in the worker's tree, on `preset`: the names of those that failed, or that all
 # passed, which a row's catch reads as any other run's.
@@ -293,7 +297,7 @@ def ctest(pattern, preset="debug"):
     except subprocess.TimeoutExpired:
         return f"ctest {pattern}: TIMED OUT at 600 s"
     for binary in ("runner", "core", "vm", "diagnostics"):
-        reap(os.path.join(work, f"build/{preset}/bin/pyco-{binary}-tests"))
+        reap(os.path.join(work, f"build/{preset}/bin/pyco-script-{binary}-tests"))
     failed = sorted(set(re.findall(r"\d+ - (\S+) \(", output)))
     summary = next((line.strip() for line in output.split("\n") if "tests passed" in line), "no summary")
     shown = " ".join(f"FAIL ctest {name}" for name in failed)
@@ -308,7 +312,7 @@ CARRIED = []
 
 # AQ40 (stage 11) renamed the library's nine sources whose names repeated: a carried row keeps its text, and its file
 # is read under the new name.
-RENAMED = {f"pyco/src/{module}/{name}.cpp": f"pyco/src/{module}/{module}_{name}.cpp" for module, name in (("api", "calls"), ("semantic", "calls"), ("ir", "dump"), ("semantic", "dump"), ("syntax", "dump"), ("bytecode", "program"), ("semantic", "program"), ("bytecode", "verifier"), ("ir", "verifier"))}
+RENAMED = {f"pyco-script/src/{module}/{name}.cpp": f"pyco-script/src/{module}/{module}_{name}.cpp" for module, name in (("api", "calls"), ("semantic", "calls"), ("ir", "dump"), ("semantic", "dump"), ("syntax", "dump"), ("bytecode", "program"), ("semantic", "program"), ("bytecode", "verifier"), ("ir", "verifier"))}
 
 def row(name, path, old, new, flagged=False, suite_name="semantic", preset="debug", rewritten=False, ctest=None, also=()):
     key = name.split(" ")[0]
@@ -366,7 +370,7 @@ def run_row(entry, growth):
     for path, text in edited.items():
         open(path, "w", encoding="utf-8").write(text)
     try:
-        failed = build(f"pyco-{entry['suite']}-tests", entry["preset"])
+        failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
         if failed:
             return failed
         if entry.get("ctest"):
@@ -391,7 +395,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_003_10_3_3.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_004_01.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -405,10 +409,10 @@ def define_rows():
     PASS_KEYS = choose(ROWS)[0] if SELECTION else None
 
 
-# RU5: the interpreter linked into libpyco.a, which the dependency check must refuse; its catch is the build's failure
-# at the check, with the check's reason, so the row runs no suite. COL1 builds a suite instead, whose library the
-# column check holds, so the row shows every target held.
-def build_row(name, path, old, new, expected, target="pyco-dependency-check", checked="the dependency check"):
+# RU5: the interpreter linked into libpyco_script.a, which the dependency check must refuse; its catch is the build's
+# failure at the check, with the check's reason, so the row runs no suite. COL1 builds a suite instead, whose library
+# the column check holds, so the row shows every target held.
+def build_row(name, path, old, new, expected, target="pyco-script-dependency-check", checked="the dependency check"):
     original = open(path, encoding="utf-8").read()
     if original.count(old) != 1:
         say(f"ROW {name}: EDIT DID NOT APPLY ({original.count(old)} matches), so the row is not shown")
@@ -419,7 +423,15 @@ def build_row(name, path, old, new, expected, target="pyco-dependency-check", ch
         result = run(["cmake", "--build", "--preset", "debug", "--target", target])
         output = result.stdout + result.stderr
         lines = output.split("\n")
-        at = next((index for index, line in enumerate(lines) if expected in line), None)
+        # CMake wraps a FATAL_ERROR message at its own width, so a check's text can cross a line break (AQ59: MEM1's
+        # "share a name with another", once the rename lengthened the names before it). The expected text is looked for
+        # in the output with every run of whitespace one space, and shown from the line where it begins.
+        flat, starts = "", []
+        for text in lines:
+            starts.append(len(flat))
+            flat += " ".join(text.split()) + " "
+        found = flat.find(" ".join(expected.split()))
+        at = max(index for index, start in enumerate(starts) if start <= found) if found >= 0 else None
         line = " ".join(part.strip() for part in lines[at:at + 4]) if at is not None else ""
         say(f"ROW {name}: " + (f"BUILD REFUSED by {checked}: {line[:200]}" if result.returncode != 0 and at is not None else f"NOT CAUGHT (exit {result.returncode})"))
     finally:
@@ -475,7 +487,7 @@ def fuzz(iterations=FUZZ_ITERATIONS):
 # The generator's column (10 R11): the rows whose edit is in the IR's passes, codegen or the VM.
 def generator_row(entry):
     path = entry["path"]
-    return entry["preset"] == "debug" and (path == "pyco/src/ir/passes.cpp" or path.startswith("pyco/src/codegen/") or path == "pyco/src/vm/vm.cpp")
+    return entry["preset"] == "debug" and (path == "pyco-script/src/ir/passes.cpp" or path.startswith("pyco-script/src/codegen/") or path == "pyco-script/src/vm/vm.cpp")
 
 # The generator's fuzz on `sanitize` in this worker's tree, under the table's seed and the default per-case limit.
 def generated():
@@ -487,7 +499,7 @@ def generator_worker(k, n):
     subprocess.run(["rsync", "-rl", "--checksum", "--delete", "--exclude", "build", "--exclude", "snapshots", "--exclude", "audit", "--exclude", ".git", source + "/", work + "/"], check=True)
     os.chdir(work)
     run(["cmake", "--preset", "sanitize"])
-    failed = build("pyco-generator-tests", "sanitize")
+    failed = build("pyco-script-generator-tests", "sanitize")
     shown = "" if failed else generated()
     say(f"generator base build: {failed or 'passed'}; base generator fuzz: {shown}")
     results = open(os.path.join(scratch, f"generator_{k}.jsonl"), "w")
@@ -510,7 +522,7 @@ def generator_worker(k, n):
             time.sleep(1)
             open(entry["path"], "w", encoding="utf-8").write(edited)
             try:
-                failed = build("pyco-generator-tests", "sanitize")
+                failed = build("pyco-script-generator-tests", "sanitize")
                 result = failed if failed else generated()
             finally:
                 time.sleep(1)
@@ -526,7 +538,7 @@ def fuzz_worker(k, n):
     subprocess.run(["rsync", "-rl", "--checksum", "--delete", "--exclude", "build", "--exclude", "snapshots", "--exclude", "audit", "--exclude", ".git", source + "/", work + "/"], check=True)
     os.chdir(work)
     run(["cmake", "--preset", "sanitize"])
-    failed = build("pyco-spec-tests", "sanitize")
+    failed = build("pyco-script-spec-tests", "sanitize")
     shown = "" if failed else fuzz()
     say(f"fuzz base build: {failed or 'passed'}; base fuzz: {shown}")
     results = open(os.path.join(scratch, f"fuzz_{k}.jsonl"), "w")
@@ -557,7 +569,7 @@ def run_fuzz_row(entry):
     time.sleep(1)
     open(entry["path"], "w", encoding="utf-8").write(edited)
     try:
-        failed = build("pyco-spec-tests", "sanitize")
+        failed = build("pyco-script-spec-tests", "sanitize")
         return failed if failed else fuzz()
     finally:
         time.sleep(1)
@@ -574,6 +586,10 @@ def main():
         say("the preflight failed, so the table does not start")
         say("RUN ENDED")
         sys.exit(1)
+    if preflight_only:
+        say(f"the preflight: {' '.join(preflight)}")
+        say("RUN ENDED")
+        sys.exit(0)
     open_times()
     say(f"RUN BEGINS: the reversion table ({os.path.relpath(ROWS_FILE, HERE)}{', the selection ' + selection_path if SELECTION else ''}), and the generator's column, two passes and the fuzz column, {WORKERS} workers in pass 1 and the column, every suite with --seed={SEED}; this log" + (" (a trial: pass 1 alone)" if trial else "") + (" (resumed after pass 1, whose main process stopped)" if resume else "") + (" (the fuzz column carried)" if nofuzz else "") + (f" ({only[5:].count(',') + 1} rows named)" if only else "") + (f" (the passes on {','.join(suites)} alone)" if suites else ""))
     say(f"the preflight: {' '.join(preflight)}")
@@ -695,96 +711,150 @@ def main():
                 loaded = quiet()
                 say(f"ROW {entry['name']} (pass 2): {run_row(entry, growth=True)}{loaded}")
         if build_row_runs("RU5"):
-            build_row("RU5 the interpreter linked into the library", "CMakeLists.txt", "    pyco/src/ir/ir_dump.cpp)\n", "    pyco/src/ir/ir_dump.cpp\n    tests/interpreter/interpreter.cpp)\n", "a test's, which the library never holds")
+            build_row("RU5 the interpreter linked into the library", "CMakeLists.txt", "    pyco-script/src/ir/ir_dump.cpp)\n", "    pyco-script/src/ir/ir_dump.cpp\n    tests/interpreter/interpreter.cpp)\n", "a test's, which the library never holds")
         if build_row_runs("EVL"):
-            build_row("EVL the evaluator linked into the library", "CMakeLists.txt", "    pyco/src/bytecode/bytecode_verifier.cpp)\n", "    pyco/src/bytecode/bytecode_verifier.cpp\n    tests/evaluator/evaluator.cpp)\n", "a test's, which the library never holds")
+            build_row("EVL the evaluator linked into the library", "CMakeLists.txt", "    pyco-script/src/bytecode/bytecode_verifier.cpp)\n", "    pyco-script/src/bytecode/bytecode_verifier.cpp\n    tests/evaluator/evaluator.cpp)\n", "a test's, which the library never holds")
         if build_row_runs("DFL"):
-            build_row("DFL the differential library linked into the library", "CMakeLists.txt", "    pyco/src/codegen/codegen.cpp)\n", "    pyco/src/codegen/codegen.cpp\n    tests/differential/differential.cpp)\ntarget_include_directories(pyco-codegen PRIVATE \"${CMAKE_CURRENT_SOURCE_DIR}/tests\")\n", "a test's, which the library never holds")
+            build_row("DFL the differential library linked into the library", "CMakeLists.txt", "    pyco-script/src/codegen/codegen.cpp)\n", "    pyco-script/src/codegen/codegen.cpp\n    tests/differential/differential.cpp)\ntarget_include_directories(pyco-script-codegen PRIVATE \"${CMAKE_CURRENT_SOURCE_DIR}/tests\")\n", "a test's, which the library never holds")
         # LAY1 has a gate of its own (10-3-1b: named alone under COL1's gate, it never ran).
         if build_row_runs("LAY1"):
-            build_row("LAY1 the VM using codegen, above it", "pyco/src/vm/vm.cpp", "#include \"vm.h\"\n",
-                      "#include \"vm.h\"\n\n#include <pyco/src/codegen/codegen.h>\n\nauto *pyco_layering_probe = &pyco::codegen::generate;\n",
+            build_row("LAY1 the VM using codegen, above it", "pyco-script/src/vm/vm.cpp", "#include \"vm.h\"\n",
+                      "#include \"vm.h\"\n\n#include <pyco-script/src/codegen/codegen.h>\n\nauto *pyco_layering_probe = &pyco_script::codegen::generate;\n",
                       "a module uses one that is not below it", checked="the layering check")
         if build_row_runs("COL1"):
-            build_row("COL1 a long comment put back", "pyco/src/core/scalars.h",
+            build_row("COL1 a long comment put back", "pyco-script/src/core/scalars.h",
                       "        // `%` takes the sign of the dividend, so `a == (a / b) * b + a % b`; the smallest signed value's remainder by\n        // -1 is 0, which fits, and C leaves undefined. On floats, float_remainder.\n",
                       "        // `%` takes the sign of the dividend, so `a == (a / b) * b + a % b`; the smallest signed value's remainder by -1\n        // is 0, which fits, and C leaves undefined. On floats, float_remainder.\n",
-                      "pyco column check", target="pyco-runner-tests", checked="the column check")
+                      "pyco_script column check", target="pyco-script-runner-tests", checked="the column check")
         if build_row_runs("MEM1"):
             # AQ40: a member's name repeated, the semantic module's semantic_calls.cpp listed in the API module too, so
             # the archive holds two members of that name; the member check must refuse the archive.
-            build_row("MEM1 two members of libpyco.a of one name", "CMakeLists.txt", "    pyco/src/api/api_calls.cpp)\n", "    pyco/src/api/api_calls.cpp\n    pyco/src/semantic/semantic_calls.cpp)\n",
+            build_row("MEM1 two members of libpyco_script.a of one name", "CMakeLists.txt", "    pyco-script/src/api/api_calls.cpp)\n", "    pyco-script/src/api/api_calls.cpp\n    pyco-script/src/semantic/semantic_calls.cpp)\n",
                       "share a name with another", checked="the member check")
         if build_row_runs("BR4"):
             # The runner's dependency rule (plans/003 11 R1): the runner made to call one of the library's own
-            # functions, which pyco_benchmark_check.cmake must refuse before the runner links.
-            build_row("BR4 the benchmark runner calling the library's insides", "benchmarks/runner/run_benchmarks.cpp", "#include <pyco/pyco.h>\n",
-                      "#include <pyco/pyco.h>\n#include <pyco/src/internal.h>\n\nauto *pyco_benchmark_probe = &pyco::core::free;\n",
-                      "the runner uses", target="pyco-benchmark-tests", checked="the benchmark check")
+            # functions, which pyco_script_benchmark_check.cmake must refuse before the runner links.
+            build_row("BR4 the benchmark runner calling the library's insides", "benchmarks/runner/run_benchmarks.cpp", "#include <pyco-script/pyco_script.h>\n",
+                      "#include <pyco-script/pyco_script.h>\n#include <pyco-script/src/internal.h>\n\nauto *pyco_benchmark_probe = &pyco_script::core::free;\n",
+                      "the runner uses", target="pyco-script-benchmark-tests", checked="the benchmark check")
         if build_row_runs("DT1"):
             # AQ46: a test's namespace in a library symbol's arguments, which the Itanium ABI writes as a substitution
             # (`NS_4test`), so the mangled search passed it; the dependency check reads its tests' namespaces demangled.
             # In ir_dump.cpp, the ir module's last object, well past the archive's first member.
-            build_row("DT1 a test's namespace in a library symbol's arguments", "pyco/src/ir/ir_dump.cpp", "#include \"ir.h\"\n",
-                      "#include \"ir.h\"\n\nnamespace pyco\n{\n    namespace test\n    {\n        struct probe_t;\n    }\n    namespace ir\n    {\n        int planted(test::probe_t *probe)\n        {\n            return probe != nullptr;\n        }\n    }\n}\n",
+            build_row("DT1 a test's namespace in a library symbol's arguments", "pyco-script/src/ir/ir_dump.cpp", "#include \"ir.h\"\n",
+                      "#include \"ir.h\"\n\nnamespace pyco_script\n{\n    namespace test\n    {\n        struct probe_t;\n    }\n    namespace ir\n    {\n        int planted(test::probe_t *probe)\n        {\n            return probe != nullptr;\n        }\n    }\n}\n",
                       "a test's, which the library never holds")
         if build_row_runs("LAY2"):
             # The layering check past its lists' first elements (pyco-62, at AQ45): a module's last object, ir's
             # ir_dump.cpp, using codegen above it; LAY1 is the VM's only object.
-            build_row("LAY2 the IR's last object using codegen, above it", "pyco/src/ir/ir_dump.cpp", "#include \"ir.h\"\n",
-                      "#include \"ir.h\"\n\n#include <pyco/src/codegen/codegen.h>\n\nauto *pyco_layering_probe = &pyco::codegen::generate;\n",
+            build_row("LAY2 the IR's last object using codegen, above it", "pyco-script/src/ir/ir_dump.cpp", "#include \"ir.h\"\n",
+                      "#include \"ir.h\"\n\n#include <pyco-script/src/codegen/codegen.h>\n\nauto *pyco_layering_probe = &pyco_script::codegen::generate;\n",
                       "a module uses one that is not below it", checked="the layering check")
         if build_row_runs("BR5"):
             # AQ43: a module's type named only through a framework template, which the Itanium ABI writes as a
-            # substitution (`NS_2vm`), so a search of mangled names for `4pyco2vm` passed it; the check reads demangled.
-            build_row("BR5 the runner naming a module through pyco::test", "benchmarks/runner/run_benchmarks.cpp", "#include <pyco/pyco.h>\n",
-                      "#include <pyco/pyco.h>\n#include <pyco/src/vm/vm.h>\n\nbool pyco_benchmark_probe = pyco::test::_equal<const pyco::vm::context_t *>(nullptr, nullptr);\n",
-                      "the runner uses", target="pyco-benchmark-tests", checked="the benchmark check")
+            # substitution (`NS_2vm`), so a search of mangled names for `11pyco_script2vm` passed it; the check reads
+            # demangled.
+            build_row("BR5 the runner naming a module through pyco_script::test", "benchmarks/runner/run_benchmarks.cpp", "#include <pyco-script/pyco_script.h>\n",
+                      "#include <pyco-script/pyco_script.h>\n#include <pyco-script/src/vm/vm.h>\n\nbool pyco_benchmark_probe = pyco_script::test::_equal<const pyco_script::vm::context_t *>(nullptr, nullptr);\n",
+                      "the runner uses", target="pyco-script-benchmark-tests", checked="the benchmark check")
         if build_row_runs("BR6"):
             # 11-2: the check read only the runner's first object while COMMAND_EXPAND_LISTS split its list; a module
             # named in a reference's object, not the first, is refused only when every object is read.
             build_row("BR6 a reference's object naming a module", "benchmarks/fib/fib.cpp", "#include \"runner/benchmarks.h\"\n",
-                      "#include \"runner/benchmarks.h\"\n\n#include <pyco/src/vm/vm.h>\n\nint pyco_benchmark_probe(const pyco::vm::context_t *context)\n{\n    return context != nullptr;\n}\n",
-                      "the runner uses", target="pyco-benchmark-tests", checked="the benchmark check")
+                      "#include \"runner/benchmarks.h\"\n\n#include <pyco-script/src/vm/vm.h>\n\nint pyco_benchmark_probe(const pyco_script::vm::context_t *context)\n{\n    return context != nullptr;\n}\n",
+                      "the runner uses", target="pyco-script-benchmark-tests", checked="the benchmark check")
         if build_row_runs("FZN1"):
-            # AQ49: a test library's namespace no list named; the check holds every pyco namespace to the modules.
-            build_row("FZN1 a fuzzer's symbol defined in the IR's last object", "pyco/src/ir/ir_dump.cpp", "#include \"ir.h\"\n",
-                      "#include \"ir.h\"\n\nnamespace pyco\n{\n    namespace fuzzer\n    {\n        bool instrumented_probe()\n        {\n            return true;\n        }\n    }\n}\n",
+            # AQ49: a test library's namespace no list named; the check holds every pyco_script namespace to the
+            # modules.
+            build_row("FZN1 a fuzzer's symbol defined in the IR's last object", "pyco-script/src/ir/ir_dump.cpp", "#include \"ir.h\"\n",
+                      "#include \"ir.h\"\n\nnamespace pyco_script\n{\n    namespace fuzzer\n    {\n        bool instrumented_probe()\n        {\n            return true;\n        }\n    }\n}\n",
                       "no module of the library's")
         if build_row_runs("FZC1"):
             # AQ49: a coverage callback defined in the library, which would clash with an embedder's fuzzer.
-            build_row("FZC1 a coverage callback defined in the API's last object", "pyco/src/api/api_calls.cpp", "#include \"api.h\"\n",
+            build_row("FZC1 a coverage callback defined in the API's last object", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
                       "#include \"api.h\"\n\nextern \"C\" void __sanitizer_cov_8bit_counters_init(char *start, char *end)\n{\n    static_cast<void>(start);\n    static_cast<void>(end);\n}\n",
                       "the fuzzer's own")
         if build_row_runs("BNS1"):
-            # AQ49: a test library's namespace outside pyco, as the benchmarks' `benchmarks` is; codegen.cpp is member
-            # 48 of 51.
-            build_row("BNS1 a benchmarks:: function defined in codegen's last object", "pyco/src/codegen/codegen.cpp", "#include \"generator.h\"\n",
+            # AQ49: a test library's namespace outside pyco_script, as the benchmarks' `benchmarks` is; codegen.cpp is
+            # member 48 of 51.
+            build_row("BNS1 a benchmarks:: function defined in codegen's last object", "pyco-script/src/codegen/codegen.cpp", "#include \"generator.h\"\n",
                       "#include \"generator.h\"\n\nnamespace benchmarks\n{\n    int primes_probe(int count)\n    {\n        return count + 1;\n    }\n}\n",
-                      "not in namespace pyco")
+                      "not in namespace pyco_script")
         if build_row_runs("DN1"):
             # D8 itself (pyco-62, at 10-3-1b, whose AQ49 rewrote the loop its rules sit in): operator new in compiler.cpp,
-            # member 50 of 51, past DT1's, FZN1's and BNS1's; in pyco::api, so `(forbidden)` is its one reason.
-            build_row("DN1 operator new in the API's compiler", "pyco/src/api/compiler.cpp", "#include \"api.h\"\n",
-                      "#include \"api.h\"\n\nnamespace pyco\n{\n    namespace api\n    {\n        int *new_probe()\n        {\n            return new int(1);\n        }\n    }\n}\n",
+            # member 50 of 51, past DT1's, FZN1's and BNS1's; in pyco_script::api, so `(forbidden)` is its one reason.
+            build_row("DN1 operator new in the API's compiler", "pyco-script/src/api/compiler.cpp", "#include \"api.h\"\n",
+                      "#include \"api.h\"\n\nnamespace pyco_script\n{\n    namespace api\n    {\n        int *new_probe()\n        {\n            return new int(1);\n        }\n    }\n}\n",
                       "(forbidden)")
         if build_row_runs("DN2"):
-            # D8's allowlist: a C function it does not name, strlen, in api_calls.cpp, the last member; in pyco::api, so
-            # the plain line is its one reason.
-            build_row("DN2 strlen in the API's last object", "pyco/src/api/api_calls.cpp", "#include <string.h>\n",
-                      "#include <string.h>\n\nnamespace pyco\n{\n    namespace api\n    {\n        size_t length_probe(const char *text)\n        {\n            return strlen(text);\n        }\n    }\n}\n",
+            # D8's allowlist: a C function it does not name, strlen, in api_calls.cpp, the last member; in
+            # pyco_script::api, so the plain line is its one reason.
+            build_row("DN2 strlen in the API's last object", "pyco-script/src/api/api_calls.cpp", "#include <string.h>\n",
+                      "#include <string.h>\n\nnamespace pyco_script\n{\n    namespace api\n    {\n        size_t length_probe(const char *text)\n        {\n            return strlen(text);\n        }\n    }\n}\n",
                       "strlen")
         if build_row_runs("MC1"):
             # 10-3-2 (AQ49's ruling): source.cpp's plain memchr call back, whose libc++ const overload -O0 emits into
             # the archive; the dependency check, its exception gone, must refuse it.
-            build_row("MC1 libc++'s const memchr overload back in the source registry", "pyco/src/source/source.cpp",
+            build_row("MC1 libc++'s const memchr overload back in the source registry", "pyco-script/src/source/source.cpp",
                       "            const void *found = __builtin_memchr(text.data + from, byte, text.length - from);\n",
                       "            const void *found = memchr(text.data + from, byte, text.length - from);\n",
-                      "not in namespace pyco")
+                      "not in namespace pyco_script")
+        # 004-01 (plans/004 R5): the name check refuses each old name, past its lists' first elements: every form, in
+        # the last module's last source (api_calls.cpp), and one in the list's last file (tools/float_tables.cpp), in a
+        # benchmark's source and in a CMake file, so the list holds every file the build compiles and the CMake files.
+        if build_row_runs("ON1"):
+            build_row("ON1 the old namespace in the API's last source", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
+                      "#include \"api.h\"\n\nnamespace pyco\n{\n    int name_probe();\n}\n",
+                      "holding an old name", target="pyco-script-name-check", checked="the name check")
+        if build_row_runs("ON2"):
+            build_row("ON2 the old qualifier in the API's last source", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
+                      "#include \"api.h\"\n\nstatic_assert(sizeof(pyco::value_t) > 0, \"a probe\");\n",
+                      "holding an old name", target="pyco-script-name-check", checked="the name check")
+        if build_row_runs("ON3"):
+            build_row("ON3 a macro of the old prefix in the API's last source", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
+                      "#include \"api.h\"\n\n#define PYCO_NAME_PROBE 1\n",
+                      "holding an old name", target="pyco-script-name-check", checked="the name check")
+        if build_row_runs("ON4"):
+            build_row("ON4 the old configuration header included in the API's last source", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
+                      "#include \"api.h\"\n\n#include <pyco_config.h>\n",
+                      "holding an old name", target="pyco-script-name-check", checked="the name check")
+        if build_row_runs("ON5"):
+            build_row("ON5 a macro of the old prefix in the list's last file", "tools/float_tables.cpp", "#include <string.h>\n",
+                      "#include <string.h>\n\n#define PYCO_TABLES_PROBE 1\n",
+                      "holding an old name", target="pyco-script-name-check", checked="the name check")
+        if build_row_runs("ON6"):
+            build_row("ON6 the old qualifier in the benchmark runner", "benchmarks/runner/run_benchmarks.cpp", "#include <pyco-script/pyco_script.h>\n",
+                      "#include <pyco-script/pyco_script.h>\n\nstatic_assert(sizeof(pyco::value_t) > 0, \"a probe\");\n",
+                      "holding an old name", target="pyco-script-name-check", checked="the name check")
+        if build_row_runs("ON7"):
+            build_row("ON7 a variable of the old prefix in the tests' CMake file", "tests/CMakeLists.txt", "target_link_libraries(pyco-script-test PUBLIC pyco_script)\n",
+                      "target_link_libraries(pyco-script-test PUBLIC pyco_script)\nset(PYCO_TESTS_PROBE ON)\n",
+                      "holding an old name", target="pyco-script-name-check", checked="the name check")
+        # The built library's check (R5, the auditor's ruling): a name in the old namespace that no line spells out, the
+        # namespace made by token pasting so the name check passes it, in the archive's last member, read demangled from
+        # every symbol: an operator, whose mangled name has no length after the namespace; a template argument, inside
+        # a name of the new namespace; a local function, which `nm -g` does not list; and a symbol only needed.
+        old_namespace = "#include \"api.h\"\n\n#define PYCO_SCRIPT_PROBE_JOIN(first, second) first##second\n\nnamespace PYCO_SCRIPT_PROBE_JOIN(py, co)\n{\n"
+        if build_row_runs("OL1"):
+            build_row("OL1 an operator in the old namespace, in the API's last object", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
+                      old_namespace + "    struct planted_t\n    {\n    };\n\n    int operator+(planted_t, planted_t)\n    {\n        return 0;\n    }\n}\n",
+                      "the library's old namespace")
+        if build_row_runs("OL2"):
+            build_row("OL2 a template argument in the old namespace, in the API's last object", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
+                      old_namespace + "    struct planted_t\n    {\n    };\n}\n\nnamespace pyco_script\n{\n    namespace api\n    {\n        template <typename type_t>\n        int planted_size()\n        {\n            return static_cast<int>(sizeof(type_t));\n        }\n\n        int planted_probe()\n        {\n            return planted_size<PYCO_SCRIPT_PROBE_JOIN(py, co)::planted_t>();\n        }\n    }\n}\n",
+                      "the library's old namespace")
+        if build_row_runs("OL3"):
+            build_row("OL3 a local function in the old namespace, in the API's last object", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
+                      old_namespace + "    static int planted_local()\n    {\n        return 1;\n    }\n}\n\nnamespace pyco_script\n{\n    namespace api\n    {\n        int planted_caller()\n        {\n            return PYCO_SCRIPT_PROBE_JOIN(py, co)::planted_local();\n        }\n    }\n}\n",
+                      "the library's old namespace")
+        if build_row_runs("OL4"):
+            build_row("OL4 a symbol of the old namespace needed by the API's last object", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
+                      old_namespace + "    int planted_missing();\n}\n\nnamespace pyco_script\n{\n    namespace api\n    {\n        int planted_needing()\n        {\n            return PYCO_SCRIPT_PROBE_JOIN(py, co)::planted_missing();\n        }\n    }\n}\n",
+                      "the library's old namespace")
         # The rows that run on another preset alone, sanitize's and debug-switch's, each after its suite's base there.
         for entry in (entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)):
             run(["cmake", "--preset", entry["preset"]])
-            failed = build(f"pyco-{entry['suite']}-tests", entry["preset"])
+            failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
             say(f"{entry['preset']} base build: {failed or 'passed'}; base {entry['suite']} suite: {suite(entry['suite'], preset=entry['preset'])}")
             say(f"ROW {entry['name']}: {run_row(entry, growth=True)}")
         carried_build = [key for key in BUILD_ROWS if not build_row_runs(key)]
@@ -793,16 +863,16 @@ def main():
         if build_row_runs("NM7s"):
             # NM7 where ASan sees the shared array freed under the made function, whatever debug's allocator shows.
             run(["cmake", "--preset", "sanitize"])
-            failed = build("pyco-ir-tests", "sanitize")
+            failed = build("pyco-script-ir-tests", "sanitize")
             say(f"sanitize base build: {failed or 'passed'}; base IR suite: {suite('ir', preset='sanitize')}")
-            entry = {"name": "NM7s a body array left out of _empty_body, on sanitize", "key": "NM7s", "path": "pyco/src/ir/ir.cpp", "old": "            function->regions = {.allocator = allocator};\n", "new": "", "flagged": False, "suite": "ir", "preset": "sanitize"}
+            entry = {"name": "NM7s a body array left out of _empty_body, on sanitize", "key": "NM7s", "path": "pyco-script/src/ir/ir.cpp", "old": "            function->regions = {.allocator = allocator};\n", "new": "", "flagged": False, "suite": "ir", "preset": "sanitize"}
             say(f"ROW {entry['name']}: {run_row(entry, growth=True)}")
         if build_row_runs("C6s"):
             # C6 where the undefined behavior is seen: on arm64 the hardware gives MIN % -1 as 0, so only UBSan finds it.
             run(["cmake", "--preset", "sanitize"])
-            failed = build("pyco-core-tests", "sanitize")
+            failed = build("pyco-script-core-tests", "sanitize")
             say(f"sanitize base build: {failed or 'passed'}; base core suite: {suite('core', preset='sanitize')}")
-            entry = {"name": "C6s MIN % -1 left to C, on sanitize", "key": "C6s", "path": "pyco/src/core/scalars.h", "old": "                    if (divisor == -1)\n", "new": "                    if (false)\n", "flagged": False, "suite": "core", "preset": "sanitize"}
+            entry = {"name": "C6s MIN % -1 left to C, on sanitize", "key": "C6s", "path": "pyco-script/src/core/scalars.h", "old": "                    if (divisor == -1)\n", "new": "                    if (false)\n", "flagged": False, "suite": "core", "preset": "sanitize"}
             say(f"ROW {entry['name']}: {run_row(entry, growth=True)}")
     not_run()
     say(f"crash reports after: {reports()}")

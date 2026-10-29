@@ -1,29 +1,29 @@
 #pragma once
-// tests/vm/cases.h - the cases of pyco-vm-tests that live outside run_tests.cpp, by the file that holds them, and the
-// programs they share (programs.cpp): hand-built ones, as the bytecode suite builds them, and ones compiled from text
-// and generated, as the codegen suite generates them.
+// tests/vm/cases.h - the cases of pyco-script-vm-tests that live outside run_tests.cpp, by the file that holds them,
+// and the programs they share (programs.cpp): hand-built ones, as the bytecode suite builds them, and ones compiled
+// from text and generated, as the codegen suite generates them.
 
 #include "../bytecode/cases.h"
 #include "../ir/programs.h"
 #include "differential/differential.h"
 
-#include <pyco/src/vm/vm.h>
+#include <pyco-script/src/vm/vm.h>
 
 // build_unverified() of the bytecode suite's, then verified into `program`, its scratch from the heap; false when an
 // allocator refused, a limit was passed, or the verifier rejected it, which is printed with its rule and place.
-bool verify_hand(const pyco::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco::bytecode::verified_program_t *program);
+bool verify_hand(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::verified_program_t *program);
 // `text`, its one file main.pyco with `main` required, built into the IR, optimized when asked, and generated into
 // `program`, with debug info when asked; false, printed, when any step did not hold. The caller destroys both.
-bool generate_text(pyco::test::context_t *context, const char *text, bool optimized, bool debug, built_program_t *built, pyco::bytecode::verified_program_t *program);
+bool generate_text(pyco_script::test::context_t *context, const char *text, bool optimized, bool debug, built_program_t *built, pyco_script::bytecode::verified_program_t *program);
 // The callable function named `name`; UINT32_MAX when there is none.
-uint32_t function_named(const pyco::bytecode::verified_program_t *program, const char *name);
+uint32_t function_named(const pyco_script::bytecode::verified_program_t *program, const char *name);
 // Whether `function` of `program` runs on the VM as the trusting evaluator runs it, under `limits`, printed when not:
 // differential::vm_alike, as a host runs it, and from one register moving the stacks at every call.
-bool vm_runs_alike(pyco::test::context_t *context, const pyco::bytecode::verified_program_t *program, uint32_t function, pyco::core::view_t<const uint64_t> arguments, const pyco::evaluator::limits_t &limits, const char *name);
+bool vm_runs_alike(pyco_script::test::context_t *context, const pyco_script::bytecode::verified_program_t *program, uint32_t function, pyco_script::core::view_t<const uint64_t> arguments, const pyco_script::evaluator::limits_t &limits, const char *name);
 
 // row_tests.cpp: the VM's dispatch against the table, and every row of it held to the evaluator on samples.
-void the_vms_codes_are_the_tables(pyco::test::context_t *context);
-void every_row_runs_as_the_evaluator_runs_it(pyco::test::context_t *context);
+void the_vms_codes_are_the_tables(pyco_script::test::context_t *context);
+void every_row_runs_as_the_evaluator_runs_it(pyco_script::test::context_t *context);
 // Each engine's worst cost of a step, `--step-costs` (row_tests.cpp, limit_tests.cpp): the most nanoseconds of this
 // thread's processor time, and what took it.
 struct step_cost_t
@@ -38,27 +38,27 @@ struct step_costs_t
 };
 extern bool step_costs_asked; // set by the suite's main for `--step-costs`
 void keep_step_cost(step_cost_t *cost, double nanoseconds, const char *what);
-void step_costs_are_measured_when_asked(pyco::test::context_t *context);
+void step_costs_are_measured_when_asked(pyco_script::test::context_t *context);
 // limit_tests.cpp: the control rows' cost of a step, per step over the limit cases' functions and the widest windows.
-void calls_and_steps_cost(pyco::test::context_t *context, step_costs_t *costs);
+void calls_and_steps_cost(pyco_script::test::context_t *context, step_costs_t *costs);
 
 // limit_tests.cpp: calls, the host's limits and the interrupt, traps as values, the stacks' growth and refusals.
-void calls_and_limits_run_as_the_evaluator_runs_them(pyco::test::context_t *context);
-void a_zero_budget_is_no_budget(pyco::test::context_t *context);
-void an_interrupt_stops_the_next_step_or_call(pyco::test::context_t *context);
-void a_trap_keeps_its_call_stack(pyco::test::context_t *context);
-void the_stacks_grow_to_the_limit_and_no_further(pyco::test::context_t *context);
-void a_refused_frame_traps_out_of_memory(pyco::test::context_t *context);
-void a_refusal_anywhere_in_the_vm_ends_clean(pyco::test::context_t *context);
-void debug_builds_poison_a_new_frame(pyco::test::context_t *context);
+void calls_and_limits_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
+void a_zero_budget_is_no_budget(pyco_script::test::context_t *context);
+void an_interrupt_stops_the_next_step_or_call(pyco_script::test::context_t *context);
+void a_trap_keeps_its_call_stack(pyco_script::test::context_t *context);
+void the_stacks_grow_to_the_limit_and_no_further(pyco_script::test::context_t *context);
+void a_refused_frame_traps_out_of_memory(pyco_script::test::context_t *context);
+void a_refusal_anywhere_in_the_vm_ends_clean(pyco_script::test::context_t *context);
+void debug_builds_poison_a_new_frame(pyco_script::test::context_t *context);
 
 // stack_tests.cpp: the C++ stack a run takes, constant in the script's depth, and fib(30)'s time, printed.
-void the_cpp_stack_is_constant_in_the_depth(pyco::test::context_t *context);
-void fib_30_is_timed(pyco::test::context_t *context);
-void an_entry_is_timed(pyco::test::context_t *context);
+void the_cpp_stack_is_constant_in_the_depth(pyco_script::test::context_t *context);
+void fib_30_is_timed(pyco_script::test::context_t *context);
+void an_entry_is_timed(pyco_script::test::context_t *context);
 
-// float_tests.cpp: each entry in Pyco's float environment, whatever the host's, and the host's back after it.
-void entries_run_in_pycos_float_environment(pyco::test::context_t *context);
+// float_tests.cpp: each entry in Pyco Script's float environment, whatever the host's, and the host's back after it.
+void entries_run_in_pycos_float_environment(pyco_script::test::context_t *context);
 
 // assert_tests.cpp: what `--deliberate-<what>` runs, a verified block changed in place so the VM's debug net traps:
 // `unknown-code`, `unknown-extended-code`, `noncanonical-immediate` or `noncanonical-result`. Returns only in a build

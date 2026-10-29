@@ -4,7 +4,7 @@
 
 #include "cases.h"
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
 using bytecode::type_t;
@@ -51,12 +51,12 @@ static const int32_t TABLE[] = {0, 2};
 void the_disassembly_shows_every_format(test::context_t *context)
 {
     const hand_function_t functions[] = {
-        {.name = "formats", .parameters = {PARAMETERS, 2}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 7, .constants = {CONSTANTS, 1}, .table = {TABLE, 2}, .table_low = 3, .table_default = 5, .code = {FORMATS, PYCO_COUNT_OF(FORMATS)}, .name_range = {}, .modes = {FORMATS_MODES, 2}},
+        {.name = "formats", .parameters = {PARAMETERS, 2}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 7, .constants = {CONSTANTS, 1}, .table = {TABLE, 2}, .table_low = 3, .table_default = 5, .code = {FORMATS, PYCO_SCRIPT_COUNT_OF(FORMATS)}, .name_range = {}, .modes = {FORMATS_MODES, 2}},
         {.name = "callee", .parameters = {INT32, 1}, .results = {INT32, 1}, .write_back_count = 1, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {CALLEE, 1}, .name_range = {}, .modes = {CALLEE_MODES, 1}},
     };
     bytecode::program_t program = {};
-    PYCO_REQUIRE(context, build_hand(context->allocator, functions, PYCO_COUNT_OF(functions), false, &program));
-    PYCO_CHECK(context, disassembles_as(context, &program, R"text(function 0 formats (& int32, float64) -> (int32), frame 7
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, functions, PYCO_SCRIPT_COUNT_OF(functions), false, &program));
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, &program, R"text(function 0 formats (& int32, float64) -> (int32), frame 7
   constant 0: 0x4004000000000000
   table 0: from 3, default 5, entries 0 2
      0  load_immediate r4, int32 -1
@@ -82,6 +82,6 @@ void the_disassembly_shows_every_format(test::context_t *context)
 function 1 callee (&mutable int32) -> (int32), 1 written back, frame 1
      0  return_values r0, 1
 )text",
-                                        "every format"));
+                                               "every format"));
     bytecode::destroy(&program);
 }

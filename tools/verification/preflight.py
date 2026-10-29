@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # preflight.py <source tree> [rows:<rows file>]: the checks that need no compile, run on the source tree itself before
 # a run copies or builds from it (pyco-62's guard, after table102c's void base builds): the tree's own column check, its
-# file list the build's own (cmake/pyco_column_files.cmake, read by the check when no FILES is given); and, given a
-# rows file, every row's edit and each of its `also` edits applying exactly once to the tree. Prints PREFLIGHT PASSED,
+# file list the build's own (cmake/pyco_script_column_files.cmake, read by the check when no FILES is given); and, given
+# a rows file, every row's edit and each of its `also` edits applying exactly once to the tree. Prints PREFLIGHT PASSED,
 # or PREFLIGHT FAILED and each failure by its file and line or its row, and exits 0 or 1. A run refuses to start on 1.
 import os
 import subprocess
@@ -12,7 +12,7 @@ source = os.path.abspath(sys.argv[1])
 rows_file = next((argument[5:] for argument in sys.argv[2:] if argument.startswith("rows:")), None)
 failures = []
 
-check = subprocess.run(["cmake", f"-DROOT={source}", "-P", os.path.join(source, "cmake", "pyco_column_check.cmake")], capture_output=True, text=True)
+check = subprocess.run(["cmake", f"-DROOT={source}", "-P", os.path.join(source, "cmake", "pyco_script_column_check.cmake")], capture_output=True, text=True)
 if check.returncode != 0:
     lines = [line.strip() for line in (check.stdout + check.stderr).split("\n") if line.strip()]
     failures.append("the column check: " + " | ".join(line for line in lines if not line.startswith("CMake Error") and "(message)" not in line))
@@ -24,7 +24,7 @@ if rows_file:
     retired = {}
 
     # AQ40's renames, as the harness reads them (reversions_003_11_1.py's RENAMED).
-    renamed = {f"pyco/src/{module}/{name}.cpp": f"pyco/src/{module}/{module}_{name}.cpp" for module, name in (("api", "calls"), ("semantic", "calls"), ("ir", "dump"), ("semantic", "dump"), ("syntax", "dump"), ("bytecode", "program"), ("semantic", "program"), ("bytecode", "verifier"), ("ir", "verifier"))}
+    renamed = {f"pyco-script/src/{module}/{name}.cpp": f"pyco-script/src/{module}/{module}_{name}.cpp" for module, name in (("api", "calls"), ("semantic", "calls"), ("ir", "dump"), ("semantic", "dump"), ("syntax", "dump"), ("bytecode", "program"), ("semantic", "program"), ("bytecode", "verifier"), ("ir", "verifier"))}
 
     def row(name, path, old, new, flagged=False, suite_name="semantic", preset="debug", rewritten=False, ctest=None, also=()):
         key = name.split(" ")[0]

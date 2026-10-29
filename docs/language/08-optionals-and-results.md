@@ -1,7 +1,7 @@
 # 08 Optionals and results
 
 `?T` is a value of type `T` or nothing, and `T or E` is a value of type `T` or a failure that carries a reason of type
-`E`. They are how Pyco says a value may be missing, or that an operation may fail. There is no null: every
+`E`. They are how Pyco Script says a value may be missing, or that an operation may fail. There is no null: every
 other type always holds a value. There are no exceptions either: a failure is a value the function returns, and
 `try` passes one up in a word.
 
@@ -15,9 +15,9 @@ Optionals may nest (`??int`), as generic code produces them.
   parameter's, a result's, the other side of `==`. Where nothing gives it a type (`nothing := none`) it is an error
   (E0801) whose fix writes `?int{}`. `?T{}` is `none`.
 - **A `T` converts to `?T` wherever a `?T` is expected**: `return index` in a function that returns `?int`,
-  `maybe = 5`, an argument for a `?T` parameter. This and its twin for results ([below](#results)) are Pyco's only
-  implicit conversions: each wraps a value, loses nothing and can't be read two ways, and writing the wrapping at every
-  such place would be noise.
+  `maybe = 5`, an argument for a `?T` parameter. This and its twin for results ([below](#results)) are Pyco Script's
+  only implicit conversions: each wraps a value, loses nothing and can't be read two ways, and writing the wrapping at
+  every such place would be noise.
 - **A `?T` is not a `T`.** Using an optional where its value is needed (`find(key) + 1`) is an error (E0802) whose
   fixes unwrap it, with `??` or `if`.
 - `==` and `!=` compare optionals: equal when both are empty, or both hold equal values; `maybe == none` asks whether

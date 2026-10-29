@@ -1,62 +1,63 @@
 # Benchmarks against C++
 
-Plan 003's stage 11 (`plans/003-vertical-slice/11-benchmarks.md`). Each benchmark is a Pyco program,
+Plan 003's stage 11 (`plans/003-vertical-slice/11-benchmarks.md`). Each benchmark is a Pyco Script program,
 `<name>/<name>.pyco`, beside C++ references of the same algorithm with the same types and widths, `<name>/<name>.cpp`.
-The runner, `pyco-benchmark-tests` (`runner/`), is a host of `pyco/pyco.h` alone. The build's benchmark check
-(`cmake/pyco_benchmark_check.cmake`) holds it to that, so what it measures is what an embedder gets.
+The runner, `pyco-script-benchmark-tests` (`runner/`), is a host of `pyco-script/pyco_script.h` alone. The build's
+benchmark check (`cmake/pyco_script_benchmark_check.cmake`) holds it to that, so what it measures is what an embedder
+gets.
 
 ## Running them
 
 - **ctest** runs each benchmark at its ctest size on every preset. Each result is checked against both references and
-  against the value checked in. A time is never checked. The entries are `pyco-benchmark-<name>`,
-  `pyco-benchmark-boundary` and `pyco-benchmark-self-test`.
-- **The table:** `build/release/bin/pyco-benchmark-tests --benchmark`, on the `release` preset, with nothing else on
-  the machine. It runs every benchmark at its full size and prints a header (the machine, the OS, the compiler, the
+  against the value checked in. A time is never checked. The entries are `pyco-script-benchmark-<name>`,
+  `pyco-script-benchmark-boundary` and `pyco-script-benchmark-self-test`.
+- **The table:** `build/release/bin/pyco-script-benchmark-tests --benchmark`, on the `release` preset, with nothing else
+  on the machine. It runs every benchmark at its full size and prints a header (the machine, the OS, the compiler, the
   build, the VM's dispatch, the load), then one line for each benchmark. Each line gives the times, the least and the
   median of 5 timed runs after a warm-up, each run 50 ms at least:
   - the plain C++ reference;
   - the checked one;
   - fib's reference that keeps both calls;
-  - Pyco at O0 and optimized.
+  - Pyco Script at O0 and optimized.
 
   Then come the ratios and the result. Each time is wall time with its processor time beside it, and the runs of each
-  measurement. Last comes the boundary's cost of a call through `pyco.h`, in nanoseconds, beside a C++ call across
-  translation units. On another build the header says the times are not comparable. `--benchmark` asks for the
+  measurement. Last comes the boundary's cost of a call through `pyco_script.h`, in nanoseconds, beside a C++ call
+  across translation units. On another build the header says the times are not comparable. `--benchmark` asks for the
   performance cores and waits, five minutes at most, for the load to fall under 3, printing how long it waited. It
   fails only on a wrong result.
-- **The switch:** on `release`, `build/release/bin/pyco-benchmark-tests-switch` is the same runner linked to
-  `libpyco-switch.a`, whose VM dispatches by the switch (D8's fallback, which MSVC always builds), so its table is a
-  host's on that dispatch. Its header names the dispatch, and ctest runs each benchmark on it too
-  (`pyco-benchmark-switch-<name>`).
+- **The switch:** on `release`, `build/release/bin/pyco-script-benchmark-tests-switch` is the same runner linked to
+  `libpyco-script-switch.a`, whose VM dispatches by the switch (D8's fallback, which MSVC always builds), so its table
+  is a host's on that dispatch. Its header names the dispatch, and ctest runs each benchmark on it too
+  (`pyco-script-benchmark-switch-<name>`).
 - **The figures kept:** `benchmarks/m3-baseline.txt` is a `--benchmark` run's own output, its header naming the
   machine, the OS, the compiler, the build and the dispatch; `benchmarks/m3-baseline-switch.txt` is the switch
   runner's, each recorded at 11-2. `--benchmark --against=benchmarks/m3-baseline.txt` sets
-  each benchmark's Pyco optimized and C++ least times beside the recorded ones. It says when the machine or the
+  each benchmark's Pyco Script optimized and C++ least times beside the recorded ones. It says when the machine or the
   compiler differs, since the figures then don't compare.
 - **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS
   ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
-  C++ reference's. Nothing is installed, and nothing is linked into Pyco.
+  C++ reference's. Nothing is installed, and nothing is linked into Pyco Script.
 
 ## The guards
 
 Each benchmark's line in `--benchmark` is followed by its guards, printed and never failing on a time (D3, V10):
-- **Growth:** the plain reference and Pyco at O0 are timed again at the benchmark's guard size, about an eighth of
-  the full size's work. The reference's growth must be a quarter of Pyco's at least. Pyco at O0 runs every loop and
-  call as written, in M6 as in M3, so its growth measures the work. A reference the C++ compiler folded, a loop closed
-  into a formula, grows by far less.
-- **The floors:** the plain reference at 10 ms at least, and Pyco optimized at 1 s at most.
-- **The boundary's share:** one call through `pyco.h` under 1% of each benchmark's time, checked once the boundary
-  is timed.
+- **Growth:** the plain reference and Pyco Script at O0 are timed again at the benchmark's guard size, about an eighth
+  of the full size's work. The reference's growth must be a quarter of Pyco Script's at least. Pyco Script at O0 runs
+  every loop and call as written, in M6 as in M3, so its growth measures the work. A reference the C++ compiler folded,
+  a loop closed into a formula, grows by far less.
+- **The floors:** the plain reference at 10 ms at least, and Pyco Script optimized at 1 s at most.
+- **The boundary's share:** one call through `pyco_script.h` under 1% of each benchmark's time, checked once the
+  boundary is timed.
 
 A guard that fails prints a WARNING line, which the stage's note must answer. The self-test checks each guard on
 times given, so no clock decides whether a guard works.
 
 ## The boundary's parts
 
-A call through `pyco.h` is the VM's entry, Pyco's float environment around it, and the handle's and arguments'
-checks:
-- the entry alone is `an_entry_is_timed` in `pyco-vm-tests`;
-- the float environment is `entries_run_in_pycos_float_environment`, the host's environment Pyco's and not;
+A call through `pyco_script.h` is the VM's entry, Pyco Script's float environment around it, and the handle's and
+arguments' checks:
+- the entry alone is `an_entry_is_timed` in `pyco-script-vm-tests`;
+- the float environment is `entries_run_in_pycos_float_environment`, the host's environment Pyco Script's and not;
 - the checks are the rest of `the_boundary_is_timed`'s figure.
 
 The note of a stage that measures sets the three side by side.
@@ -74,8 +75,8 @@ The note of a stage that measures sets the three side by side.
 | hash, FNV-1a by `wrapping_mul` | `hash(count int) uint32` | 20000000 | 10000, 268611349 | 5000, 2368165789 |
 | mandelbrot, float64, 100 iterations | `mandelbrot(size int) int` | 500 | 40, 423 | 20, 110 |
 
-- **Full sizes:** each is the least at which the plain C++ reference takes 10 ms or more and Pyco optimized 1 s or
-  less, on `release` at 11-1 (Apple M4 Pro). The auditor's preview sizes were the start, and five were raised: tak
+- **Full sizes:** each is the least at which the plain C++ reference takes 10 ms or more and Pyco Script optimized 1 s
+  or less, on `release` at 11-1 (Apple M4 Pro). The auditor's preview sizes were the start, and five were raised: tak
   from 24, 16, 8 (1.54 ms in C++), loops from 3000, primes from 200000, hash from 10000000 and mandelbrot from 400.
 - **The ctest sizes' results** are the auditor's run of the references, and the runner checks them against the
   references at every run.
@@ -85,17 +86,18 @@ The note of a stage that measures sets the three side by side.
 ## The references
 
 - **Plain:** idiomatic C++ with no overflow checks, the baseline D3 measures against.
-- **Checked:** every integer operation Pyco checks goes through `__builtin_*_overflow` and its kin. It returns false
-  where Pyco traps, so its ratio measures the interpreter apart from the checks Pyco's semantics owe. fib_iterative
-  and hash have nothing Pyco checks (`wrapping_add`, `wrapping_mul`), so their checked references are the plain ones.
+- **Checked:** every integer operation Pyco Script checks goes through `__builtin_*_overflow` and its kin. It returns
+  false where Pyco Script traps, so its ratio measures the interpreter apart from the checks Pyco Script's semantics
+  owe. fib_iterative and hash have nothing Pyco Script checks (`wrapping_add`, `wrapping_mul`), so their checked
+  references are the plain ones.
 - **fib's both-calls reference** recurses through `benchmarks::fib_self`, a volatile pointer. So the compiler can't see
-  the callee, and it keeps both calls, as Pyco makes them, with link-time optimization too.
+  the callee, and it keeps both calls, as Pyco Script makes them, with link-time optimization too.
 - Each is built with the library's flags (`-O3` on `release`, `-ffp-contract=off`), in a translation unit of its own,
   each kernel `noinline`. Its inputs are read at run time and its result is returned.
 
 What the compiler did with each, read from `otool -tV` of the `release` objects at 11-1:
 - **fib:** the plain reference calls itself once and turns its second call into a loop, so it makes about half of
-  Pyco's calls. The checked reference keeps both calls.
+  Pyco Script's calls. The checked reference keeps both calls.
 - **tak:** keeps its calls of itself.
 - **The loops** (loops, primes, collatz, hash, mandelbrot, fib_iterative): none is vectorized, since no reference has
   a vector instruction. Whether a loop was closed into a formula is what 11-2's growth guard measures; it isn't read

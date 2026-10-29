@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace spec
     {
@@ -886,4 +886,4 @@ namespace pyco
             return false;
         }
     } // namespace spec
-} // namespace pyco
+} // namespace pyco_script

@@ -43,8 +43,8 @@ adds the constraint it needs.
 | An interface | Its methods, called with no dynamic dispatch |
 
 Several constraints combine with `+`: `[T: ordered + hashable]`. These five names are built in, in the universe scope
-([02](02-declarations-and-scopes.md#the-universe-scope)). Old Pyco Script's `max[T]` compared two unconstrained values
-with `>`; in Pyco that needs `[T: ordered]`.
+([02](02-declarations-and-scopes.md#the-universe-scope)). The old engine's scripting language's `max[T]` compared two
+unconstrained values with `>`; in Pyco Script that needs `[T: ordered]`.
 
 ## Type arguments
 

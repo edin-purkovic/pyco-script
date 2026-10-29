@@ -15,7 +15,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::format_t;
 using bytecode::type_class_t;
 using bytecode::type_t;
@@ -141,7 +141,7 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
         {
             // Only a step, a call and `trap` raise a trap no evaluator computes: the limits' and `assert`'s.
             bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap;
-            PYCO_CHECK(context, control || info.traps == 0);
+            PYCO_SCRIPT_CHECK(context, control || info.traps == 0);
             continue;
         }
         _trap_check_t check = {.random = random, .reported = 0, .foreign = false, .evaluations = 0};
@@ -152,7 +152,7 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
         {
             printf("%.*s: its row gives traps 0x%x, and the evaluator reported 0x%x over %u evaluations\n", static_cast<int>(info.name.length), info.name.data, info.traps, check.reported, check.evaluations);
         }
-        PYCO_CHECK(context, held);
+        PYCO_SCRIPT_CHECK(context, held);
     }
 }
 
@@ -176,7 +176,7 @@ static void _print_free_pairs(_agreement_t *agreement)
     if (agreement->started && agreement->free_pairs->bytes.count > 0)
     {
         const ir::operation_info_t &info = ir::operation_info(agreement->opcode);
-        printf("pyco-bytecode-tests: free %.*s:%.*s\n", static_cast<int>(info.name.length), info.name.data, static_cast<int>(agreement->free_pairs->bytes.count), agreement->free_pairs->bytes.data);
+        printf("pyco-script-bytecode-tests: free %.*s:%.*s\n", static_cast<int>(info.name.length), info.name.data, static_cast<int>(agreement->free_pairs->bytes.count), agreement->free_pairs->bytes.data);
         core::clear(agreement->free_pairs);
     }
 }
@@ -216,7 +216,7 @@ void the_table_agrees_with_the_irs(test::context_t *context)
     static _agreement_t agreement = {};
     core::string_builder_t free_pairs = {.bytes = {.allocator = context->allocator}};
     agreement = {.chosen = {}, .traps = {}, .pairs = 0, .free = 0, .held = true, .started = false, .opcode = {}, .free_pairs = &free_pairs};
-    PYCO_REQUIRE(context, bytecode::opcode_count() <= PYCO_COUNT_OF(agreement.chosen) && ir::opcode_count() <= PYCO_COUNT_OF(agreement.traps));
+    PYCO_SCRIPT_REQUIRE(context, bytecode::opcode_count() <= PYCO_SCRIPT_COUNT_OF(agreement.chosen) && ir::opcode_count() <= PYCO_SCRIPT_COUNT_OF(agreement.traps));
     test::random_t random = {.state = test::seed(context)};
     visit_ir_pairs(&random, _agree, &agreement);
     _print_free_pairs(&agreement);
@@ -240,9 +240,9 @@ void the_table_agrees_with_the_irs(test::context_t *context)
             agreement.held = false;
         }
     }
-    printf("%s: %u pairs of the IR's operations and types, %u of them free conversions\n", "pyco-bytecode-tests", agreement.pairs, agreement.free);
+    printf("%s: %u pairs of the IR's operations and types, %u of them free conversions\n", "pyco-script-bytecode-tests", agreement.pairs, agreement.free);
     core::destroy(&free_pairs);
-    PYCO_CHECK(context, agreement.held);
+    PYCO_SCRIPT_CHECK(context, agreement.held);
 }
 
 // ---- the pages ------------------------------------------------------------------------------------------------------
@@ -263,42 +263,42 @@ void the_pages_hold_their_rows(test::context_t *context)
         counts[page]++;
         held = held && (info.page == bytecode::page_t::primary || info.format == format_t::ab || info.format == format_t::abc || info.format == format_t::abc_count);
     }
-    PYCO_CHECK(context, held);
-    PYCO_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));
-    PYCO_CHECK(context, bytecode::opcode_info(bytecode::opcode_t::extended).page == bytecode::page_t::primary);
+    PYCO_SCRIPT_CHECK(context, held);
+    PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));
+    PYCO_SCRIPT_CHECK(context, bytecode::opcode_info(bytecode::opcode_t::extended).page == bytecode::page_t::primary);
     bytecode::opcode_t none = bytecode::opcode_t::extended;
-    PYCO_CHECK(context, counts[0] == 256 || !bytecode::opcode_at(bytecode::page_t::primary, static_cast<uint8_t>(counts[0]), &none));
-    PYCO_CHECK(context, counts[1] == 256 || !bytecode::opcode_at(bytecode::page_t::extended, static_cast<uint8_t>(counts[1]), &none));
+    PYCO_SCRIPT_CHECK(context, counts[0] == 256 || !bytecode::opcode_at(bytecode::page_t::primary, static_cast<uint8_t>(counts[0]), &none));
+    PYCO_SCRIPT_CHECK(context, counts[1] == 256 || !bytecode::opcode_at(bytecode::page_t::extended, static_cast<uint8_t>(counts[1]), &none));
     // The counts, for the note to record, with the primary codes left for M4.
-    printf("pyco-bytecode-tests: %u opcodes: %u primary, %u of 256 codes left; %u extended\n", bytecode::opcode_count(), counts[0], 256 - counts[0], counts[1]);
+    printf("pyco-script-bytecode-tests: %u opcodes: %u primary, %u of 256 codes left; %u extended\n", bytecode::opcode_count(), counts[0], 256 - counts[0], counts[1]);
 }
 
 void types_and_traps_are_the_irs(test::context_t *context)
 {
     // The traps by name and in order, and the types in core's order with their spellings (03).
-    PYCO_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::out_of_memory) + 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::out_of_memory) + 1);
     for (uint32_t index = 0; index < bytecode::TRAP_COUNT; index++)
     {
-        PYCO_CHECK(context, core::equal(bytecode::trap_name(static_cast<bytecode::trap_t>(index)), ir::trap_name(static_cast<ir::trap_t>(index))));
-        PYCO_CHECK_EQUAL(context, bytecode::trap_bit(static_cast<bytecode::trap_t>(index)), ir::trap_bit(static_cast<ir::trap_t>(index)));
+        PYCO_SCRIPT_CHECK(context, core::equal(bytecode::trap_name(static_cast<bytecode::trap_t>(index)), ir::trap_name(static_cast<ir::trap_t>(index))));
+        PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::trap_bit(static_cast<bytecode::trap_t>(index)), ir::trap_bit(static_cast<ir::trap_t>(index)));
     }
     // The operations that raise a trap no evaluator computes, which codegen lowers each to the row of its name, raise
     // the same kinds in both tables (G3): a step the budget's, a call the depth's and the room's too, `trap` assert's.
     const ir::opcode_t controls[] = {ir::opcode_t::step, ir::opcode_t::call, ir::opcode_t::trap};
     const bytecode::opcode_t rows[] = {bytecode::opcode_t::step, bytecode::opcode_t::call, bytecode::opcode_t::trap};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(controls); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(controls); index++)
     {
-        PYCO_CHECK_EQUAL(context, bytecode::opcode_info(rows[index]).traps, ir::operation_info(controls[index]).traps);
+        PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::opcode_info(rows[index]).traps, ir::operation_info(controls[index]).traps);
     }
     for (uint32_t index = ir::TYPE_BOOL._value; index < ir::TYPE_COUNT; index++)
     {
         ir::type_t type = {index};
-        PYCO_CHECK(context, core::equal(bytecode::type_name(static_cast<type_t>(static_cast<uint32_t>(ir::scalar_kind(type)))), ir::type_name(type)));
+        PYCO_SCRIPT_CHECK(context, core::equal(bytecode::type_name(static_cast<type_t>(static_cast<uint32_t>(ir::scalar_kind(type)))), ir::type_name(type)));
     }
     // Canonical bits as the IR's constants hold them, and an immediate's extension.
-    PYCO_CHECK(context, bytecode::is_canonical(type_t::int8, UINT64_MAX) && !bytecode::is_canonical(type_t::int8, 0xFF) && bytecode::is_canonical(type_t::uint8, 0xFF) && !bytecode::is_canonical(type_t::uint8, UINT64_MAX));
-    PYCO_CHECK(context, bytecode::is_canonical(type_t::boolean, 1) && !bytecode::is_canonical(type_t::boolean, 2) && !bytecode::is_canonical(type_t::float32, 1ull << 32) && bytecode::is_canonical(type_t::float64, UINT64_MAX));
-    PYCO_CHECK(context, bytecode::extend(type_t::int32, 0xFFFFFFFF) == UINT64_MAX && bytecode::extend(type_t::uint32, 0xFFFFFFFF) == 0xFFFFFFFF && bytecode::extend(type_t::float32, 0x80000000) == 0x80000000);
+    PYCO_SCRIPT_CHECK(context, bytecode::is_canonical(type_t::int8, UINT64_MAX) && !bytecode::is_canonical(type_t::int8, 0xFF) && bytecode::is_canonical(type_t::uint8, 0xFF) && !bytecode::is_canonical(type_t::uint8, UINT64_MAX));
+    PYCO_SCRIPT_CHECK(context, bytecode::is_canonical(type_t::boolean, 1) && !bytecode::is_canonical(type_t::boolean, 2) && !bytecode::is_canonical(type_t::float32, 1ull << 32) && bytecode::is_canonical(type_t::float64, UINT64_MAX));
+    PYCO_SCRIPT_CHECK(context, bytecode::extend(type_t::int32, 0xFFFFFFFF) == UINT64_MAX && bytecode::extend(type_t::uint32, 0xFFFFFFFF) == 0xFFFFFFFF && bytecode::extend(type_t::float32, 0x80000000) == 0x80000000);
 }
 
 // The type whose canonical bits a set is: the first of type_t's order with that set.
@@ -341,7 +341,7 @@ void class_rows_are_closed_on_their_sets(test::context_t *context)
         {
             printf("%.*s: a class row of a format the case does not sample\n", static_cast<int>(info.name.length), info.name.data);
         }
-        PYCO_CHECK(context, sampled);
+        PYCO_SCRIPT_CHECK(context, sampled);
         for (uint32_t set_index = 0; set_index < bytecode::TYPE_SET_COUNT && sampled; set_index++)
         {
             bytecode::type_set_t set = static_cast<bytecode::type_set_t>(set_index);
@@ -352,7 +352,7 @@ void class_rows_are_closed_on_their_sets(test::context_t *context)
             sets++;
             const bytecode::type_set_t operands[3] = {set, set, set};
             bytecode::type_set_t written = bytecode::type_set_t::all;
-            PYCO_CHECK(context, bytecode::result_set(instruction, operands, count, &written));
+            PYCO_SCRIPT_CHECK(context, bytecode::result_set(instruction, operands, count, &written));
             uint64_t values[SAMPLES] = {};
             uint32_t total = sample_values(_type_of_set(set), &random, values);
             uint32_t limit = count == 3 && total > 16 ? 16 : total;
@@ -375,9 +375,9 @@ void class_rows_are_closed_on_their_sets(test::context_t *context)
                     closed = false;
                 }
             }
-            PYCO_CHECK(context, closed);
+            PYCO_SCRIPT_CHECK(context, closed);
         }
     }
-    printf("pyco-bytecode-tests: class rows closed: %u rows over %u of their sets, %llu evaluations\n", rows, sets, static_cast<unsigned long long>(evaluations));
-    PYCO_CHECK(context, rows > 0);
+    printf("pyco-script-bytecode-tests: class rows closed: %u rows over %u of their sets, %llu evaluations\n", rows, sets, static_cast<unsigned long long>(evaluations));
+    PYCO_SCRIPT_CHECK(context, rows > 0);
 }

@@ -1,9 +1,10 @@
 #pragma once
-// tests/fuzzer/fuzzer.h - the coverage-guided fuzzer of Pyco's own (plans/003 10-3, R13, R16-R25), the `pyco-fuzzer`
-// library, outside libpyco.a as every test library is. The instrumentation is the compiler's: on the `fuzz` preset the
-// library's modules are built with `-fsanitize-coverage=inline-8bit-counters,pc-table,trace-cmp`, and the callbacks
-// they call are defined here (callbacks.cpp), so no runtime is linked and no outside code enters the build (R13). The
-// engine is the loop around them (engine.cpp):
+// tests/fuzzer/fuzzer.h - the coverage-guided fuzzer of Pyco Script's own (plans/003 10-3, R13, R16-R25), the
+// `pyco-script-fuzzer` library, outside libpyco_script.a as every test library is. The instrumentation is the
+// compiler's: on the `fuzz` preset the library's modules are built with
+// `-fsanitize-coverage=inline-8bit-counters,pc-table,trace-cmp`, and the callbacks they call are defined here
+// (callbacks.cpp), so no runtime is linked and no outside code enters the build (R13). The engine is the loop around
+// them (engine.cpp):
 // - feedback: each counter's hits bucketed (1, 2, 3, 4-7, 8-15, 16-31, 32-127, 128 and more), and an input kept when
 //   it gives any counter a bucket it never had;
 // - scheduling: the next input's base drawn from the corpus by weight, favouring the entries that added the most and
@@ -19,9 +20,9 @@
 
 #include "test/test.h"
 
-#include <pyco/src/internal.h>
+#include <pyco-script/src/internal.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace fuzzer
     {
@@ -180,9 +181,9 @@ namespace pyco
 
         // ---- the dictionary (dictionary.cpp) ----------------------------------------------------------------------
 
-        // Pyco's own words: every token whose spelling the lexer's table (syntax/tokens.inc) gives in backquotes, the
-        // keywords, the operators and the punctuation, without them (R18), for the source target. Views into static
-        // text, `count` of them.
+        // Pyco Script's own words: every token whose spelling the lexer's table (syntax/tokens.inc) gives in
+        // backquotes, the keywords, the operators and the punctuation, without them (R18), for the source target. Views
+        // into static text, `count` of them.
         const core::string_view_t *pyco_dictionary(uint32_t *count);
     } // namespace fuzzer
-} // namespace pyco
+} // namespace pyco_script

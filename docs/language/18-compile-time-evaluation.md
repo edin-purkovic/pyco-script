@@ -18,8 +18,8 @@ field's default ([06](06-structs-and-methods.md#struct-definitions)), an enum ca
 - conversions, and the scalar functions and deliberate conversions of the universe scope;
 - struct, vector, array and map literals whose parts are constant;
 - a field, a component, an element or a slice of a constant;
-- an interpolated string whose parts are all constant: formatting is Pyco's own, so it gives the same text at compile
-  time as at run time ([10](10-strings.md#format-specifiers));
+- an interpolated string whose parts are all constant: formatting is Pyco Script's own, so it gives the same text at
+  compile time as at run time ([10](10-strings.md#format-specifiers));
 - **calls** ([below](#calls-at-compile-time)).
 
 Anything else in one, such as a local, a parameter or `this`, is an error (E0209). A constant's type follows 02's rules:

@@ -1,0 +1,238 @@
+// ir/ir.cpp - the IR's types, traps and operation table (ir.h, operations.inc), and a program's lifetime.
+
+#include "ir.h"
+
+namespace pyco_script
+{
+    namespace ir
+    {
+        // ---- types --------------------------------------------------------------------------------------------------
+
+        static const char *const TYPE_NAMES[TYPE_COUNT] = {"none", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64"};
+        static const uint32_t BIT_WIDTHS[TYPE_COUNT] = {0, 8, 8, 16, 32, 64, 8, 16, 32, 64, 32, 64};
+
+        bool is_scalar(type_t type)
+        {
+            return type._value >= TYPE_BOOL._value && type._value <= TYPE_FLOAT64._value;
+        }
+
+        bool is_integer(type_t type)
+        {
+            return type._value >= TYPE_INT8._value && type._value <= TYPE_UINT64._value;
+        }
+
+        bool is_signed(type_t type)
+        {
+            return type._value >= TYPE_INT8._value && type._value <= TYPE_INT64._value;
+        }
+
+        bool is_float(type_t type)
+        {
+            return same(type, TYPE_FLOAT32) || same(type, TYPE_FLOAT64);
+        }
+
+        uint32_t bit_width(type_t type)
+        {
+            return type._value < TYPE_COUNT ? BIT_WIDTHS[type._value] : 0;
+        }
+
+        core::scalar_kind_t scalar_kind(type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_scalar(type), "a scalar type");
+            // The scalar types follow core's kinds' order, from bool on.
+            return static_cast<core::scalar_kind_t>(type._value - TYPE_BOOL._value);
+        }
+
+        static_assert(static_cast<uint32_t>(core::scalar_kind_t::float64) == TYPE_FLOAT64._value - TYPE_BOOL._value, "the IR's scalar types follow core's kinds");
+        static_assert(static_cast<uint32_t>(core::scalar_kind_t::uint8) == TYPE_UINT8._value - TYPE_BOOL._value, "the IR's scalar types follow core's kinds");
+
+        core::string_view_t type_name(type_t type)
+        {
+            return core::text(type._value < TYPE_COUNT ? TYPE_NAMES[type._value] : "?");
+        }
+
+        type_t type_of(semantic::type_t type)
+        {
+            // The checker's scalar handles follow the IR's, one place on.
+            static_assert(semantic::TYPE_FLOAT64._value - semantic::TYPE_BOOL._value == TYPE_FLOAT64._value - TYPE_BOOL._value, "the checker's scalar types follow the IR's");
+            if (!semantic::is_scalar(type))
+            {
+                return TYPE_NONE;
+            }
+            return {type._value - semantic::TYPE_BOOL._value + TYPE_BOOL._value};
+        }
+
+        // ---- traps --------------------------------------------------------------------------------------------------
+
+        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory"};
+
+        core::string_view_t trap_name(trap_t trap)
+        {
+            uint32_t index = static_cast<uint32_t>(trap);
+            return core::text(index < PYCO_SCRIPT_COUNT_OF(TRAP_NAMES) ? TRAP_NAMES[index] : "?");
+        }
+
+        trap_t trap_of(core::scalar_trap_t trap)
+        {
+            switch (trap)
+            {
+            case core::scalar_trap_t::none:
+                return trap_t::none;
+            case core::scalar_trap_t::integer_overflow:
+                return trap_t::integer_overflow;
+            case core::scalar_trap_t::division_by_zero:
+                return trap_t::division_by_zero;
+            case core::scalar_trap_t::shift_out_of_range:
+                return trap_t::shift_out_of_range;
+            case core::scalar_trap_t::conversion_out_of_range:
+                return trap_t::conversion_out_of_range;
+            }
+            PYCO_SCRIPT_ASSERT(false, "a scalar trap");
+            return trap_t::none;
+        }
+
+        // ---- operations ---------------------------------------------------------------------------------------------
+
+        // The table's last column names one of core's operations, or `none`, which is none of them.
+        namespace _evaluations
+        {
+            using enum core::operation_t;
+            constexpr core::operation_t none = static_cast<core::operation_t>(UINT32_MAX);
+        } // namespace _evaluations
+
+        static const operation_info_t OPERATIONS[] = {
+#define PYCO_SCRIPT_OPERATION(name, dump_name, form, operand_types, traps, evaluated) {core::text(dump_name), form_t::form, operand_types_t::operand_types, traps, _evaluations::evaluated != _evaluations::none, _evaluations::evaluated},
+#include "operations.inc"
+#undef PYCO_SCRIPT_OPERATION
+        };
+
+        const operation_info_t &operation_info(opcode_t opcode)
+        {
+            uint32_t index = static_cast<uint32_t>(opcode);
+            PYCO_SCRIPT_ASSERT(index < PYCO_SCRIPT_COUNT_OF(OPERATIONS), "an opcode");
+            return OPERATIONS[index];
+        }
+
+        uint32_t opcode_count()
+        {
+            return PYCO_SCRIPT_COUNT_OF(OPERATIONS);
+        }
+
+        bool is_terminator(opcode_t opcode)
+        {
+            switch (operation_info(opcode).form)
+            {
+            case form_t::jump:
+            case form_t::branch:
+            case form_t::switch_branch:
+            case form_t::return_values:
+            case form_t::trap:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        bool has_effect(opcode_t opcode)
+        {
+            const operation_info_t &info = operation_info(opcode);
+            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call;
+        }
+
+        // Whether `to` holds every value of the integer type `from`: the same signedness and at least its width, or
+        // an unsigned type into a wider signed one.
+        static bool _holds(type_t to, type_t from)
+        {
+            if (is_signed(to) == is_signed(from))
+            {
+                return bit_width(to) >= bit_width(from);
+            }
+            return is_signed(to) && bit_width(to) > bit_width(from);
+        }
+
+        bool converts(opcode_t opcode, type_t from, type_t to)
+        {
+            if (!is_scalar(from) || !is_scalar(to) || same(from, to))
+            {
+                return false; // the same type is the value itself, which builds nothing
+            }
+            switch (opcode)
+            {
+            case opcode_t::convert:
+                // 03's table where nothing traps: a bool to a number, an integer to one that holds it or to a float,
+                // and a float to the other float.
+                if (same(to, TYPE_BOOL))
+                {
+                    return false;
+                }
+                if (same(from, TYPE_BOOL) || (is_integer(from) && is_float(to)) || (is_float(from) && is_float(to)))
+                {
+                    return true;
+                }
+                return is_integer(from) && is_integer(to) && _holds(to, from);
+            case opcode_t::convert_checked:
+                // Where it may trap: an integer to one that may not hold it, and a float to an integer.
+                return is_integer(to) && ((is_integer(from) && !_holds(to, from)) || is_float(from));
+            case opcode_t::saturating_convert:
+                // To an integer from an integer or a float, or float64 to float32 (03 "Deliberate conversions").
+                return (is_integer(to) && (is_integer(from) || is_float(from))) || (same(to, TYPE_FLOAT32) && same(from, TYPE_FLOAT64));
+            case opcode_t::wrapping_convert:
+                return is_integer(to) && is_integer(from);
+            case opcode_t::bit_cast:
+                return !same(to, TYPE_BOOL) && !same(from, TYPE_BOOL) && bit_width(to) == bit_width(from);
+            default:
+                return false;
+            }
+        }
+
+        // ---- programs -----------------------------------------------------------------------------------------------
+
+        void _empty_body(function_t *function, const allocator_t *allocator, uint64_t map_seed)
+        {
+            function->values = {.allocator = allocator};
+            function->blocks = {.allocator = allocator};
+            function->instructions = {.allocator = allocator};
+            function->operands = {.allocator = allocator};
+            function->edges = {.allocator = allocator};
+            function->arguments = {.allocator = allocator};
+            function->regions = {.allocator = allocator};
+            function->_constants = {.allocator = allocator, .seed = map_seed};
+        }
+
+        void _destroy_body(function_t *function)
+        {
+            core::destroy(&function->values);
+            core::destroy(&function->blocks);
+            core::destroy(&function->instructions);
+            core::destroy(&function->operands);
+            core::destroy(&function->edges);
+            core::destroy(&function->arguments);
+            core::destroy(&function->regions);
+            core::destroy(&function->_constants);
+        }
+
+        void destroy(program_t *program)
+        {
+            for (uint32_t index = 0; index < program->functions.count; index++)
+            {
+                _destroy_body(&program->functions.data[index]);
+            }
+            core::destroy(&program->functions);
+            core::destroy(&program->types);
+            core::destroy(&program->modes);
+            core::destroy(&program->module_paths);
+            core::destroy(&program->_by_symbol);
+        }
+
+        bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index)
+        {
+            const uint32_t *found = core::find(&program->_by_symbol, symbol._value);
+            if (!found)
+            {
+                return false;
+            }
+            *index = *found;
+            return true;
+        }
+    } // namespace ir
+} // namespace pyco_script

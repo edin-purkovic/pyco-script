@@ -1,7 +1,7 @@
 #pragma once
 // generator/generator.h - the program generator (plans/003 10 R1): random programs of M3's subset, as source text, for
-// the fuzzes' oracle (tests/generator/) and for the spec suite's mutators. A test library, never part of libpyco.a,
-// which the dependency check holds, as it holds the interpreter and the evaluator.
+// the fuzzes' oracle (tests/generator/) and for the spec suite's mutators. A test library, never part of
+// libpyco_script.a, which the dependency check holds, as it holds the interpreter and the evaluator.
 //
 // A program is one or more files: `main.pyco`, with `main` its entry, and modules `m_<k>.pyco` it imports. It is drawn
 // under a swarm mask of features (R1), so each program uses some of them and rare pairs come up often. Every name is
@@ -19,10 +19,10 @@
 
 #include "test/test.h"
 
-#include <pyco/src/internal.h>
-#include <pyco/src/ir/ir.h>
+#include <pyco-script/src/internal.h>
+#include <pyco-script/src/ir/ir.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace generator
     {
@@ -280,4 +280,4 @@ namespace pyco
         // until none is left or the bounds are met. False when the allocator refused.
         bool reduce(program_t *program, holds_function_t holds, void *user_data, uint32_t candidates_most, uint64_t milliseconds_most, reduced_t *reduced);
     } // namespace generator
-} // namespace pyco
+} // namespace pyco_script

@@ -1,16 +1,16 @@
-# 003-07-2's rows: 07-1's table carried (every suite's binary changed, since libpyco.a did), then 07-2's own.
+# 003-07-2's rows: 07-1's table carried (every suite's binary changed, since libpyco_script.a did), then 07-2's own.
 
 exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_003_07_1.py"), encoding="utf-8").read(), globals())
 
-SL = "pyco/src/codegen/selection.cpp"
-AL = "pyco/src/codegen/allocation.cpp"
-EMI = "pyco/src/codegen/emission.cpp"
-CKF = "pyco/src/codegen/check.cpp"
-CGF = "pyco/src/codegen/codegen.cpp"
-PRB = "pyco/src/bytecode/program.cpp"
-OCB = "pyco/src/bytecode/opcodes.cpp"
-PAR = "pyco/src/syntax/parser.cpp"
-CIN = "pyco/src/diagnostics/codes.inc"
+SL = "pyco-script/src/codegen/selection.cpp"
+AL = "pyco-script/src/codegen/allocation.cpp"
+EMI = "pyco-script/src/codegen/emission.cpp"
+CKF = "pyco-script/src/codegen/check.cpp"
+CGF = "pyco-script/src/codegen/codegen.cpp"
+PRB = "pyco-script/src/bytecode/program.cpp"
+OCB = "pyco-script/src/bytecode/opcodes.cpp"
+PAR = "pyco-script/src/syntax/parser.cpp"
+CIN = "pyco-script/src/diagnostics/codes.inc"
 DIF = "tests/differential/differential.cpp"
 
 # ---- selection (R1, R2, R4) ----
@@ -156,7 +156,7 @@ row("NM2 another module's function named as written", CGF,
 row("NM3 find searching every function", PRB,
     "uint32_t count = _header(program)->sections[static_cast<uint32_t>(_section_t::name_index)].size / sizeof(uint32_t);",
     "uint32_t count = _header(program)->function_count;", suite_name="codegen")
-row("NM4 every function callable, in the IR", "pyco/src/ir/builder.cpp", ".callable = module == 0,", ".callable = true,", suite_name="codegen")
+row("NM4 every function callable, in the IR", "pyco-script/src/ir/builder.cpp", ".callable = module == 0,", ".callable = true,", suite_name="codegen")
 
 # ---- generate() and the limits (R9, R14) ----
 row("CG1 E9910 not reported", CGF,

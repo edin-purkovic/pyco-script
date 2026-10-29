@@ -21,20 +21,20 @@ struct memory_source_t
     uint32_t *reads;  // each file's reads, by its index in `files`, counted when a case asks
     // Built once, so a program of many files costs the source no scan per call: each file by its path, and each
     // directory's `.pyco` files directly in it, as a chain through `next_in`.
-    pyco::core::hash_map_t<pyco::core::string_view_t, uint32_t> by_path;
-    pyco::core::hash_map_t<pyco::core::string_view_t, uint32_t> first_in; // a directory to 1 + its first file
-    pyco::core::array_t<uint32_t> next_in;                                // a file to 1 + the next of its directory, 0 for none
+    pyco_script::core::hash_map_t<pyco_script::core::string_view_t, uint32_t> by_path;
+    pyco_script::core::hash_map_t<pyco_script::core::string_view_t, uint32_t> first_in; // a directory to 1 + its first file
+    pyco_script::core::array_t<uint32_t> next_in;                                       // a file to 1 + the next of its directory, 0 for none
 };
 
 // A program resolved from `main.pyco` and checked, with everything it needs.
 struct compiled_program_t
 {
     memory_source_t memory;
-    pyco::source::registry_t registry;
-    pyco::core::interner_t interner;
-    pyco::diagnostics::list_t diagnostics;
-    pyco::semantic::program_t program;
-    pyco::semantic::model_t model;
+    pyco_script::source::registry_t registry;
+    pyco_script::core::interner_t interner;
+    pyco_script::diagnostics::list_t diagnostics;
+    pyco_script::semantic::program_t program;
+    pyco_script::semantic::model_t model;
     bool resolved;
     bool checked;
     // The processor time each phase took, for the long-input cases that hold one to growing linearly: the resolver's,
@@ -53,24 +53,24 @@ struct program_case_t
 };
 
 // `reads`, when given, holds a count for each file, which each read of it adds to.
-void compile_hosted(const pyco::allocator_t *allocator, const pyco::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads = nullptr);
+void compile_hosted(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads = nullptr);
 // As compile_hosted, with the runner's test host alone.
-void compile_program(const pyco::allocator_t *allocator, const pyco::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads = nullptr);
+void compile_program(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads = nullptr);
 void destroy_program(compiled_program_t *compiled);
-bool same_text(pyco::core::string_view_t text, const char *expected);
+bool same_text(pyco_script::core::string_view_t text, const char *expected);
 // Each diagnostic as `E1711 first.pyco:1 \`second\``, in the final order, with its labels and notes below it.
-bool program_listing(const compiled_program_t *compiled, pyco::core::string_builder_t *out);
+bool program_listing(const compiled_program_t *compiled, pyco_script::core::string_builder_t *out);
 // Whether the listing is `expected`, printed when it is not.
-bool lists_as(pyco::test::context_t *context, const compiled_program_t *compiled, const char *expected, const char *name);
+bool lists_as(pyco_script::test::context_t *context, const compiled_program_t *compiled, const char *expected, const char *name);
 // The program's modules as `main: main.pyco | gfx: gfx/mesh.pyco gfx/scale.pyco`.
-bool modules_are(pyco::test::context_t *context, const compiled_program_t *compiled, const char *expected);
+bool modules_are(pyco_script::test::context_t *context, const compiled_program_t *compiled, const char *expected);
 // Whether every file's module in the registry is its module's index in the program (semantic.h).
 bool registry_agrees(const compiled_program_t *compiled);
 // The value of the first module-level constant declared as `name`, as the dump writes it.
-bool value_is(pyco::test::context_t *context, const compiled_program_t *compiled, const char *name, const char *expected);
+bool value_is(pyco_script::test::context_t *context, const compiled_program_t *compiled, const char *name, const char *expected);
 // Each program of a table compiled with `entry` required, its listing held to the row's, a failure named at `file`
 // and `line`.
-void run_programs(pyco::test::context_t *context, const program_case_t *programs, uint32_t count, const char *entry, const char *file, int32_t line);
+void run_programs(pyco_script::test::context_t *context, const program_case_t *programs, uint32_t count, const char *entry, const char *file, int32_t line);
 // Diagnostic `index`'s fixes, each as its kind and message, then its file's text with the fix's edits applied, and
 // then each other file the fix edits, after a `# path` line.
-bool fixed_text(const compiled_program_t *compiled, uint32_t index, pyco::core::string_builder_t *out);
+bool fixed_text(const compiled_program_t *compiled, uint32_t index, pyco_script::core::string_builder_t *out);

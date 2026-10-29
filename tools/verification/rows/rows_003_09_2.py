@@ -2,18 +2,19 @@
 # runner every suite is built on; the verifier's rejection sites new since 08-2 (rows_generated_09_2.py,
 # VC56 on); then 09-2's own: the carried row whose code 09-2 moved (VM31); AQ17's index cut and a growth that doubles
 # once (VM32, VM34, the latter in the codegen and spec suites too, which AQ16's moving mode now grows in); R12's and
-# AQ15's debug net, caught by the pyco-vm-asserts entries (RD, AI); R7's and R13's float environment (FE); R14's modes
-# (MO) and R15's positions (PO, and VC63 on); the API's boundary (HB, the host's; AP was 07-1's); and the per-case limit's watchdog (WD).
+# AQ15's debug net, caught by the pyco-script-vm-asserts entries (RD, AI); R7's and R13's float environment (FE); R14's
+# modes (MO) and R15's positions (PO, and VC63 on); the API's boundary (HB, the host's; AP was 07-1's); and the per-case
+# limit's watchdog (WD).
 
 exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_003_09_1.py"), encoding="utf-8").read(), globals())
 exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_generated_09_2.py"), encoding="utf-8").read(), globals())
 
-PRG = "pyco/src/bytecode/program.cpp"
-DIS = "pyco/src/bytecode/disassembler.cpp"
-CGN = "pyco/src/codegen/codegen.cpp"
-FEH = "pyco/src/core/float_environment.h"
-APC = "pyco/src/api/compiler.cpp"
-APK = "pyco/src/api/calls.cpp"
+PRG = "pyco-script/src/bytecode/program.cpp"
+DIS = "pyco-script/src/bytecode/disassembler.cpp"
+CGN = "pyco-script/src/codegen/codegen.cpp"
+FEH = "pyco-script/src/core/float_environment.h"
+APC = "pyco-script/src/api/compiler.cpp"
+APK = "pyco-script/src/api/calls.cpp"
 TST = "tests/test/test.cpp"
 
 # ---- the carried row whose code 09-2 moved: the limit's clamp, now in _limit for create and set_limits ----
@@ -32,24 +33,24 @@ row("VM34s the registers doubled once at most, the spec suite", VMF,
 
 # ---- R12 and AQ15: the debug net, which only a block changed after verifying reaches ----
 row("RD1 computed goto's primary code not asserted", VMF,
-    _line(VMF, 'PYCO_COUNT_OF(_PRIMARY), "a code of a row of its page'), "", suite_name="vm", ctest="pyco-vm-asserts")
+    _line(VMF, 'PYCO_SCRIPT_COUNT_OF(_PRIMARY), "a code of a row of its page'), "", suite_name="vm", ctest="pyco-script-vm-asserts")
 row("RD2 computed goto's extended code not asserted", VMF,
-    _line(VMF, 'PYCO_COUNT_OF(_EXTENDED), "a code of a row of its page'), "", suite_name="vm", ctest="pyco-vm-asserts")
+    _line(VMF, 'PYCO_SCRIPT_COUNT_OF(_EXTENDED), "a code of a row of its page'), "", suite_name="vm", ctest="pyco-script-vm-asserts")
 row("RD3 the switch's default not asserted, on debug-switch", VMF,
-    "                PYCO_ASSERT(false, \"a code of a row of its page (08 R1's 2)\");\n", "", suite_name="vm", preset="debug-switch", ctest="pyco-vm-asserts")
+    "                PYCO_SCRIPT_ASSERT(false, \"a code of a row of its page (08 R1's 2)\");\n", "", suite_name="vm", preset="debug-switch", ctest="pyco-script-vm-asserts")
 row("AI1 an ab_immediate's immediate not asserted canonical", VMF,
-    "                        PYCO_ASSERT(bytecode::is_canonical(_type_of_class(S), bytecode::extend(_type_of_class(S), pc[1])), \"an immediate canonical for its row's type (08 R1's 7)\");\n",
-    "", suite_name="vm", ctest="pyco-vm-asserts")
+    "                        PYCO_SCRIPT_ASSERT(bytecode::is_canonical(_type_of_class(S), bytecode::extend(_type_of_class(S), pc[1])), \"an immediate canonical for its row's type (08 R1's 7)\");\n",
+    "", suite_name="vm", ctest="pyco-script-vm-asserts")
 row("AI2 a return's values not asserted canonical", VMF,
-    "                        PYCO_ASSERT(bytecode::is_canonical(net.results[slot], registers[a + slot]), \"a returned value canonical for its result (08 R1's 9)\");\n",
-    "", suite_name="vm", ctest="pyco-vm-asserts")
+    "                        PYCO_SCRIPT_ASSERT(bytecode::is_canonical(net.results[slot], registers[a + slot]), \"a returned value canonical for its result (08 R1's 9)\");\n",
+    "", suite_name="vm", ctest="pyco-script-vm-asserts")
 
 # ---- R7 and R13: the float environment ----
 row("FE1 an entry run in the host's float environment", VMF,
     "            core::float_environment_t entered = core::enter_float_environment();\n            ran_t ran = _execute(context, program, results);\n            core::leave_float_environment(entered);\n",
     "            ran_t ran = _execute(context, program, results);\n", suite_name="vm")
 row("FE2 the host's float environment not restored after an entry", VMF,
-    "            core::leave_float_environment(entered);\n", "            PYCO_UNUSED(entered);\n", suite_name="vm")
+    "            core::leave_float_environment(entered);\n", "            PYCO_SCRIPT_UNUSED(entered);\n", suite_name="vm")
 row("FE3 a compile run in the host's float environment", APC,
     "        core::float_environment_t entered = core::enter_float_environment();\n        compiled_t compiled = _compile(compiler, options, program);\n        core::leave_float_environment(entered);\n",
     "        compiled_t compiled = _compile(compiler, options, program);\n", suite_name="api")
@@ -126,13 +127,13 @@ row("HB8 a lookup ignoring the result types", APK,
 
 # ---- the per-case limit's watchdog ----
 row("WD1 the deadline never reached", TST,
-    "                if (_milliseconds() >= watchdog->deadline)\n", "                if (_milliseconds() >= watchdog->deadline && !_reversion)\n", flagged=True, suite_name="runner", ctest="pyco-runner")
+    "                if (_milliseconds() >= watchdog->deadline)\n", "                if (_milliseconds() >= watchdog->deadline && !_reversion)\n", flagged=True, suite_name="runner", ctest="pyco-script-runner")
 row("WD2 the limit read as milliseconds", TST,
     "watchdog->deadline = _milliseconds() + static_cast<uint64_t>(watchdog->seconds) * 1000;", "watchdog->deadline = _milliseconds() + static_cast<uint64_t>(watchdog->seconds);", suite_name="runner")
 row("WD3 a case past its limit ending the run with success", TST,
-    "            _Exit(1);\n", "            _Exit(0);\n", suite_name="runner", ctest="pyco-runner")
+    "            _Exit(1);\n", "            _Exit(0);\n", suite_name="runner", ctest="pyco-script-runner")
 row("WD4 --case-seconds read and its default used", TST,
-    ".seconds = static_cast<uint32_t>(case_seconds),", ".seconds = CASE_SECONDS,", suite_name="runner", ctest="pyco-runner")
+    ".seconds = static_cast<uint32_t>(case_seconds),", ".seconds = CASE_SECONDS,", suite_name="runner", ctest="pyco-script-runner")
 
 # ---- the audit's AQ18 and AQ19: a mismatched call clears the last trap; a host's index past a list is a value ----
 row("HB9 the last trap not cleared at a mismatched call", APK,

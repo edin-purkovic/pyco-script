@@ -1,18 +1,18 @@
-// tests/diagnostics/run_tests.cpp - pyco-diagnostics-tests: the code table, the list's reporting and finishing, and the
-// text and JSON renderers. The code table against the catalogue and the JSON against the README's own example are the
-// spec suite's, which reads docs/language (tests/spec/, plans/003 03 R6).
+// tests/diagnostics/run_tests.cpp - pyco-script-diagnostics-tests: the code table, the list's reporting and finishing,
+// and the text and JSON renderers. The code table against the catalogue and the JSON against the README's own example
+// are the spec suite's, which reads docs/language (tests/spec/, plans/003 03 R6).
 //
-// `pyco-diagnostics-tests --deliberate-overlapping-edits` gives one fix two overlapping edits, which the builder's
-// assert refuses; a ctest entry runs it under lldb.
+// `pyco-script-diagnostics-tests --deliberate-overlapping-edits` gives one fix two overlapping edits, which the
+// builder's assert refuses; a ctest entry runs it under lldb.
 
 #include "test/test.h"
 
-#include <pyco/src/diagnostics/diagnostics.h>
+#include <pyco-script/src/diagnostics/diagnostics.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static bool _is(core::string_view_t text, const char *expected)
 {
@@ -24,17 +24,17 @@ static bool _is(core::string_view_t text, const char *expected)
 static void codes_give_their_text_severity_and_pattern(test::context_t *context)
 {
     diagnostics::code_t code = diagnostics::code_t::none;
-    PYCO_REQUIRE(context, diagnostics::code_from_text(core::text("E0201"), &code));
-    PYCO_CHECK(context, code == diagnostics::code_t::e0201);
-    PYCO_CHECK(context, _is(diagnostics::code_text(code), "E0201"));
-    PYCO_CHECK(context, diagnostics::code_severity(code) == diagnostics::severity_t::error);
-    PYCO_CHECK(context, _is(diagnostics::code_pattern(code), "`{0}` is already declared"));
-    PYCO_CHECK_EQUAL(context, diagnostics::code_argument_count(code), 1u);
-    PYCO_CHECK(context, diagnostics::code_severity(diagnostics::code_t::w0201) == diagnostics::severity_t::warning);
-    PYCO_CHECK_EQUAL(context, diagnostics::code_argument_count(diagnostics::code_t::e0121), 2u);
-    PYCO_CHECK_EQUAL(context, diagnostics::code_argument_count(diagnostics::code_t::e0124), 0u); // `{{` is a brace
-    PYCO_CHECK(context, !diagnostics::code_from_text(core::text("E0602"), &code));               // retired
-    PYCO_CHECK(context, !diagnostics::code_from_text(core::text("E9999"), &code));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::code_from_text(core::text("E0201"), &code));
+    PYCO_SCRIPT_CHECK(context, code == diagnostics::code_t::e0201);
+    PYCO_SCRIPT_CHECK(context, _is(diagnostics::code_text(code), "E0201"));
+    PYCO_SCRIPT_CHECK(context, diagnostics::code_severity(code) == diagnostics::severity_t::error);
+    PYCO_SCRIPT_CHECK(context, _is(diagnostics::code_pattern(code), "`{0}` is already declared"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::code_argument_count(code), 1u);
+    PYCO_SCRIPT_CHECK(context, diagnostics::code_severity(diagnostics::code_t::w0201) == diagnostics::severity_t::warning);
+    PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::code_argument_count(diagnostics::code_t::e0121), 2u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::code_argument_count(diagnostics::code_t::e0124), 0u); // `{{` is a brace
+    PYCO_SCRIPT_CHECK(context, !diagnostics::code_from_text(core::text("E0602"), &code));               // retired
+    PYCO_SCRIPT_CHECK(context, !diagnostics::code_from_text(core::text("E9999"), &code));
 }
 
 // ---- reporting and finishing ----------------------------------------------------------------------------------------
@@ -58,7 +58,7 @@ static bool _report_shadowing(diagnostics::list_t *list, const source::registry_
 {
     return diagnostics::report(list, diagnostics::code_t::e0201, _range(registry, file, 67, 72), core::text("count")) &&
            diagnostics::label(list, _range(registry, file, 29, 34), core::text("first declared here")) &&
-           diagnostics::note(list, core::text("Pyco does not allow a name to be declared again while it is visible.")) &&
+           diagnostics::note(list, core::text("Pyco Script does not allow a name to be declared again while it is visible.")) &&
            diagnostics::fix(list, diagnostics::applicability_t::manual, core::text("assign to the existing `count` instead")) &&
            diagnostics::edit(list, _range(registry, file, 73, 75), core::text("="));
 }
@@ -68,23 +68,23 @@ static void a_report_formats_its_pattern(test::context_t *context)
     source::registry_t registry = {.allocator = context->allocator};
     diagnostics::list_t list = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
-    PYCO_REQUIRE(context, _report_shadowing(&list, &registry, file));
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0121, _range(&registry, file, 0, 4), core::text("`)`"), core::text("`{`")));
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0115, _range(&registry, file, 0, 1)));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
-    PYCO_REQUIRE(context, diagnostics::count(&list) == 3);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, _report_shadowing(&list, &registry, file));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0121, _range(&registry, file, 0, 4), core::text("`)`"), core::text("`{`")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0115, _range(&registry, file, 0, 1)));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::count(&list) == 3);
     diagnostics::diagnostic_t first = diagnostics::diagnostic(&list, 0);
     diagnostics::diagnostic_t second = diagnostics::diagnostic(&list, 1);
     diagnostics::diagnostic_t third = diagnostics::diagnostic(&list, 2);
     // At one position, emission order decides: E0121 then E0115, both at offset 0, before E0201 at offset 67.
-    PYCO_CHECK(context, second.code == diagnostics::code_t::e0115 && third.code == diagnostics::code_t::e0201);
-    PYCO_CHECK(context, _is(first.message, "expected `)`, found `{`"));
-    PYCO_CHECK(context, _is(second.message, "`}` closes no interpolation")); // `}}` is one brace
-    PYCO_CHECK(context, _is(third.message, "`count` is already declared"));
-    PYCO_CHECK(context, third.labels.count == 1 && _is(third.labels.data[0].message, "first declared here"));
-    PYCO_CHECK(context, third.notes.count == 1 && third.fixes.count == 1 && third.fixes.data[0].edits.count == 1);
-    PYCO_CHECK(context, first.labels.count == 0 && first.notes.count == 0 && first.fixes.count == 0);
+    PYCO_SCRIPT_CHECK(context, second.code == diagnostics::code_t::e0115 && third.code == diagnostics::code_t::e0201);
+    PYCO_SCRIPT_CHECK(context, _is(first.message, "expected `)`, found `{`"));
+    PYCO_SCRIPT_CHECK(context, _is(second.message, "`}` closes no interpolation")); // `}}` is one brace
+    PYCO_SCRIPT_CHECK(context, _is(third.message, "`count` is already declared"));
+    PYCO_SCRIPT_CHECK(context, third.labels.count == 1 && _is(third.labels.data[0].message, "first declared here"));
+    PYCO_SCRIPT_CHECK(context, third.notes.count == 1 && third.fixes.count == 1 && third.fixes.data[0].edits.count == 1);
+    PYCO_SCRIPT_CHECK(context, first.labels.count == 0 && first.notes.count == 0 && first.fixes.count == 0);
     diagnostics::destroy(&list);
     source::destroy(&registry);
 }
@@ -95,24 +95,24 @@ static void additions_need_a_kept_report(test::context_t *context)
     source::registry_t registry = {.allocator = context->allocator};
     diagnostics::list_t list = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("a.pyco"), core::text("abc"), 0, &file) == source::add_result_t::added);
-    PYCO_CHECK(context, !diagnostics::label(&list, _range(&registry, file, 0, 1), core::text("x")));
-    PYCO_CHECK(context, !diagnostics::note(&list, core::text("x")));
-    PYCO_CHECK(context, !diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("x")));
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, file, 0, 1)));
-    PYCO_CHECK(context, !diagnostics::edit(&list, _range(&registry, file, 0, 1), core::text("")));
-    PYCO_CHECK(context, diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("remove it")));
-    PYCO_CHECK(context, diagnostics::edit(&list, _range(&registry, file, 0, 1), core::text("")));
-    PYCO_CHECK(context, diagnostics::edit(&list, _range(&registry, file, 2, 3), core::text("z")));
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("a.pyco"), core::text("abc"), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_CHECK(context, !diagnostics::label(&list, _range(&registry, file, 0, 1), core::text("x")));
+    PYCO_SCRIPT_CHECK(context, !diagnostics::note(&list, core::text("x")));
+    PYCO_SCRIPT_CHECK(context, !diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("x")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, file, 0, 1)));
+    PYCO_SCRIPT_CHECK(context, !diagnostics::edit(&list, _range(&registry, file, 0, 1), core::text("")));
+    PYCO_SCRIPT_CHECK(context, diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("remove it")));
+    PYCO_SCRIPT_CHECK(context, diagnostics::edit(&list, _range(&registry, file, 0, 1), core::text("")));
+    PYCO_SCRIPT_CHECK(context, diagnostics::edit(&list, _range(&registry, file, 2, 3), core::text("z")));
     // A second fix starts its own edits.
-    PYCO_CHECK(context, diagnostics::fix(&list, diagnostics::applicability_t::manual, core::text("or this")));
-    PYCO_CHECK(context, diagnostics::edit(&list, _range(&registry, file, 1, 1), core::text("y")));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_CHECK(context, diagnostics::fix(&list, diagnostics::applicability_t::manual, core::text("or this")));
+    PYCO_SCRIPT_CHECK(context, diagnostics::edit(&list, _range(&registry, file, 1, 1), core::text("y")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
     diagnostics::diagnostic_t shown = diagnostics::diagnostic(&list, 0);
-    PYCO_REQUIRE(context, shown.fixes.count == 2);
-    PYCO_CHECK(context, shown.fixes.data[0].edits.count == 2 && _is(shown.fixes.data[0].edits.data[1].replacement, "z"));
-    PYCO_CHECK(context, shown.fixes.data[1].edits.count == 1 && _is(shown.fixes.data[1].edits.data[0].replacement, "y"));
-    PYCO_CHECK(context, shown.fixes.data[0].applicability == diagnostics::applicability_t::machine);
+    PYCO_SCRIPT_REQUIRE(context, shown.fixes.count == 2);
+    PYCO_SCRIPT_CHECK(context, shown.fixes.data[0].edits.count == 2 && _is(shown.fixes.data[0].edits.data[1].replacement, "z"));
+    PYCO_SCRIPT_CHECK(context, shown.fixes.data[1].edits.count == 1 && _is(shown.fixes.data[1].edits.data[0].replacement, "y"));
+    PYCO_SCRIPT_CHECK(context, shown.fixes.data[0].applicability == diagnostics::applicability_t::machine);
     diagnostics::destroy(&list);
     source::destroy(&registry);
 }
@@ -125,8 +125,8 @@ static void finish_orders_by_path_then_position_then_emission(test::context_t *c
     diagnostics::list_t list = {.allocator = context->allocator};
     uint32_t b = 0;
     uint32_t a = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("b.pyco"), core::text("0123456789"), 0, &b) == source::add_result_t::added);
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("a.pyco"), core::text("0123456789"), 0, &a) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("b.pyco"), core::text("0123456789"), 0, &b) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("a.pyco"), core::text("0123456789"), 0, &a) == source::add_result_t::added);
     struct report_t
     {
         uint32_t file;
@@ -142,9 +142,9 @@ static void finish_orders_by_path_then_position_then_emission(test::context_t *c
     };
     for (const report_t &item : reports)
     {
-        PYCO_REQUIRE(context, diagnostics::report(&list, item.code, _range(&registry, item.file, item.offset, item.offset + 1)));
+        PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, item.code, _range(&registry, item.file, item.offset, item.offset + 1)));
     }
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
     const report_t expected[] = {
         {a, 2, diagnostics::code_t::e0106},
         {a, 7, diagnostics::code_t::e0106}, // emitted before the E0123 at the same start
@@ -152,15 +152,15 @@ static void finish_orders_by_path_then_position_then_emission(test::context_t *c
         {b, 1, diagnostics::code_t::e0106},
         {b, 5, diagnostics::code_t::e0106},
     };
-    PYCO_REQUIRE(context, diagnostics::count(&list) == PYCO_COUNT_OF(expected));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::count(&list) == PYCO_SCRIPT_COUNT_OF(expected));
     bool ordered = true;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(expected); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(expected); index++)
     {
         diagnostics::diagnostic_t shown = diagnostics::diagnostic(&list, index);
         source::position_t position = source::position(&registry, shown.range.start);
         ordered = ordered && position.file == expected[index].file && position.offset == expected[index].offset && shown.code == expected[index].code;
     }
-    PYCO_CHECK(context, ordered);
+    PYCO_SCRIPT_CHECK(context, ordered);
     diagnostics::destroy(&list);
     source::destroy(&registry);
 }
@@ -169,26 +169,26 @@ static void warnings_go_when_an_error_remains(test::context_t *context)
 {
     source::registry_t registry = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("a.pyco"), core::text("0123456789"), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("a.pyco"), core::text("0123456789"), 0, &file) == source::add_result_t::added);
     // Warnings alone stay; with an error they go.
     diagnostics::list_t warnings = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, diagnostics::report(&warnings, diagnostics::code_t::w0201, _range(&registry, file, 1, 2), core::text("unused")));
-    PYCO_REQUIRE(context, diagnostics::finish(&warnings, &registry));
-    PYCO_CHECK(context, diagnostics::count(&warnings) == 1 && !diagnostics::has_errors(&warnings));
-    PYCO_CHECK(context, diagnostics::diagnostic(&warnings, 0).severity == diagnostics::severity_t::warning);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&warnings, diagnostics::code_t::w0201, _range(&registry, file, 1, 2), core::text("unused")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&warnings, &registry));
+    PYCO_SCRIPT_CHECK(context, diagnostics::count(&warnings) == 1 && !diagnostics::has_errors(&warnings));
+    PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&warnings, 0).severity == diagnostics::severity_t::warning);
     diagnostics::list_t mixed = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, diagnostics::report(&mixed, diagnostics::code_t::w0201, _range(&registry, file, 1, 2), core::text("unused")));
-    PYCO_REQUIRE(context, diagnostics::report(&mixed, diagnostics::code_t::e0106, _range(&registry, file, 5, 6)));
-    PYCO_REQUIRE(context, diagnostics::finish(&mixed, &registry));
-    PYCO_CHECK(context, diagnostics::count(&mixed) == 1 && diagnostics::diagnostic(&mixed, 0).code == diagnostics::code_t::e0106);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&mixed, diagnostics::code_t::w0201, _range(&registry, file, 1, 2), core::text("unused")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&mixed, diagnostics::code_t::e0106, _range(&registry, file, 5, 6)));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&mixed, &registry));
+    PYCO_SCRIPT_CHECK(context, diagnostics::count(&mixed) == 1 && diagnostics::diagnostic(&mixed, 0).code == diagnostics::code_t::e0106);
     // Treated as errors, warnings stay, with their W code and the severity `error`.
     diagnostics::list_t strict = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, diagnostics::report(&strict, diagnostics::code_t::w0201, _range(&registry, file, 1, 2), core::text("unused")));
-    PYCO_REQUIRE(context, diagnostics::report(&strict, diagnostics::code_t::e0106, _range(&registry, file, 5, 6)));
-    PYCO_REQUIRE(context, diagnostics::finish(&strict, &registry, {.warnings_as_errors = true}));
-    PYCO_REQUIRE(context, diagnostics::count(&strict) == 2);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&strict, diagnostics::code_t::w0201, _range(&registry, file, 1, 2), core::text("unused")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&strict, diagnostics::code_t::e0106, _range(&registry, file, 5, 6)));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&strict, &registry, {.warnings_as_errors = true}));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::count(&strict) == 2);
     diagnostics::diagnostic_t treated = diagnostics::diagnostic(&strict, 0);
-    PYCO_CHECK(context, treated.code == diagnostics::code_t::w0201 && treated.severity == diagnostics::severity_t::error);
+    PYCO_SCRIPT_CHECK(context, treated.code == diagnostics::code_t::w0201 && treated.severity == diagnostics::severity_t::error);
     diagnostics::destroy(&warnings);
     diagnostics::destroy(&mixed);
     diagnostics::destroy(&strict);
@@ -204,29 +204,29 @@ static void warnings_go_only_where_their_module_has_an_error(test::context_t *co
     uint32_t zeta = 0;
     uint32_t first_part = 0;
     uint32_t second_part = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("alpha.pyco"), core::text("0123456789"), 1, &alpha) == source::add_result_t::added);
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("zeta.pyco"), core::text("0123456789"), 2, &zeta) == source::add_result_t::added);
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("parts/one.pyco"), core::text("0123456789"), 3, &first_part) == source::add_result_t::added);
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("parts/two.pyco"), core::text("0123456789"), 3, &second_part) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("alpha.pyco"), core::text("0123456789"), 1, &alpha) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("zeta.pyco"), core::text("0123456789"), 2, &zeta) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("parts/one.pyco"), core::text("0123456789"), 3, &first_part) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("parts/two.pyco"), core::text("0123456789"), 3, &second_part) == source::add_result_t::added);
     diagnostics::list_t list = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::w0201, _range(&registry, alpha, 1, 2), core::text("kept")));
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0201, _range(&registry, zeta, 1, 2), core::text("error")));
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, first_part, 1, 2)));
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::w0201, _range(&registry, second_part, 1, 2), core::text("dropped")));
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::w0201, source::range_t{}, core::text("nowhere")));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::w0201, _range(&registry, alpha, 1, 2), core::text("kept")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0201, _range(&registry, zeta, 1, 2), core::text("error")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, first_part, 1, 2)));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::w0201, _range(&registry, second_part, 1, 2), core::text("dropped")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::w0201, source::range_t{}, core::text("nowhere")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
     // Kept: the no-location warning (first in the order), alpha's warning, zeta's error and parts/one's error.
-    PYCO_REQUIRE(context, diagnostics::count(&list) == 4);
-    PYCO_CHECK(context, diagnostics::diagnostic(&list, 0).code == diagnostics::code_t::w0201 && _is(diagnostics::diagnostic(&list, 0).message, "`nowhere` is never used"));
-    PYCO_CHECK(context, diagnostics::diagnostic(&list, 1).code == diagnostics::code_t::w0201 && _is(diagnostics::diagnostic(&list, 1).message, "`kept` is never used"));
-    PYCO_CHECK(context, diagnostics::diagnostic(&list, 2).code == diagnostics::code_t::e0106); // parts/one.pyco, before zeta by path
-    PYCO_CHECK(context, diagnostics::diagnostic(&list, 3).code == diagnostics::code_t::e0201);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::count(&list) == 4);
+    PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&list, 0).code == diagnostics::code_t::w0201 && _is(diagnostics::diagnostic(&list, 0).message, "`nowhere` is never used"));
+    PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&list, 1).code == diagnostics::code_t::w0201 && _is(diagnostics::diagnostic(&list, 1).message, "`kept` is never used"));
+    PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&list, 2).code == diagnostics::code_t::e0106); // parts/one.pyco, before zeta by path
+    PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&list, 3).code == diagnostics::code_t::e0201);
     // An error with no location drops nothing.
     diagnostics::list_t nowhere = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, diagnostics::report(&nowhere, diagnostics::code_t::e9905, source::range_t{}));
-    PYCO_REQUIRE(context, diagnostics::report(&nowhere, diagnostics::code_t::w0201, _range(&registry, alpha, 1, 2), core::text("kept")));
-    PYCO_REQUIRE(context, diagnostics::finish(&nowhere, &registry));
-    PYCO_CHECK_EQUAL(context, diagnostics::count(&nowhere), 2u);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&nowhere, diagnostics::code_t::e9905, source::range_t{}));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&nowhere, diagnostics::code_t::w0201, _range(&registry, alpha, 1, 2), core::text("kept")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&nowhere, &registry));
+    PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::count(&nowhere), 2u);
     diagnostics::destroy(&list);
     diagnostics::destroy(&nowhere);
     source::destroy(&registry);
@@ -240,10 +240,10 @@ static void the_report_past_the_limit_is_e9905(test::context_t *context)
     diagnostics::list_t list = {.allocator = context->allocator};
     const uint32_t size = 2 * (diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 2); // two bytes for each report
     char *text = static_cast<char *>(core::allocate(context->allocator, size, 1));
-    PYCO_REQUIRE(context, text != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, text != nullptr);
     memset(text, '$', size);
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("many.pyco"), {.data = text, .length = size}, 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("many.pyco"), {.data = text, .length = size}, 0, &file) == source::add_result_t::added);
     bool kept = true;
     for (uint32_t index = 0; index < diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 2; index++)
     {
@@ -253,14 +253,14 @@ static void the_report_past_the_limit_is_e9905(test::context_t *context)
         bool noted = diagnostics::note(&list, core::text("a note"));
         kept = kept && noted == (index < diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
     }
-    PYCO_CHECK(context, kept);
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
-    PYCO_REQUIRE(context, diagnostics::count(&list) == diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 1);
+    PYCO_SCRIPT_CHECK(context, kept);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::count(&list) == diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 1);
     diagnostics::diagnostic_t last_kept = diagnostics::diagnostic(&list, diagnostics::DIAGNOSTIC_MAXIMUM_COUNT - 1);
     diagnostics::diagnostic_t limit = diagnostics::diagnostic(&list, diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
-    PYCO_CHECK(context, last_kept.code == diagnostics::code_t::e0105 && source::position(&registry, last_kept.range.start).offset == 2 * (diagnostics::DIAGNOSTIC_MAXIMUM_COUNT - 1));
-    PYCO_CHECK(context, limit.code == diagnostics::code_t::e9905 && source::position(&registry, limit.range.start).offset == 2 * diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
-    PYCO_CHECK(context, limit.notes.count == 0 && last_kept.notes.count == 1);
+    PYCO_SCRIPT_CHECK(context, last_kept.code == diagnostics::code_t::e0105 && source::position(&registry, last_kept.range.start).offset == 2 * (diagnostics::DIAGNOSTIC_MAXIMUM_COUNT - 1));
+    PYCO_SCRIPT_CHECK(context, limit.code == diagnostics::code_t::e9905 && source::position(&registry, limit.range.start).offset == 2 * diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
+    PYCO_SCRIPT_CHECK(context, limit.notes.count == 0 && last_kept.notes.count == 1);
     diagnostics::destroy(&list);
     source::destroy(&registry);
     core::free(context->allocator, text, size, 1);
@@ -293,13 +293,13 @@ static void warnings_past_the_limit_are_dropped(test::context_t *context)
     const uint32_t warnings = diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 1;
     const uint32_t size = 2 * warnings;
     char *text = static_cast<char *>(core::allocate(context->allocator, size, 1));
-    PYCO_REQUIRE(context, text != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, text != nullptr);
     memset(text, 'a', size);
     source::registry_t registry = {.allocator = context->allocator};
     diagnostics::list_t list = {.allocator = context->allocator};
-    PYCO_CHECK(context, _warnings_then_errors(&registry, &list, {.data = text, .length = size}, warnings, 0));
-    PYCO_CHECK_EQUAL(context, diagnostics::count(&list), diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
-    PYCO_CHECK(context, !diagnostics::has_errors(&list));
+    PYCO_SCRIPT_CHECK(context, _warnings_then_errors(&registry, &list, {.data = text, .length = size}, warnings, 0));
+    PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::count(&list), diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
+    PYCO_SCRIPT_CHECK(context, !diagnostics::has_errors(&list));
     diagnostics::destroy(&list);
     source::destroy(&registry);
     core::free(context->allocator, text, size, 1);
@@ -311,18 +311,18 @@ static void an_error_past_the_limit_is_e9905(test::context_t *context)
     const uint32_t warnings = diagnostics::DIAGNOSTIC_MAXIMUM_COUNT;
     const uint32_t size = 2 * (warnings + 1);
     char *text = static_cast<char *>(core::allocate(context->allocator, size, 1));
-    PYCO_REQUIRE(context, text != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, text != nullptr);
     memset(text, 'a', size);
     source::registry_t registry = {.allocator = context->allocator};
     diagnostics::list_t list = {.allocator = context->allocator};
-    PYCO_CHECK(context, _warnings_then_errors(&registry, &list, {.data = text, .length = size}, warnings, 1));
+    PYCO_SCRIPT_CHECK(context, _warnings_then_errors(&registry, &list, {.data = text, .length = size}, warnings, 1));
     bool counted = diagnostics::count(&list) == diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 1;
-    PYCO_CHECK(context, counted && diagnostics::has_errors(&list));
+    PYCO_SCRIPT_CHECK(context, counted && diagnostics::has_errors(&list));
     if (counted)
     {
         diagnostics::diagnostic_t first = diagnostics::diagnostic(&list, 0);
         diagnostics::diagnostic_t last = diagnostics::diagnostic(&list, diagnostics::DIAGNOSTIC_MAXIMUM_COUNT);
-        PYCO_CHECK(context, first.code == diagnostics::code_t::w0201 && last.code == diagnostics::code_t::e9905 && source::position(&registry, last.range.start).offset == 0);
+        PYCO_SCRIPT_CHECK(context, first.code == diagnostics::code_t::w0201 && last.code == diagnostics::code_t::e9905 && source::position(&registry, last.range.start).offset == 0);
     }
     diagnostics::destroy(&list);
     source::destroy(&registry);
@@ -335,7 +335,7 @@ static void list_refusal_changes_nothing(test::context_t *context)
     uint64_t fail_at = 1;
     source::registry_t registry = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
     for (; fail_at < 80; fail_at++)
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = fail_at};
@@ -363,7 +363,7 @@ static void list_refusal_changes_nothing(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && fail_at > 3 && fail_at < 80);
+    PYCO_SCRIPT_CHECK(context, clean && fail_at > 3 && fail_at < 80);
     source::destroy(&registry);
 }
 
@@ -374,7 +374,7 @@ static void a_refused_error_still_counts(test::context_t *context)
 {
     source::registry_t registry = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text("max_health\n"), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text("max_health\n"), 0, &file) == source::add_result_t::added);
     struct _refusal_t
     {
         diagnostics::code_t code;
@@ -387,23 +387,23 @@ static void a_refused_error_still_counts(test::context_t *context)
         {diagnostics::code_t::w0201, 1, false}, // a warning, at its message
         {diagnostics::code_t::w0201, 2, false}, // a warning, at its entry
     };
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(REFUSALS); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(REFUSALS); index++)
     {
         const _refusal_t &refusal = REFUSALS[index];
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refusal.fail_at};
         diagnostics::list_t list = {.allocator = core::allocator_of(&tracking)};
         bool kept = diagnostics::report(&list, refusal.code, _range(&registry, file, 0, 10), core::text("max_health"));
-        PYCO_CHECK(context, !kept && diagnostics::count(&list) == 0 && core::allocation_count(&tracking) == refusal.fail_at);
-        PYCO_CHECK(context, diagnostics::has_errors(&list) == refusal.error && diagnostics::out_of_memory(&list));
+        PYCO_SCRIPT_CHECK(context, !kept && diagnostics::count(&list) == 0 && core::allocation_count(&tracking) == refusal.fail_at);
+        PYCO_SCRIPT_CHECK(context, diagnostics::has_errors(&list) == refusal.error && diagnostics::out_of_memory(&list));
         diagnostics::destroy(&list);
-        PYCO_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
         core::destroy(&tracking);
     }
     // One allocation past them, the report is kept: the two refused were its message's and its entry's.
     core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = 3};
     diagnostics::list_t list = {.allocator = core::allocator_of(&tracking)};
-    PYCO_CHECK(context, diagnostics::report(&list, diagnostics::code_t::e0202, _range(&registry, file, 0, 10), core::text("max_health")) && diagnostics::count(&list) == 1);
-    PYCO_CHECK(context, diagnostics::has_errors(&list) && !diagnostics::out_of_memory(&list));
+    PYCO_SCRIPT_CHECK(context, diagnostics::report(&list, diagnostics::code_t::e0202, _range(&registry, file, 0, 10), core::text("max_health")) && diagnostics::count(&list) == 1);
+    PYCO_SCRIPT_CHECK(context, diagnostics::has_errors(&list) && !diagnostics::out_of_memory(&list));
     diagnostics::destroy(&list);
     core::destroy(&tracking);
     source::destroy(&registry);
@@ -416,19 +416,19 @@ static void json_escapes_and_lays_out_every_field(test::context_t *context)
     // No diagnostics; then one with no labels or fixes, two notes, and a message that needs every kind of escape.
     source::registry_t registry = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("dir/a \"b\".pyco"), core::text("x\n"), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("dir/a \"b\".pyco"), core::text("x\n"), 0, &file) == source::add_result_t::added);
     diagnostics::list_t empty = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, diagnostics::finish(&empty, &registry));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&empty, &registry));
     core::string_builder_t json = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, diagnostics::render_json(&empty, &registry, &json));
-    PYCO_CHECK(context, _is(core::view(&json), "{\n  \"version\": 1,\n  \"diagnostics\": []\n}\n"));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::render_json(&empty, &registry, &json));
+    PYCO_SCRIPT_CHECK(context, _is(core::view(&json), "{\n  \"version\": 1,\n  \"diagnostics\": []\n}\n"));
     diagnostics::list_t list = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0105, _range(&registry, file, 0, 1), core::text("q\"\\\n\t\x01\x1B\xFF\xC3\xA9")));
-    PYCO_REQUIRE(context, diagnostics::note(&list, core::text("one")));
-    PYCO_REQUIRE(context, diagnostics::note(&list, core::text("two")));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0105, _range(&registry, file, 0, 1), core::text("q\"\\\n\t\x01\x1B\xFF\xC3\xA9")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::note(&list, core::text("one")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::note(&list, core::text("two")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
     core::clear(&json);
-    PYCO_REQUIRE(context, diagnostics::render_json(&list, &registry, &json));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::render_json(&list, &registry, &json));
     const char *expected = "{\n"
                            "  \"version\": 1,\n"
                            "  \"diagnostics\": [\n"
@@ -448,7 +448,7 @@ static void json_escapes_and_lays_out_every_field(test::context_t *context)
                            "  ]\n"
                            "}\n";
     bool same = _is(core::view(&json), expected);
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     if (!same)
     {
         fprintf(stderr, "rendered:\n%.*s\n", static_cast<int>(json.bytes.count), json.bytes.data);
@@ -465,29 +465,29 @@ static void text_shows_the_source_and_carets(test::context_t *context)
     diagnostics::list_t list = {.allocator = context->allocator};
     uint32_t file = 0;
     uint32_t tabbed = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("tabbed.pyco"), core::text("\tx\xFF := y"), 0, &tabbed) == source::add_result_t::added);
-    PYCO_REQUIRE(context, _report_shadowing(&list, &registry, file));
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("tabbed.pyco"), core::text("\tx\xFF := y"), 0, &tabbed) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, _report_shadowing(&list, &registry, file));
     // A tab before the range stays a tab under it; the invalid byte shows as U+FFFD and counts one column.
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, tabbed, 4, 6)));
-    PYCO_REQUIRE(context, diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("fix both")));
-    PYCO_REQUIRE(context, diagnostics::edit(&list, _range(&registry, tabbed, 0, 0), core::text("a\tb\n")));
-    PYCO_REQUIRE(context, diagnostics::edit(&list, _range(&registry, tabbed, 7, 8), core::text("")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, tabbed, 4, 6)));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::fix(&list, diagnostics::applicability_t::machine, core::text("fix both")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::edit(&list, _range(&registry, tabbed, 0, 0), core::text("a\tb\n")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::edit(&list, _range(&registry, tabbed, 7, 8), core::text("")));
     // At the end of a file: one caret after the last character.
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0121, {.start = source::end_of(&registry, tabbed), .end = source::end_of(&registry, tabbed)}, core::text("`}`"), core::text("the end")));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0121, {.start = source::end_of(&registry, tabbed), .end = source::end_of(&registry, tabbed)}, core::text("`}`"), core::text("the end")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, diagnostics::render_text(&list, &registry, &text));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::render_text(&list, &registry, &text));
     const char *expected = "player.pyco:4:9: error E0201: `count` is already declared\n"
                            " 4 |         count := 2   # expect error E0201 at \"count\"\n"
                            "   |         ^^^^^\n"
                            "player.pyco:2:5: note: first declared here\n"
                            " 2 |     count := 1\n"
                            "   |     ^^^^^\n"
-                           "note: Pyco does not allow a name to be declared again while it is visible.\n"
+                           "note: Pyco Script does not allow a name to be declared again while it is visible.\n"
                            "fix (manual): assign to the existing `count` instead\n"
                            "  player.pyco:4:15: replace `:=` with `=`\n"
-                           "tabbed.pyco:1:5: error E0106: `;` does not end a statement in Pyco: a line ending does\n"
+                           "tabbed.pyco:1:5: error E0106: `;` does not end a statement in Pyco Script: a line ending does\n"
                            " 1 | \tx\xEF\xBF\xBD := y\n"
                            "   | \t   ^^\n"
                            "fix (machine): fix both\n"
@@ -497,7 +497,7 @@ static void text_shows_the_source_and_carets(test::context_t *context)
                            " 1 | \tx\xEF\xBF\xBD := y\n"
                            "   | \t       ^\n";
     bool same = _is(core::view(&text), expected);
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     if (!same)
     {
         fprintf(stderr, "rendered:\n%.*s\n", static_cast<int>(text.bytes.count), text.bytes.data);
@@ -523,23 +523,23 @@ static void text_shows_a_window_of_a_long_line(test::context_t *context)
     source::registry_t registry = {.allocator = context->allocator};
     diagnostics::list_t list = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("long.pyco"), core::text(line), 0, &file) == source::add_result_t::added);
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, file, 100, 106)));
-    PYCO_REQUIRE(context, diagnostics::fix(&list, diagnostics::applicability_t::manual, core::text("rewrite it")));
-    PYCO_REQUIRE(context, diagnostics::edit(&list, _range(&registry, file, 0, 0), core::text(inserted)));
-    PYCO_REQUIRE(context, diagnostics::edit(&list, _range(&registry, file, 1, 206), core::text("")));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("long.pyco"), core::text(line), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0106, _range(&registry, file, 100, 106)));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::fix(&list, diagnostics::applicability_t::manual, core::text("rewrite it")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::edit(&list, _range(&registry, file, 0, 0), core::text(inserted)));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::edit(&list, _range(&registry, file, 1, 206), core::text("")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, diagnostics::render_text(&list, &registry, &text));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::render_text(&list, &registry, &text));
     core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
-    bool built = core::append(&expected, core::text("long.pyco:1:101: error E0106: `;` does not end a statement in Pyco: a line ending does\n 1 | \xE2\x80\xA6")) &&
+    bool built = core::append(&expected, core::text("long.pyco:1:101: error E0106: `;` does not end a statement in Pyco Script: a line ending does\n 1 | \xE2\x80\xA6")) &&
                  core::append_repeated(&expected, 'a', 64) && core::append(&expected, core::text("target")) && core::append_repeated(&expected, 'b', 58) &&
                  core::append(&expected, core::text("\xE2\x80\xA6\n   |  ")) && core::append_repeated(&expected, ' ', 64) && core::append(&expected, core::text("^^^^^^\nfix (manual): rewrite it\n  long.pyco:1:1: insert `")) &&
                  core::append_repeated(&expected, 'c', 64) && core::append(&expected, core::text("\xE2\x80\xA6`\n  long.pyco:1:2: remove `")) && core::append_repeated(&expected, 'a', 64) &&
                  core::append(&expected, core::text("\xE2\x80\xA6`\n"));
-    PYCO_REQUIRE(context, built);
+    PYCO_SCRIPT_REQUIRE(context, built);
     bool same = core::equal(core::view(&text), core::view(&expected));
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     if (!same)
     {
         fprintf(stderr, "rendered:\n%.*s\n", static_cast<int>(text.bytes.count), text.bytes.data);
@@ -555,9 +555,9 @@ static void renderer_refusal_leaves_the_output_as_it_was(test::context_t *contex
     source::registry_t registry = {.allocator = context->allocator};
     diagnostics::list_t list = {.allocator = context->allocator};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
-    PYCO_REQUIRE(context, _report_shadowing(&list, &registry, file));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), core::text(SHADOWING), 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, _report_shadowing(&list, &registry, file));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
     // Each renderer under a refusal sweep: refused, the builder holds only what it held before.
     bool clean = true;
     uint32_t sweeps = 0;
@@ -581,7 +581,7 @@ static void renderer_refusal_leaves_the_output_as_it_was(test::context_t *contex
         }
         sweeps += fail_at > 2 && fail_at < 20;
     }
-    PYCO_CHECK(context, clean && sweeps == 2);
+    PYCO_SCRIPT_CHECK(context, clean && sweeps == 2);
     diagnostics::destroy(&list);
     source::destroy(&registry);
 }
@@ -631,5 +631,5 @@ int main(int argument_count, char **arguments)
     {
         return _deliberate_overlapping_edits();
     }
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

@@ -8,10 +8,10 @@
 
 #include "interpreter/interpreter.h"
 
-#include <pyco/src/bytecode/bytecode.h>
-#include <pyco/src/semantic/semantic.h>
+#include <pyco-script/src/bytecode/bytecode.h>
+#include <pyco-script/src/semantic/semantic.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace spec
     {
@@ -409,4 +409,4 @@ namespace pyco
         bool judge(const allocator_t *allocator, const specification_t *specification, const manifest_t *manifest, uint32_t example, judgement_t *judgement);
         void destroy(judgement_t *judgement);
     } // namespace spec
-} // namespace pyco
+} // namespace pyco_script

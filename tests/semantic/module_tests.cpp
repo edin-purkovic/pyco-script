@@ -1,14 +1,14 @@
-// tests/semantic/module_tests.cpp - programs of several modules (pyco/src/semantic/resolver.cpp and the checker's
-// imports, plans/003 04 R6, K1, K5), listed in run_tests.cpp's table: the standard resolver over a source in memory
-// (programs.cpp), 17's rules for paths and the import graph, file scopes, exports and qualified names, the modules M3
-// does not have, and the required entry point, each diagnostic at its place, held to docs/language 17 and 20 and to the
-// rulings of 04.
+// tests/semantic/module_tests.cpp - programs of several modules (pyco-script/src/semantic/resolver.cpp and the
+// checker's imports, plans/003 04 R6, K1, K5), listed in run_tests.cpp's table: the standard resolver over a source in
+// memory (programs.cpp), 17's rules for paths and the import graph, file scopes, exports and qualified names, the
+// modules M3 does not have, and the required entry point, each diagnostic at its place, held to docs/language 17 and 20
+// and to the rulings of 04.
 
 #include "programs.h"
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using code_t = diagnostics::code_t;
 
 void resolver_finds_modules_by_17s_rules(test::context_t *context)
@@ -23,25 +23,25 @@ void resolver_finds_modules_by_17s_rules(test::context_t *context)
         {"gfx/deeper/unread.pyco", "UNREAD :: 1\n"},
     };
     compiled_program_t compiled = {};
-    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
-    PYCO_REQUIRE(context, compiled.checked);
-    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:4 `X`\n", "the modules"));
-    PYCO_CHECK(context, modules_are(context, &compiled, "main: main.pyco | gfx: gfx/scale.pyco gfx/texture.pyco | physics.queries: physics/queries.pyco"));
+    compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), nullptr, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:4 `X`\n", "the modules"));
+    PYCO_SCRIPT_CHECK(context, modules_are(context, &compiled, "main: main.pyco | gfx: gfx/scale.pyco gfx/texture.pyco | physics.queries: physics/queries.pyco"));
     // The files are read in the walk's order, imports in source order and a directory's files sorted, so the registry's
     // order does not depend on the source's (V13).
     const char *const read[] = {"main.pyco", "physics/queries.pyco", "gfx/scale.pyco", "gfx/texture.pyco"};
-    PYCO_REQUIRE(context, source::file_count(&compiled.registry) == PYCO_COUNT_OF(read));
-    for (uint32_t file = 0; file < PYCO_COUNT_OF(read); file++)
+    PYCO_SCRIPT_REQUIRE(context, source::file_count(&compiled.registry) == PYCO_SCRIPT_COUNT_OF(read));
+    for (uint32_t file = 0; file < PYCO_SCRIPT_COUNT_OF(read); file++)
     {
-        PYCO_CHECK(context, same_text(source::file(&compiled.registry, file).path, read[file]));
+        PYCO_SCRIPT_CHECK(context, same_text(source::file(&compiled.registry, file).path, read[file]));
     }
-    PYCO_CHECK_EQUAL(context, compiled.program.imports.count, 2u);
-    PYCO_CHECK(context, core::at(&compiled.program.imports, 0).kind == semantic::import_kind_t::module && core::at(&compiled.program.imports, 0).module == 2);
-    PYCO_CHECK(context, core::at(&compiled.program.imports, 1).kind == semantic::import_kind_t::module && core::at(&compiled.program.imports, 1).module == 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, compiled.program.imports.count, 2u);
+    PYCO_SCRIPT_CHECK(context, core::at(&compiled.program.imports, 0).kind == semantic::import_kind_t::module && core::at(&compiled.program.imports, 0).module == 2);
+    PYCO_SCRIPT_CHECK(context, core::at(&compiled.program.imports, 1).kind == semantic::import_kind_t::module && core::at(&compiled.program.imports, 1).module == 1);
     // A constant reaches across modules, private names of a module resolving in its own scope: 7 + 10 * 2.
-    PYCO_CHECK(context, compiled.model.status == semantic::status_t::compiled);
-    PYCO_CHECK(context, value_is(context, &compiled, "X", "27"));
-    PYCO_CHECK(context, registry_agrees(&compiled));
+    PYCO_SCRIPT_CHECK(context, compiled.model.status == semantic::status_t::compiled);
+    PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "X", "27"));
+    PYCO_SCRIPT_CHECK(context, registry_agrees(&compiled));
     destroy_program(&compiled);
 }
 
@@ -52,20 +52,20 @@ void files_are_registered_in_their_program_modules(test::context_t *context)
     // the registry gives each file the module the program puts it in, so "a module that has an error reports no
     // warnings" goes by the program's modules.
     const char *const orders[] = {"import gfx.texture\nimport other\n", "import other\nimport gfx.texture\n"};
-    for (uint32_t order = 0; order < PYCO_COUNT_OF(orders); order++)
+    for (uint32_t order = 0; order < PYCO_SCRIPT_COUNT_OF(orders); order++)
     {
         const program_file_t files[] = {{"main.pyco", orders[order]}, {"other.pyco", "import gfx\n"}, {"gfx/texture.pyco", "X :: 1\n"}, {"gfx/mesh.pyco", "Y :: 2\n"}};
         compiled_program_t compiled = {};
-        compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
-        PYCO_REQUIRE(context, compiled.checked);
-        PYCO_CHECK(context, modules_are(context, &compiled, "main: main.pyco | gfx: gfx/mesh.pyco gfx/texture.pyco | other: other.pyco"));
-        PYCO_CHECK(context, registry_agrees(&compiled));
+        compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), nullptr, &compiled);
+        PYCO_SCRIPT_REQUIRE(context, compiled.checked);
+        PYCO_SCRIPT_CHECK(context, modules_are(context, &compiled, "main: main.pyco | gfx: gfx/mesh.pyco gfx/texture.pyco | other: other.pyco"));
+        PYCO_SCRIPT_CHECK(context, registry_agrees(&compiled));
         // The registry is in read order: gfx/texture.pyco is read before the directory takes it, or after.
         const char *const read[2][4] = {{"main.pyco", "gfx/texture.pyco", "other.pyco", "gfx/mesh.pyco"}, {"main.pyco", "other.pyco", "gfx/texture.pyco", "gfx/mesh.pyco"}};
-        PYCO_REQUIRE(context, source::file_count(&compiled.registry) == 4);
+        PYCO_SCRIPT_REQUIRE(context, source::file_count(&compiled.registry) == 4);
         for (uint32_t file = 0; file < 4; file++)
         {
-            PYCO_CHECK(context, same_text(source::file(&compiled.registry, file).path, read[order][file]));
+            PYCO_SCRIPT_CHECK(context, same_text(source::file(&compiled.registry, file).path, read[order][file]));
         }
         destroy_program(&compiled);
     }
@@ -98,16 +98,16 @@ void paths_that_name_nothing_are_reported(test::context_t *context)
         {"an alias's case", {{"main.pyco", "import shapes as Forms\n"}, {"shapes.pyco", "X :: 1\n"}}, 2, "E0207 main.pyco:1 `Forms`\n"
                                                                                                          "W0203 shapes.pyco:1 `X`\n"},
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
     // A host that declares `math` or `strings` has taken a path the language reserves (17 "The import graph").
     const program_file_t math[] = {{"main.pyco", "import math\n\nX :: math.PI\n"}};
     const program_file_t strings[] = {{"main.pyco", "import strings { length }\n"}};
     compiled_program_t compiled = {};
-    compile_hosted(context->allocator, context->allocator, math, PYCO_COUNT_OF(math), nullptr, "math", &compiled);
-    PYCO_CHECK(context, lists_as(context, &compiled, "E1712 main.pyco:1 `math`\n", "a host's math") && compiled.model.status == semantic::status_t::failed);
+    compile_hosted(context->allocator, context->allocator, math, PYCO_SCRIPT_COUNT_OF(math), nullptr, "math", &compiled);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E1712 main.pyco:1 `math`\n", "a host's math") && compiled.model.status == semantic::status_t::failed);
     destroy_program(&compiled);
-    compile_hosted(context->allocator, context->allocator, strings, PYCO_COUNT_OF(strings), nullptr, "strings", &compiled);
-    PYCO_CHECK(context, lists_as(context, &compiled, "E1712 main.pyco:1 `strings`\n", "a host's strings") && compiled.model.status == semantic::status_t::failed);
+    compile_hosted(context->allocator, context->allocator, strings, PYCO_SCRIPT_COUNT_OF(strings), nullptr, "strings", &compiled);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E1712 main.pyco:1 `strings`\n", "a host's strings") && compiled.model.status == semantic::status_t::failed);
     destroy_program(&compiled);
 }
 
@@ -151,7 +151,7 @@ void import_cycles_are_one_report_per_component(test::context_t *context)
                                                                                                                   "W1701 main.pyco:1 `a`\n"
                                                                                                                   "W1701 main.pyco:2 `b`\n"},
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
 
 void imports_follow_the_shadowing_ban(test::context_t *context)
@@ -196,7 +196,7 @@ void imports_follow_the_shadowing_ban(test::context_t *context)
          "E0201 main.pyco:3 `side`\n  label main.pyco:1 `side` declared here first\n"},
         {"reached through", {{"main.pyco", "import shapes\n\nSIDE :: shapes.SIDE\n"}, {"shapes.pyco", "export SIDE :: 1\n"}}, 2, "W0203 main.pyco:3 `SIDE`\n"},
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
 
 void exports_are_checked_where_they_are_reached(test::context_t *context)
@@ -255,7 +255,7 @@ void exports_are_checked_where_they_are_reached(test::context_t *context)
         // A definition in error is reported where it stands, and its import is quiet.
         {"a definition in error", {{"main.pyco", "import shapes { x }\n\nY :: x\n"}, {"shapes.pyco", "x := 1\n"}}, 2, "E0213 shapes.pyco:1 `x`\n"},
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
 
 void repeated_imports_bind_their_names(test::context_t *context)
@@ -282,12 +282,12 @@ void repeated_imports_bind_their_names(test::context_t *context)
         {"its name after E1714", {{"main.pyco", "import shapes as forms { SIDE }\nimport shapes { SIDE }\nimport shapes as forms\n\nX :: SIDE + forms.OTHER\n"}, {"shapes.pyco", shapes}}, 2, "E1714 main.pyco:1 `as forms`\n"},
         {"E1714 after a list", {{"main.pyco", "import shapes { SIDE }\nimport shapes as forms { OTHER }\n\nX :: SIDE + OTHER\n"}, {"shapes.pyco", shapes}}, 2, "E1714 main.pyco:2 `as forms`\n"},
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
     // The repeated import's names mean what they name: 1 + 2.
     const program_file_t files[] = {{"main.pyco", "import shapes { SIDE }\nimport shapes { SIDE, OTHER }\n\nX :: SIDE + OTHER\n"}, {"shapes.pyco", shapes}};
     compiled_program_t compiled = {};
-    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
-    PYCO_CHECK(context, compiled.checked && value_is(context, &compiled, "X", "3"));
+    compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), nullptr, &compiled);
+    PYCO_SCRIPT_CHECK(context, compiled.checked && value_is(context, &compiled, "X", "3"));
     destroy_program(&compiled);
 }
 
@@ -318,11 +318,11 @@ void repeated_imports_are_fixed_as_17_says(test::context_t *context)
         {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE\nTEXT :: \"a\"\n", 0, "manual `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: forms.SIDE\nTEXT :: \"a\"\n"},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(FIXES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FIXES); index++)
     {
         const program_file_t files[] = {{"main.pyco", FIXES[index].text}, {"shapes.pyco", "export SIDE :: 1\nexport OTHER :: 2\nexport THIRD :: 3\n"}};
         compiled_program_t compiled = {};
-        compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
+        compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), nullptr, &compiled);
         core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
         bool right = compiled.checked && FIXES[index].diagnostic < diagnostics::count(&compiled.diagnostics) &&
                      diagnostics::diagnostic(&compiled.diagnostics, FIXES[index].diagnostic).code == code_t::e1706 && fixed_text(&compiled, FIXES[index].diagnostic, &out) && same_text(core::view(&out), FIXES[index].fixed);
@@ -335,7 +335,7 @@ void repeated_imports_are_fixed_as_17_says(test::context_t *context)
         destroy_program(&compiled);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(FIXES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(FIXES));
 }
 
 void imports_reach_constants_across_modules(test::context_t *context)
@@ -347,20 +347,20 @@ void imports_reach_constants_across_modules(test::context_t *context)
         {"shapes.pyco", "export DOUBLE :: SIDE * 2\nexport SIDE :: 4\n"},
     };
     compiled_program_t compiled = {};
-    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
-    PYCO_REQUIRE(context, compiled.checked);
-    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:4 `AREA`\nW0203 main.pyco:5 `DOUBLED`\n", "across modules"));
-    PYCO_CHECK(context, value_is(context, &compiled, "AREA", "16") && value_is(context, &compiled, "DOUBLED", "8"));
+    compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), nullptr, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:4 `AREA`\nW0203 main.pyco:5 `DOUBLED`\n", "across modules"));
+    PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "AREA", "16") && value_is(context, &compiled, "DOUBLED", "8"));
     destroy_program(&compiled);
     const program_file_t aliased[] = {{"main.pyco", "import shapes as forms\n\nX :: forms.DOUBLE + 1\n"}, {"shapes.pyco", "export DOUBLE :: SIDE * 2\nSIDE :: 4\n"}};
-    compile_program(context->allocator, context->allocator, aliased, PYCO_COUNT_OF(aliased), nullptr, &compiled);
-    PYCO_REQUIRE(context, compiled.checked);
-    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:3 `X`\n", "an alias") && value_is(context, &compiled, "X", "9"));
+    compile_program(context->allocator, context->allocator, aliased, PYCO_SCRIPT_COUNT_OF(aliased), nullptr, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:3 `X`\n", "an alias") && value_is(context, &compiled, "X", "9"));
     destroy_program(&compiled);
     const program_file_t cycle[] = {{"main.pyco", "import other\n\nexport A :: other.B + 1\n"}, {"other.pyco", "import main\n\nexport B :: main.A + 1\n"}};
-    compile_program(context->allocator, context->allocator, cycle, PYCO_COUNT_OF(cycle), nullptr, &compiled);
-    PYCO_REQUIRE(context, compiled.checked);
-    PYCO_CHECK(context, lists_as(context, &compiled, "E1711 main.pyco:1 `other`\n  label other.pyco:1 `main` in the cycle\nE0210 main.pyco:3 `A`\n  label other.pyco:3 `B` in the cycle\n", "a cycle"));
+    compile_program(context->allocator, context->allocator, cycle, PYCO_SCRIPT_COUNT_OF(cycle), nullptr, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E1711 main.pyco:1 `other`\n  label other.pyco:1 `main` in the cycle\nE0210 main.pyco:3 `A`\n  label other.pyco:3 `B` in the cycle\n", "a cycle"));
     destroy_program(&compiled);
 }
 
@@ -383,7 +383,7 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
         {{{"main.pyco", "import shapes\n\npoint :: struct { x int }\n"}, {"shapes.pyco", "import math\n"}}, 2, "structs"},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(CASES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)
     {
         compiled_program_t compiled = {};
         compile_program(context->allocator, context->allocator, CASES[index].files, CASES[index].count, nullptr, &compiled);
@@ -396,7 +396,7 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
         destroy_program(&compiled);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(CASES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(CASES));
 }
 
 void the_required_entry_point_is_checked(test::context_t *context)
@@ -423,7 +423,7 @@ void the_required_entry_point_is_checked(test::context_t *context)
         {"unreadable", {{"main.pyco", "main :: function() int {\n    return 1\n"}}, 1, "E0121 main.pyco:3 ``\n"},
         {"an unreadable constant", {{"main.pyco", "X :: )\nY :: X\n\nmain :: function() {\n}\n"}}, 1, "E0121 main.pyco:1 `)`\n"},
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
 void the_model_names_its_entry(test::context_t *context)
@@ -443,12 +443,12 @@ void the_model_names_its_entry(test::context_t *context)
         {"main :: async function() {\n}\n", false},
         {"main := 1\n", false},
     };
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(ENTRIES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ENTRIES); index++)
     {
         const program_file_t files[] = {{"main.pyco", ENTRIES[index].text}};
         compiled_program_t compiled = {};
         compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
-        PYCO_REQUIRE(context, compiled.checked);
+        PYCO_SCRIPT_REQUIRE(context, compiled.checked);
         semantic::symbol_t entry = compiled.model.entry;
         bool named = entry._value != 0 && semantic::symbol(&compiled.model, entry).kind == semantic::symbol_kind_t::function &&
                      core::equal(core::text_of(&compiled.interner, semantic::symbol(&compiled.model, entry).name), core::text("main"));
@@ -467,10 +467,10 @@ void the_dump_shows_imports(test::context_t *context)
     // export, resolved as one.
     const program_file_t files[] = {{"main.pyco", "import shapes\nimport shapes { SIDE }\n\nAREA :: shapes.SIDE * SIDE\n"}, {"shapes.pyco", "export SIDE :: 4\n"}};
     compiled_program_t compiled = {};
-    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
-    PYCO_REQUIRE(context, compiled.checked);
+    compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), nullptr, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
+    PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
     const char *expected = R"dump(symbols
   #55 constant AREA main.pyco 4:1-4:5 : untyped integer = 16
   #56 constant SIDE shapes.pyco 1:8-1:12 : untyped integer = 4 exported used 2
@@ -507,7 +507,7 @@ status compiled
     {
         printf("the dump is:\n%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
     }
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     core::destroy(&out);
     destroy_program(&compiled);
 }
@@ -518,10 +518,10 @@ void a_name_bound_once_records_the_first_import(test::context_t *context)
     // import's symbol, so its uses and its entry mean one thing, and the repetition is E1706 alone.
     const program_file_t files[] = {{"main.pyco", "import shapes { SIDE }\nimport shapes { SIDE }\n\nAREA :: SIDE\n"}, {"shapes.pyco", "export SIDE :: 4\n"}};
     compiled_program_t compiled = {};
-    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
-    PYCO_REQUIRE(context, compiled.checked);
+    compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), nullptr, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
+    PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
     const char *expected = R"dump(symbols
   #55 constant AREA main.pyco 4:1-4:5 : untyped integer = 4
   #56 constant SIDE shapes.pyco 1:8-1:12 : untyped integer = 4 exported used 1
@@ -555,7 +555,7 @@ status failed
     {
         printf("the dump is:\n%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
     }
-    PYCO_CHECK(context, same && lists_as(context, &compiled, "E1706 main.pyco:2 `import shapes { SIDE }`\n", "bound once"));
+    PYCO_SCRIPT_CHECK(context, same && lists_as(context, &compiled, "E1706 main.pyco:2 `import shapes { SIDE }`\n", "bound once"));
     core::destroy(&out);
     destroy_program(&compiled);
 }
@@ -582,11 +582,11 @@ void unused_imports_are_removed(test::context_t *context)
         {"import shapes { SIDE, OTHER }\n\nmain :: function() int {\n    return 1\n}\n", 1, code_t::w1702, "machine `remove it`\n\nmain :: function() int {\n    return 1\n}\n"},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(FIXES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FIXES); index++)
     {
         const program_file_t files[] = {{"main.pyco", FIXES[index].text}, {"shapes.pyco", "export SIDE :: 1\nexport OTHER :: 2\nexport THIRD :: 3\n"}};
         compiled_program_t compiled = {};
-        compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), "main", &compiled);
+        compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), "main", &compiled);
         core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
         bool right = compiled.checked && FIXES[index].diagnostic < diagnostics::count(&compiled.diagnostics) &&
                      diagnostics::diagnostic(&compiled.diagnostics, FIXES[index].diagnostic).code == FIXES[index].code && fixed_text(&compiled, FIXES[index].diagnostic, &out) && same_text(core::view(&out), FIXES[index].fixed);
@@ -600,7 +600,7 @@ void unused_imports_are_removed(test::context_t *context)
         destroy_program(&compiled);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(FIXES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(FIXES));
 }
 
 void undefined_names_note_a_directorys_other_files(test::context_t *context)
@@ -629,7 +629,7 @@ void undefined_names_note_a_directorys_other_files(test::context_t *context)
         {"another module's name", {{"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.load_mesh(2) + scaled(1, 2)\n}\n"}, {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return id\n}\n"}, {"gfx/scale.pyco", scale}}, 3, "E0202 main.pyco:4 `scaled`\n"},
         {"a name no file defines", {{"main.pyco", "import gfx.mesh\n\nmain :: function() int {\n    return mesh.load_mesh(2)\n}\n"}, {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return zoomed(id, 20)\n}\n"}, {"gfx/scale.pyco", scale}}, 3, "E0202 gfx/mesh.pyco:2 `zoomed`\n"},
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
 void siblings_are_read_only_for_a_note(test::context_t *context)
@@ -644,14 +644,14 @@ void siblings_are_read_only_for_a_note(test::context_t *context)
         {"gfx/scale.pyco", scale},
         {"gfx/zoom.pyco", scale},
     };
-    uint32_t quiet_reads[PYCO_COUNT_OF(quiet)] = {};
+    uint32_t quiet_reads[PYCO_SCRIPT_COUNT_OF(quiet)] = {};
     compiled_program_t compiled = {};
-    compile_program(context->allocator, context->allocator, quiet, PYCO_COUNT_OF(quiet), "main", &compiled, quiet_reads);
-    PYCO_CHECK(context, compiled.checked && compiled.model.status == semantic::status_t::compiled);
-    PYCO_CHECK_EQUAL(context, quiet_reads[0], 1u);
-    PYCO_CHECK_EQUAL(context, quiet_reads[1], 1u);
-    PYCO_CHECK_EQUAL(context, quiet_reads[2], 0u);
-    PYCO_CHECK_EQUAL(context, quiet_reads[3], 0u);
+    compile_program(context->allocator, context->allocator, quiet, PYCO_SCRIPT_COUNT_OF(quiet), "main", &compiled, quiet_reads);
+    PYCO_SCRIPT_CHECK(context, compiled.checked && compiled.model.status == semantic::status_t::compiled);
+    PYCO_SCRIPT_CHECK_EQUAL(context, quiet_reads[0], 1u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, quiet_reads[1], 1u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, quiet_reads[2], 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, quiet_reads[3], 0u);
     destroy_program(&compiled);
 
     const program_file_t noted[] = {
@@ -661,15 +661,15 @@ void siblings_are_read_only_for_a_note(test::context_t *context)
         {"gfx/scale.pyco", scale},
         {"gfx/zoom.pyco", scale},
     };
-    uint32_t noted_reads[PYCO_COUNT_OF(noted)] = {};
-    compile_program(context->allocator, context->allocator, noted, PYCO_COUNT_OF(noted), "main", &compiled, noted_reads);
-    PYCO_REQUIRE(context, compiled.checked);
+    uint32_t noted_reads[PYCO_SCRIPT_COUNT_OF(noted)] = {};
+    compile_program(context->allocator, context->allocator, noted, PYCO_SCRIPT_COUNT_OF(noted), "main", &compiled, noted_reads);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
     const char *note = "  note `scaled` is defined in gfx/scale.pyco, another file of the directory gfx/; import `gfx` to use the directory as one module\n";
     static char expected[640];
     snprintf(expected, sizeof(expected), "E0202 gfx/light.pyco:2 `scaled`\n%sE0202 gfx/mesh.pyco:2 `scaled`\n%s", note, note);
-    PYCO_CHECK(context, lists_as(context, &compiled, expected, "two modules of one directory"));
-    PYCO_CHECK_EQUAL(context, noted_reads[3], 1u);
-    PYCO_CHECK_EQUAL(context, noted_reads[4], 1u);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, expected, "two modules of one directory"));
+    PYCO_SCRIPT_CHECK_EQUAL(context, noted_reads[3], 1u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, noted_reads[4], 1u);
     destroy_program(&compiled);
 }
 
@@ -698,7 +698,7 @@ void renames_reach_other_modules(test::context_t *context)
          "manual `rename it `LIMIT` at every use`\nexport LIMIT :: 3\n# main.pyco\nimport shapes { LIMIT }\n\nLIMIT :: 1\n\nmain :: function() int {\n    return LIMIT + LIMIT\n}\n"},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(RENAMES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RENAMES); index++)
     {
         compiled_program_t compiled = {};
         compile_program(context->allocator, context->allocator, RENAMES[index].files, 2, "main", &compiled);
@@ -715,7 +715,7 @@ void renames_reach_other_modules(test::context_t *context)
         destroy_program(&compiled);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(RENAMES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(RENAMES));
 }
 
 // A chain of `count` modules after main.pyco, each importing the next; the last imports the first when `closed`.
@@ -759,10 +759,10 @@ void long_import_chains_resolve_on_their_own_stack(test::context_t *context)
     for (uint32_t closed = 0; closed < 2; closed++)
     {
         _chain_t chain = {};
-        PYCO_REQUIRE(context, _chain(context->allocator, count, closed != 0, &chain));
+        PYCO_SCRIPT_REQUIRE(context, _chain(context->allocator, count, closed != 0, &chain));
         compiled_program_t compiled = {};
         compile_program(context->allocator, context->allocator, chain.files.data, chain.files.count, nullptr, &compiled);
-        PYCO_CHECK(context, compiled.checked && compiled.program.modules.count == count + 1);
+        PYCO_SCRIPT_CHECK(context, compiled.checked && compiled.program.modules.count == count + 1);
         uint32_t reports = 0;
         uint32_t first_error = 0;
         for (uint32_t index = 0; index < diagnostics::count(&compiled.diagnostics); index++)
@@ -773,14 +773,14 @@ void long_import_chains_resolve_on_their_own_stack(test::context_t *context)
         }
         if (closed == 0)
         {
-            PYCO_CHECK_EQUAL(context, reports, 0u);
+            PYCO_SCRIPT_CHECK_EQUAL(context, reports, 0u);
         }
         else
         {
-            PYCO_REQUIRE(context, reports == 1);
+            PYCO_SCRIPT_REQUIRE(context, reports == 1);
             diagnostics::diagnostic_t cycle = diagnostics::diagnostic(&compiled.diagnostics, first_error);
-            PYCO_CHECK(context, cycle.code == code_t::e1711 && cycle.labels.count == count - 1);
-            PYCO_CHECK(context, same_text(source::file(&compiled.registry, source::position(&compiled.registry, cycle.range.start).file).path, "m0.pyco"));
+            PYCO_SCRIPT_CHECK(context, cycle.code == code_t::e1711 && cycle.labels.count == count - 1);
+            PYCO_SCRIPT_CHECK(context, same_text(source::file(&compiled.registry, source::position(&compiled.registry, cycle.range.start).file).path, "m0.pyco"));
         }
         destroy_program(&compiled);
         core::destroy(&chain.bytes);
@@ -796,7 +796,7 @@ static bool _resolver_sweep(test::context_t *context, const program_file_t *file
     compiled_program_t reference = {};
     compile_program(context->allocator, context->allocator, files, count, "main", &reference);
     bool clean = reference.checked;
-    PYCO_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, clean);
     core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
     clean = clean && semantic::dump(&reference.model, &reference.program, &reference.registry, &reference.interner, &expected);
     uint64_t fail_at = 1;
@@ -834,7 +834,7 @@ void resolver_refusal_is_reported(test::context_t *context)
         {"gfx/texture.pyco", "TEXTURE :: 10\n"},
         {"shapes.pyco", "import main\n\nexport SIDE :: 4\n"},
     };
-    PYCO_CHECK(context, _resolver_sweep(context, files, PYCO_COUNT_OF(files)));
+    PYCO_SCRIPT_CHECK(context, _resolver_sweep(context, files, PYCO_SCRIPT_COUNT_OF(files)));
     // E0202's note reads gfx/scale.pyco beside gfx.mesh, which holds a syntax error: its parse reports into a scratch
     // list, discarded, whose refusal must still end the check refused (AQ37).
     const program_file_t siblings[] = {
@@ -842,7 +842,7 @@ void resolver_refusal_is_reported(test::context_t *context)
         {"gfx/mesh.pyco", "export load_mesh :: function(id int) int {\n    return scaled(id, 20)\n}\n"},
         {"gfx/scale.pyco", "scaled :: function(id int, f"},
     };
-    PYCO_CHECK(context, _resolver_sweep(context, siblings, PYCO_COUNT_OF(siblings)));
+    PYCO_SCRIPT_CHECK(context, _resolver_sweep(context, siblings, PYCO_SCRIPT_COUNT_OF(siblings)));
 }
 
 // ---- the stack (K3) -------------------------------------------------------------------------------------------------
@@ -940,13 +940,13 @@ void checker_stack_at_the_nesting_limit(test::context_t *context)
         }
         snprintf(text + at, sizeof(text) - at, "%s", shape.closing);
         size_t used = _stack_used(context, text);
-        PYCO_CHECK(context, used > 0);
+        PYCO_SCRIPT_CHECK(context, used > 0);
         if (used > most)
         {
             most = used;
             deepest = shape.prefix;
         }
     }
-    printf("pyco-semantic-tests: a compilation's stack at the nesting limit is at most %zu bytes, for `%s`\n", most, deepest);
-    PYCO_CHECK(context, most > 0 && most <= 512u * 1024u);
+    printf("pyco-script-semantic-tests: a compilation's stack at the nesting limit is at most %zu bytes, for `%s`\n", most, deepest);
+    PYCO_SCRIPT_CHECK(context, most > 0 && most <= 512u * 1024u);
 }

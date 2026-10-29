@@ -9,8 +9,8 @@ exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_003_10_3.py"), encoding
 # real targets' runs by the load address; R17's entry, extended to them, must catch it (10-3-1b's sizing: three
 # processes not all alike in 10 of 10 runs at each target's size).
 row("TA1 the tracking allocator instrumented again on fuzz", "CMakeLists.txt",
-    "if(PYCO_FUZZ)\n    set_source_files_properties(pyco/src/core/tracking_allocator.cpp PROPERTIES\n        COMPILE_OPTIONS -fno-sanitize-coverage=inline-8bit-counters,pc-table,trace-cmp)\nendif()\n",
-    "", suite_name="spec", preset="fuzz", ctest="pyco-fuzzer-runs-are-the-seeds")
+    "if(PYCO_SCRIPT_FUZZ)\n    set_source_files_properties(pyco-script/src/core/tracking_allocator.cpp PROPERTIES\n        COMPILE_OPTIONS -fno-sanitize-coverage=inline-8bit-counters,pc-table,trace-cmp)\nendif()\n",
+    "", suite_name="spec", preset="fuzz", ctest="pyco-script-fuzzer-runs-are-the-seeds")
 FE = "tests/fuzzer/engine.cpp"  # as rows_003_10_3.py gives it, so this part runs alone too
 FR = "tests/fuzzer/reduction.cpp"
 SC = "tests/spec/coverage_runs.cpp"
@@ -18,14 +18,14 @@ SC = "tests/spec/coverage_runs.cpp"
 # names the trap; the stop reason's parentheses kept, so an address tells two traps of one bug apart; and a candidate
 # kept on any failure, so a reduction can pin another bug.
 row("SG1 a test's frame taken as the library's", FR,
-    "                if (strncmp(function, \"pyco::\", 6) != 0)\n                {\n                    return false;\n                }\n",
-    "                if (strncmp(function, \"pyco::\", 6) != 0)\n                {\n                    return false;\n                }\n                if (_reversion)\n                {\n                    return true;\n                }\n", flagged=True, suite_name="fuzzer")
+    "                if (strncmp(function, \"pyco_script::\", 6) != 0)\n                {\n                    return false;\n                }\n",
+    "                if (strncmp(function, \"pyco_script::\", 6) != 0)\n                {\n                    return false;\n                }\n                if (_reversion)\n                {\n                    return true;\n                }\n", flagged=True, suite_name="fuzzer")
 row("SG2 the stop reason's address kept", FR,
     "                const char *open = strstr(reason, \" (\");\n                length = open && static_cast<size_t>(open - reason) < length ? static_cast<size_t>(open - reason) : length;\n",
     "", suite_name="fuzzer")
 row("SG3 a candidate kept on any failure", FR,
     "                return _replayed(reduction, data, size, signature) && strcmp(signature, reduction->original) == 0;\n",
-    "                return _replayed(reduction, data, size, signature) && signature[0] != '\\0';\n", suite_name="fuzzer", ctest="pyco-fuzzer-reduction-keeps-its-failure")
+    "                return _replayed(reduction, data, size, signature) && signature[0] != '\\0';\n", suite_name="fuzzer", ctest="pyco-script-fuzzer-reduction-keeps-its-failure")
 # The corpus file: an entry cut short read as if whole.
 row("CW1 a corpus entry cut short read whole", FE,
     "                    read = byte != EOF && core::push(bytes, static_cast<uint8_t>(byte));\n",
@@ -36,14 +36,14 @@ row("MR1 the merge's reach not reported", FE,
 # The long runs' modes (R21): the merge reading only the first corpus, a run writing no corpus, and a replay running
 # only the first entry.
 row("LR1 the merge reading only the first corpus", SC,
-    "                printf(\"pyco-spec-tests: the corpus %s can't be read\\n\", path);\n                return false;\n            }\n            at = end ? end + 1 : at + length;\n",
-    "                printf(\"pyco-spec-tests: the corpus %s can't be read\\n\", path);\n                return false;\n            }\n            at = at + strlen(at);\n", suite_name="spec", preset="fuzz", ctest="pyco-spec-long-run-modes")
+    "                printf(\"pyco-script-spec-tests: the corpus %s can't be read\\n\", path);\n                return false;\n            }\n            at = end ? end + 1 : at + length;\n",
+    "                printf(\"pyco-script-spec-tests: the corpus %s can't be read\\n\", path);\n                return false;\n            }\n            at = at + strlen(at);\n", suite_name="spec", preset="fuzz", ctest="pyco-script-spec-long-run-modes")
 row("LR2 a run writing no corpus", FE,
-    "            if (made && options.corpus_path)\n", "            if (made && options.corpus_path && !_reversion)\n", flagged=True, suite_name="spec", preset="fuzz", ctest="pyco-spec-long-run-modes")
+    "            if (made && options.corpus_path)\n", "            if (made && options.corpus_path && !_reversion)\n", flagged=True, suite_name="spec", preset="fuzz", ctest="pyco-script-spec-long-run-modes")
 # (A replay given one input to run is no defect: the engine runs every seed whatever the count.)
 row("RPL1 a replay running only the first entry", SC,
     "            bool ran = fuzzer::run(context->allocator, target, context, {views.data, views.count}, options, &result);\n",
-    "            bool ran = fuzzer::run(context->allocator, target, context, {views.data, 1}, options, &result);\n", suite_name="spec", preset="fuzz", ctest="pyco-spec-long-run-modes")
+    "            bool ran = fuzzer::run(context->allocator, target, context, {views.data, 1}, options, &result);\n", suite_name="spec", preset="fuzz", ctest="pyco-script-spec-long-run-modes")
 # The hang bound back on the wall clock (pyco-62's ruling at 10-3-2: processor time, so a stalled process ends no
 # input): the sleeping input is then ended, and its case's process with it. Rewritten at the redo, the watch now
 # reading every time itself.
@@ -66,21 +66,21 @@ row("WCH1 the watch subtracting the input thread's stored start", FE,
 # The generator's hang bound (R10) not checked: the planted slow input then passes, and its entry fails.
 row("GSL1 the generator's hang bound not checked", "tests/generator/generator_tests.cpp",
     "        else if (taken > GENERATOR_INPUT_MILLISECONDS)\n",
-    "        else if (taken > GENERATOR_INPUT_MILLISECONDS && !_reversion)\n", flagged=True, suite_name="generator", ctest="pyco-generator-hang-is-bounded")
+    "        else if (taken > GENERATOR_INPUT_MILLISECONDS && !_reversion)\n", flagged=True, suite_name="generator", ctest="pyco-script-generator-hang-is-bounded")
 # The reducer stepping on by a byte again where a candidate keeps no failure (10-3-2): the reduction entry's ceiling of
 # 42 candidates fails it.
 row("RSP1 the reducer stepping on by a byte", FE,
-    "                        at += run;\n", "                        at++;\n", suite_name="fuzzer", ctest="pyco-fuzzer-reduction-keeps-its-failure")
+    "                        at += run;\n", "                        at++;\n", suite_name="fuzzer", ctest="pyco-script-fuzzer-reduction-keeps-its-failure")
 # R19's watchdog never ending an input (10-3-1's WA1), rewritten for the watch that compares only its own reads
 # (AQ51): the hang's entry runs past its time limit.
 row("WA1 the watchdog never ending an input", FE,
     "                    if (now - started > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000)\n",
-    "                    if (now - started > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000 && !_reversion)\n", flagged=True, suite_name="fuzzer", ctest="pyco-fuzzer-hang", rewritten=True)
+    "                    if (now - started > static_cast<uint64_t>(watch->bound_milliseconds) * 1000000 && !_reversion)\n", flagged=True, suite_name="fuzzer", ctest="pyco-script-fuzzer-hang", rewritten=True)
 
 # CB1, for 003-10-3-2b: the .block file comes with it (pyco-62's ruling at 10-3-2).
 # Step 4's found row (pyco-62's ruling at 10-3-2): VC60s's edit, which the bytecode fuzz's column missed and the block
 # target's engine caught, held now by its reduced input in tests/corpus/block/: the_block_corpus_still_holds must catch
 # it on sanitize, where the read past the path table is seen.
-row("CB1 VC60s's edit against the block corpus, on sanitize", "pyco/src/bytecode/bytecode_verifier.cpp",
+row("CB1 VC60s's edit against the block corpus, on sanitize", "pyco-script/src/bytecode/bytecode_verifier.cpp",
     "            if (size < sizeof(uint32_t) || bytes > size)\n            {\n                return _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);\n",
     "            if ((size < sizeof(uint32_t) || bytes > size) && !_reversion)\n            {\n                return _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);\n", flagged=True, suite_name="spec", preset="sanitize")

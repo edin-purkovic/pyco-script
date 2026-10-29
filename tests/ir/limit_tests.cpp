@@ -5,7 +5,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // A function whose loop takes `variables` slots and is left by `breaks` breaks: each break's edge passes every slot to
 // the loop's merge, so its IR grows as their product while its source grows as their sum (Q4).
@@ -47,19 +47,19 @@ void functions_past_e9908_are_not_built(test::context_t *context)
     _append_quadratic(&text, "large", 3000, 3000, &written);
     _append_quadratic(&text, "small", 300, 300, &written);
     written = written && core::append(&text, core::text("main :: function() int {\n    return small(false) + large(true)\n}\n")) && core::append_byte(&text, '\0');
-    PYCO_REQUIRE(context, written);
+    PYCO_SCRIPT_REQUIRE(context, written);
     built_program_t built = {};
     build_text(context->allocator, text.bytes.data, &built);
     core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
-    PYCO_CHECK(context, listing(&built, &shown) && core::equal(core::view(&shown), core::text("E9908 main.pyco 1:1\n")));
+    PYCO_SCRIPT_CHECK(context, listing(&built, &shown) && core::equal(core::view(&shown), core::text("E9908 main.pyco 1:1\n")));
     if (!core::equal(core::view(&shown), core::text("E9908 main.pyco 1:1\n")))
     {
         printf("the listing is:\n%.*s(compiled %u, built %u)\n", static_cast<int>(shown.bytes.count), shown.bytes.data, built.compiled, built.built);
     }
-    PYCO_CHECK(context, built.ir.functions.count == 3 && !built.ir.functions.data[0].built && built.ir.functions.data[1].built && built.ir.functions.data[2].built);
+    PYCO_SCRIPT_CHECK(context, built.ir.functions.count == 3 && !built.ir.functions.data[0].built && built.ir.functions.data[1].built && built.ir.functions.data[2].built);
     // Verified, the built ones pass, and the one not built is refused as such.
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    PYCO_CHECK(context, ir::verify(&built.ir, 1, &message) == ir::verified_t::held && ir::verify(&built.ir, 2, &message) == ir::verified_t::held && ir::verify(&built.ir, 0, &message) == ir::verified_t::violated);
+    PYCO_SCRIPT_CHECK(context, ir::verify(&built.ir, 1, &message) == ir::verified_t::held && ir::verify(&built.ir, 2, &message) == ir::verified_t::held && ir::verify(&built.ir, 0, &message) == ir::verified_t::violated);
     core::destroy(&message.bytes);
     core::destroy(&shown.bytes);
     destroy(&built);
@@ -163,15 +163,15 @@ void builder_stack_at_the_nesting_limit(test::context_t *context)
         {
             printf("the shape `%s` was not built and verified\n", shape.open);
         }
-        PYCO_CHECK(context, used > 0);
+        PYCO_SCRIPT_CHECK(context, used > 0);
         if (used > most)
         {
             most = used;
             deepest = shape.open;
         }
     }
-    printf("pyco-ir-tests: the builder's deepest stack at the nesting limit: %zu bytes (`%.*s`)\n", most, static_cast<int>(strcspn(deepest, "\n")), deepest);
-    PYCO_CHECK(context, most > 0 && most <= (512u << 10));
+    printf("pyco-script-ir-tests: the builder's deepest stack at the nesting limit: %zu bytes (`%.*s`)\n", most, static_cast<int>(strcspn(deepest, "\n")), deepest);
+    PYCO_SCRIPT_CHECK(context, most > 0 && most <= (512u << 10));
 }
 
 void a_function_builds_alone(test::context_t *context)
@@ -181,19 +181,19 @@ void a_function_builds_alone(test::context_t *context)
     built_program_t built = {};
     const ir_file_t file = {"main.pyco", "twice :: function(value int) int {\n    return value * 2\n}\n\nmain :: function() int {\n    return twice(21)\n}\n"};
     build_program(context->allocator, &file, 1, true, &built);
-    PYCO_REQUIRE(context, built.compiled);
+    PYCO_SCRIPT_REQUIRE(context, built.compiled);
     ir::destroy(&built.ir);
     built.ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
-    PYCO_REQUIRE(context, ir::declare(&built.model, &built.program, &built.registry, &built.ir) && built.ir.functions.count == 2 && built.ir.entry == 1);
-    PYCO_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 1));
+    PYCO_SCRIPT_REQUIRE(context, ir::declare(&built.model, &built.program, &built.registry, &built.ir) && built.ir.functions.count == 2 && built.ir.entry == 1);
+    PYCO_SCRIPT_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 1));
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    PYCO_CHECK(context, !built.ir.functions.data[0].built && built.ir.functions.data[1].built && ir::verify(&built.ir, 1, &message) == ir::verified_t::held);
+    PYCO_SCRIPT_CHECK(context, !built.ir.functions.data[0].built && built.ir.functions.data[1].built && ir::verify(&built.ir, 1, &message) == ir::verified_t::held);
     interpreter::outcome_t outcome = {.allocator = context->allocator};
-    PYCO_CHECK(context, interpreter::run(&built.ir, 1, {.data = nullptr, .count = 0}, {.recursion_limit = 10, .step_budget = 10}, &outcome) == interpreter::ran_t::unbuilt);
+    PYCO_SCRIPT_CHECK(context, interpreter::run(&built.ir, 1, {.data = nullptr, .count = 0}, {.recursion_limit = 10, .step_budget = 10}, &outcome) == interpreter::ran_t::unbuilt);
     interpreter::destroy(&outcome);
     outcome = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 0));
-    PYCO_CHECK(context, interpreter::run(&built.ir, 1, {.data = nullptr, .count = 0}, {.recursion_limit = 10, .step_budget = 10}, &outcome) == interpreter::ran_t::ran && outcome.results.count == 1 && outcome.results.data[0] == 42);
+    PYCO_SCRIPT_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 0));
+    PYCO_SCRIPT_CHECK(context, interpreter::run(&built.ir, 1, {.data = nullptr, .count = 0}, {.recursion_limit = 10, .step_budget = 10}, &outcome) == interpreter::ran_t::ran && outcome.results.count == 1 && outcome.results.data[0] == 42);
     interpreter::destroy(&outcome);
     core::destroy(&message.bytes);
     destroy(&built);

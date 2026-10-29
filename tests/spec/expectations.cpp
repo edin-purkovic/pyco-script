@@ -8,9 +8,9 @@
 
 #include "differential/differential.h"
 
-#include <pyco/src/vm/vm.h>
+#include <pyco-script/src/vm/vm.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace spec
     {
@@ -201,7 +201,7 @@ namespace pyco
 
         static bool _is_host_module(void *user_data, core::string_view_t path)
         {
-            PYCO_UNUSED(user_data); // the runner's test host has one module
+            PYCO_SCRIPT_UNUSED(user_data); // the runner's test host has one module
             return core::equal(path, core::text("test"));
         }
 
@@ -732,4 +732,4 @@ namespace pyco
             return true;
         }
     } // namespace spec
-} // namespace pyco
+} // namespace pyco_script

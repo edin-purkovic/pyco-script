@@ -1,59 +1,59 @@
 #pragma once
-// tests/ir/cases.h - the cases of pyco-ir-tests that live outside run_tests.cpp, by the file that holds them.
+// tests/ir/cases.h - the cases of pyco-script-ir-tests that live outside run_tests.cpp, by the file that holds them.
 
 #include "test/test.h"
 
-#include <pyco/src/ir/ir.h>
+#include <pyco-script/src/ir/ir.h>
 
 // ir/dump_tests.cpp: the builder's IR for each construct of M3, as golden dumps (K6).
-void the_dump_shows_operations_and_calls(pyco::test::context_t *context);
-void the_dump_shows_branches_and_loops(pyco::test::context_t *context);
-void the_dump_shows_a_defer_chain(pyco::test::context_t *context);
-void the_dump_shows_asserts_and_endless_loops(pyco::test::context_t *context);
+void the_dump_shows_operations_and_calls(pyco_script::test::context_t *context);
+void the_dump_shows_branches_and_loops(pyco_script::test::context_t *context);
+void the_dump_shows_a_defer_chain(pyco_script::test::context_t *context);
+void the_dump_shows_asserts_and_endless_loops(pyco_script::test::context_t *context);
 
 // ir/interpreter_tests.cpp: the builder's IR run, the host's limits, and two runs compared.
-void the_interpreter_runs_what_the_builder_makes(pyco::test::context_t *context);
-void the_limits_count_as_the_source_writes(pyco::test::context_t *context);
-void two_runs_are_alike_only_whole(pyco::test::context_t *context);
+void the_interpreter_runs_what_the_builder_makes(pyco_script::test::context_t *context);
+void the_limits_count_as_the_source_writes(pyco_script::test::context_t *context);
+void two_runs_are_alike_only_whole(pyco_script::test::context_t *context);
 
 // ir/verifier_tests.cpp: the verifier's rules, each broken alone, and a refusal told from a violation.
-void the_verifier_finds_each_violation(pyco::test::context_t *context);
-void a_refusal_is_no_violation(pyco::test::context_t *context);
-void the_verifier_judges_dominance_on_random_graphs(pyco::test::context_t *context);
+void the_verifier_finds_each_violation(pyco_script::test::context_t *context);
+void a_refusal_is_no_violation(pyco_script::test::context_t *context);
+void the_verifier_judges_dominance_on_random_graphs(pyco_script::test::context_t *context);
 
 // ir/pass_tests.cpp: each pass's goldens, and runs that end alike at O0 and optimized.
-void constant_propagation_folds_through_the_evaluator(pyco::test::context_t *context);
-void constant_propagation_reads_a_shift_count_as_its_own_type(pyco::test::context_t *context);
-void control_flow_simplification_keeps_the_regions(pyco::test::context_t *context);
-void control_flow_simplification_resolves_chains_of_replacements(pyco::test::context_t *context);
-void copy_propagation_replaces_parameters(pyco::test::context_t *context);
-void copy_propagation_passes_through_a_continue(pyco::test::context_t *context);
-void copy_propagation_meets_what_a_lowered_parameter_gave(pyco::test::context_t *context);
-void dead_code_elimination_keeps_every_effect(pyco::test::context_t *context);
-void the_passes_change_nothing_that_runs(pyco::test::context_t *context);
-void the_optimized_dumps_hold(pyco::test::context_t *context);
-void optimize_verifies_after_each_pass(pyco::test::context_t *context);
-void a_refused_pass_leaves_the_function_as_it_was(pyco::test::context_t *context);
+void constant_propagation_folds_through_the_evaluator(pyco_script::test::context_t *context);
+void constant_propagation_reads_a_shift_count_as_its_own_type(pyco_script::test::context_t *context);
+void control_flow_simplification_keeps_the_regions(pyco_script::test::context_t *context);
+void control_flow_simplification_resolves_chains_of_replacements(pyco_script::test::context_t *context);
+void copy_propagation_replaces_parameters(pyco_script::test::context_t *context);
+void copy_propagation_passes_through_a_continue(pyco_script::test::context_t *context);
+void copy_propagation_meets_what_a_lowered_parameter_gave(pyco_script::test::context_t *context);
+void dead_code_elimination_keeps_every_effect(pyco_script::test::context_t *context);
+void the_passes_change_nothing_that_runs(pyco_script::test::context_t *context);
+void the_optimized_dumps_hold(pyco_script::test::context_t *context);
+void optimize_verifies_after_each_pass(pyco_script::test::context_t *context);
+void a_refused_pass_leaves_the_function_as_it_was(pyco_script::test::context_t *context);
 
 // ir/table_tests.cpp: the operation table's trap kinds against core's evaluator.
-void the_table_traps_as_the_evaluator_does(pyco::test::context_t *context);
+void the_table_traps_as_the_evaluator_does(pyco_script::test::context_t *context);
 
 // ir/capability_tests.cpp: what a program uses, against bytecode and a test-only target.
-void capabilities_are_read_from_the_ir(pyco::test::context_t *context);
-void every_trap_kind_needs_its_capability(pyco::test::context_t *context);
-void a_target_lacking_a_capability_is_told_where(pyco::test::context_t *context);
+void capabilities_are_read_from_the_ir(pyco_script::test::context_t *context);
+void every_trap_kind_needs_its_capability(pyco_script::test::context_t *context);
+void a_target_lacking_a_capability_is_told_where(pyco_script::test::context_t *context);
 
 // ir/refusal_tests.cpp: a refusal at every allocation of the IR's pipeline.
-void a_refusal_anywhere_in_the_ir_ends_clean(pyco::test::context_t *context);
+void a_refusal_anywhere_in_the_ir_ends_clean(pyco_script::test::context_t *context);
 
 // ir/scale_tests.cpp: the verifier's and each pass's time on long inputs.
-void verifying_an_else_if_chain_scales_linearly(pyco::test::context_t *context);
-void verifying_a_loop_of_breaks_scales_linearly(pyco::test::context_t *context);
-void optimizing_an_else_if_chain_scales_linearly(pyco::test::context_t *context);
-void optimizing_a_loop_of_breaks_scales_linearly(pyco::test::context_t *context);
-void optimizing_deciding_ifs_scales_linearly(pyco::test::context_t *context);
+void verifying_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
+void verifying_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
+void optimizing_deciding_ifs_scales_linearly(pyco_script::test::context_t *context);
 
 // ir/limit_tests.cpp: E9908, the builder's stack, and a function built alone.
-void functions_past_e9908_are_not_built(pyco::test::context_t *context);
-void builder_stack_at_the_nesting_limit(pyco::test::context_t *context);
-void a_function_builds_alone(pyco::test::context_t *context);
+void functions_past_e9908_are_not_built(pyco_script::test::context_t *context);
+void builder_stack_at_the_nesting_limit(pyco_script::test::context_t *context);
+void a_function_builds_alone(pyco_script::test::context_t *context);

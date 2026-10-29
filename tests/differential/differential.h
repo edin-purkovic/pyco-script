@@ -2,16 +2,16 @@
 // differential/differential.h - bytecode held to the IR (plans/003 07 R7, R8, R10): a program's IR generated into
 // bytecode, its entry run by the bytecode evaluator and compared with the IR interpreter's run by interpreter::same's
 // rule, then run by the VM and compared with the evaluator's (09 R8), and the generation itself held to R8's
-// determinism and R7's debug info. A test library, as the interpreter and the evaluator are, never part of libpyco.a,
-// which the dependency check holds; the spec, codegen and VM suites share it.
+// determinism and R7's debug info. A test library, as the interpreter and the evaluator are, never part of
+// libpyco_script.a, which the dependency check holds; the spec, codegen and VM suites share it.
 
 #include "evaluator/evaluator.h"
 #include "interpreter/interpreter.h"
 
-#include <pyco/src/codegen/codegen.h>
-#include <pyco/src/vm/vm.h>
+#include <pyco-script/src/codegen/codegen.h>
+#include <pyco-script/src/vm/vm.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace differential
     {
@@ -55,14 +55,14 @@ namespace pyco
             uint64_t allocations; // the whole run's
             uint64_t refused_at;  // the allocation refused, from 1
             const char *ended;    // how the refused run ended, or what went wrong
-            uint32_t compiled;    // its pyco::compiled_t and pyco::call_status_t, when it ended otherwise
+            uint32_t compiled;    // its pyco_script::compiled_t and pyco_script::call_status_t, when it ended otherwise
             uint32_t status;
         };
 
-        // `input` compiled with `main` required, and called when it says so, through pyco.h as a host does, once to
-        // count the run's allocations, then again with one of them refused, `draw` choosing the compile, the context's
-        // making or the call, then an allocation of it: true when the refused run ended as the API says a refusal
-        // ends (no compiler, the compile refused, no context, or a trap with out_of_memory) and nothing leaked
+        // `input` compiled with `main` required, and called when it says so, through pyco_script.h as a host does, once
+        // to count the run's allocations, then again with one of them refused, `draw` choosing the compile, the
+        // context's making or the call, then an allocation of it: true when the refused run ended as the API says a
+        // refusal ends (no compiler, the compile refused, no context, or a trap with out_of_memory) and nothing leaked
         // either time.
         bool refuses_cleanly(const allocator_t *allocator, const hosted_input_t *input, uint64_t draw, refusal_report_t *report);
 
@@ -110,4 +110,4 @@ namespace pyco
         // neither depends on optimizing. Else the first difference is appended to `difference`.
         bool named_alike(const bytecode::program_t *built, const bytecode::program_t *optimized, core::string_builder_t *difference);
     } // namespace differential
-} // namespace pyco
+} // namespace pyco_script

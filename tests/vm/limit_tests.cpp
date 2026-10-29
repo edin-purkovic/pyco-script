@@ -6,7 +6,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
 using bytecode::type_t;
@@ -128,7 +128,7 @@ constexpr uint32_t UNSIGNED_TABLE_FUNCTION = 13;
 
 static bool _built(test::context_t *context, bool debug, bytecode::verified_program_t *program)
 {
-    return verify_hand(context->allocator, FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), debug, program);
+    return verify_hand(context->allocator, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), debug, program);
 }
 
 // Whether the VM's last entry trapped as `trap` in `function` at `offset`, its range from `start` to `end`, after
@@ -151,7 +151,7 @@ void calls_and_limits_run_as_the_evaluator_runs_them(test::context_t *context)
     // modes: the depth first at a call, then its step, the entry's level and step, a loop's steps, and windows with
     // values kept below them, several results, write-backs, and a return's values moved down over themselves.
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, _built(context, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, _built(context, true, &program));
     const uint64_t five[] = {5};
     const uint64_t zero[] = {0};
     const uint64_t three[] = {3};
@@ -184,13 +184,13 @@ void calls_and_limits_run_as_the_evaluator_runs_them(test::context_t *context)
     };
     for (const run_t &run : runs)
     {
-        PYCO_CHECK(context, vm_runs_alike(context, &program, run.function, run.arguments, run.limits, run.name));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, run.function, run.arguments, run.limits, run.name));
     }
     // A jump table's every entry from its low, and its default below and above them.
     const uint64_t selectors[] = {0, 1, 2, 3, 4};
     for (uint32_t index = 0; index < 5; index++)
     {
-        PYCO_CHECK(context, vm_runs_alike(context, &program, TABLE_FUNCTION, {selectors + index, 1}, {1, 1}, "a jump table's entry"));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, TABLE_FUNCTION, {selectors + index, 1}, {1, 1}, "a jump table's entry"));
     }
     // 64-bit selectors (plans/003 09 AQ17): each entry of both tables, the selectors just outside them, one 2^32 past
     // an entry, which an index cut to 32 bits would take as that entry, and the extremes. Each is held to the
@@ -222,24 +222,24 @@ void calls_and_limits_run_as_the_evaluator_runs_them(test::context_t *context)
         {UNSIGNED_TABLE_FUNCTION, UINT64_MAX, 100},
     };
     vm::context_t tables = {};
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &tables));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &tables));
     for (const wide_t &run : wide)
     {
-        PYCO_CHECK(context, vm_runs_alike(context, &program, run.function, {&run.selector, 1}, {1, 1}, "a 64-bit selector"));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, run.function, {&run.selector, 1}, {1, 1}, "a 64-bit selector"));
         uint64_t result = 0;
         bool loaded = vm::run(&tables, &program, run.function, {&run.selector, 1}, &result) == vm::ran_t::returned && result == run.loaded;
         if (!loaded)
         {
             printf("function %u's selector %llu loaded %llu, not %llu\n", run.function, static_cast<unsigned long long>(run.selector), static_cast<unsigned long long>(result), static_cast<unsigned long long>(run.loaded));
         }
-        PYCO_CHECK(context, loaded);
+        PYCO_SCRIPT_CHECK(context, loaded);
     }
     vm::destroy(&tables);
     // And where, as the evaluator's cases give it: count's call is at 4, its range 12-13.
     vm::context_t machine = {};
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 3, .step_budget = 3, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 3, .step_budget = 3, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
     uint64_t result = 0;
-    PYCO_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {five, 1}, &result), bytecode::trap_t::stack_overflow, COUNT_FUNCTION, 4, 12, 13, 3, 3, 3, "both limits: the depth"));
+    PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {five, 1}, &result), bytecode::trap_t::stack_overflow, COUNT_FUNCTION, 4, 12, 13, 3, 3, 3, "both limits: the depth"));
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }
@@ -249,14 +249,14 @@ void a_zero_budget_is_no_budget(test::context_t *context)
     // R9: 05 lets a host give no budget, which is 0: steps are still counted, and a run of more steps than any small
     // budget returns, as the evaluator's run with the largest budget does.
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, _built(context, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, _built(context, true, &program));
     vm::context_t machine = {};
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
     const uint64_t turns[] = {100000};
     uint64_t result = 1;
-    PYCO_CHECK(context, vm::run(&machine, &program, SPIN_FUNCTION, {turns, 1}, &result) == vm::ran_t::returned && result == 0 && machine.steps == 100001 && machine.deepest == 1);
-    PYCO_CHECK(context, machine.recursion_limit == VM_RECURSION_LIMIT && machine.step_budget == 0);
-    PYCO_CHECK(context, vm_runs_alike(context, &program, SPIN_FUNCTION, {turns, 1}, {.recursion_limit = 1, .step_budget = UINT64_MAX}, "spin(100000) under the largest budget"));
+    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, SPIN_FUNCTION, {turns, 1}, &result) == vm::ran_t::returned && result == 0 && machine.steps == 100001 && machine.deepest == 1);
+    PYCO_SCRIPT_CHECK(context, machine.recursion_limit == VM_RECURSION_LIMIT && machine.step_budget == 0);
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, SPIN_FUNCTION, {turns, 1}, {.recursion_limit = 1, .step_budget = UINT64_MAX}, "spin(100000) under the largest budget"));
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }
@@ -292,14 +292,14 @@ void an_interrupt_stops_the_next_step_or_call(test::context_t *context)
     // consumes it, so the entry after runs; one sent during a run stops it at its next step or call. Without a
     // budget, only the interrupt stops the run.
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, _built(context, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, _built(context, true, &program));
     vm::context_t machine = {};
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
     const uint64_t three[] = {3};
     uint64_t result = 0;
     vm::interrupt(&machine);
-    PYCO_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {three, 1}, &result), bytecode::trap_t::budget_exhausted, COUNT_FUNCTION, 0, 1, 6, 1, 1, 1, "interrupted between entries"));
-    PYCO_CHECK(context, vm::run(&machine, &program, COUNT_FUNCTION, {three, 1}, &result) == vm::ran_t::returned && result == 3 && machine._interrupted == 0);
+    PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {three, 1}, &result), bytecode::trap_t::budget_exhausted, COUNT_FUNCTION, 0, 1, 6, 1, 1, 1, "interrupted between entries"));
+    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, COUNT_FUNCTION, {three, 1}, &result) == vm::ran_t::returned && result == 3 && machine._interrupted == 0);
     vm::destroy(&machine);
     // During a run: the stacks move at every call, so each call allocates twice, and the 9th allocation interrupts.
     // The context's own 2 come first and the entry's move third, so the 3rd call's second move sends it, after the
@@ -307,10 +307,10 @@ void an_interrupt_stops_the_next_step_or_call(test::context_t *context)
     // step: the entry's, and each turn's step and call.
     _interrupting_t interrupting = {.parent = context->allocator, .target = &machine, .at = 9, .count = 0, .view = {}};
     interrupting.view = {.allocate = _interrupting_allocate, .reallocate = nullptr, .free = _interrupting_free, .user_data = &interrupting};
-    PYCO_REQUIRE(context, vm::create({.allocator = &interrupting.view, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = true}, &machine));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = &interrupting.view, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = true}, &machine));
     const uint64_t forever[] = {1000000}; // far past the 4th turn, and over in moments when no interrupt stops it
-    PYCO_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, CALLS_FUNCTION, {forever, 1}, &result), bytecode::trap_t::budget_exhausted, CALLS_FUNCTION, 0, 10, 11, 8, 2, 1, "interrupted during a run"));
-    PYCO_CHECK(context, machine._interrupted == 0);
+    PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, CALLS_FUNCTION, {forever, 1}, &result), bytecode::trap_t::budget_exhausted, CALLS_FUNCTION, 0, 10, 11, 8, 2, 1, "interrupted during a run"));
+    PYCO_SCRIPT_CHECK(context, machine._interrupted == 0);
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }
@@ -323,19 +323,19 @@ void a_trap_keeps_its_call_stack(test::context_t *context)
     for (uint32_t debug = 0; debug < 2; debug++)
     {
         bytecode::verified_program_t program = {};
-        PYCO_REQUIRE(context, _built(context, debug == 1, &program));
+        PYCO_SCRIPT_REQUIRE(context, _built(context, debug == 1, &program));
         core::tracking_allocator_t tracking = {.parent = context->allocator};
         vm::context_t machine = {};
-        PYCO_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
         uint64_t before = core::allocation_count(&tracking);
         const uint64_t five[] = {5};
         uint64_t result = 0;
         uint32_t start = debug == 1 ? 11 : 0;
         uint32_t end = debug == 1 ? 12 : 0;
-        PYCO_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, OUTER_FUNCTION, {five, 1}, &result), bytecode::trap_t::division_by_zero, INNER_FUNCTION, 2, start, end, 3, 3, 3, "two calls down"));
-        PYCO_CHECK(context, core::allocation_count(&tracking) == before);
-        PYCO_CHECK(context, machine.frames[0].function == OUTER_FUNCTION && machine.frames[1].function == OUTER_FUNCTION + 1 && machine.frames[2].function == INNER_FUNCTION);
-        PYCO_CHECK(context, vm::call_offset(&machine, 0) == bytecode::NO_OFFSET && vm::call_offset(&machine, 1) == 0 && vm::call_offset(&machine, 2) == 0);
+        PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, OUTER_FUNCTION, {five, 1}, &result), bytecode::trap_t::division_by_zero, INNER_FUNCTION, 2, start, end, 3, 3, 3, "two calls down"));
+        PYCO_SCRIPT_CHECK(context, core::allocation_count(&tracking) == before);
+        PYCO_SCRIPT_CHECK(context, machine.frames[0].function == OUTER_FUNCTION && machine.frames[1].function == OUTER_FUNCTION + 1 && machine.frames[2].function == INNER_FUNCTION);
+        PYCO_SCRIPT_CHECK(context, vm::call_offset(&machine, 0) == bytecode::NO_OFFSET && vm::call_offset(&machine, 1) == 0 && vm::call_offset(&machine, 2) == 0);
         vm::destroy(&machine);
         core::destroy(&tracking);
         bytecode::destroy(&program);
@@ -348,30 +348,30 @@ void the_stacks_grow_to_the_limit_and_no_further(test::context_t *context)
     // limit's (limit + 1) * 256 and the records never past the limit, which the depth, checked first, keeps; a first
     // capacity past what the limit lets a run use is that, and a limit past the most a context counts is that.
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, _built(context, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, _built(context, true, &program));
     vm::context_t machine = {};
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 100, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = false}, &machine));
-    PYCO_CHECK(context, machine.register_capacity == 1 && machine.frame_capacity == 1);
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 100, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_CHECK(context, machine.register_capacity == 1 && machine.frame_capacity == 1);
     const uint64_t deepest[] = {99};
     uint64_t result = 0;
-    PYCO_CHECK(context, vm::run(&machine, &program, COUNT_FUNCTION, {deepest, 1}, &result) == vm::ran_t::returned && result == 99 && machine.deepest == 100);
-    PYCO_CHECK(context, machine.register_capacity >= 101 && machine.register_capacity <= 101 * 256 && machine.frame_capacity >= 100 && machine.frame_capacity <= 100);
+    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, COUNT_FUNCTION, {deepest, 1}, &result) == vm::ran_t::returned && result == 99 && machine.deepest == 100);
+    PYCO_SCRIPT_CHECK(context, machine.register_capacity >= 101 && machine.register_capacity <= 101 * 256 && machine.frame_capacity >= 100 && machine.frame_capacity <= 100);
     const uint64_t past[] = {100};
-    PYCO_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {past, 1}, &result), bytecode::trap_t::stack_overflow, COUNT_FUNCTION, 4, 12, 13, 100, 100, 100, "the limit's call"));
-    PYCO_CHECK(context, machine.frame_capacity == 100);
+    PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {past, 1}, &result), bytecode::trap_t::stack_overflow, COUNT_FUNCTION, 4, 12, 13, 100, 100, 100, "the limit's call"));
+    PYCO_SCRIPT_CHECK(context, machine.frame_capacity == 100);
     vm::destroy(&machine);
     // A doubling past the limit's registers stops at them: under a limit of 2, 768, from 500 to the 511 `wide`'s
     // callee needs.
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 2, .step_budget = 0, .register_capacity = 500, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 2, .step_budget = 0, .register_capacity = 500, .relocate_at_every_call = false}, &machine));
     const uint64_t one[] = {1};
-    PYCO_CHECK(context, machine.register_capacity == 500 && machine.frame_capacity == 2);
-    PYCO_CHECK(context, vm::run(&machine, &program, WIDE_FUNCTION, {one, 1}, &result) == vm::ran_t::returned && result == 0 && machine.register_capacity == 3 * 256);
+    PYCO_SCRIPT_CHECK(context, machine.register_capacity == 500 && machine.frame_capacity == 2);
+    PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, WIDE_FUNCTION, {one, 1}, &result) == vm::ran_t::returned && result == 0 && machine.register_capacity == 3 * 256);
     vm::destroy(&machine);
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 3, .step_budget = 0, .register_capacity = UINT32_MAX, .relocate_at_every_call = false}, &machine));
-    PYCO_CHECK(context, machine.register_capacity == 4 * 256 && machine.frame_capacity == 3);
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 3, .step_budget = 0, .register_capacity = UINT32_MAX, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_CHECK(context, machine.register_capacity == 4 * 256 && machine.frame_capacity == 3);
     vm::destroy(&machine);
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = UINT32_MAX, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = false}, &machine));
-    PYCO_CHECK(context, machine.recursion_limit == vm::RECURSION_LIMIT_MAXIMUM && machine.frame_capacity == 1);
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = UINT32_MAX, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_CHECK(context, machine.recursion_limit == vm::RECURSION_LIMIT_MAXIMUM && machine.frame_capacity == 1);
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }
@@ -381,7 +381,7 @@ void a_refused_frame_traps_out_of_memory(test::context_t *context)
     // R2: a refusal of the room for a frame traps with out_of_memory where stack_overflow would be: at the call, the
     // step counted, or at the entry for the entry's own; the context keeps its stacks, runs again, and leaks nothing.
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, _built(context, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, _built(context, true, &program));
     const uint64_t five[] = {5};
     uint64_t result = 0;
     {
@@ -389,23 +389,23 @@ void a_refused_frame_traps_out_of_memory(test::context_t *context)
         // records, refused.
         core::tracking_allocator_t tracking = {.parent = context->allocator};
         vm::context_t machine = {};
-        PYCO_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 2, .relocate_at_every_call = false}, &machine));
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 2, .relocate_at_every_call = false}, &machine));
         tracking.fail_at = core::allocation_count(&tracking) + 2;
-        PYCO_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {five, 1}, &result), bytecode::trap_t::out_of_memory, COUNT_FUNCTION, 4, 12, 13, 2, 1, 1, "the records' growth refused"));
-        PYCO_CHECK(context, vm::run(&machine, &program, COUNT_FUNCTION, {five, 1}, &result) == vm::ran_t::returned && result == 5);
+        PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {five, 1}, &result), bytecode::trap_t::out_of_memory, COUNT_FUNCTION, 4, 12, 13, 2, 1, 1, "the records' growth refused"));
+        PYCO_SCRIPT_CHECK(context, vm::run(&machine, &program, COUNT_FUNCTION, {five, 1}, &result) == vm::ran_t::returned && result == 5);
         vm::destroy(&machine);
-        PYCO_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
         core::destroy(&tracking);
     }
     {
         // One register cannot hold the entry's frame of two: the entry's growth, refused, traps at the entry.
         core::tracking_allocator_t tracking = {.parent = context->allocator};
         vm::context_t machine = {};
-        PYCO_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = false}, &machine));
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = false}, &machine));
         tracking.fail_at = core::allocation_count(&tracking) + 1;
-        PYCO_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {five, 1}, &result), bytecode::trap_t::out_of_memory, COUNT_FUNCTION, 0, 1, 6, 1, 1, 1, "the entry's growth refused"));
+        PYCO_SCRIPT_CHECK(context, _trapped_as(&machine, vm::run(&machine, &program, COUNT_FUNCTION, {five, 1}, &result), bytecode::trap_t::out_of_memory, COUNT_FUNCTION, 0, 1, 6, 1, 1, 1, "the entry's growth refused"));
         vm::destroy(&machine);
-        PYCO_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
         core::destroy(&tracking);
     }
     bytecode::destroy(&program);
@@ -416,7 +416,7 @@ void a_refusal_anywhere_in_the_vm_ends_clean(test::context_t *context)
     // R2's sweep: each allocation of a context's and its run's refused in turn, the stacks moving at every call from
     // one register, ends as create's false or the run's out_of_memory, and the rest as the whole run; nothing leaks.
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, _built(context, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, _built(context, true, &program));
     const uint64_t twenty[] = {20};
     bool clean = true;
     uint64_t refused = 1;
@@ -449,7 +449,7 @@ void a_refusal_anywhere_in_the_vm_ends_clean(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, clean);
     printf("the VM's refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
     bytecode::destroy(&program);
 }
@@ -460,15 +460,15 @@ void debug_builds_poison_a_new_frame(test::context_t *context)
     // vm::POISON, which the trap two calls down leaves standing in `inner`'s r2, never written; a release build
     // writes nothing there.
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, _built(context, true, &program));
+    PYCO_SCRIPT_REQUIRE(context, _built(context, true, &program));
     vm::context_t machine = {};
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
     machine.registers[2] = 0;
     const uint64_t five[] = {5};
     uint64_t result = 0;
-    PYCO_REQUIRE(context, vm::run(&machine, &program, OUTER_FUNCTION, {five, 1}, &result) == vm::ran_t::trapped && machine.frame_count == 3 && machine.frames[2].base == 0);
-    PYCO_CHECK(context, machine.registers[0] == 5 && machine.registers[1] == 0);
-    PYCO_CHECK(context, machine.registers[2] == (PYCO_ASSERTS != 0 ? vm::POISON : 0));
+    PYCO_SCRIPT_REQUIRE(context, vm::run(&machine, &program, OUTER_FUNCTION, {five, 1}, &result) == vm::ran_t::trapped && machine.frame_count == 3 && machine.frames[2].base == 0);
+    PYCO_SCRIPT_CHECK(context, machine.registers[0] == 5 && machine.registers[1] == 0);
+    PYCO_SCRIPT_CHECK(context, machine.registers[2] == (PYCO_SCRIPT_ASSERTS != 0 ? vm::POISON : 0));
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }
@@ -490,29 +490,29 @@ static void _cost(test::context_t *context, vm::context_t *machine, const byteco
     constexpr uint32_t RUNS = 50;
     uint64_t results[bytecode::RESULTS_MAXIMUM] = {};
     evaluator::outcome_t first = {.allocator = context->allocator};
-    PYCO_UNUSED(evaluator::run(bytecode::program(program), function, arguments, limits, &first, evaluator::mode_t::trusting));
+    PYCO_SCRIPT_UNUSED(evaluator::run(bytecode::program(program), function, arguments, limits, &first, evaluator::mode_t::trusting));
     uint64_t evaluator_steps = first.steps > 0 ? first.steps : 1;
     evaluator::destroy(&first);
-    PYCO_UNUSED(vm::run(machine, program, function, arguments, results));
+    PYCO_SCRIPT_UNUSED(vm::run(machine, program, function, arguments, results));
     uint64_t vm_steps = machine->steps > 0 ? machine->steps : 1;
     test::thread_clock_t clock = test::this_thread_clock();
     uint64_t started = test::thread_nanoseconds(clock);
     for (uint32_t run = 0; run < RUNS; run++)
     {
         evaluator::outcome_t outcome = {.allocator = context->allocator};
-        PYCO_UNUSED(evaluator::run(bytecode::program(program), function, arguments, limits, &outcome, evaluator::mode_t::trusting));
+        PYCO_SCRIPT_UNUSED(evaluator::run(bytecode::program(program), function, arguments, limits, &outcome, evaluator::mode_t::trusting));
         evaluator::destroy(&outcome);
     }
     uint64_t evaluated = test::thread_nanoseconds(clock);
     for (uint32_t run = 0; run < RUNS; run++)
     {
-        PYCO_UNUSED(vm::run(machine, program, function, arguments, results));
+        PYCO_SCRIPT_UNUSED(vm::run(machine, program, function, arguments, results));
     }
     uint64_t ended = test::thread_nanoseconds(clock);
     test::release_thread_clock(clock);
     keep_step_cost(&costs->evaluator, static_cast<double>(evaluated - started) / (RUNS * evaluator_steps), what);
     keep_step_cost(&costs->vm, static_cast<double>(ended - evaluated) / (RUNS * vm_steps), what);
-    printf("pyco-vm-tests: step costs, %s: %llu steps evaluated, %llu on the VM\n", what, static_cast<unsigned long long>(evaluator_steps), static_cast<unsigned long long>(vm_steps));
+    printf("pyco-script-vm-tests: step costs, %s: %llu steps evaluated, %llu on the VM\n", what, static_cast<unsigned long long>(evaluator_steps), static_cast<unsigned long long>(vm_steps));
 }
 
 void calls_and_steps_cost(test::context_t *context, step_costs_t *costs)
@@ -522,9 +522,9 @@ void calls_and_steps_cost(test::context_t *context, step_costs_t *costs)
     // table's jump in the three tables, a trap ending a run in inner's division by zero, and windows below a call in
     // caller's, swap's and swaps'; then the widest window, 255 values each way, and the `trap` row alone.
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, _built(context, false, &program));
+    PYCO_SCRIPT_REQUIRE(context, _built(context, false, &program));
     vm::context_t machine = {};
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 16, .step_budget = 2000, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 16, .step_budget = 2000, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
     const uint64_t twelve[] = {12};
     const uint64_t seven[] = {7};
     const uint64_t many[] = {5000};
@@ -537,7 +537,7 @@ void calls_and_steps_cost(test::context_t *context, step_costs_t *costs)
         uint32_t function;
         core::view_t<const uint64_t> arguments;
     } const runs[] = {{COUNT_FUNCTION, {twelve, 1}}, {SPIN_FUNCTION, {many, 1}}, {OUTER_FUNCTION, {seven, 1}}, {INNER_FUNCTION, {seven, 1}}, {CALLER_FUNCTION, {seven, 1}}, {SWAP_FUNCTION, {pair, 2}}, {CALLS_FUNCTION, {many, 1}}, {WIDE_FUNCTION, {twelve, 1}}, {TABLE_FUNCTION, {selector, 1}}, {SWAPS_FUNCTION, {pair, 2}}, {SIGNED_TABLE_FUNCTION, {signed_selector, 1}}, {UNSIGNED_TABLE_FUNCTION, {unsigned_selector, 1}}};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(runs); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(runs); index++)
     {
         _cost(context, &machine, &program, runs[index].function, runs[index].arguments, FUNCTIONS[runs[index].function].name, costs);
     }
@@ -549,11 +549,11 @@ void calls_and_steps_cost(test::context_t *context, step_costs_t *costs)
     const hand_function_t wide[] = {{.name = "the widest window", .parameters = {_wide_types, bytecode::PARAMETERS_MAXIMUM}, .results = {_wide_types, bytecode::RESULTS_MAXIMUM}, .write_back_count = 0, .frame_size = bytecode::PARAMETERS_MAXIMUM, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {WIDEST, 1}, .name_range = {}},
                                     {.name = "the trap row", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TRAPPING, 1}, .name_range = {}}};
     uint64_t arguments[bytecode::PARAMETERS_MAXIMUM] = {};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(wide); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(wide); index++)
     {
         bytecode::verified_program_t built = {};
         bool verified = verify_hand(context->allocator, &wide[index], 1, false, &built);
-        PYCO_CHECK(context, verified);
+        PYCO_SCRIPT_CHECK(context, verified);
         if (verified)
         {
             _cost(context, &machine, &built, 0, {arguments, wide[index].parameters.count}, wide[index].name, costs);

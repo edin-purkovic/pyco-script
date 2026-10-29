@@ -1,4 +1,4 @@
-// tests/semantic/body_tests.cpp - function bodies (pyco/src/semantic/bodies.cpp, plans/003 05), listed in
+// tests/semantic/body_tests.cpp - function bodies (pyco-script/src/semantic/bodies.cpp, plans/003 05), listed in
 // run_tests.cpp's table: blocks and scopes, locals and local constants, assignment, every statement of 04, calls with
 // D15's checks, and the constructs beyond M3's subset in bodies, each diagnostic at its place and with its fix, held to
 // docs/language 02, 04 and 05 and to 05's rulings.
@@ -7,7 +7,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using code_t = diagnostics::code_t;
 
 // Functions the tables call: one result, several, and none.
@@ -148,7 +148,7 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
         _one("untyped arms at their default", "f :: function() float {\n    ready := true\n    ratio := if ready then 1 else 2.5\n    return ratio\n}\n", "W0203 main.pyco:1 `f`\n"),
         _one("an arm too large for its place", "f :: function() {\n    ready := true\n    small := uint8(1)\n    small = if ready then 300 else 2\n}\n", "E0304 main.pyco:4 `300`\n"),
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
 
 void bodies_resolve_names_in_their_scopes(test::context_t *context)
@@ -186,7 +186,7 @@ void bodies_resolve_names_in_their_scopes(test::context_t *context)
         _one("an alias in a body", "f :: function() {\n    small :: uint8\n}\n", "E0212 main.pyco:2 `small`\n"),
         _one("names' case and `__`", "f :: function() {\n    playerHealth := 100\n    player__health := 100\n}\n", "E0207 main.pyco:2 `playerHealth`\nE0208 main.pyco:3 `player__health`\n"),
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
 
 void calls_follow_their_signatures(test::context_t *context)
@@ -265,7 +265,7 @@ void calls_follow_their_signatures(test::context_t *context)
         {.name = "a module as a value", .files = {{"main.pyco", "import shapes\n\nf :: function() int {\n    return shapes\n}\n"}, {"shapes.pyco", "export SIDE :: 1\n"}}, .count = 2, .listing = "E1715 main.pyco:4 `shapes`\n  note a module is reached through its exports, as `shapes.name`\n"},
     };
 #undef MODES
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
 
 void body_fixes_say_what_was_meant(test::context_t *context)
@@ -296,7 +296,7 @@ void body_fixes_say_what_was_meant(test::context_t *context)
         {"twice :: function(value int) int {\n    return value * 2\n}\n\nf :: function() int {\n    count := 1\n    return twice(&mutable count)\n}\n", code_t::e0509, "machine `remove it: the parameter takes a value`\ntwice :: function(value int) int {\n    return value * 2\n}\n\nf :: function() int {\n    count := 1\n    return twice(count)\n}\n"},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(FIXES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FIXES); index++)
     {
         const program_file_t files[] = {{"main.pyco", FIXES[index].text}};
         compiled_program_t compiled = {};
@@ -314,7 +314,7 @@ void body_fixes_say_what_was_meant(test::context_t *context)
         destroy_program(&compiled);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(FIXES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(FIXES));
 }
 
 void bodies_go_on_past_what_m3_lacks(test::context_t *context)
@@ -374,7 +374,7 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"f :: function() {\n    name := \"ana\"\n}\n\npoint :: struct { x int }\n", "strings", ""},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(CASES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)
     {
         const program_file_t files[] = {{"main.pyco", CASES[index].text}};
         compiled_program_t compiled = {};
@@ -388,7 +388,7 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         destroy_program(&compiled);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(CASES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(CASES));
 }
 
 void the_dump_shows_a_body(test::context_t *context)
@@ -399,10 +399,10 @@ void the_dump_shows_a_body(test::context_t *context)
     const program_file_t files[] = {{"main.pyco", "swap :: function(&mutable first int, &second int) {\n    first = second\n}\n\nmain :: function() int {\n    total := 0\n    LIMIT :: 2\n"
                                                   "    outer: for index in 0 ..< LIMIT {\n        total += index\n        if total > 3 {\n            break outer\n        }\n    }\n    swap(&mutable total, 1)\n    return total * 2\n}\n"}};
     compiled_program_t compiled = {};
-    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), "main", &compiled);
-    PYCO_REQUIRE(context, compiled.checked);
+    compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), "main", &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
+    PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
     const char *expected = R"dump(symbols
   #55 function swap main.pyco 1:1-1:5 : function(&mutable int, &int) used 1
   #56 function main main.pyco 5:1-5:5 : function() int
@@ -480,7 +480,7 @@ status compiled
     {
         printf("the dump is:\n%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
     }
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     core::destroy(&out);
     destroy_program(&compiled);
 }
@@ -494,10 +494,10 @@ void the_model_holds_every_value_the_ir_builder_reads(test::context_t *context)
     // `2 * value`, takes its type at its own node, as before.
     const program_file_t files[] = {{"main.pyco", "f :: function(small int8, ratio float32) (int8, float32) {\n    value := small\n    value <<= 2\n    return 100 + 20 + value - 3 + (0x30 | 0x0F | (value >> 1)) - (2 * value), 1.5 * 2.0 * ratio\n}\n"}};
     compiled_program_t compiled = {};
-    compile_program(context->allocator, context->allocator, files, PYCO_COUNT_OF(files), nullptr, &compiled);
-    PYCO_REQUIRE(context, compiled.checked);
+    compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), nullptr, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
+    PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
     const char *expected = R"dump(symbols
   #55 function f main.pyco 1:1-1:2 : function(int8, float) (int8, float)
   #56 parameter small main.pyco 1:15-1:20 : int8 used 1
@@ -556,7 +556,7 @@ status compiled
     {
         printf("the dump is:\n%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
     }
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     core::destroy(&out);
     destroy_program(&compiled);
 }
@@ -591,7 +591,7 @@ void local_constants_fold_and_untyped_floats_wait_for_every_use(test::context_t 
     const program_file_t folded[] = {{"main.pyco", "SPEED :: 4\n\nf :: function() int64 {\n    TILE :: SPEED * 4\n    WIDE :: int64(TILE) + 1\n    return WIDE\n}\n"}};
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, folded, 1, nullptr, &compiled);
-    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:1 `SPEED`\nW0203 main.pyco:3 `f`\n", "folded") && _local_constant_is(context, &compiled, "TILE", "16") && _local_constant_is(context, &compiled, "WIDE", "17"));
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:1 `SPEED`\nW0203 main.pyco:3 `f`\n", "folded") && _local_constant_is(context, &compiled, "TILE", "16") && _local_constant_is(context, &compiled, "WIDE", "17"));
     destroy_program(&compiled);
     const program_case_t PROGRAMS[] = {
         _one("unused at the module level", "INFINITE :: 1.0 / 0.0\n\nf :: function() int {\n    return 1\n}\n", "E0309 main.pyco:1 `1.0 / 0.0`\n"),
@@ -600,7 +600,7 @@ void local_constants_fold_and_untyped_floats_wait_for_every_use(test::context_t 
                                                                                                                       "W0203 main.pyco:3 `f`\n"),
         _one("used in an expression in error", "LARGE :: 1e300 * 10.0\n\nf :: function() float64 {\n    return LARGE + missing\n}\n", "E0202 main.pyco:4 `missing`\n"),
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
 }
 
 void long_bodies_cost_no_stack(test::context_t *context)
@@ -614,11 +614,11 @@ void long_bodies_cost_no_stack(test::context_t *context)
                 core::append_byte(&text, '\n');
     }
     built = built && core::append(&text, core::text("    return total\n}\n")) && core::append_byte(&text, '\0');
-    PYCO_REQUIRE(context, built);
+    PYCO_SCRIPT_REQUIRE(context, built);
     const program_file_t files[] = {{"main.pyco", text.bytes.data}};
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, files, 1, nullptr, &compiled);
-    PYCO_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:1 `f`\n", "a long body") && compiled.model.status == semantic::status_t::compiled);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:1 `f`\n", "a long body") && compiled.model.status == semantic::status_t::compiled);
     destroy_program(&compiled);
     core::destroy(&text);
 }
@@ -668,7 +668,7 @@ void flow_follows_04s_and_05s_rules(test::context_t *context)
         _one("two blocks, each with code that can't run", "main :: function() {\n    for _index in 0 ..< 2 {\n        continue\n        assert(true)\n    }\n    for _other in 0 ..< 2 {\n        continue\n        assert(false)\n    }\n}\n", "W0401 main.pyco:4 `assert(true)`\nW0401 main.pyco:8 `assert(false)`\n"),
         _one("a deferred block's own flow", "main :: function() {\n    defer {\n        for _index in 0 ..< 2 {\n            continue\n            assert(true)\n        }\n    }\n}\n", "W0401 main.pyco:5 `assert(true)`\n"),
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
 void warnings_follow_02_04_05_17(test::context_t *context)
@@ -707,7 +707,7 @@ void warnings_follow_02_04_05_17(test::context_t *context)
         _one("none in an unsupported compilation", "main :: function() int {\n    unused := 5\n    name := \"x\"\n    return 1\n}\n", ""),
         _one("none in a module with an error", "main :: function() int {\n    unused := 5\n    return missing\n}\n", "E0202 main.pyco:3 `missing`\n"),
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
 void renames_reach_every_use(test::context_t *context)
@@ -739,7 +739,7 @@ void renames_reach_every_use(test::context_t *context)
         {"_1st :: 5\n\nmain :: function() int {\n    return _1st\n}\n", code_t::e0206, ""},
     };
     uint32_t rows = 0;
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(RENAMES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RENAMES); index++)
     {
         const program_file_t files[] = {{"main.pyco", RENAMES[index].text}};
         compiled_program_t compiled = {};
@@ -757,7 +757,7 @@ void renames_reach_every_use(test::context_t *context)
         destroy_program(&compiled);
         rows++;
     }
-    PYCO_CHECK_EQUAL(context, rows, PYCO_COUNT_OF(RENAMES));
+    PYCO_SCRIPT_CHECK_EQUAL(context, rows, PYCO_SCRIPT_COUNT_OF(RENAMES));
 }
 
 void scalar_default_values_are_constants(test::context_t *context)
@@ -767,17 +767,17 @@ void scalar_default_values_are_constants(test::context_t *context)
     const program_file_t files[] = {{"main.pyco", "ZERO :: int8{}\n\nmain :: function() int {\n    count := int{}\n    NOTHING :: float64{}\n    READY :: bool{}\n    if READY {\n        return 1\n    }\n    return count + int(NOTHING) + int(ZERO)\n}\n"}};
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
-    PYCO_CHECK(context, lists_as(context, &compiled, "", "defaults") && compiled.model.status == semantic::status_t::compiled);
-    PYCO_CHECK(context, value_is(context, &compiled, "ZERO", "0") && _local_constant_is(context, &compiled, "NOTHING", "0.0") && _local_constant_is(context, &compiled, "READY", "false"));
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "", "defaults") && compiled.model.status == semantic::status_t::compiled);
+    PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "ZERO", "0") && _local_constant_is(context, &compiled, "NOTHING", "0.0") && _local_constant_is(context, &compiled, "READY", "false"));
     destroy_program(&compiled);
     const program_case_t PROGRAMS[] = {
         _one("E0205's fix, applied", "main :: function() int {\n    count := int{}\n    return count\n}\n", ""),
         _one("a field value", "main :: function() int {\n    count := int{1}\n    return 1\n}\n", ""),
     };
-    run_programs(context, PROGRAMS, PYCO_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
     const program_file_t field[] = {{"main.pyco", PROGRAMS[1].files[0].text}};
     compile_program(context->allocator, context->allocator, field, 1, "main", &compiled);
-    PYCO_CHECK(context, compiled.model.status == semantic::status_t::unsupported && same_text(semantic::feature_name(compiled.model.feature), "structs"));
+    PYCO_SCRIPT_CHECK(context, compiled.model.status == semantic::status_t::unsupported && same_text(semantic::feature_name(compiled.model.feature), "structs"));
     destroy_program(&compiled);
 }
 
@@ -806,8 +806,8 @@ void an_operator_after_a_dropped_prefix_is_read_as_written(test::context_t *cont
         const program_file_t files[] = {{"main.pyco", row.text}};
         compiled_program_t compiled = {};
         compile_program(context->allocator, context->allocator, files, 1, nullptr, &compiled);
-        PYCO_CHECK(context, lists_as(context, &compiled, row.listing, row.text));
-        PYCO_CHECK(context, row.constant == nullptr || value_is(context, &compiled, row.constant, row.value));
+        PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, row.listing, row.text));
+        PYCO_SCRIPT_CHECK(context, row.constant == nullptr || value_is(context, &compiled, row.constant, row.value));
         destroy_program(&compiled);
     }
 }

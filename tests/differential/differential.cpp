@@ -4,7 +4,7 @@
 
 #include <string.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace differential
     {
@@ -23,8 +23,8 @@ namespace pyco
             }
             if (!alike)
             {
-                PYCO_UNUSED(core::append(difference, core::text("the IR's run ends ")) && _trap(difference, static_cast<uint32_t>(ir->trap), ir->range, ir->function) && core::append(difference, core::text(", bytecode's ")) &&
-                            _trap(difference, static_cast<uint32_t>(bytecode->trap), bytecode->range, bytecode->function));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the IR's run ends ")) && _trap(difference, static_cast<uint32_t>(ir->trap), ir->range, ir->function) && core::append(difference, core::text(", bytecode's ")) &&
+                                   _trap(difference, static_cast<uint32_t>(bytecode->trap), bytecode->range, bytecode->function));
                 return false;
             }
             if (ir->trap == ir::trap_t::none)
@@ -36,24 +36,24 @@ namespace pyco
                 }
                 if (!alike)
                 {
-                    PYCO_UNUSED(core::append(difference, core::text("the results differ: the IR's")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the results differ: the IR's")));
                     for (uint32_t index = 0; index < ir->results.count; index++)
                     {
-                        PYCO_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, ir->results.data[index]));
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, ir->results.data[index]));
                     }
-                    PYCO_UNUSED(core::append(difference, core::text(", bytecode's")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text(", bytecode's")));
                     for (uint32_t index = 0; index < bytecode->results.count; index++)
                     {
-                        PYCO_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, bytecode->results.data[index]));
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, bytecode->results.data[index]));
                     }
                     return false;
                 }
             }
             if (ir->steps != bytecode->steps || ir->deepest != bytecode->deepest)
             {
-                PYCO_UNUSED(core::append(difference, core::text("the counts differ: the IR's ")) && core::append_unsigned(difference, ir->steps) && core::append(difference, core::text(" steps at depth ")) &&
-                            core::append_unsigned(difference, ir->deepest) && core::append(difference, core::text(", bytecode's ")) && core::append_unsigned(difference, bytecode->steps) && core::append(difference, core::text(" at ")) &&
-                            core::append_unsigned(difference, bytecode->deepest));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the counts differ: the IR's ")) && core::append_unsigned(difference, ir->steps) && core::append(difference, core::text(" steps at depth ")) &&
+                                   core::append_unsigned(difference, ir->deepest) && core::append(difference, core::text(", bytecode's ")) && core::append_unsigned(difference, bytecode->steps) && core::append(difference, core::text(" at ")) &&
+                                   core::append_unsigned(difference, bytecode->deepest));
                 return false;
             }
             return true;
@@ -76,8 +76,8 @@ namespace pyco
             if (!alike)
             {
                 bytecode::trap_t vm_trap = trapped ? context->trap : bytecode::trap_t::none;
-                PYCO_UNUSED(core::append(difference, core::text("the evaluator's run ends ")) && _vm_trap(difference, static_cast<uint32_t>(bytecode->trap), bytecode->range, bytecode->function, bytecode->offset) &&
-                            core::append(difference, core::text(", the VM's ")) && _vm_trap(difference, static_cast<uint32_t>(vm_trap), context->trap_range, context->trap_function, context->trap_offset));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the evaluator's run ends ")) && _vm_trap(difference, static_cast<uint32_t>(bytecode->trap), bytecode->range, bytecode->function, bytecode->offset) &&
+                                   core::append(difference, core::text(", the VM's ")) && _vm_trap(difference, static_cast<uint32_t>(vm_trap), context->trap_range, context->trap_function, context->trap_offset));
                 return false;
             }
             if (!trapped)
@@ -88,24 +88,24 @@ namespace pyco
                 }
                 if (!alike)
                 {
-                    PYCO_UNUSED(core::append(difference, core::text("the results differ: the evaluator's")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the results differ: the evaluator's")));
                     for (uint32_t index = 0; index < bytecode->results.count; index++)
                     {
-                        PYCO_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, bytecode->results.data[index]));
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, bytecode->results.data[index]));
                     }
-                    PYCO_UNUSED(core::append(difference, core::text(", the VM's")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text(", the VM's")));
                     for (uint32_t index = 0; index < bytecode->results.count; index++)
                     {
-                        PYCO_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, results[index]));
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, results[index]));
                     }
                     return false;
                 }
             }
             if (bytecode->steps != context->steps || bytecode->deepest != context->deepest)
             {
-                PYCO_UNUSED(core::append(difference, core::text("the counts differ: the evaluator's ")) && core::append_unsigned(difference, bytecode->steps) && core::append(difference, core::text(" steps at depth ")) &&
-                            core::append_unsigned(difference, bytecode->deepest) && core::append(difference, core::text(", the VM's ")) && core::append_unsigned(difference, context->steps) &&
-                            core::append(difference, core::text(" at ")) && core::append_unsigned(difference, context->deepest));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the counts differ: the evaluator's ")) && core::append_unsigned(difference, bytecode->steps) && core::append(difference, core::text(" steps at depth ")) &&
+                                   core::append_unsigned(difference, bytecode->deepest) && core::append(difference, core::text(", the VM's ")) && core::append_unsigned(difference, context->steps) &&
+                                   core::append(difference, core::text(" at ")) && core::append_unsigned(difference, context->deepest));
                 return false;
             }
             return true;
@@ -116,7 +116,7 @@ namespace pyco
         {
             if (limits.recursion_limit == 0 || limits.step_budget == 0)
             {
-                PYCO_UNUSED(core::append(difference, core::text("a limit of 0, which the VM reads as its default")));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("a limit of 0, which the VM reads as its default")));
                 return compared_t::different;
             }
             compared_t compared = compared_t::alike;
@@ -141,7 +141,7 @@ namespace pyco
                 }
                 else if (!same(expected, ran, &context, results.data, difference))
                 {
-                    PYCO_UNUSED(core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
                     compared = compared_t::different;
                 }
                 vm::destroy(&context);
@@ -159,10 +159,10 @@ namespace pyco
             case codegen::generated_t::refused:
                 return compared_t::refused;
             case codegen::generated_t::limited:
-                PYCO_UNUSED(core::append(difference, core::text("codegen met a limit")));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("codegen met a limit")));
                 return compared_t::limited;
             case codegen::generated_t::faulted:
-                PYCO_UNUSED(core::append(difference, core::text(" (codegen's structural check)")));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" (codegen's structural check)")));
                 return compared_t::different;
             }
             return compared_t::different;
@@ -230,7 +230,7 @@ namespace pyco
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(&first), bytecode::program(&second)))
             {
-                PYCO_UNUSED(core::append(difference, core::text("the same IR generated twice gives different bytes")));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the same IR generated twice gives different bytes")));
                 compared = compared_t::different;
             }
             // The caller's copy, on its own allocator, is the same bytes again.
@@ -240,7 +240,7 @@ namespace pyco
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(program), bytecode::program(&first)))
             {
-                PYCO_UNUSED(core::append(difference, core::text("the same IR generated on another allocator gives different bytes")));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the same IR generated on another allocator gives different bytes")));
                 compared = compared_t::different;
             }
             if (compared == compared_t::alike)
@@ -253,7 +253,7 @@ namespace pyco
                 bytecode::function_t without = bytecode::function(bytecode::program(&plain), function);
                 if (with.code.count != without.code.count || memcmp(with.code.data, without.code.data, with.code.count * sizeof(uint32_t)) != 0 || with.frame_size != without.frame_size)
                 {
-                    PYCO_UNUSED(core::append(difference, core::text("debug info changes function ")) && core::append_unsigned(difference, function) && core::append(difference, core::text("'s code")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("debug info changes function ")) && core::append_unsigned(difference, function) && core::append(difference, core::text("'s code")));
                     compared = compared_t::different;
                 }
             }
@@ -285,7 +285,7 @@ namespace pyco
                 else if (ran != evaluator::ran_t::ran)
                 {
                     core::string_view_t broken = evaluator::assumption_name(outcome.broken);
-                    PYCO_UNUSED(core::append(difference, core::text("the evaluator found a gap of the verifier's: ")) && core::append(difference, broken));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the evaluator found a gap of the verifier's: ")) && core::append(difference, broken));
                     compared = compared_t::different;
                 }
                 else if (!same(expected, &outcome, difference))
@@ -306,7 +306,7 @@ namespace pyco
             uint32_t count = bytecode::function_count(built);
             if (bytecode::function_count(optimized) != count)
             {
-                PYCO_UNUSED(core::append(difference, core::text("the optimized program has another number of functions")));
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the optimized program has another number of functions")));
                 return false;
             }
             for (uint32_t index = 0; index < count; index++)
@@ -318,12 +318,12 @@ namespace pyco
                 bool in_optimized = bytecode::find(optimized, name, &found_optimized);
                 if (!core::equal(bytecode::function(optimized, index).name, name) || in_built != in_optimized || found_built != found_optimized)
                 {
-                    PYCO_UNUSED(core::append(difference, core::text("function ")) && core::append_unsigned(difference, index) && core::append(difference, core::text(", `")) && core::append(difference, name) &&
-                                core::append(difference, core::text("` at O0, is named or found otherwise optimized")));
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("function ")) && core::append_unsigned(difference, index) && core::append(difference, core::text(", `")) && core::append(difference, name) &&
+                                       core::append(difference, core::text("` at O0, is named or found otherwise optimized")));
                     return false;
                 }
             }
             return true;
         }
     } // namespace differential
-} // namespace pyco
+} // namespace pyco_script

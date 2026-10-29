@@ -1,19 +1,19 @@
 # 21 The `math` module
 
 `math` is a built-in module, in every program: `import math`, then `math.sqrt(x)`, or `import math { sqrt, dot }` for
-the names alone ([17](17-modules.md#imports)). Like every operation in Pyco, each function is defined to the bit, so a
-program gets the same results on every machine and at every optimization level. Each is also constant-evaluable, with
-the same result at compile time ([18](18-compile-time-evaluation.md#calls-at-compile-time)). `min`, `max`, `clamp` and
-`abs` are in the universe scope ([03](03-scalars-and-operators.md#built-in-functions)).
+the names alone ([17](17-modules.md#imports)). Like every operation in Pyco Script, each function is defined to the bit,
+so a program gets the same results on every machine and at every optimization level. Each is also constant-evaluable,
+with the same result at compile time ([18](18-compile-time-evaluation.md#calls-at-compile-time)). `min`, `max`, `clamp`
+and `abs` are in the universe scope ([03](03-scalars-and-operators.md#built-in-functions)).
 
 ## How results are defined
 
 - **Correctly rounded.** `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `log`, `log2`,
   `log10` and `pow` give the exact mathematical result rounded to nearest, ties to even, in the argument's type, for
   `float32` and `float64` alike. That is one definition for every implementation, checkable against an exact
-  reference, and Pyco carries its own implementations, since C libraries disagree in the last bit. Special values follow
-  IEEE 754-2019's recommended operations (section 9.2): `sin(inf)` is NaN, `log(0.0)` is `-inf`, `log(-1.0)` is NaN.
-  `pow` follows C's Annex F, so `pow(x, 0.0)` is `1.0` for every `x`, NaN included, and `pow(1.0, y)` is `1.0`.
+  reference, and Pyco Script carries its own implementations, since C libraries disagree in the last bit. Special values
+  follow IEEE 754-2019's recommended operations (section 9.2): `sin(inf)` is NaN, `log(0.0)` is `-inf`, `log(-1.0)` is
+  NaN. `pow` follows C's Annex F, so `pow(x, 0.0)` is `1.0` for every `x`, NaN included, and `pow(1.0, y)` is `1.0`.
 - **Everything else is defined by its formula** below, each operation rounding on its own, left to right, as
   [15](15-vectors-and-matrices.md#operators) does for the vector operators.
 - **Shapes.** A function on floats takes `float32` or `float64`, and the vector types component by component where the
@@ -84,7 +84,7 @@ main :: function() (float, float, float, float, float, float, float, float) {
 | `exp(x)`, `exp2(x)`, `log(x)`, `log2(x)`, `log10(x)` | Floats, vectors |
 | `pow(x, y)` | Floats, vectors. `**` is not an operator ([03](03-scalars-and-operators.md#floats)) |
 
-A fused multiply-add is not in this version: Pyco never fuses operations on its own
+A fused multiply-add is not in this version: Pyco Script never fuses operations on its own
 ([03](03-scalars-and-operators.md#floats)), and an explicit `fma` can be added later without changing any result.
 
 ```pyco

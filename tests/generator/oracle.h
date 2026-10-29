@@ -45,17 +45,17 @@ constexpr uint32_t TWIN_OUTCOMES = static_cast<uint32_t>(twin_outcome_t::count);
 struct oracle_report_t
 {
     oracle_check_t check;
-    uint32_t code;                         // the diagnostic's, for `diagnostic`
-    bool pressure_limited;                 // E9909 at a pressure function, which passes
-    pyco::ir::trap_t trap;                 // the O0 run's trap, `none` when it returned
-    uint64_t steps;                        // the O0 run's
-    uint32_t deepest;                      // the O0 run's
-    uint32_t frame_most;                   // the largest frame codegen made, at O0
-    uint32_t runs;                         // runs held to each other, the ladder's included
-    pyco::core::array_t<uint64_t> results; // the O0 run's, when it returned
-    uint32_t twin_types[pyco::ir::TYPE_COUNT];
+    uint32_t code;                                // the diagnostic's, for `diagnostic`
+    bool pressure_limited;                        // E9909 at a pressure function, which passes
+    pyco_script::ir::trap_t trap;                 // the O0 run's trap, `none` when it returned
+    uint64_t steps;                               // the O0 run's
+    uint32_t deepest;                             // the O0 run's
+    uint32_t frame_most;                          // the largest frame codegen made, at O0
+    uint32_t runs;                                // runs held to each other, the ladder's included
+    pyco_script::core::array_t<uint64_t> results; // the O0 run's, when it returned
+    uint32_t twin_types[pyco_script::ir::TYPE_COUNT];
     uint32_t twin_outcomes[TWIN_OUTCOMES];
-    pyco::core::string_builder_t detail; // what failed, for the report
+    pyco_script::core::string_builder_t detail; // what failed, for the report
 };
 
 // A fault the oracle's own case injects, so each check is seen to report what it is there for: a run's results changed
@@ -69,20 +69,20 @@ enum class oracle_fault_t : uint32_t
 
 const char *oracle_check_name(oracle_check_t check);
 // A report with nothing in it yet, its arrays and detail on `allocator`.
-oracle_report_t empty_report(const pyco::allocator_t *allocator);
+oracle_report_t empty_report(const pyco_script::allocator_t *allocator);
 const char *twin_outcome_name(twin_outcome_t outcome);
 // Judges `program` into `report`, whose `detail` takes `allocator` and which the caller destroys.
-void judge(const pyco::allocator_t *allocator, const pyco::generator::program_t *program, oracle_report_t *report, oracle_fault_t fault = oracle_fault_t::none);
+void judge(const pyco_script::allocator_t *allocator, const pyco_script::generator::program_t *program, oracle_report_t *report, oracle_fault_t fault = oracle_fault_t::none);
 void destroy(oracle_report_t *report);
 // Judges one folded twin of `type` (R15), its two copies `literal` and `opaque`, into `report`, as judge() does each
 // of a program's: its folded side program compiled and run, X, the local and the opaque twin's run one value; or an
 // error at both copies alike, and the opaque twin alone run to the trap it pairs with. A failure is `twins`, its detail
 // the side program in the corpus's form (`# twins: T`); else its outcome is counted.
-void judge_twin(const pyco::allocator_t *allocator, pyco::ir::type_t type, pyco::core::string_view_t literal, pyco::core::string_view_t opaque, oracle_report_t *report);
+void judge_twin(const pyco_script::allocator_t *allocator, pyco_script::ir::type_t type, pyco_script::core::string_view_t literal, pyco_script::core::string_view_t opaque, oracle_report_t *report);
 // One input of the generator's fuzz (R6, R13): `data`'s bytes seed the generator, which draws a program into `program`
 // under a mask of its own, and the oracle judges it into `report`; the caller destroys both. The step is pure, so the
 // same bytes are the same program and the same verdict, for the suite's loop and for a coverage-guided engine alike.
 // False when an allocator refused the program.
-bool fuzz_one(const pyco::allocator_t *allocator, const uint8_t *data, size_t size, pyco::generator::program_t *program, oracle_report_t *report);
+bool fuzz_one(const pyco_script::allocator_t *allocator, const uint8_t *data, size_t size, pyco_script::generator::program_t *program, oracle_report_t *report);
 // Whether two reports fail alike, for the reducer: the same check, and for a diagnostic the same code.
 bool fails_alike(const oracle_report_t *first, const oracle_report_t *second);

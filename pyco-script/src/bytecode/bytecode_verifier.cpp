@@ -1,0 +1,1782 @@
+// bytecode/bytecode_verifier.cpp - verify (bytecode.h, plans/003 08): every rule of rules.inc, in the order rules.inc
+// gives, over a block the builder made or a host gave. It reads the block by bounds it checks itself until the block's
+// own rules hold, and then through the views those rules make safe. Each function's code is walked with explicit
+// worklists (K3): a pass that marks each instruction's first word, one that checks each instruction's operands and
+// lists its successors, a walk from the function's first instruction, Kahn's algorithm over the instruction graph with
+// every `step` and `call` taken out (R3), each linear in the function's code, and the type dataflow over its blocks
+// (R17-R19). Every array is sized exactly before it is filled, never grown by doubling, so `verify`'s scratch has the
+// bound bytecode.h gives (R19).
+
+#include "block.h"
+
+namespace pyco_script
+{
+    namespace bytecode
+    {
+        struct _rule_row_t
+        {
+            core::string_view_t name;
+            core::string_view_t text;
+        };
+
+        static const _rule_row_t RULES[] = {
+#define PYCO_SCRIPT_RULE(name, description) {core::text(#name), core::text(description)},
+#include "rules.inc"
+#undef PYCO_SCRIPT_RULE
+        };
+
+        uint32_t rule_count()
+        {
+            return PYCO_SCRIPT_COUNT_OF(RULES);
+        }
+
+        core::string_view_t rule_name(rule_t rule)
+        {
+            return RULES[static_cast<uint32_t>(rule)].name;
+        }
+
+        core::string_view_t rule_text(rule_t rule)
+        {
+            return RULES[static_cast<uint32_t>(rule)].text;
+        }
+
+        // Each section's element, in bytes, so its size is a whole number of them.
+        static const uint32_t _ELEMENT_SIZES[SECTION_COUNT] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t)};
+
+        // A code word's marks while its function is walked.
+        constexpr uint8_t _START = 1u << 0;     // an instruction's first word
+        constexpr uint8_t _REACHED = 1u << 1;   // reached from the function's first instruction
+        constexpr uint8_t _UNCOUNTED = 1u << 2; // a `step` or a `call`, which counts' graph leaves out
+        constexpr uint8_t _TRAPS = 1u << 3;     // an instruction that can trap, which has a debug entry
+        constexpr uint8_t _SEEN = 1u << 4;      // passed by the walk back that finds a cycle without a step
+        constexpr uint8_t _LEADER = 1u << 5;    // a block's first word, for the type dataflow
+        constexpr uint8_t _QUEUED = 1u << 6;    // a block's first word, the block waiting in the dataflow's worklist
+        constexpr uint8_t _PROCESSED = 1u << 7; // a block's first word, the block's call carried to its successors
+
+        // A read of a register as its block entered, by the write at `node` of that block: what a rise in that state
+        // reaches first.
+        struct _read_t
+        {
+            uint32_t node;
+            uint32_t register_index;
+        };
+
+        struct _verifier_t
+        {
+            const program_t *program;
+            rejection_t *rejection;
+            bool refused;
+            const _header_t *header;
+            // The sections, once the block's own rules hold.
+            const _function_record_t *records;
+            const uint8_t *types;
+            uint32_t types_count;
+            const uint8_t *modes;
+            uint32_t modes_count;
+            const uint8_t *paths;
+            uint32_t paths_size;
+            uint32_t path_count; // once _check_paths has read them
+            const uint64_t *constants;
+            uint32_t constants_count;
+            const uint32_t *code;
+            uint32_t code_count;
+            const uint32_t *directory;
+            uint32_t directory_count;
+            const uint32_t *tables;
+            uint32_t tables_count;
+            const char *names;
+            uint32_t names_count;
+            const uint32_t *name_index;
+            uint32_t name_index_count;
+            const debug_entry_t *entries;
+            uint32_t entries_count;
+            bool debug;
+            // The function being walked: each code word's marks, each instruction's successors from `first_successor`
+            // to `end_successor` in `successors`, its in-degree in the graph Kahn's algorithm walks, which the type
+            // dataflow then reuses for each leader's block, and the walks' worklist, which a cycle without a step
+            // reuses for each instruction's predecessor left on one, and the dataflow for its blocks.
+            // `instruction_count` is the function's instructions, and `table_named` each of its tables named by a
+            // switch (AQ14).
+            core::array_t<uint8_t> marks;
+            core::array_t<uint32_t> first_successor;
+            core::array_t<uint32_t> end_successor;
+            core::array_t<uint32_t> successors;
+            core::array_t<uint32_t> in_degree;
+            core::array_t<uint32_t> work;
+            uint32_t instruction_count;
+            core::array_t<uint8_t> table_named;
+            // The type dataflow's (R19, R25). Each block's first word, then the code's end; the word of its call, the
+            // last instruction of a block that calls, or NO_OFFSET; its reads of registers as it entered, by register,
+            // from `entering_first`; and for each register of the frame, its state on entering, whether that rose since
+            // the block was last walked, and whether the block writes it, two bits in words of 64. Each instruction
+            // that writes one value is a node of its block's write graph, kept at its first word: the state it writes,
+            // the state last carried to the block's successors when it is its register's last write, its flags, its
+            // register, the definitions it reads (an earlier node's word, or _ENTERING and a register), and its users,
+            // the nodes reading it, from `users_first`; `stack` holds the nodes waiting to be worked out again.
+            core::array_t<uint32_t> block_first;
+            core::array_t<uint32_t> block_call;
+            core::array_t<uint32_t> entering_first;
+            core::array_t<_read_t> entering;
+            core::array_t<uint8_t> in_states;
+            core::array_t<uint64_t> dirty;
+            core::array_t<uint64_t> written;
+            core::array_t<uint8_t> node_state;
+            core::array_t<uint8_t> node_carried;
+            core::array_t<uint8_t> node_flags;
+            core::array_t<uint8_t> node_register;
+            core::array_t<uint32_t> node_reads;
+            core::array_t<uint32_t> users_first;
+            core::array_t<uint32_t> users;
+            core::array_t<uint32_t> stack;
+        };
+
+        static bool _rejected(_verifier_t *verifier, rule_t rule, uint32_t function, uint32_t offset)
+        {
+            *verifier->rejection = {.rule = rule, .function = function, .offset = offset};
+            return false;
+        }
+
+        template <typename T>
+        static const T *_view(const _verifier_t *verifier, _section_t section, uint32_t *count)
+        {
+            const _extent_t &extent = verifier->header->sections[static_cast<uint32_t>(section)];
+            *count = extent.size / static_cast<uint32_t>(sizeof(T));
+            return reinterpret_cast<const T *>(verifier->program->block + extent.offset);
+        }
+
+        // ---- the block ----------------------------------------------------------------------------------------------
+
+        static bool _check_block(_verifier_t *verifier)
+        {
+            const program_t *program = verifier->program;
+            if (program->block == nullptr || program->size < sizeof(_header_t) || (reinterpret_cast<uintptr_t>(program->block) & 7u) != 0)
+            {
+                return _rejected(verifier, rule_t::block_size, NO_FUNCTION, NO_OFFSET);
+            }
+            const _header_t *header = reinterpret_cast<const _header_t *>(program->block);
+            verifier->header = header;
+            if (header->magic != _MAGIC)
+            {
+                return _rejected(verifier, rule_t::magic, NO_FUNCTION, NO_OFFSET);
+            }
+            if (header->version != _VERSION)
+            {
+                return _rejected(verifier, rule_t::version, NO_FUNCTION, NO_OFFSET);
+            }
+            if ((header->flags & ~_HAS_DEBUG) != 0)
+            {
+                return _rejected(verifier, rule_t::flags, NO_FUNCTION, NO_OFFSET);
+            }
+            uint64_t sizes[SECTION_COUNT] = {};
+            for (uint32_t section = 0; section < SECTION_COUNT; section++)
+            {
+                sizes[section] = header->sections[section].size;
+                if (sizes[section] % _ELEMENT_SIZES[section] != 0)
+                {
+                    return _rejected(verifier, rule_t::section_size, NO_FUNCTION, NO_OFFSET);
+                }
+            }
+            if (sizes[static_cast<uint32_t>(_section_t::functions)] / sizeof(_function_record_t) != header->function_count)
+            {
+                return _rejected(verifier, rule_t::section_size, NO_FUNCTION, NO_OFFSET);
+            }
+            // Exactly the builder's layout of these sizes (R5), so the sections neither overlap nor leave a gap but the
+            // padding to 8, and the block ends where the last does.
+            block_layout_t layout = {};
+            bool laid_out = lay_out_block(sizes, &layout) && layout.size == program->size;
+            for (uint32_t section = 0; section < SECTION_COUNT && laid_out; section++)
+            {
+                laid_out = header->sections[section].offset == layout.offsets[section];
+            }
+            if (!laid_out)
+            {
+                return _rejected(verifier, rule_t::layout, NO_FUNCTION, NO_OFFSET);
+            }
+            uint32_t at = sizeof(_header_t);
+            for (uint32_t section = 0; section <= SECTION_COUNT; section++)
+            {
+                uint32_t end = section < SECTION_COUNT ? layout.offsets[section] : layout.size;
+                for (; at < end; at++)
+                {
+                    if (program->block[at] != 0)
+                    {
+                        return _rejected(verifier, rule_t::padding, NO_FUNCTION, NO_OFFSET);
+                    }
+                }
+                at = section < SECTION_COUNT ? layout.offsets[section] + layout.sizes[section] : at;
+            }
+            uint32_t record_count = 0;
+            verifier->records = _view<_function_record_t>(verifier, _section_t::functions, &record_count);
+            verifier->types = _view<uint8_t>(verifier, _section_t::types, &verifier->types_count);
+            verifier->constants = _view<uint64_t>(verifier, _section_t::constants, &verifier->constants_count);
+            verifier->code = _view<uint32_t>(verifier, _section_t::code, &verifier->code_count);
+            verifier->directory = _view<uint32_t>(verifier, _section_t::table_directory, &verifier->directory_count);
+            verifier->tables = _view<uint32_t>(verifier, _section_t::tables, &verifier->tables_count);
+            verifier->names = _view<char>(verifier, _section_t::names, &verifier->names_count);
+            verifier->name_index = _view<uint32_t>(verifier, _section_t::name_index, &verifier->name_index_count);
+            verifier->entries = _view<debug_entry_t>(verifier, _section_t::debug, &verifier->entries_count);
+            verifier->modes = _view<uint8_t>(verifier, _section_t::modes, &verifier->modes_count);
+            verifier->paths = _view<uint8_t>(verifier, _section_t::paths, &verifier->paths_size);
+            verifier->debug = (header->flags & _HAS_DEBUG) != 0;
+            return true;
+        }
+
+        // ---- the records, the tables and the names ------------------------------------------------------------------
+
+        // Whether a run of `count` elements at `first` starts at `expected`, the previous function's end, and fits
+        // the section's `size`; its end is then the next function's start.
+        static bool _next_run(uint32_t first, uint64_t count, uint64_t *expected, uint32_t size)
+        {
+            if (first != *expected || *expected + count > size)
+            {
+                return false;
+            }
+            *expected += count;
+            return true;
+        }
+
+        static bool _check_records(_verifier_t *verifier)
+        {
+            uint64_t name = 0;
+            uint64_t types = 0;
+            uint64_t modes = 0;
+            uint64_t code = 0;
+            uint64_t constants = 0;
+            uint64_t tables = 0;
+            uint64_t entries = 0;
+            uint32_t function_count = verifier->header->function_count;
+            for (uint32_t index = 0; index < function_count; index++)
+            {
+                const _function_record_t &record = verifier->records[index];
+                if (record.name_length == 0 || !_next_run(record.name_first, record.name_length, &name, verifier->names_count))
+                {
+                    return _rejected(verifier, rule_t::record_name, index, NO_OFFSET);
+                }
+                uint64_t first_type = types;
+                if (!_next_run(record.types_first, static_cast<uint64_t>(record.parameter_count) + record.result_count, &types, verifier->types_count))
+                {
+                    return _rejected(verifier, rule_t::record_types, index, NO_OFFSET);
+                }
+                for (uint64_t type = first_type; type < types; type++)
+                {
+                    if (verifier->types[type] >= TYPE_COUNT)
+                    {
+                        return _rejected(verifier, rule_t::record_type, index, NO_OFFSET);
+                    }
+                }
+                // A write-back is a result, and a `&mutable` parameter's (AQ12).
+                if (record.parameter_count > PARAMETERS_MAXIMUM || record.result_count > RESULTS_MAXIMUM || record.write_back_count > record.result_count || record.write_back_count > record.parameter_count)
+                {
+                    return _rejected(verifier, rule_t::record_counts, index, NO_OFFSET);
+                }
+                // A mode for each parameter (09 R14), and a write-back for each `&mutable` one, which the VM and the
+                // evaluator count by `write_back_count` alone.
+                uint64_t first_mode = modes;
+                if (!_next_run(record.modes_first, record.parameter_count, &modes, verifier->modes_count))
+                {
+                    return _rejected(verifier, rule_t::record_modes, index, NO_OFFSET);
+                }
+                uint32_t mutable_count = 0;
+                for (uint64_t mode = first_mode; mode < modes; mode++)
+                {
+                    if (verifier->modes[mode] >= PARAMETER_MODE_COUNT)
+                    {
+                        return _rejected(verifier, rule_t::record_mode, index, NO_OFFSET);
+                    }
+                    mutable_count += verifier->modes[mode] == static_cast<uint8_t>(parameter_mode_t::mutable_reference) ? 1 : 0;
+                }
+                if (mutable_count != record.write_back_count)
+                {
+                    return _rejected(verifier, rule_t::record_write_backs, index, NO_OFFSET);
+                }
+                if (record.frame_size > FRAME_REGISTERS_MAXIMUM || record.frame_size < record.parameter_count || record.frame_size < record.result_count)
+                {
+                    return _rejected(verifier, rule_t::record_frame, index, NO_OFFSET);
+                }
+                if (record.code_count == 0 || !_next_run(record.code_first, record.code_count, &code, verifier->code_count))
+                {
+                    return _rejected(verifier, rule_t::record_code, index, NO_OFFSET);
+                }
+                if (!_next_run(record.constants_first, record.constants_count, &constants, verifier->constants_count))
+                {
+                    return _rejected(verifier, rule_t::record_constants, index, NO_OFFSET);
+                }
+                if (!_next_run(record.tables_first, record.tables_count, &tables, verifier->directory_count))
+                {
+                    return _rejected(verifier, rule_t::record_tables, index, NO_OFFSET);
+                }
+                // With debug info, its name's range in order, as an entry's is (AQ12); without, none, and no position
+                // (plans/003 09 R15), which _check_debug holds with debug info.
+                const debug_position_t &named = record.name_position;
+                bool unplaced = named.file == 0 && named.line == 0 && named.column == 0 && named.end_line == 0 && named.end_column == 0;
+                bool debugged = verifier->debug ? record.name_start <= record.name_end : record.debug_count == 0 && record.name_start == 0 && record.name_end == 0 && unplaced;
+                if (!debugged || !_next_run(record.debug_first, record.debug_count, &entries, verifier->entries_count))
+                {
+                    return _rejected(verifier, rule_t::record_debug, index, NO_OFFSET);
+                }
+            }
+            // Every element belongs to a function: one past the last function's is no function's.
+            if (name != verifier->names_count)
+            {
+                return _rejected(verifier, rule_t::record_name, NO_FUNCTION, NO_OFFSET);
+            }
+            if (types != verifier->types_count)
+            {
+                return _rejected(verifier, rule_t::record_types, NO_FUNCTION, NO_OFFSET);
+            }
+            if (modes != verifier->modes_count)
+            {
+                return _rejected(verifier, rule_t::record_modes, NO_FUNCTION, NO_OFFSET);
+            }
+            if (code != verifier->code_count)
+            {
+                return _rejected(verifier, rule_t::record_code, NO_FUNCTION, NO_OFFSET);
+            }
+            if (constants != verifier->constants_count)
+            {
+                return _rejected(verifier, rule_t::record_constants, NO_FUNCTION, NO_OFFSET);
+            }
+            if (tables != verifier->directory_count)
+            {
+                return _rejected(verifier, rule_t::record_tables, NO_FUNCTION, NO_OFFSET);
+            }
+            if (entries != verifier->entries_count)
+            {
+                return _rejected(verifier, rule_t::record_debug, NO_FUNCTION, NO_OFFSET);
+            }
+            return true;
+        }
+
+        // Each table its header's four words, the low bound's two, its count and its default, then its offsets, where
+        // the previous table ended, and the last ending with the section.
+        static bool _check_tables(_verifier_t *verifier)
+        {
+            uint64_t next = 0;
+            for (uint32_t index = 0; index < verifier->directory_count; index++)
+            {
+                uint32_t first = verifier->directory[index];
+                if (first != next || next + 4 > verifier->tables_count || next + 4 + verifier->tables[first + 2] > verifier->tables_count)
+                {
+                    return _rejected(verifier, rule_t::table_extent, NO_FUNCTION, NO_OFFSET);
+                }
+                next += 4 + verifier->tables[first + 2];
+            }
+            if (next != verifier->tables_count)
+            {
+                return _rejected(verifier, rule_t::table_extent, NO_FUNCTION, NO_OFFSET);
+            }
+            return true;
+        }
+
+        static core::string_view_t _name(const _verifier_t *verifier, uint32_t function)
+        {
+            const _function_record_t &record = verifier->records[function];
+            return {.data = verifier->names + record.name_first, .length = record.name_length};
+        }
+
+        // The callable functions' names strictly increasing, so sorted for `find` and each unique (R5, AQ8).
+        static bool _check_names(_verifier_t *verifier)
+        {
+            for (uint32_t index = 0; index < verifier->name_index_count; index++)
+            {
+                uint32_t function = verifier->name_index[index];
+                if (function >= verifier->header->function_count)
+                {
+                    return _rejected(verifier, rule_t::name_index, NO_FUNCTION, NO_OFFSET);
+                }
+                if (index > 0 && _compare_names(_name(verifier, verifier->name_index[index - 1]), _name(verifier, function)) >= 0)
+                {
+                    return _rejected(verifier, rule_t::name_index, function, NO_OFFSET);
+                }
+            }
+            return true;
+        }
+
+        // The debug info's paths (plans/003 09 R15), as block.h lays them out: their count, each one's place, each
+        // where the previous ended and none empty, then their bytes, which end the section. A block without debug info
+        // has none.
+        static bool _check_paths(_verifier_t *verifier)
+        {
+            uint32_t size = verifier->paths_size;
+            if (!verifier->debug || size == 0)
+            {
+                return verifier->debug || size == 0 ? true : _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);
+            }
+            uint32_t count = 0;
+            if (size >= sizeof(uint32_t))
+            {
+                memcpy(&count, verifier->paths, sizeof(count));
+            }
+            uint64_t bytes = sizeof(uint32_t) + static_cast<uint64_t>(count) * sizeof(_path_t);
+            if (size < sizeof(uint32_t) || bytes > size)
+            {
+                return _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);
+            }
+            uint64_t next = 0;
+            for (uint32_t file = 0; file < count; file++)
+            {
+                _path_t path = {};
+                memcpy(&path, verifier->paths + sizeof(uint32_t) + file * sizeof(_path_t), sizeof(path));
+                if (path.first != next || path.length == 0 || bytes + next + path.length > size)
+                {
+                    return _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);
+                }
+                next += path.length;
+            }
+            if (bytes + next != size)
+            {
+                return _rejected(verifier, rule_t::debug_paths, NO_FUNCTION, NO_OFFSET);
+            }
+            verifier->path_count = count;
+            return true;
+        }
+
+        // A position of the debug info's, a function's name's or an entry's: a file of the paths, lines and columns
+        // from 1, and its start no later than its end.
+        static bool _placed(const _verifier_t *verifier, const debug_position_t &position, rule_t *broken)
+        {
+            bool counted = position.line > 0 && position.column > 0 && position.end_line > 0 && position.end_column > 0;
+            bool ordered = position.line < position.end_line || (position.line == position.end_line && position.column <= position.end_column);
+            *broken = position.file >= verifier->path_count ? rule_t::debug_file : rule_t::debug_position;
+            return position.file < verifier->path_count && counted && ordered;
+        }
+
+        // ---- a function's code --------------------------------------------------------------------------------------
+
+        // `array` of `count` elements, every one zero, its capacity grown to exactly that when it is short.
+        template <typename T>
+        static bool _zeroed(_verifier_t *verifier, core::array_t<T> *array, uint64_t count)
+        {
+            core::clear(array);
+            bool kept = count <= core::CONTAINER_MAXIMUM_COUNT && core::resize(array, static_cast<uint32_t>(count));
+            verifier->refused = verifier->refused || !kept;
+            return kept;
+        }
+
+        // The arrays a function's walks index by word, zero, and the worklist's room for one entry a word.
+        static bool _resized(_verifier_t *verifier, uint32_t count)
+        {
+            bool kept = _zeroed(verifier, &verifier->marks, count) && _zeroed(verifier, &verifier->first_successor, count) && _zeroed(verifier, &verifier->end_successor, count) &&
+                        _zeroed(verifier, &verifier->in_degree, count) && _zeroed(verifier, &verifier->work, count);
+            core::clear(&verifier->successors);
+            core::clear(&verifier->work);
+            return kept;
+        }
+
+        // Whether `target` is an instruction's first word of the function's `count` words.
+        static bool _is_start(const _verifier_t *verifier, int64_t target, uint32_t count)
+        {
+            return target >= 0 && target < count && (verifier->marks.data[target] & _START) != 0;
+        }
+
+        // A run of control from the instruction at `at` to `target`, an instruction's first word, into the room
+        // decoding reserved, which table_use keeps enough (AQ14).
+        static bool _add_successor(_verifier_t *verifier, int64_t target)
+        {
+            PYCO_SCRIPT_ASSERT(verifier->successors.count < verifier->successors.capacity, "decoding reserved every successor");
+            bool kept = core::push(&verifier->successors, static_cast<uint32_t>(target));
+            verifier->refused = verifier->refused || !kept;
+            return kept;
+        }
+
+        static bool _decoded(const _verifier_t *verifier, uint32_t index, uint32_t at, instruction_t *instruction, uint32_t *words)
+        {
+            const _function_record_t &record = verifier->records[index];
+            return decode(verifier->code + record.code_first, record.code_count, at, instruction, words);
+        }
+
+        // Whether an instruction of `format` never goes on to the next.
+        static bool _ends(format_t format)
+        {
+            return format == format_t::jump || format == format_t::switch_table || format == format_t::return_values || format == format_t::trap;
+        }
+
+        // Whether an instruction of `format` has a target of its own in its second word: a branch or a jump.
+        static bool _targets(format_t format)
+        {
+            switch (format)
+            {
+            case format_t::branch_registers:
+            case format_t::branch_registers_unless:
+            case format_t::branch_short:
+            case format_t::branch_bool:
+            case format_t::branch_bool_unless:
+            case format_t::jump:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // Each operand rule of the instruction at `at` of the function at `index`, in rules.inc's order, then its
+        // successors: where it goes on to, its fall-through and its targets. `needed` grows to the registers it names:
+        // one past the highest, a call's whole window, a return's values.
+        static bool _check_operands(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, uint32_t words, uint32_t *needed)
+        {
+            const _function_record_t &record = verifier->records[index];
+            const opcode_info_t &info = opcode_info(instruction.opcode);
+            uint32_t count = record.code_count;
+            uint32_t frame = record.frame_size;
+            // A call's window and a return's values as whole ranges: registers_of gives them a byte each.
+            registers_t registers = {};
+            registers_of(instruction, &registers);
+            uint32_t extent = 0;
+            for (uint32_t read = 0; read < registers.read_count; read++)
+            {
+                extent = registers.reads[read] + 1u > extent ? registers.reads[read] + 1u : extent;
+            }
+            for (uint32_t written = 0; written < registers.write_count; written++)
+            {
+                extent = registers.writes[written] + 1u > extent ? registers.writes[written] + 1u : extent;
+            }
+            if (info.format == format_t::call)
+            {
+                extent = static_cast<uint32_t>(instruction.a) + (instruction.b > instruction.c ? instruction.b : instruction.c);
+            }
+            if (info.format == format_t::return_values)
+            {
+                extent = static_cast<uint32_t>(instruction.a) + instruction.b;
+            }
+            if (extent > frame)
+            {
+                return _rejected(verifier, rule_t::frame_register, index, at);
+            }
+            *needed = extent > *needed ? extent : *needed;
+            switch (info.format)
+            {
+            case format_t::a_type_immediate:
+            case format_t::a_type_constant:
+            {
+                if (instruction.b >= TYPE_COUNT)
+                {
+                    return _rejected(verifier, rule_t::load_type, index, at);
+                }
+                type_t type = static_cast<type_t>(instruction.b);
+                if (info.format == format_t::a_type_immediate && !is_canonical(type, extend(type, instruction.word)))
+                {
+                    return _rejected(verifier, rule_t::immediate, index, at);
+                }
+                if (info.format == format_t::a_type_constant && instruction.word >= record.constants_count)
+                {
+                    return _rejected(verifier, rule_t::constant_index, index, at);
+                }
+                if (info.format == format_t::a_type_constant && !is_canonical(type, verifier->constants[record.constants_first + instruction.word]))
+                {
+                    return _rejected(verifier, rule_t::constant_bits, index, at);
+                }
+                break;
+            }
+            case format_t::ab_immediate:
+            {
+                // The row's one concrete type, which extends its immediate.
+                PYCO_SCRIPT_ASSERT(info.result >= type_class_t::boolean && info.result <= type_class_t::float64, "an immediate's row has one type");
+                type_t type = static_cast<type_t>(static_cast<uint32_t>(info.result) - static_cast<uint32_t>(type_class_t::boolean));
+                if (!is_canonical(type, extend(type, instruction.word)))
+                {
+                    return _rejected(verifier, rule_t::immediate, index, at);
+                }
+                break;
+            }
+            case format_t::branch_registers:
+            case format_t::branch_registers_unless:
+            case format_t::branch_short:
+            case format_t::branch_bool:
+            case format_t::branch_bool_unless:
+            case format_t::jump:
+            {
+                int64_t target = target_of(at, words, instruction.word);
+                if (!_is_start(verifier, target, count))
+                {
+                    return _rejected(verifier, rule_t::target, index, at);
+                }
+                if (!_add_successor(verifier, target))
+                {
+                    return false;
+                }
+                break;
+            }
+            case format_t::switch_table:
+            {
+                if (instruction.word >= record.tables_count)
+                {
+                    return _rejected(verifier, rule_t::table_index, index, at);
+                }
+                // A table named by a second switch is rejected here, before its entries are listed again, so no pass
+                // walks one table twice and the successors stay within the function's tables (AQ14).
+                if (verifier->table_named.data[instruction.word] != 0)
+                {
+                    return _rejected(verifier, rule_t::table_use, index, at);
+                }
+                verifier->table_named.data[instruction.word] = 1;
+                const uint32_t *table = verifier->tables + verifier->directory[record.tables_first + instruction.word];
+                uint32_t entries = table[2];
+                for (uint32_t entry = 0; entry <= entries; entry++)
+                {
+                    int64_t target = target_of(at, words, entry < entries ? table[4 + entry] : table[3]);
+                    if (!_is_start(verifier, target, count))
+                    {
+                        return _rejected(verifier, rule_t::table_target, index, at);
+                    }
+                    if (!_add_successor(verifier, target))
+                    {
+                        return false;
+                    }
+                }
+                break;
+            }
+            case format_t::call:
+            {
+                if (instruction.word >= verifier->header->function_count)
+                {
+                    return _rejected(verifier, rule_t::callee, index, at);
+                }
+                const _function_record_t &callee = verifier->records[instruction.word];
+                if (instruction.b != callee.parameter_count || instruction.c != callee.result_count)
+                {
+                    return _rejected(verifier, rule_t::call_counts, index, at);
+                }
+                break;
+            }
+            case format_t::return_values:
+                // A return of none names r0, so it has one form (08-1b's audit).
+                if (instruction.b != record.result_count || (instruction.b == 0 && instruction.a != 0))
+                {
+                    return _rejected(verifier, rule_t::return_count, index, at);
+                }
+                break;
+            case format_t::trap:
+                if (instruction.a == 0 || instruction.a >= TRAP_COUNT || (info.traps & trap_bit(static_cast<trap_t>(instruction.a))) == 0)
+                {
+                    return _rejected(verifier, rule_t::trap_code, index, at);
+                }
+                break;
+            default:
+                break;
+            }
+            // What goes on to the next instruction: all but a jump, a switch, a return and a trap, which falls_off
+            // holds to leave a next.
+            return _ends(info.format) || _add_successor(verifier, at + words);
+        }
+
+        static bool _check_code(_verifier_t *verifier, uint32_t index)
+        {
+            const _function_record_t &record = verifier->records[index];
+            uint32_t count = record.code_count;
+            if (!_resized(verifier, count))
+            {
+                return false;
+            }
+            // Decoding: each instruction's first word, from the function's first, marked with what the later passes
+            // read of it, and the successors counted: at most a fall-through and a target an instruction, and each of
+            // the function's tables' entries and default once, since table_use lets no switch name a table again.
+            instruction_t instruction = {};
+            uint32_t words = 0;
+            uint32_t last = 0;
+            uint64_t successors = 0;
+            verifier->instruction_count = 0;
+            for (uint32_t at = 0; at < count; at += words)
+            {
+                if (!_decoded(verifier, index, at, &instruction, &words))
+                {
+                    return _rejected(verifier, rule_t::decode, index, at);
+                }
+                const opcode_info_t &info = opcode_info(instruction.opcode);
+                bool uncounted = info.format == format_t::step || info.format == format_t::call;
+                verifier->marks.data[at] = static_cast<uint8_t>(_START | (uncounted ? _UNCOUNTED : 0) | (info.traps != 0 ? _TRAPS : 0));
+                verifier->instruction_count++;
+                successors += (_ends(info.format) ? 0 : 1) + (_targets(info.format) ? 1 : 0);
+                last = at;
+            }
+            PYCO_SCRIPT_UNUSED(_decoded(verifier, index, last, &instruction, &words));
+            if (!_ends(opcode_info(instruction.opcode).format))
+            {
+                return _rejected(verifier, rule_t::falls_off, index, last);
+            }
+            for (uint32_t table = 0; table < record.tables_count; table++)
+            {
+                successors += static_cast<uint64_t>(verifier->tables[verifier->directory[record.tables_first + table] + 2]) + 1;
+            }
+            if (!_zeroed(verifier, &verifier->table_named, record.tables_count) || successors > core::CONTAINER_MAXIMUM_COUNT || !core::reserve(&verifier->successors, static_cast<uint32_t>(successors)))
+            {
+                verifier->refused = true;
+                return false;
+            }
+            // The operands, and each instruction's successors.
+            uint32_t needed = record.parameter_count > record.result_count ? record.parameter_count : record.result_count;
+            for (uint32_t at = 0; at < count; at += words)
+            {
+                PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
+                verifier->first_successor.data[at] = verifier->successors.count;
+                if (!_check_operands(verifier, index, at, instruction, words, &needed))
+                {
+                    return false;
+                }
+                verifier->end_successor.data[at] = verifier->successors.count;
+            }
+            // The frame exactly what the code and the signature need, so one program has one frame (AQ12).
+            if (record.frame_size != needed)
+            {
+                return _rejected(verifier, rule_t::frame_exact, index, NO_OFFSET);
+            }
+            // Every table named by a switch, so none is a second form's (AQ14).
+            for (uint32_t table = 0; table < record.tables_count; table++)
+            {
+                if (verifier->table_named.data[table] == 0)
+                {
+                    return _rejected(verifier, rule_t::table_use, index, NO_OFFSET);
+                }
+            }
+            // Every instruction reached from the first (R14), by an explicit worklist.
+            verifier->marks.data[0] |= _REACHED;
+            bool kept = core::push(&verifier->work, 0u);
+            while (kept && verifier->work.count > 0)
+            {
+                uint32_t at = verifier->work.data[--verifier->work.count];
+                for (uint32_t edge = verifier->first_successor.data[at]; edge < verifier->end_successor.data[at] && kept; edge++)
+                {
+                    uint32_t next = verifier->successors.data[edge];
+                    if ((verifier->marks.data[next] & _REACHED) == 0)
+                    {
+                        verifier->marks.data[next] |= _REACHED;
+                        kept = core::push(&verifier->work, next);
+                    }
+                }
+            }
+            if (!kept)
+            {
+                verifier->refused = true;
+                return false;
+            }
+            for (uint32_t at = 0; at < count; at++)
+            {
+                if ((verifier->marks.data[at] & (_START | _REACHED)) == _START)
+                {
+                    return _rejected(verifier, rule_t::unreachable, index, at);
+                }
+            }
+            return true;
+        }
+
+        // Whether the word at `at` is an instruction of the graph whose cycles counts looks for: all but a step and a
+        // call.
+        static bool _counted(const _verifier_t *verifier, uint32_t at)
+        {
+            return (verifier->marks.data[at] & (_START | _UNCOUNTED)) == _START;
+        }
+
+        // Whether the word at `at` is left by Kahn's algorithm: an instruction of a cycle without a step, or one that
+        // only such a cycle reaches.
+        static bool _left(const _verifier_t *verifier, uint32_t at)
+        {
+            return _counted(verifier, at) && verifier->in_degree.data[at] != 0;
+        }
+
+        // Rejects the function at `index`, which Kahn's algorithm left instructions of, at an instruction of a cycle
+        // without a step (AQ13): each instruction left has a predecessor left, so a walk back from the lowest one left
+        // repeats, and the instruction it repeats at is on a cycle, reported at that cycle's lowest. Linear: one pass
+        // over the edges keeps a predecessor of each, and each walk passes an instruction at most once.
+        static bool _reject_cycle(_verifier_t *verifier, uint32_t index)
+        {
+            uint32_t count = verifier->records[index].code_count;
+            if (!core::resize(&verifier->work, count))
+            {
+                verifier->refused = true;
+                return false;
+            }
+            uint32_t lowest = count;
+            for (uint32_t at = 0; at < count; at++)
+            {
+                lowest = lowest == count && _left(verifier, at) ? at : lowest;
+                for (uint32_t edge = verifier->first_successor.data[at]; _left(verifier, at) && edge < verifier->end_successor.data[at]; edge++)
+                {
+                    uint32_t next = verifier->successors.data[edge];
+                    if (_left(verifier, next))
+                    {
+                        verifier->work.data[next] = at;
+                    }
+                }
+            }
+            uint32_t at = lowest;
+            while ((verifier->marks.data[at] & _SEEN) == 0)
+            {
+                verifier->marks.data[at] |= _SEEN;
+                at = verifier->work.data[at];
+            }
+            uint32_t on_cycle = at;
+            for (uint32_t back = verifier->work.data[at]; back != at; back = verifier->work.data[back])
+            {
+                on_cycle = back < on_cycle ? back : on_cycle;
+            }
+            return _rejected(verifier, rule_t::no_step, index, on_cycle);
+        }
+
+        // Every cycle passes a step or a call (V14, R3): Kahn's algorithm leaves no instruction of the graph without
+        // them, which a cycle would.
+        static bool _check_counts(_verifier_t *verifier, uint32_t index)
+        {
+            uint32_t count = verifier->records[index].code_count;
+            uint32_t nodes = 0;
+            for (uint32_t at = 0; at < count; at++)
+            {
+                if (!_counted(verifier, at))
+                {
+                    continue;
+                }
+                nodes++;
+                for (uint32_t edge = verifier->first_successor.data[at]; edge < verifier->end_successor.data[at]; edge++)
+                {
+                    uint32_t next = verifier->successors.data[edge];
+                    verifier->in_degree.data[next] += _counted(verifier, next) ? 1 : 0;
+                }
+            }
+            core::clear(&verifier->work);
+            bool kept = true;
+            for (uint32_t at = 0; at < count && kept; at++)
+            {
+                kept = !_counted(verifier, at) || verifier->in_degree.data[at] != 0 || core::push(&verifier->work, at);
+            }
+            uint32_t done = 0;
+            while (kept && verifier->work.count > 0)
+            {
+                uint32_t at = verifier->work.data[--verifier->work.count];
+                done++;
+                for (uint32_t edge = verifier->first_successor.data[at]; edge < verifier->end_successor.data[at] && kept; edge++)
+                {
+                    uint32_t next = verifier->successors.data[edge];
+                    if (_counted(verifier, next) && --verifier->in_degree.data[next] == 0)
+                    {
+                        kept = core::push(&verifier->work, next);
+                    }
+                }
+            }
+            if (!kept)
+            {
+                verifier->refused = true;
+                return false;
+            }
+            return done == nodes || _reject_cycle(verifier, index);
+        }
+
+        // ---- types as canonical sets (R2, R17, R25) -----------------------------------------------------------------
+        //
+        // The lattice. A register's state is what the verifier knows of its bits: not reached yet; one of the eight
+        // sets of canonical bits (type_set_t), which hold one another as their values do,
+        //
+        //     boolean < uint8 < uint16 < uint32 < all        boolean < int8 < int16 < int32 < all
+        //     uint8 < int16                                  uint16 < int32
+        //
+        // float32's set being uint32's and `all` every 64 bits; or unset, some path to it having written none, which is
+        // above every set. The join of two states is the least that holds both: not reached is none, unset absorbs, and
+        // two sets join in the least set holding both, int8 and uint8 in int16. So a state only rises, at most six
+        // times (from not reached by bool, uint8, uint16, int32 and all to unset), the height h the dataflow's bound
+        // has. M4's strings, arrays, maps, handles, function references and optionals' tags will enter as states of
+        // their own, not sets, whose join with anything else is unusable: _ABOVE takes them as more bits.
+        //
+        // A register can be read as a type when its set is within the type's (set_within): the very relation that makes
+        // 07's free conversions free, so a conversion needs no instruction. A row of one result type writes that type's
+        // set; a load the set of the type its `b` names; a call its callee's results' sets, every register past them
+        // unset; and a class row, whose operation the table keeps closed on canonical bits of each type of its class,
+        // the greatest lower bound of the sets of its class's types that hold its operands' join (_lift): the least of
+        // them for a chain such as the signed types, so `bit_not_signed` on a uint8 writes int16, and the join itself
+        // for `integer` and `scalar`, bool's included. A larger set has fewer members holding it, so the lift only
+        // rises with its operands, as a dataflow needs.
+
+        // Each set's up-set: bit s of _ABOVE[t] when set s holds set t.
+        static const uint8_t _ABOVE[TYPE_SET_COUNT] = {
+            0xFF, // boolean: every set
+            0xFA, // uint8: uint8, uint16, int16, uint32, int32 and all
+            0xD4, // int8: int8, int16, int32 and all
+            0xE8, // uint16: uint16, uint32, int32 and all
+            0xD0, // int16: int16, int32 and all
+            0xA0, // uint32: uint32 and all
+            0xC0, // int32: int32 and all
+            0x80, // all
+        };
+
+        // Each type's set, in type_t's order, and each set's one type whose canonical bits it is.
+        static const type_set_t _TYPE_SETS[TYPE_COUNT] = {type_set_t::boolean, type_set_t::int8, type_set_t::int16, type_set_t::int32, type_set_t::all, type_set_t::uint8, type_set_t::uint16, type_set_t::uint32, type_set_t::all, type_set_t::uint32, type_set_t::all};
+        static const type_t _SET_TYPES[TYPE_SET_COUNT] = {type_t::boolean, type_t::uint8, type_t::int8, type_t::uint16, type_t::int16, type_t::uint32, type_t::int32, type_t::int64};
+
+        static uint32_t _bit(type_set_t set)
+        {
+            return 1u << static_cast<uint32_t>(set);
+        }
+
+        type_set_t type_set(type_t type)
+        {
+            return _TYPE_SETS[static_cast<uint32_t>(type)];
+        }
+
+        bool set_within(type_set_t set, type_t type)
+        {
+            return (_ABOVE[static_cast<uint32_t>(set)] & _bit(type_set(type))) != 0;
+        }
+
+        // The sets of the class's types, as bits.
+        static uint32_t _members(type_class_t type_class)
+        {
+            uint32_t members = 0;
+            for (uint32_t type = 0; type < TYPE_COUNT; type++)
+            {
+                members |= in_class(type_class, static_cast<type_t>(type)) ? _bit(_TYPE_SETS[type]) : 0;
+            }
+            return members;
+        }
+
+        bool set_in_class(type_class_t type_class, type_set_t set)
+        {
+            return (_members(type_class) & _ABOVE[static_cast<uint32_t>(set)]) != 0;
+        }
+
+        type_set_t join_sets(type_set_t first, type_set_t second)
+        {
+            uint32_t both = _ABOVE[static_cast<uint32_t>(first)] & _ABOVE[static_cast<uint32_t>(second)];
+            for (uint32_t set = 0; set < TYPE_SET_COUNT; set++)
+            {
+                if (_ABOVE[set] == both)
+                {
+                    return static_cast<type_set_t>(set);
+                }
+            }
+            PYCO_SCRIPT_ASSERT(false, "two sets join in a set: the sets are a lattice");
+            return type_set_t::all;
+        }
+
+        bool in_set(type_set_t set, uint64_t bits)
+        {
+            return is_canonical(_SET_TYPES[static_cast<uint32_t>(set)], bits);
+        }
+
+        // The greatest set that holds none outside `candidates` but is held by them all, where `candidates` is a set's
+        // members of a class, nonempty: their greatest lower bound. Bool is below every set, and every lower bound
+        // below the greatest, so a walk that climbs to each lower bound above where it stands ends there.
+        static type_set_t _greatest_below(uint32_t candidates)
+        {
+            type_set_t greatest = type_set_t::boolean;
+            for (uint32_t set = 0; set < TYPE_SET_COUNT; set++)
+            {
+                bool below = (_ABOVE[set] & candidates) == candidates;
+                if (below && (_ABOVE[static_cast<uint32_t>(greatest)] & (1u << set)) != 0)
+                {
+                    greatest = static_cast<type_set_t>(set);
+                }
+            }
+            return greatest;
+        }
+
+        // A class row's result set: the greatest lower bound of its class's sets that hold `set`; false when none does.
+        static bool _lift(type_class_t type_class, type_set_t set, type_set_t *lifted)
+        {
+            uint32_t candidates = _members(type_class) & _ABOVE[static_cast<uint32_t>(set)];
+            if (candidates == 0)
+            {
+                return false;
+            }
+            *lifted = _greatest_below(candidates);
+            return true;
+        }
+
+        // Whether a row writes one value: a value row's result, or a load's.
+        static bool _writes_value(format_t format)
+        {
+            switch (format)
+            {
+            case format_t::abc:
+            case format_t::abc_count:
+            case format_t::abcd:
+            case format_t::ab:
+            case format_t::ab_immediate:
+            case format_t::a_type_immediate:
+            case format_t::a_type_constant:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // The type of a class of one type, which a row of one result type writes.
+        static bool _one_type(type_class_t type_class, type_t *type)
+        {
+            if (type_class < type_class_t::boolean || type_class > type_class_t::float64)
+            {
+                return false;
+            }
+            *type = static_cast<type_t>(static_cast<uint32_t>(type_class) - static_cast<uint32_t>(type_class_t::boolean));
+            return true;
+        }
+
+        uint32_t joined_reads(const instruction_t &instruction)
+        {
+            const opcode_info_t &info = opcode_info(instruction.opcode);
+            type_t type = type_t::boolean;
+            if (!_writes_value(info.format) || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || _one_type(info.result, &type))
+            {
+                return 0;
+            }
+            switch (info.format)
+            {
+            case format_t::abc:
+                return 2;
+            case format_t::abcd:
+                return 3;
+            default:
+                return 1; // ab and ab_immediate's operand, and abc_count's value, not its count
+            }
+        }
+
+        // The one transfer of an instruction writing one value (R18, R25).
+        bool result_set(const instruction_t &instruction, const type_set_t *operands, uint32_t count, type_set_t *result)
+        {
+            const opcode_info_t &info = opcode_info(instruction.opcode);
+            type_t type = type_t::boolean;
+            if (info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant)
+            {
+                if (instruction.b >= TYPE_COUNT)
+                {
+                    return false;
+                }
+                *result = type_set(static_cast<type_t>(instruction.b));
+                return true;
+            }
+            if (_one_type(info.result, &type))
+            {
+                *result = type_set(type);
+                return true;
+            }
+            if (count == 0)
+            {
+                return false;
+            }
+            type_set_t joined = operands[0];
+            for (uint32_t operand = 1; operand < count; operand++)
+            {
+                joined = join_sets(joined, operands[operand]);
+            }
+            return _lift(info.result, joined, result);
+        }
+
+        // A state: not reached, a set (its type_set_t + 1), or unset.
+        constexpr uint8_t _NOT_REACHED = 0;
+        constexpr uint8_t _UNSET = TYPE_SET_COUNT + 1;
+
+        static uint8_t _state_of(type_set_t set)
+        {
+            return static_cast<uint8_t>(static_cast<uint32_t>(set) + 1);
+        }
+
+        static type_set_t _set_of(uint8_t state)
+        {
+            return static_cast<type_set_t>(state - 1);
+        }
+
+        static uint8_t _join(uint8_t first, uint8_t second)
+        {
+            if (first == _NOT_REACHED || first == second)
+            {
+                return second;
+            }
+            if (second == _NOT_REACHED)
+            {
+                return first;
+            }
+            return first == _UNSET || second == _UNSET ? _UNSET : _state_of(join_sets(_set_of(first), _set_of(second)));
+        }
+
+        // The state an instruction writing one value writes, from the states of its joined reads: result_set on their
+        // sets, and unset from an unset read, or a class none of whose sets holds its operands. Each read has a state:
+        // the entry's registers all have theirs, and a block is first walked once a predecessor's walk has carried it
+        // every register, its last writes, those it left as they entered and its call's range.
+        static uint8_t _written(const instruction_t &instruction, const uint8_t *states, uint32_t count)
+        {
+            type_set_t sets[3] = {};
+            for (uint32_t read = 0; read < count; read++)
+            {
+                PYCO_SCRIPT_ASSERT(states[read] != _NOT_REACHED, "every register a walk reads has a state");
+                if (states[read] == _UNSET)
+                {
+                    return _UNSET;
+                }
+                sets[read] = _set_of(states[read]);
+            }
+            type_set_t result = type_set_t::boolean;
+            return result_set(instruction, sets, count, &result) ? _state_of(result) : _UNSET;
+        }
+
+        // A call's write to the register `index` of its window: its callee's result there, every register past them
+        // unset.
+        static uint8_t _called(const _verifier_t *verifier, const instruction_t &call, uint32_t index)
+        {
+            const _function_record_t &callee = verifier->records[call.word];
+            uint32_t slot = index - call.a;
+            return slot < call.c ? _state_of(type_set(static_cast<type_t>(verifier->types[callee.types_first + callee.parameter_count + slot]))) : _UNSET;
+        }
+
+        // ---- the dataflow over a function's blocks (R19) ------------------------------------------------------------
+        //
+        // A forward dataflow gives each register's state wherever an instruction reads it. It is sparse. A block's
+        // writes are the nodes of a graph, each fed by the definitions it reads: an earlier node of the block, or a
+        // register as the block entered. A block that calls ends at its call, whose writes, from its window up, are one
+        // range. When a block's state of a register on entering rises, the rise reaches only the nodes that read it, by
+        // a binary search of the block's reads of entering registers, and their users after them, each node at most h
+        // times; a register a block leaves as it entered goes on as it is. The last write of each register, and those,
+        // reach the block's successors. Once nothing rises, each block is walked again from the states it enters with,
+        // and its instructions checked, the one transfer applied to the walk as to the nodes. So the work is
+        // O(h × (N log N + F × E)), and the memory a byte of each register's state, and two bits, for each block, and
+        // the nodes' few words for each instruction (bytecode.h, VERIFY_SCRATCH_PER_WORD).
+
+        constexpr uint32_t _ENTERING = 0x80000000u; // with a register in the low bits: a read of it as its block entered
+        constexpr uint32_t _NO_READ = UINT32_MAX;   // a node's read past those it joins
+
+        constexpr uint8_t _NODE = 1u << 0;     // the instruction writes one value
+        constexpr uint8_t _COMPUTED = 1u << 1; // which follows what it reads
+        constexpr uint8_t _FINAL = 1u << 2;    // the block's last write of its register, carried to its successors
+        constexpr uint8_t _STACKED = 1u << 3;  // waiting to be worked out again
+
+        // Whether an instruction of `format` ends a block: it branches, jumps, switches or calls, so a block's one call
+        // is its last instruction.
+        static bool _ends_block(format_t format)
+        {
+            return _targets(format) || format == format_t::switch_table || format == format_t::call;
+        }
+
+        // The function's blocks, in code order, each beginning at a leader: the first instruction, every successor of
+        // an instruction that ends a block, and every instruction after one that ends the function's control. Each
+        // leader's block goes in in_degree, which Kahn's algorithm left zero, and every array of the dataflow is sized
+        // exactly and zeroed (R19).
+        static bool _find_blocks(_verifier_t *verifier, uint32_t index, uint32_t *block_count)
+        {
+            const _function_record_t &record = verifier->records[index];
+            uint32_t count = record.code_count;
+            instruction_t instruction = {};
+            uint32_t words = 0;
+            verifier->marks.data[0] |= _LEADER;
+            for (uint32_t at = 0; at < count; at += words)
+            {
+                PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
+                format_t format = opcode_info(instruction.opcode).format;
+                for (uint32_t edge = verifier->first_successor.data[at]; _ends_block(format) && edge < verifier->end_successor.data[at]; edge++)
+                {
+                    verifier->marks.data[verifier->successors.data[edge]] |= _LEADER;
+                }
+                if (_ends(format) && at + words < count)
+                {
+                    verifier->marks.data[at + words] |= _LEADER;
+                }
+            }
+            uint32_t blocks = 0;
+            for (uint32_t at = 0; at < count; at++)
+            {
+                blocks += (verifier->marks.data[at] & _LEADER) != 0 ? 1 : 0;
+            }
+            uint64_t words_64 = (record.frame_size + 63u) / 64u;
+            uint64_t reads = 3ull * verifier->instruction_count;
+            bool kept = _zeroed(verifier, &verifier->block_first, static_cast<uint64_t>(blocks) + 1) && _zeroed(verifier, &verifier->block_call, blocks) &&
+                        _zeroed(verifier, &verifier->entering_first, static_cast<uint64_t>(blocks) + 1) && _zeroed(verifier, &verifier->entering, reads) &&
+                        _zeroed(verifier, &verifier->in_states, static_cast<uint64_t>(blocks) * record.frame_size) && _zeroed(verifier, &verifier->dirty, blocks * words_64) &&
+                        _zeroed(verifier, &verifier->written, blocks * words_64) && _zeroed(verifier, &verifier->node_state, count) && _zeroed(verifier, &verifier->node_carried, count) &&
+                        _zeroed(verifier, &verifier->node_flags, count) && _zeroed(verifier, &verifier->node_register, count) && _zeroed(verifier, &verifier->node_reads, 3ull * count) &&
+                        _zeroed(verifier, &verifier->users_first, static_cast<uint64_t>(count) + 1) && _zeroed(verifier, &verifier->users, reads) && _zeroed(verifier, &verifier->stack, verifier->instruction_count);
+            if (!kept)
+            {
+                return false;
+            }
+            core::clear(&verifier->stack);
+            uint32_t block = 0;
+            for (uint32_t at = 0; at < count; at++)
+            {
+                if ((verifier->marks.data[at] & _LEADER) != 0)
+                {
+                    verifier->block_first.data[block] = at;
+                    verifier->in_degree.data[at] = block++;
+                }
+            }
+            verifier->block_first.data[blocks] = count;
+            *block_count = blocks;
+            return true;
+        }
+
+        // Each block's write graph (R19): its nodes, the definitions each reads, the users of each node, the reads of
+        // entering registers sorted by register, each block's last writes, and the word of its call. Every register is
+        // its own definition as the block enters.
+        static void _build_graphs(_verifier_t *verifier, uint32_t index, uint32_t blocks)
+        {
+            const _function_record_t &record = verifier->records[index];
+            uint32_t frame_size = record.frame_size;
+            uint32_t words_64 = (frame_size + 63u) / 64u;
+            uint32_t definitions[FRAME_REGISTERS_MAXIMUM] = {};
+            uint32_t by_register[FRAME_REGISTERS_MAXIMUM + 1] = {};
+            instruction_t instruction = {};
+            uint32_t words = 0;
+            uint32_t entering = 0;
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                for (uint32_t register_index = 0; register_index < frame_size; register_index++)
+                {
+                    definitions[register_index] = _ENTERING | register_index;
+                    by_register[register_index] = 0;
+                }
+                uint32_t window = frame_size;
+                verifier->block_call.data[block] = NO_OFFSET;
+                uint32_t first = verifier->block_first.data[block];
+                uint32_t end = verifier->block_first.data[block + 1];
+                for (uint32_t at = first; at < end; at += words)
+                {
+                    PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
+                    format_t format = opcode_info(instruction.opcode).format;
+                    if (format == format_t::call)
+                    {
+                        verifier->block_call.data[block] = at;
+                        window = instruction.a;
+                        continue;
+                    }
+                    if (!_writes_value(format))
+                    {
+                        continue;
+                    }
+                    registers_t registers = {};
+                    registers_of(instruction, &registers);
+                    uint32_t joined = joined_reads(instruction);
+                    for (uint32_t read = 0; read < 3; read++)
+                    {
+                        uint32_t definition = read < joined ? definitions[registers.reads[read]] : _NO_READ;
+                        verifier->node_reads.data[3 * at + read] = definition;
+                        if (read < joined && (definition & _ENTERING) != 0)
+                        {
+                            by_register[definition & ~_ENTERING]++;
+                        }
+                        else if (read < joined)
+                        {
+                            verifier->users_first.data[definition + 1]++;
+                        }
+                    }
+                    verifier->node_flags.data[at] = static_cast<uint8_t>(_NODE | (joined > 0 ? _COMPUTED : 0));
+                    verifier->node_register.data[at] = instruction.a;
+                    verifier->node_state.data[at] = joined > 0 ? _NOT_REACHED : _written(instruction, nullptr, 0);
+                    definitions[instruction.a] = at;
+                }
+                // The block's reads of entering registers, by register: a count for each, then each placed after the
+                // reads of the registers below it.
+                verifier->entering_first.data[block] = entering;
+                uint32_t place = entering;
+                for (uint32_t register_index = 0; register_index < frame_size; register_index++)
+                {
+                    uint32_t reads = by_register[register_index];
+                    by_register[register_index] = place;
+                    place += reads;
+                }
+                for (uint32_t at = first; at < end; at++)
+                {
+                    for (uint32_t read = 0; (verifier->node_flags.data[at] & _COMPUTED) != 0 && read < 3; read++)
+                    {
+                        uint32_t definition = verifier->node_reads.data[3 * at + read];
+                        if (definition != _NO_READ && (definition & _ENTERING) != 0)
+                        {
+                            uint32_t register_index = definition & ~_ENTERING;
+                            verifier->entering.data[by_register[register_index]++] = _read_t{.node = at, .register_index = register_index};
+                        }
+                    }
+                }
+                entering = place;
+                // Its last writes below its call's window, if it calls; the call's range is its own.
+                for (uint32_t register_index = 0; register_index < window; register_index++)
+                {
+                    if ((definitions[register_index] & _ENTERING) == 0)
+                    {
+                        verifier->node_flags.data[definitions[register_index]] |= _FINAL;
+                        verifier->written.data[block * words_64 + register_index / 64] |= 1ull << (register_index % 64);
+                    }
+                }
+            }
+            verifier->entering_first.data[blocks] = entering;
+            // Each node's users, after those of the nodes before it: `work`, a word's room each, holds where each
+            // node's next user goes.
+            uint32_t count = record.code_count;
+            for (uint32_t at = 0; at < count; at++)
+            {
+                verifier->users_first.data[at + 1] += verifier->users_first.data[at];
+                verifier->work.data[at] = verifier->users_first.data[at];
+            }
+            for (uint32_t at = 0; at < count; at++)
+            {
+                for (uint32_t read = 0; (verifier->node_flags.data[at] & _COMPUTED) != 0 && read < 3; read++)
+                {
+                    uint32_t definition = verifier->node_reads.data[3 * at + read];
+                    if (definition != _NO_READ && (definition & _ENTERING) == 0)
+                    {
+                        verifier->users.data[verifier->work.data[definition]++] = at;
+                    }
+                }
+            }
+        }
+
+        // The word of a block's last instruction, whose successors are the block's.
+        static uint32_t _block_last(const _verifier_t *verifier, uint32_t block)
+        {
+            uint32_t at = verifier->block_first.data[block + 1] - 1;
+            while ((verifier->marks.data[at] & _START) == 0)
+            {
+                at--;
+            }
+            return at;
+        }
+
+        // A register's state leaving `block` joined into each successor's on entering; a rise marks it there and
+        // queues the successor, once.
+        static void _carry(_verifier_t *verifier, uint32_t block, uint32_t register_index, uint8_t state, uint32_t frame_size)
+        {
+            uint32_t words_64 = (frame_size + 63u) / 64u;
+            uint32_t last = _block_last(verifier, block);
+            for (uint32_t edge = verifier->first_successor.data[last]; edge < verifier->end_successor.data[last]; edge++)
+            {
+                uint32_t next = verifier->in_degree.data[verifier->successors.data[edge]];
+                uint8_t *held = &verifier->in_states.data[static_cast<uint64_t>(next) * frame_size + register_index];
+                uint8_t joined = _join(*held, state);
+                if (joined == *held)
+                {
+                    continue;
+                }
+                *held = joined;
+                verifier->dirty.data[next * words_64 + register_index / 64] |= 1ull << (register_index % 64);
+                uint8_t *leader = &verifier->marks.data[verifier->block_first.data[next]];
+                if ((*leader & _QUEUED) == 0)
+                {
+                    *leader |= _QUEUED;
+                    // Within the worklist's room for one entry a word: a block waits there once at a time.
+                    verifier->work.data[verifier->work.count++] = next;
+                }
+            }
+        }
+
+        // The state the node at `at` of `block` writes, from its reads' states now.
+        static uint8_t _node_state(const _verifier_t *verifier, uint32_t index, uint32_t block, uint32_t at)
+        {
+            uint32_t frame_size = verifier->records[index].frame_size;
+            instruction_t instruction = {};
+            uint32_t words = 0;
+            PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
+            uint8_t states[3] = {};
+            uint32_t count = 0;
+            for (; count < 3 && verifier->node_reads.data[3 * at + count] != _NO_READ; count++)
+            {
+                uint32_t definition = verifier->node_reads.data[3 * at + count];
+                states[count] = (definition & _ENTERING) != 0 ? verifier->in_states.data[static_cast<uint64_t>(block) * frame_size + (definition & ~_ENTERING)] : verifier->node_state.data[definition];
+            }
+            return _written(instruction, states, count);
+        }
+
+        static void _push_node(_verifier_t *verifier, uint32_t at)
+        {
+            if ((verifier->node_flags.data[at] & _STACKED) == 0)
+            {
+                verifier->node_flags.data[at] |= _STACKED;
+                // Within the stack's room for one entry an instruction: a node waits there once at a time.
+                verifier->stack.data[verifier->stack.count++] = at;
+            }
+        }
+
+        // A node's state worked out again, and a rise carried on: to its block's successors when it is its register's
+        // last write, and to its users.
+        static void _drain_nodes(_verifier_t *verifier, uint32_t index, uint32_t block)
+        {
+            uint32_t frame_size = verifier->records[index].frame_size;
+            while (verifier->stack.count > 0)
+            {
+                uint32_t at = verifier->stack.data[--verifier->stack.count];
+                verifier->node_flags.data[at] = static_cast<uint8_t>(verifier->node_flags.data[at] & ~_STACKED);
+                uint8_t state = _node_state(verifier, index, block, at);
+                if (state == verifier->node_state.data[at])
+                {
+                    continue;
+                }
+                verifier->node_state.data[at] = state;
+                if ((verifier->node_flags.data[at] & _FINAL) != 0 && state != verifier->node_carried.data[at])
+                {
+                    verifier->node_carried.data[at] = state;
+                    _carry(verifier, block, verifier->node_register.data[at], state, frame_size);
+                }
+                for (uint32_t user = verifier->users_first.data[at]; user < verifier->users_first.data[at + 1]; user++)
+                {
+                    _push_node(verifier, verifier->users.data[user]);
+                }
+            }
+        }
+
+        // The states every block enters with, from the entry's, its parameters' types' sets and every other register
+        // unset, by a worklist of blocks until nothing rises.
+        static void _propagate(_verifier_t *verifier, uint32_t index)
+        {
+            const _function_record_t &record = verifier->records[index];
+            uint32_t frame_size = record.frame_size;
+            uint32_t words_64 = (frame_size + 63u) / 64u;
+            for (uint32_t register_index = 0; register_index < frame_size; register_index++)
+            {
+                verifier->in_states.data[register_index] = register_index < record.parameter_count ? _state_of(type_set(static_cast<type_t>(verifier->types[record.types_first + register_index]))) : _UNSET;
+                verifier->dirty.data[register_index / 64] |= 1ull << (register_index % 64);
+            }
+            core::clear(&verifier->work);
+            verifier->marks.data[0] |= _QUEUED;
+            verifier->work.data[verifier->work.count++] = 0;
+            instruction_t call = {};
+            uint32_t words = 0;
+            while (verifier->work.count > 0)
+            {
+                uint32_t block = verifier->work.data[--verifier->work.count];
+                uint32_t first = verifier->block_first.data[block];
+                uint32_t end = verifier->block_first.data[block + 1];
+                uint8_t *leader = &verifier->marks.data[first];
+                *leader = static_cast<uint8_t>(*leader & ~_QUEUED);
+                uint32_t window = frame_size;
+                bool calls = verifier->block_call.data[block] != NO_OFFSET;
+                if (calls)
+                {
+                    PYCO_SCRIPT_UNUSED(_decoded(verifier, index, verifier->block_call.data[block], &call, &words));
+                    window = call.a;
+                }
+                // Its first walk: every node worked out in code order, and its last writes and its call's range
+                // carried.
+                if ((*leader & _PROCESSED) == 0)
+                {
+                    for (uint32_t at = first; at < end; at++)
+                    {
+                        uint8_t flags = verifier->node_flags.data[at];
+                        if ((flags & _COMPUTED) != 0)
+                        {
+                            verifier->node_state.data[at] = _node_state(verifier, index, block, at);
+                        }
+                        if ((flags & _FINAL) != 0)
+                        {
+                            verifier->node_carried.data[at] = verifier->node_state.data[at];
+                            _carry(verifier, block, verifier->node_register.data[at], verifier->node_state.data[at], frame_size);
+                        }
+                    }
+                    for (uint32_t register_index = calls ? call.a : frame_size; register_index < frame_size; register_index++)
+                    {
+                        _carry(verifier, block, register_index, _called(verifier, call, register_index), frame_size);
+                    }
+                    *leader |= _PROCESSED;
+                }
+                // The registers whose state on entering rose since its last walk: those it leaves as they entered go
+                // on, and the nodes that read them are worked out again.
+                const uint8_t *entering = &verifier->in_states.data[static_cast<uint64_t>(block) * frame_size];
+                uint32_t low = verifier->entering_first.data[block];
+                uint32_t high = verifier->entering_first.data[block + 1];
+                for (uint32_t word = 0; word < words_64; word++)
+                {
+                    uint64_t risen = verifier->dirty.data[block * words_64 + word];
+                    verifier->dirty.data[block * words_64 + word] = 0;
+                    for (uint64_t bits = risen; bits != 0; bits &= bits - 1)
+                    {
+                        uint32_t register_index = word * 64 + static_cast<uint32_t>(__builtin_ctzll(bits));
+                        bool kept = (verifier->written.data[block * words_64 + word] & (1ull << (register_index % 64))) == 0;
+                        if (kept && register_index < window)
+                        {
+                            _carry(verifier, block, register_index, entering[register_index], frame_size);
+                        }
+                        // The block's reads of it, by a binary search of its reads sorted by register.
+                        uint32_t from = low;
+                        uint32_t to = high;
+                        while (from < to)
+                        {
+                            uint32_t middle = from + (to - from) / 2;
+                            if (verifier->entering.data[middle].register_index < register_index)
+                            {
+                                from = middle + 1;
+                            }
+                            else
+                            {
+                                to = middle;
+                            }
+                        }
+                        for (; from < high && verifier->entering.data[from].register_index == register_index; from++)
+                        {
+                            _push_node(verifier, verifier->entering.data[from].node);
+                        }
+                    }
+                }
+                _drain_nodes(verifier, index, block);
+            }
+        }
+
+        // An instruction's reads held to the states the dataflow reached (R17, R25): each read's unset rule first, in
+        // its operands' order, then its type rules, a read's set within the type its row reads it as.
+        static bool _check_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const uint8_t *frame)
+        {
+            registers_t registers = {};
+            registers_of(instruction, &registers);
+            for (uint32_t read = 0; read < registers.read_count; read++)
+            {
+                uint8_t state = frame[registers.reads[read]];
+                PYCO_SCRIPT_ASSERT(state != _NOT_REACHED, "every register of a reached block has a state");
+                if (state == _UNSET)
+                {
+                    return _rejected(verifier, rule_t::read_unset, index, at);
+                }
+            }
+            const opcode_info_t &info = opcode_info(instruction.opcode);
+            const _function_record_t &record = verifier->records[index];
+            if (info.format == format_t::call)
+            {
+                const _function_record_t &callee = verifier->records[instruction.word];
+                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                {
+                    if (!set_within(_set_of(frame[instruction.a + slot]), static_cast<type_t>(verifier->types[callee.types_first + slot])))
+                    {
+                        return _rejected(verifier, rule_t::argument_type, index, at);
+                    }
+                }
+                return true;
+            }
+            if (info.format == format_t::return_values)
+            {
+                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                {
+                    if (!set_within(_set_of(frame[instruction.a + slot]), static_cast<type_t>(verifier->types[record.types_first + record.parameter_count + slot])))
+                    {
+                        return _rejected(verifier, rule_t::return_type, index, at);
+                    }
+                }
+                return true;
+            }
+            // Every other read is of the row's operand type or class, abc_count's count, its second, of any integer
+            // type.
+            for (uint32_t read = 0; read < registers.read_count; read++)
+            {
+                type_set_t set = _set_of(frame[registers.reads[read]]);
+                type_class_t type_class = info.format == format_t::abc_count && read == 1 ? type_class_t::integer : info.operands;
+                if (!set_in_class(type_class, set))
+                {
+                    return _rejected(verifier, rule_t::operand_type, index, at);
+                }
+            }
+            return true;
+        }
+
+        // The one transfer applied to a block's walk: a write's state from its joined reads'. A call ends its block, so
+        // its range is the propagation's alone: nothing the walk checks follows it.
+        static void _walk(const instruction_t &instruction, uint8_t *frame)
+        {
+            format_t format = opcode_info(instruction.opcode).format;
+            if (!_writes_value(format))
+            {
+                return;
+            }
+            registers_t registers = {};
+            registers_of(instruction, &registers);
+            uint8_t states[3] = {};
+            uint32_t count = joined_reads(instruction);
+            for (uint32_t read = 0; read < count; read++)
+            {
+                states[read] = frame[registers.reads[read]];
+            }
+            frame[instruction.a] = _written(instruction, states, count);
+        }
+
+        // The type rules, by the dataflow: the blocks, their write graphs and the states they enter with, then each
+        // block walked from those states, its instructions checked in code order before the one transfer applies to
+        // them.
+        static bool _check_types(_verifier_t *verifier, uint32_t index)
+        {
+            uint32_t blocks = 0;
+            if (!_find_blocks(verifier, index, &blocks))
+            {
+                return false;
+            }
+            _build_graphs(verifier, index, blocks);
+            _propagate(verifier, index);
+            uint32_t frame_size = verifier->records[index].frame_size;
+            uint8_t frame[FRAME_REGISTERS_MAXIMUM] = {};
+            instruction_t instruction = {};
+            uint32_t words = 0;
+            for (uint32_t block = 0; block < blocks; block++)
+            {
+                const uint8_t *entering = &verifier->in_states.data[static_cast<uint64_t>(block) * frame_size];
+                for (uint32_t register_index = 0; register_index < frame_size; register_index++)
+                {
+                    frame[register_index] = entering[register_index];
+                }
+                for (uint32_t at = verifier->block_first.data[block]; at < verifier->block_first.data[block + 1]; at += words)
+                {
+                    PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
+                    if (!_check_reads(verifier, index, at, instruction, frame))
+                    {
+                        return false;
+                    }
+                    _walk(instruction, frame);
+                }
+            }
+            return true;
+        }
+
+        // The debug entries, with the block's flag: strictly increasing, each at an instruction's first word, one for
+        // each instruction that can trap and none for another (R7, R12), each range in order.
+        static bool _check_debug(_verifier_t *verifier, uint32_t index)
+        {
+            if (!verifier->debug)
+            {
+                return true;
+            }
+            const _function_record_t &record = verifier->records[index];
+            const debug_entry_t *entries = verifier->entries + record.debug_first;
+            uint32_t count = record.code_count;
+            for (uint32_t entry = 1; entry < record.debug_count; entry++)
+            {
+                if (entries[entry].offset <= entries[entry - 1].offset)
+                {
+                    return _rejected(verifier, rule_t::debug_order, index, entries[entry].offset);
+                }
+            }
+            for (uint32_t entry = 0; entry < record.debug_count; entry++)
+            {
+                if (!_is_start(verifier, entries[entry].offset, count))
+                {
+                    return _rejected(verifier, rule_t::debug_offset, index, entries[entry].offset);
+                }
+            }
+            uint32_t next = 0;
+            for (uint32_t at = 0; at < count; at++)
+            {
+                if ((verifier->marks.data[at] & _START) == 0)
+                {
+                    continue;
+                }
+                bool noted = next < record.debug_count && entries[next].offset == at;
+                next += noted ? 1 : 0;
+                if (noted != ((verifier->marks.data[at] & _TRAPS) != 0))
+                {
+                    return _rejected(verifier, rule_t::debug_missing, index, at);
+                }
+            }
+            for (uint32_t entry = 0; entry < record.debug_count; entry++)
+            {
+                if (entries[entry].range.start._value > entries[entry].range.end._value)
+                {
+                    return _rejected(verifier, rule_t::debug_range, index, entries[entry].offset);
+                }
+            }
+            // Its name's position, then each entry's (R15).
+            rule_t broken = rule_t::debug_position;
+            if (!_placed(verifier, record.name_position, &broken))
+            {
+                return _rejected(verifier, broken, index, NO_OFFSET);
+            }
+            for (uint32_t entry = 0; entry < record.debug_count; entry++)
+            {
+                if (!_placed(verifier, entries[entry].position, &broken))
+                {
+                    return _rejected(verifier, broken, index, entries[entry].offset);
+                }
+            }
+            return true;
+        }
+
+        verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection)
+        {
+            _verifier_t verifier = {
+                .program = program,
+                .rejection = rejection,
+                .refused = false,
+                .header = nullptr,
+                .records = nullptr,
+                .types = nullptr,
+                .types_count = 0,
+                .modes = nullptr,
+                .modes_count = 0,
+                .paths = nullptr,
+                .paths_size = 0,
+                .path_count = 0,
+                .constants = nullptr,
+                .constants_count = 0,
+                .code = nullptr,
+                .code_count = 0,
+                .directory = nullptr,
+                .directory_count = 0,
+                .tables = nullptr,
+                .tables_count = 0,
+                .names = nullptr,
+                .names_count = 0,
+                .name_index = nullptr,
+                .name_index_count = 0,
+                .entries = nullptr,
+                .entries_count = 0,
+                .debug = false,
+                .marks = {.allocator = allocator},
+                .first_successor = {.allocator = allocator},
+                .end_successor = {.allocator = allocator},
+                .successors = {.allocator = allocator},
+                .in_degree = {.allocator = allocator},
+                .work = {.allocator = allocator},
+                .instruction_count = 0,
+                .table_named = {.allocator = allocator},
+                .block_first = {.allocator = allocator},
+                .block_call = {.allocator = allocator},
+                .entering_first = {.allocator = allocator},
+                .entering = {.allocator = allocator},
+                .in_states = {.allocator = allocator},
+                .dirty = {.allocator = allocator},
+                .written = {.allocator = allocator},
+                .node_state = {.allocator = allocator},
+                .node_carried = {.allocator = allocator},
+                .node_flags = {.allocator = allocator},
+                .node_register = {.allocator = allocator},
+                .node_reads = {.allocator = allocator},
+                .users_first = {.allocator = allocator},
+                .users = {.allocator = allocator},
+                .stack = {.allocator = allocator},
+            };
+            bool held = _check_block(&verifier) && _check_records(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
+            for (uint32_t index = 0; held && index < verifier.header->function_count; index++)
+            {
+                held = _check_code(&verifier, index) && _check_counts(&verifier, index) && _check_types(&verifier, index) && _check_debug(&verifier, index);
+            }
+            core::destroy(&verifier.marks);
+            core::destroy(&verifier.first_successor);
+            core::destroy(&verifier.end_successor);
+            core::destroy(&verifier.successors);
+            core::destroy(&verifier.in_degree);
+            core::destroy(&verifier.work);
+            core::destroy(&verifier.table_named);
+            core::destroy(&verifier.block_first);
+            core::destroy(&verifier.block_call);
+            core::destroy(&verifier.entering_first);
+            core::destroy(&verifier.entering);
+            core::destroy(&verifier.in_states);
+            core::destroy(&verifier.dirty);
+            core::destroy(&verifier.written);
+            core::destroy(&verifier.node_state);
+            core::destroy(&verifier.node_carried);
+            core::destroy(&verifier.node_flags);
+            core::destroy(&verifier.node_register);
+            core::destroy(&verifier.node_reads);
+            core::destroy(&verifier.users_first);
+            core::destroy(&verifier.users);
+            core::destroy(&verifier.stack);
+            if (verifier.refused)
+            {
+                return verified_t::refused;
+            }
+            return held ? verified_t::accepted : verified_t::rejected;
+        }
+
+        verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified)
+        {
+            *verified = {};
+            verified_t outcome = verify(allocator, static_cast<const program_t *>(program), rejection);
+            if (outcome == verified_t::accepted)
+            {
+                verified->_program = *program;
+                *program = {};
+            }
+            return outcome;
+        }
+
+        const program_t *program(const verified_program_t *verified)
+        {
+            return &verified->_program;
+        }
+
+        void destroy(verified_program_t *verified)
+        {
+            destroy(&verified->_program);
+        }
+    } // namespace bytecode
+} // namespace pyco_script

@@ -14,7 +14,7 @@
 #include <stdio.h>
 #include <time.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 using write_t = bool (*)(core::string_builder_t *out, uint32_t count);
 
@@ -161,42 +161,42 @@ void generating_a_straight_run_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating a straight run"};
     _measured_t measured = {.write = _write_straight, .expected = codegen::generated_t::generated};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void generating_an_else_if_chain_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating an else if chain"};
     _measured_t measured = {.write = _write_else_ifs, .expected = codegen::generated_t::generated};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void generating_a_loop_of_breaks_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating a loop of breaks"};
     _measured_t measured = {.write = _write_breaks, .expected = codegen::generated_t::generated};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void generating_loops_with_values_live_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating loops with 200 values live"};
     _measured_t measured = {.write = _write_loops_live, .expected = codegen::generated_t::generated};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
 }
 
 void generating_loops_carrying_one_value_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating loops carrying one value"};
     _measured_t measured = {.write = _write_loops_carrying_one, .expected = codegen::generated_t::generated};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
 }
 
 void generating_loops_past_the_registers_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"generating loops with 256 values live"};
     _measured_t measured = {.write = _write_loops_past, .expected = codegen::generated_t::limited};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
 }
 
 // The program of `count` items built and generated, untimed, then verified, timed alone; false when it did not build,
@@ -252,5 +252,5 @@ void verifying_a_full_frame_over_many_blocks_scales_linearly(test::context_t *co
     // R7: the dataflow's own bound, a frame at the registers' top over a block for each arm, `verify` alone timed.
     const char *const names[1] = {"verifying a full frame over many blocks"};
     _measured_t measured = {.write = _write_else_ifs_live, .expected = codegen::generated_t::generated};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure_verify, &measured, 16000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_verify, &measured, 16000));
 }

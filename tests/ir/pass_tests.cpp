@@ -6,7 +6,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // The program built, then R7's passes in order up to `last`, each followed by the verifier, then its dump against the
 // golden.
@@ -16,7 +16,7 @@ static bool _dumps_after(test::context_t *context, const char *text, ir::pass_t 
     build_text(context->allocator, text, &built);
     for (uint32_t pass = 0; pass <= static_cast<uint32_t>(last) && built.built; pass++)
     {
-        PYCO_UNUSED(run_pass_on(&built, static_cast<ir::pass_t>(pass)));
+        PYCO_SCRIPT_UNUSED(run_pass_on(&built, static_cast<ir::pass_t>(pass)));
     }
     bool same = dumps_as(context, &built, expected, name);
     destroy(&built);
@@ -39,7 +39,7 @@ void constant_propagation_folds_through_the_evaluator(test::context_t *context)
     // `13 / 0` stays where it is, to trap when it runs (03). The comparison folds, so its branch is a branch on a
     // constant, and the join takes `1` from its only executable edge, so the last sum folds too. Nothing else changes:
     // the branches and the arm no execution reaches are CFG simplification's.
-    PYCO_CHECK(context, _dumps_after(context, FOLDED, ir::pass_t::constants, R"dump(function 0 pick (bool) -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, FOLDED, ir::pass_t::constants, R"dump(function 0 pick (bool) -> (int32) @1:1
   region 0 function, header b0
   region 1 selection in 0, header b0, merge b2, exits return
   region 2 selection in 0, header b2, merge b5
@@ -62,7 +62,7 @@ function 1 main () -> (int32) @17:1
     %2 int32 = call 0 pick(bool false) @18:12
     return %2
 )dump",
-                                     "constants"));
+                                            "constants"));
 }
 
 void constant_propagation_reads_a_shift_count_as_its_own_type(test::context_t *context)
@@ -71,26 +71,26 @@ void constant_propagation_reads_a_shift_count_as_its_own_type(test::context_t *c
     // `int64 << int8 40` fold, and `int8 << int32 256` stays to trap, though its count's low 8 bits, 0, are in range.
     const char *shifts = "main :: function() (int8, int64, int8) {\n    one := int8(1)\n    six := 6\n    wide := int64(1)\n    forty := int8(40)\n    large := 256\n"
                          "    return one << six, wide << forty, one << large\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, shifts, ir::pass_t::constants, R"dump(function 0 main () -> (int8, int64, int8) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, shifts, ir::pass_t::constants, R"dump(function 0 main () -> (int8, int64, int8) @1:1
   region 0 function, header b0
   b0 in 0:
     %3 int8 = shift_left int8 1, int32 256 @7:43
     return int8 64, int64 1099511627776, %3
 )dump",
-                                     "shifts"));
-    PYCO_CHECK(context, runs_as(context, shifts, "trapped with shift_out_of_range at 7:43", "shifts, run"));
+                                            "shifts"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, shifts, "trapped with shift_out_of_range at 7:43", "shifts, run"));
     const char *folded = "main :: function() (int8, int64) {\n    one := int8(1)\n    six := 6\n    wide := int64(1)\n    forty := int8(40)\n    return one << six, wide << forty\n}\n";
-    PYCO_CHECK(context, runs_as(context, folded, "returned 64, 1099511627776", "shifts folded, run"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, folded, "returned 64, 1099511627776", "shifts folded, run"));
     // A narrower count out of the wider value's range traps as well.
     const char *narrower = "main :: function() int64 {\n    wide := int64(1)\n    count := uint8(64)\n    return wide << count\n}\n";
-    PYCO_CHECK(context, runs_as(context, narrower, "trapped with shift_out_of_range at 4:17", "a narrower count out of range, run"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, narrower, "trapped with shift_out_of_range at 4:17", "a narrower count out of range, run"));
 }
 
 void control_flow_simplification_keeps_the_regions(test::context_t *context)
 {
     // After folding: each branch on a constant is a jump, the arm it no longer takes goes, its selection is dissolved
     // into the function's region, and each block of one edge is merged into its predecessor.
-    PYCO_CHECK(context, _dumps_after(context, FOLDED, ir::pass_t::control_flow, R"dump(function 0 pick (bool) -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, FOLDED, ir::pass_t::control_flow, R"dump(function 0 pick (bool) -> (int32) @1:1
   region 0 function, header b0
   region 1 selection in 0, header b0, merge b2, exits return
   b0(%1 bool) in 0:
@@ -106,7 +106,7 @@ function 1 main () -> (int32) @17:1
     %2 int32 = call 0 pick(bool false) @18:12
     return %2
 )dump",
-                                     "control flow after folding"));
+                                            "control flow after folding"));
     // A loop whose condition is false at its first test loses its body, and so its step, and is dissolved; a loop on a
     // constant `true` keeps its body's entry apart from its header, so its step still counts each iteration (R5); and
     // an `assert` the passes can't decide keeps its trap.
@@ -116,7 +116,7 @@ function 1 main () -> (int32) @17:1
     // regions, and no block moves from one to another (R2).
     const char *left = "main :: function() int {\n    count := 0\n    {\n        defer { count += 100 }\n        while {\n            count++\n            if count == 3 {\n"
                        "                return count\n            }\n        }\n    }\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, left, ir::pass_t::control_flow, R"dump(function 0 main () -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, left, ir::pass_t::control_flow, R"dump(function 0 main () -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b1, continue b1, merge none, exits defer
   region 2 selection in 1, header b1, merge b4, exits defer
@@ -135,16 +135,16 @@ function 1 main () -> (int32) @17:1
   b4 in 1:
     jump b1(uint32 0, int32 0, %7)
 )dump",
-                                     "control flow of a cleanup in another region"));
-    PYCO_CHECK(context, runs_as(context, left, "returned 3", "control flow of a cleanup in another region, run"));
+                                            "control flow of a cleanup in another region"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, left, "returned 3", "control flow of a cleanup in another region, run"));
     // A defer chain's dispatch on a selector found constant folds to the edge of its case, the chain's continuation.
-    PYCO_CHECK(context, _dumps_after(context, DISPATCHED, ir::pass_t::control_flow, R"dump(function 0 main () -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, DISPATCHED, ir::pass_t::control_flow, R"dump(function 0 main () -> (int32) @1:1
   region 0 function, header b0
   b0 in 0:
     return int32 111
 )dump",
-                                     "control flow of a dispatch"));
-    PYCO_CHECK(context, _dumps_after(context, loops, ir::pass_t::control_flow, R"dump(function 0 main () -> (int32) @1:1
+                                            "control flow of a dispatch"));
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, loops, ir::pass_t::control_flow, R"dump(function 0 main () -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b2, continue b1, merge b4
   region 2 selection in 1, header b2, merge b7
@@ -170,7 +170,7 @@ function 1 main () -> (int32) @17:1
   b7 in 1:
     jump b1(%4)
 )dump",
-                                     "control flow of loops"));
+                                            "control flow of loops"));
 }
 
 void control_flow_simplification_resolves_chains_of_replacements(test::context_t *context)
@@ -180,7 +180,7 @@ void control_flow_simplification_resolves_chains_of_replacements(test::context_t
     // is the end of its chain of replacements, not its first step.
     const char *chained = "main :: function() int {\n    total := 0\n    for i in 0 ..< 3 {\n        if true {\n            total += i\n            continue\n        }\n    }\n"
                           "    return total\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, chained, ir::pass_t::control_flow, R"dump(function 0 main () -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, chained, ir::pass_t::control_flow, R"dump(function 0 main () -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b1, continue b2, merge b3
   b0 in 0:
@@ -196,8 +196,8 @@ void control_flow_simplification_resolves_chains_of_replacements(test::context_t
   b3 in 0:
     return %4
 )dump",
-                                     "control flow of a chain of replacements"));
-    PYCO_CHECK(context, runs_as(context, chained, "returned 3", "control flow of a chain of replacements, run"));
+                                            "control flow of a chain of replacements"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, chained, "returned 3", "control flow of a chain of replacements, run"));
 }
 
 void copy_propagation_replaces_parameters(test::context_t *context)
@@ -206,7 +206,7 @@ void copy_propagation_replaces_parameters(test::context_t *context)
     // value, so both are `value`, found together, though neither is one value alone at first.
     const char *copied = "keep :: function(value int, limit int) int {\n    kept := value\n    count := 0\n    while count < limit {\n        if count == 1 {\n            kept = value\n        }\n"
                          "        count++\n    }\n    return kept\n}\n\nmain :: function() int {\n    return keep(5, 3)\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, copied, ir::pass_t::copies, R"dump(function 0 keep (int32, int32) -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, copied, ir::pass_t::copies, R"dump(function 0 keep (int32, int32) -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b2, continue b1, merge b5
   region 2 selection in 1, header b2, merge b4
@@ -232,7 +232,7 @@ function 1 main () -> (int32) @13:1
     %3 int32 = call 0 keep(int32 5, int32 3) @14:12
     return %3
 )dump",
-                                     "copies"));
+                                            "copies"));
 }
 
 void copy_propagation_passes_through_a_continue(test::context_t *context)
@@ -240,7 +240,7 @@ void copy_propagation_passes_through_a_continue(test::context_t *context)
     // A `continue` passes the loop header's parameter back to itself, which is no other value: `kept` is `value`.
     const char *continued = "keep :: function(value int, limit int) int {\n    kept := value\n    count := 0\n    while count < limit {\n        count++\n        if count == 2 {\n"
                             "            continue\n        }\n        kept = value\n    }\n    return kept\n}\n\nmain :: function() int {\n    return keep(5, 3)\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, continued, ir::pass_t::copies, R"dump(function 0 keep (int32, int32) -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, continued, ir::pass_t::copies, R"dump(function 0 keep (int32, int32) -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b2, continue b1, merge b5
   region 2 selection in 1, header b2, merge b4
@@ -266,8 +266,8 @@ function 1 main () -> (int32) @14:1
     %3 int32 = call 0 keep(int32 5, int32 3) @15:12
     return %3
 )dump",
-                                     "copies through a continue"));
-    PYCO_CHECK(context, runs_as(context, continued, "returned 5", "copies through a continue, run"));
+                                            "copies through a continue"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, continued, "returned 5", "copies through a continue, run"));
 }
 
 void copy_propagation_meets_what_a_lowered_parameter_gave(test::context_t *context)
@@ -277,7 +277,7 @@ void copy_propagation_meets_what_a_lowered_parameter_gave(test::context_t *conte
     // neither is `n`, and nothing here is a copy.
     const char *lowered = "walk :: function(n int, m int) int {\n    x := n\n    keep := n\n    total := 0\n    for i in 0 ..< 4 {\n        total = total * 10 + keep\n        y := x\n"
                           "        if i == 1 {\n            y = n\n        }\n        keep = y\n        x = m\n    }\n    return total\n}\n\nmain :: function() int {\n    return walk(1, 2)\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, lowered, ir::pass_t::copies, R"dump(function 0 walk (int32, int32) -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, lowered, ir::pass_t::copies, R"dump(function 0 walk (int32, int32) -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b1, continue b4, merge b5
   region 2 selection in 1, header b1, merge b3
@@ -305,8 +305,8 @@ function 1 main () -> (int32) @17:1
     %3 int32 = call 0 walk(int32 1, int32 2) @18:12
     return %3
 )dump",
-                                     "copies of a lowered parameter"));
-    PYCO_CHECK(context, runs_as(context, lowered, "returned 1112", "copies of a lowered parameter, run"));
+                                            "copies of a lowered parameter"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, lowered, "returned 1112", "copies of a lowered parameter, run"));
 }
 
 void dead_code_elimination_keeps_every_effect(test::context_t *context)
@@ -316,7 +316,7 @@ void dead_code_elimination_keeps_every_effect(test::context_t *context)
     const char *discarded = "twice :: function(value int) int {\n    return value * 2\n}\n\nuse :: function(value int, other int) int {\n    _ = value + 1\n    _ = wrapping_add(value, 1)\n"
                             "    _ = value < other\n    _ = twice(value)\n    unread := 0\n    if other > 0 {\n        unread = 1\n    }\n    return other\n}\n\n"
                             "main :: function() int {\n    return use(1, 2)\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, discarded, ir::pass_t::dead_code, R"dump(function 0 twice (int32) -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, discarded, ir::pass_t::dead_code, R"dump(function 0 twice (int32) -> (int32) @1:1
   region 0 function, header b0
   b0(%1 int32) in 0:
     %3 int32 = multiply %1, int32 2 @2:18
@@ -339,7 +339,7 @@ function 2 main () -> (int32) @17:1
     %3 int32 = call 1 use(int32 1, int32 2) @18:12
     return %3
 )dump",
-                                     "dead code"));
+                                            "dead code"));
 }
 
 void the_passes_change_nothing_that_runs(test::context_t *context)
@@ -370,25 +370,25 @@ void the_passes_change_nothing_that_runs(test::context_t *context)
     };
     for (const row_t &row : ROWS)
     {
-        PYCO_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
     }
     // R5 and V14: a body that can't run, removed with its step, counted no step at O0 either; and a discarded call's
     // step, kept, so a budget of exactly what O0 needs holds at both levels.
     const char *removed = "main :: function() int {\n    count := 0\n    while count > 0 {\n        count--\n    }\n    return count\n}\n";
-    PYCO_CHECK(context, runs_as(context, removed, {.recursion_limit = 1, .step_budget = 1}, "returned 0", "a removed body's step"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, removed, {.recursion_limit = 1, .step_budget = 1}, "returned 0", "a removed body's step"));
     const char *called = "one :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    _ = one()\n    _ = one()\n    return 0\n}\n";
-    PYCO_CHECK(context, runs_as(context, called, {.recursion_limit = 2, .step_budget = 3}, "returned 0", "discarded calls' steps"));
-    PYCO_CHECK(context, runs_as(context, called, {.recursion_limit = 2, .step_budget = 2}, "trapped with budget_exhausted at 7:9", "discarded calls past the budget"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, called, {.recursion_limit = 2, .step_budget = 3}, "returned 0", "discarded calls' steps"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, called, {.recursion_limit = 2, .step_budget = 2}, "trapped with budget_exhausted at 7:9", "discarded calls past the budget"));
     // The removed loop's body, step and all, is gone from the optimized IR, and the program counts one step, the
     // entry's, at both levels.
     built_program_t built = {};
     build_text(context->allocator, removed, &built);
     interpreter::outcome_t before = {.allocator = context->allocator};
     interpreter::outcome_t after = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, built.built && built.ir.functions.data[0].regions.count == 2);
-    PYCO_CHECK(context, interpreter::run(&built.ir, 0, {.data = nullptr, .count = 0}, {.recursion_limit = 1, .step_budget = 10}, &before) == interpreter::ran_t::ran && before.steps == 1);
-    PYCO_CHECK(context, optimize_program(&built) && built.ir.functions.data[0].regions.count == 1 && built.ir.functions.data[0].blocks.count == 1);
-    PYCO_CHECK(context, interpreter::run(&built.ir, 0, {.data = nullptr, .count = 0}, {.recursion_limit = 1, .step_budget = 10}, &after) == interpreter::ran_t::ran && after.steps == 1);
+    PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.data[0].regions.count == 2);
+    PYCO_SCRIPT_CHECK(context, interpreter::run(&built.ir, 0, {.data = nullptr, .count = 0}, {.recursion_limit = 1, .step_budget = 10}, &before) == interpreter::ran_t::ran && before.steps == 1);
+    PYCO_SCRIPT_CHECK(context, optimize_program(&built) && built.ir.functions.data[0].regions.count == 1 && built.ir.functions.data[0].blocks.count == 1);
+    PYCO_SCRIPT_CHECK(context, interpreter::run(&built.ir, 0, {.data = nullptr, .count = 0}, {.recursion_limit = 1, .step_budget = 10}, &after) == interpreter::ran_t::ran && after.steps == 1);
     interpreter::destroy(&after);
     interpreter::destroy(&before);
     destroy(&built);
@@ -400,7 +400,7 @@ void the_optimized_dumps_hold(test::context_t *context)
     const char *branches = "classify :: function(value int) int {\n    if value < 0 {\n        return -1\n    } else if value == 0 {\n        return 0\n    } else {\n        return 1\n    }\n}\n\n"
                            "main :: function() int {\n    total := 0\n    count := 0\n    while count < 3 && total >= 0 {\n        count++\n        total += classify(count)\n    }\n"
                            "    for index in 0 ..= 2 {\n        total += if index > 0 then index else 10\n    }\n    return total\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, branches, ir::pass_t::dead_code, R"dump(function 0 classify (int32) -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, branches, ir::pass_t::dead_code, R"dump(function 0 classify (int32) -> (int32) @1:1
   region 0 function, header b0
   region 1 selection in 0, header b0, merge none, exits return
   b0(%1 int32) in 0:
@@ -457,10 +457,10 @@ function 1 main () -> (int32) @11:1
   b11 in 0:
     return %18
 )dump",
-                                     "branches and loops, optimized"));
+                                            "branches and loops, optimized"));
     const char *chain = "main :: function() int {\n    total := 0\n    outer: for index in 0 ..< 3 {\n        defer { total += 100 }\n        for inner in 0 ..< 3 {\n"
                         "            if inner == 1 {\n                continue outer\n            }\n            total += 1\n        }\n    }\n    return total\n}\n";
-    PYCO_CHECK(context, _dumps_after(context, chain, ir::pass_t::dead_code, R"dump(function 0 main () -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, _dumps_after(context, chain, ir::pass_t::dead_code, R"dump(function 0 main () -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b1, continue b9, merge b10
   region 2 loop in 1, header b2, body b2, continue b5, merge b6, exits defer
@@ -497,7 +497,7 @@ function 1 main () -> (int32) @11:1
   b10 in 0:
     return %17
 )dump",
-                                     "a defer chain, optimized"));
+                                            "a defer chain, optimized"));
 }
 
 void optimize_verifies_after_each_pass(test::context_t *context)
@@ -508,17 +508,17 @@ void optimize_verifies_after_each_pass(test::context_t *context)
     built_program_t built = {};
     build_text(context->allocator, text, &built);
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, built.built && ir::optimize(&built.ir, 0, &message) == ir::verified_t::held && message.bytes.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, built.built && ir::optimize(&built.ir, 0, &message) == ir::verified_t::held && message.bytes.count == 0);
     destroy(&built);
     build_text(context->allocator, text, &built);
-    PYCO_REQUIRE(context, built.built);
+    PYCO_SCRIPT_REQUIRE(context, built.built);
     ir::function_t *twice = &built.ir.functions.data[0];
     uint32_t add = 0;
     while (add < twice->instructions.count && twice->instructions.data[add].opcode != ir::opcode_t::add)
     {
         add++;
     }
-    PYCO_REQUIRE(context, add < twice->instructions.count);
+    PYCO_SCRIPT_REQUIRE(context, add < twice->instructions.count);
     twice->values.data[twice->instructions.data[add].first_result].type = ir::TYPE_BOOL;
     uint32_t at = 0;
     bool named = ir::optimize(&built.ir, 0, &message) == ir::verified_t::violated && core::starts_with(core::view(&message), core::text("after the constants pass: ")) &&
@@ -527,7 +527,7 @@ void optimize_verifies_after_each_pass(test::context_t *context)
     {
         printf("optimize after a violation: %.*s\n", static_cast<int>(message.bytes.count), message.bytes.data);
     }
-    PYCO_CHECK(context, named);
+    PYCO_SCRIPT_CHECK(context, named);
     core::destroy(&message.bytes);
     destroy(&built);
 }
@@ -558,7 +558,7 @@ void a_refused_pass_leaves_the_function_as_it_was(test::context_t *context)
                 build_text(core::allocator_of(&tracking), REFUSED, &built);
                 for (uint32_t before = 0; before < pass && built.built; before++)
                 {
-                    PYCO_UNUSED(run_pass_on(&built, static_cast<ir::pass_t>(before)));
+                    PYCO_SCRIPT_UNUSED(run_pass_on(&built, static_cast<ir::pass_t>(before)));
                 }
                 core::string_builder_t was = {.bytes = {.allocator = context->allocator}};
                 core::string_builder_t now = {.bytes = {.allocator = context->allocator}};
@@ -592,7 +592,7 @@ void a_refused_pass_leaves_the_function_as_it_was(test::context_t *context)
                 core::string_view_t name = ir::pass_name(static_cast<ir::pass_t>(pass));
                 printf("the %.*s pass on function %u: %s after %llu refusals\n", static_cast<int>(name.length), name.data, function, clean ? "whole too soon or never" : "not clean", static_cast<unsigned long long>(refused));
             }
-            PYCO_CHECK(context, clean && refused >= 2 && refused < 4000);
+            PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 4000);
             core::destroy(&expected.bytes);
         }
     }

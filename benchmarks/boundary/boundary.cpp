@@ -1,5 +1,5 @@
 // benchmarks/boundary/boundary.cpp - the boundary's C++ counterparts (runner/benchmarks.h): calls across translation
-// units, noinline, that a host's call through pyco.h is set beside.
+// units, noinline, that a host's call through pyco_script.h is set beside.
 
 #include "runner/benchmarks.h"
 

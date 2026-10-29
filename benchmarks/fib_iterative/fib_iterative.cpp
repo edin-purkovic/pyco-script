@@ -1,5 +1,5 @@
 // benchmarks/fib_iterative/fib_iterative.cpp - the iterative fib's C++ references (runner/benchmarks.h). Its one
-// operation is wrapping_add, which Pyco does not check, so the checked reference is the plain one's loop.
+// operation is wrapping_add, which Pyco Script does not check, so the checked reference is the plain one's loop.
 
 #include "runner/benchmarks.h"
 

@@ -1,0 +1,1421 @@
+// semantic/expressions.cpp - the expression checker (checker.h, plans/003 04 R3): every form a constant or a body can
+// hold, typed by 03's operand rules and folded when its operands are constant. The rules never ask whether an operand
+// is constant, so bodies are checked by the same code (05 R3), their locals and parameters typed values that are not
+// constant.
+//
+// An untyped constant stays untyped while it meets only other untyped constants, exactly (integers, V11) or in both
+// float types at once (floats, 02 and 04 C4), and takes a type where it is used: beside a typed operand, in a
+// conversion, or by 03's other rules (_adapt). A chain such as `1 + 2 + x` is one node, read left to right as the tree
+// a left-associative grammar gives, so its leading untyped operands fold together before they meet `x`.
+//
+// One mistake is one diagnostic (V3): an operand of the error type makes its expression the error type, quietly.
+
+#include "checker.h"
+
+namespace pyco_script
+{
+    namespace semantic
+    {
+        using code_t = diagnostics::code_t;
+
+        // ---- untyped values -----------------------------------------------------------------------------------------
+
+        // An untyped integer constant in a float type, for float arithmetic or a float's place: exact, or a fit error.
+        static bool _integer_as_float(const core::exact_integer_t &integer, uint32_t slot, uint64_t *bits)
+        {
+            bool exact = false;
+            if (slot == 0)
+            {
+                bool finite = false;
+                float32_t value = core::to_float32(integer, &exact, &finite);
+                *bits = core::bits_of(value);
+                return exact && finite;
+            }
+            *bits = core::bits_of(core::to_float64(integer, &exact));
+            return exact;
+        }
+
+        // An operand of an untyped float operation in one float type: its bits, or its error. An operand that does not
+        // fit the type (E0304) is an error at the operand, not at the use that gave the type (AI1): `record` is its
+        // record, made at the first type it fails and shared by both.
+        static _float_error_t _operand_in(_checker_t *checker, const _context_t &context, const _side_t &side, uint32_t slot, uint32_t *record, uint64_t *bits)
+        {
+            const constant_t &constant = _constant(checker, side.operand.value);
+            _float_error_t error = {};
+            if (same(constant.type, TYPE_UNTYPED_INTEGER))
+            {
+                if (!_integer_as_float(constant.integer, slot, bits))
+                {
+                    error = {.code = code_t::e0304, .computation = 0};
+                }
+            }
+            else
+            {
+                *bits = slot == 0 ? core::bits_of(constant.as_float32) : core::bits_of(constant.as_float64);
+                error = _float_detail(checker, side.operand.value).errors[slot];
+            }
+            if (error.code != code_t::none && error.computation == 0)
+            {
+                if (*record == 0)
+                {
+                    *record = _computation(checker, error.code, context.file, side.range);
+                }
+                error.computation = *record;
+            }
+            return error;
+        }
+
+        static type_t _slot_type(uint32_t slot)
+        {
+            return slot == 0 ? TYPE_FLOAT32 : TYPE_FLOAT64;
+        }
+
+        // An untyped float operation, computed in each float type (C4): each type's error is its operands' first, or
+        // E0309 where this operation makes an infinity or NaN from finite operands (C2), one computation for both.
+        static _operand_t _untyped_float_binary(_checker_t *checker, const _context_t &context, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range)
+        {
+            _float_detail_t detail = {};
+            uint64_t results[2] = {};
+            uint32_t computation = 0;
+            uint32_t records[2] = {}; // each operand's E0304
+            for (uint32_t slot = 0; slot < 2; slot++)
+            {
+                uint64_t first = 0;
+                uint64_t second = 0;
+                _float_error_t error = _operand_in(checker, context, left, slot, &records[0], &first);
+                if (error.code == code_t::none)
+                {
+                    error = _operand_in(checker, context, right, slot, &records[1], &second);
+                }
+                if (error.code != code_t::none)
+                {
+                    detail.errors[slot] = error;
+                    continue;
+                }
+                type_t type = _slot_type(slot);
+                PYCO_SCRIPT_UNUSED(_fold_binary(type, operation, first, second, &results[slot])); // floats never trap
+                if (_is_finite(type, first) && _is_finite(type, second) && !_is_finite(type, results[slot]))
+                {
+                    if (computation == 0)
+                    {
+                        computation = _computation(checker, code_t::e0309, context.file, range);
+                    }
+                    detail.errors[slot] = {.code = code_t::e0309, .computation = computation};
+                }
+            }
+            value_t value = _float_value(checker, core::float32_of(static_cast<uint32_t>(results[0])), core::float64_of(results[1]), detail);
+            return {.type = TYPE_UNTYPED_FLOAT, .value = value};
+        }
+
+        // A constant ternary's chosen arm as the untyped float its arms make: an integer arm in each float type, and an
+        // arm that does not fit one an error at the arm (AI1). The value is not a literal's, so a conversion to an
+        // integer type computes it as a `float` first (C1).
+        static value_t _arm_as_untyped_float(_checker_t *checker, const _context_t &context, const _side_t &arm)
+        {
+            _float_detail_t detail = {};
+            uint64_t bits[2] = {};
+            uint32_t record = 0;
+            for (uint32_t slot = 0; slot < 2; slot++)
+            {
+                detail.errors[slot] = _operand_in(checker, context, arm, slot, &record, &bits[slot]);
+            }
+            return _float_value(checker, core::float32_of(static_cast<uint32_t>(bits[0])), core::float64_of(bits[1]), detail);
+        }
+
+        // ---- adaptation ---------------------------------------------------------------------------------------------
+
+        _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
+        {
+            if (!is_untyped(operand->type) || same(target, TYPE_NONE) || same(target, TYPE_ERROR))
+            {
+                return _adapted_t::adapted;
+            }
+            if (!is_numeric(target))
+            {
+                return _adapted_t::mismatch;
+            }
+            const constant_t constant = _constant(checker, operand->value);
+            uint64_t bits = 0;
+            if (same(constant.type, TYPE_UNTYPED_INTEGER))
+            {
+                // In an integer type within its range, and in a float type exactly (03).
+                bool fits = is_integer(target) ? core::fits(constant.integer, bit_width(target), is_signed(target), &bits) : _integer_as_float(constant.integer, same(target, TYPE_FLOAT32) ? 0 : 1, &bits);
+                if (!fits)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0304, range);
+                    *operand = ERROR_OPERAND;
+                    return _adapted_t::failed;
+                }
+            }
+            else if (is_integer(target))
+            {
+                // A float constant is never an integer, even when it is whole (03).
+                diagnostics::report(checker->diagnostics, code_t::e0305, range);
+                *operand = ERROR_OPERAND;
+                return _adapted_t::failed;
+            }
+            else if (!_take_float(checker, operand->value, target, range, true, &bits))
+            {
+                *operand = ERROR_OPERAND;
+                return _adapted_t::failed;
+            }
+            *operand = {.type = target, .value = _typed_value(checker, target, bits)};
+            if (node != 0)
+            {
+                _record(context, node, operand->type, operand->value);
+            }
+            return _adapted_t::adapted;
+        }
+
+        // ---- leaves -------------------------------------------------------------------------------------------------
+
+        static const syntax::token_t &_first_token(const _context_t &context, uint32_t node)
+        {
+            return core::at(&context.tree->tokens.tokens, _node(context, node).first_token);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _literal(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            const syntax::token_t &token = _first_token(context, node);
+            if (token.flags & syntax::TOKEN_ERROR)
+            {
+                return ERROR_OPERAND; // reported by the lexer
+            }
+            switch (_kind(context, node))
+            {
+            case syntax::node_kind_t::integer:
+                return {.type = TYPE_UNTYPED_INTEGER, .value = _integer_value(checker, core::exact_integer(core::at(&context.tree->tokens.integers, token.payload), false))};
+            case syntax::node_kind_t::character:
+                // A character literal is an integer constant, its scalar value (01).
+                return {.type = TYPE_UNTYPED_INTEGER, .value = _integer_value(checker, core::exact_from_unsigned(token.payload))};
+            case syntax::node_kind_t::floating:
+            {
+                // Rounded once, straight from the decimal, to each type it may take (01, 03).
+                const core::decimal_number_t *decimal = &core::at(&context.tree->tokens.floats, token.payload);
+                float32_t as_float32 = core::round_to_float32(*decimal);
+                float64_t as_float64 = core::round_to_float64(*decimal);
+                _float_detail_t detail = {.decimal = decimal, .negated = false};
+                if (!_is_finite(TYPE_FLOAT32, core::bits_of(as_float32)))
+                {
+                    detail.errors[0] = {.code = code_t::e0304, .computation = 0};
+                }
+                if (!_is_finite(TYPE_FLOAT64, core::bits_of(as_float64)))
+                {
+                    detail.errors[1] = {.code = code_t::e0304, .computation = 0};
+                }
+                return {.type = TYPE_UNTYPED_FLOAT, .value = _float_value(checker, as_float32, as_float64, detail)};
+            }
+            case syntax::node_kind_t::boolean:
+                return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, syntax::kind(token) == syntax::token_kind_t::keyword_true ? 1 : 0)};
+            default:
+                PYCO_SCRIPT_ASSERT(false, "a literal");
+                return ERROR_OPERAND;
+            }
+        }
+
+        _operand_t _symbol_operand(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol)
+        {
+            _record_symbol(context, node, symbol);
+            source::range_t range = _range(context, node);
+            _use(checker, symbol);
+            symbol_row_t &row = _row(checker, symbol);
+            switch (row.kind)
+            {
+            case symbol_kind_t::constant:
+            {
+                _declared_t &declared = core::at(&checker->declared, symbol._value);
+                if (checker->refused)
+                {
+                    return ERROR_OPERAND; // a resolution refused may have left this one, or its walk, unfinished (AQ32)
+                }
+                if (declared.state == _resolution_state_t::unresolved)
+                {
+                    // A constant expression's names were resolved first, by the dependency walk; this is a body's
+                    // use, outside any resolution, whose frames and component would otherwise be open. A resolution
+                    // started from inside another would recurse on the compiler's stack, which K3 rules out.
+                    PYCO_SCRIPT_ASSERT(checker->frames.count == 0 && checker->components.count == 0, "a constant resolved outside another's resolution");
+                    _resolve_constant(checker, symbol);
+                    if (checker->refused)
+                    {
+                        return ERROR_OPERAND;
+                    }
+                }
+                const symbol_row_t &resolved = _row(checker, symbol);
+                if (resolved.flags & SYMBOL_ERRONEOUS)
+                {
+                    return ERROR_OPERAND;
+                }
+                return {.type = resolved.type, .value = resolved.value};
+            }
+            case symbol_kind_t::function:
+            case symbol_kind_t::built_in_function:
+                _unsupported(checker, feature_t::function_values, context.file, range);
+                return ERROR_OPERAND;
+            case symbol_kind_t::built_in_type:
+                // A type where a value goes is E0607, whose fix writes the default value `T{}` (06): M4's.
+                _unsupported(checker, feature_t::structs, context.file, range);
+                return ERROR_OPERAND;
+            case symbol_kind_t::unsupported_built_in:
+                _unsupported(checker, row.feature, context.file, range);
+                return ERROR_OPERAND;
+            case symbol_kind_t::module_name:
+                if (!(row.flags & SYMBOL_ERRONEOUS))
+                {
+                    _module_used(checker, context, node);
+                }
+                return ERROR_OPERAND;
+            case symbol_kind_t::local:
+            case symbol_kind_t::loop_variable:
+            case symbol_kind_t::parameter:
+                if (context.requires_constant)
+                {
+                    // A variable is no constant (02), so a local constant naming one is in error at it.
+                    diagnostics::report(checker->diagnostics, code_t::e0209, range);
+                    return ERROR_OPERAND;
+                }
+                return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = {0}};
+            case symbol_kind_t::local_constant:
+                return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = row.value};
+            case symbol_kind_t::label: // in a namespace of its own, which no name reaches
+            case symbol_kind_t::module_declaration:
+            case symbol_kind_t::unreadable_definition:
+            case symbol_kind_t::unsupported_definition:
+            case symbol_kind_t::imported_name: // one whose import is in error, which was reported
+            case symbol_kind_t::none:
+                return ERROR_OPERAND;
+            }
+            return ERROR_OPERAND;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _name_expression(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            symbol_t symbol = _lookup(checker, context, _name(context, node));
+            if (symbol._value == 0)
+            {
+                _undefined(checker, context, node);
+                return ERROR_OPERAND;
+            }
+            symbol_t meaning = _meaning(checker, symbol);
+            if (meaning._value != symbol._value)
+            {
+                _use(checker, symbol); // the import's own use, for 05's W1702
+            }
+            return _symbol_operand(checker, context, node, meaning);
+        }
+
+        // ---- unary operators ----------------------------------------------------------------------------------------
+
+        // The operator of `node` on its operand, checked and folded.
+        PYCO_SCRIPT_NOINLINE static _operand_t _unary_operation(_checker_t *checker, const _context_t &context, uint32_t node, syntax::token_kind_t written, uint32_t inner, _operand_t operand)
+        {
+            source::range_t range = _range(context, node);
+            if (written == syntax::token_kind_t::bang)
+            {
+                if (!same(operand.type, TYPE_BOOL))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                    if (is_integer(operand.type) || same(operand.type, TYPE_UNTYPED_INTEGER))
+                    {
+                        core::string_builder_t *note = _scratch(checker);
+                        bool written_note = core::append(note, core::text("`!` takes a `bool`: `")) && core::append(note, _text(checker, _range(context, inner))) && core::append(note, core::text(" == 0` tests an integer for zero"));
+                        if (!written_note)
+                        {
+                            _refused(checker);
+                        }
+                        diagnostics::note(checker->diagnostics, core::view(note));
+                    }
+                    return ERROR_OPERAND;
+                }
+                if (operand.value._value == 0)
+                {
+                    return operand;
+                }
+                return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, _constant(checker, operand.value).bits ? 0 : 1)};
+            }
+            if (same(operand.type, TYPE_UNTYPED_INTEGER))
+            {
+                const constant_t constant = _constant(checker, operand.value);
+                core::exact_integer_t result = {};
+                if (written == syntax::token_kind_t::minus)
+                {
+                    result = core::negate(constant.integer);
+                }
+                else if (!core::bit_not(constant.integer, &result))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e9902, range);
+                    return ERROR_OPERAND;
+                }
+                return {.type = TYPE_UNTYPED_INTEGER, .value = _integer_value(checker, result)};
+            }
+            if (same(operand.type, TYPE_UNTYPED_FLOAT))
+            {
+                if (written == syntax::token_kind_t::tilde)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                    return ERROR_OPERAND;
+                }
+                // A sign flip is exact in both types, and keeps a literal's exact value (C1).
+                const constant_t constant = _constant(checker, operand.value);
+                _float_detail_t detail = _float_detail(checker, operand.value);
+                detail.negated = !detail.negated;
+                return {.type = TYPE_UNTYPED_FLOAT, .value = _float_value(checker, -constant.as_float32, -constant.as_float64, detail)};
+            }
+            if (written == syntax::token_kind_t::tilde)
+            {
+                if (!is_integer(operand.type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                    return ERROR_OPERAND;
+                }
+                if (operand.value._value == 0)
+                {
+                    return operand;
+                }
+                return {.type = operand.type, .value = _typed_value(checker, operand.type, _fold_bit_not(operand.type, _constant(checker, operand.value).bits))};
+            }
+            // Unary `-`.
+            if (!is_numeric(operand.type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
+            if (is_integer(operand.type) && !is_signed(operand.type))
+            {
+                // It could only give 0 or trap (03): the fixes say which was meant.
+                core::string_view_t written_operand = _text(checker, _range(context, inner));
+                diagnostics::report(checker->diagnostics, code_t::e0303, range);
+                core::string_builder_t *replacement = _scratch(checker);
+                bool built = core::append(replacement, core::text("0 - ")) && core::append(replacement, written_operand);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("subtract from zero, which traps unless the value is 0"));
+                diagnostics::edit(checker->diagnostics, range, core::view(replacement));
+                replacement = _scratch(checker);
+                built = built && core::append(replacement, core::text("wrapping_neg(")) && core::append(replacement, written_operand) && core::append(replacement, core::text(")"));
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("negate modulo 2^width"));
+                diagnostics::edit(checker->diagnostics, range, core::view(replacement));
+                if (!built)
+                {
+                    _refused(checker);
+                }
+                return ERROR_OPERAND;
+            }
+            if (operand.value._value == 0)
+            {
+                return operand;
+            }
+            uint64_t bits = 0;
+            if (_fold_negate(operand.type, _constant(checker, operand.value).bits, &bits) != core::scalar_trap_t::none)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0308, range);
+                return ERROR_OPERAND;
+            }
+            return {.type = operand.type, .value = _typed_value(checker, operand.type, bits)};
+        }
+
+        // Each frame that stays live across a recursion is kept small, and what follows the recursion is a function of
+        // its own (K3): here the operand, then the operator.
+        PYCO_SCRIPT_NOINLINE static _operand_t _unary(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            syntax::token_kind_t written = syntax::kind(_first_token(context, node));
+            written = written == syntax::token_kind_t::keyword_not ? syntax::token_kind_t::bang : written; // E0313's, read as `!`
+            uint32_t inner = syntax::child(context.tree, node, 0);
+            _operand_t operand = _expression(checker, context, inner, written == syntax::token_kind_t::bang ? TYPE_NONE : expected);
+            if (same(operand.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            return _unary_operation(checker, context, node, written, inner, operand);
+        }
+
+        // ---- binary operators ---------------------------------------------------------------------------------------
+
+        void _different_types(_checker_t *checker, const _side_t &left, const _side_t &right, source::range_t range)
+        {
+            diagnostics::report(checker->diagnostics, code_t::e0301, range);
+            const _side_t *sides[2] = {&left, &right};
+            for (uint32_t index = 0; index < 2; index++)
+            {
+                core::string_builder_t *label = _scratch(checker);
+                bool built = core::append(label, core::text("this is `")) && append_type_name(label, &checker->model->types, sides[index]->operand.type) && core::append(label, core::text("`"));
+                if (!built)
+                {
+                    _refused(checker);
+                }
+                diagnostics::label(checker->diagnostics, sides[index]->range, core::view(label));
+            }
+        }
+
+        static bool _is_constant_zero(const _checker_t *checker, _operand_t operand)
+        {
+            if (operand.value._value == 0)
+            {
+                return false;
+            }
+            const constant_t &constant = _constant(checker, operand.value);
+            return same(constant.type, TYPE_UNTYPED_INTEGER) ? core::is_zero(constant.integer) : (is_integer(constant.type) && constant.bits == 0);
+        }
+
+        // `+ - * / %` and `& | ^`, after 03's operand rules.
+        PYCO_SCRIPT_NOINLINE static _operand_t _arithmetic(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t right, source::range_t range)
+        {
+            bool bitwise = operation == _operator_t::bit_and || operation == _operator_t::bit_or || operation == _operator_t::bit_xor;
+            bool division = operation == _operator_t::divide || operation == _operator_t::remainder;
+            if (same(left.operand.type, TYPE_BOOL) || same(right.operand.type, TYPE_BOOL))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
+            bool left_untyped = is_untyped(left.operand.type);
+            bool right_untyped = is_untyped(right.operand.type);
+            if (left_untyped && right_untyped)
+            {
+                const constant_t first = _constant(checker, left.operand.value);
+                const constant_t second = _constant(checker, right.operand.value);
+                bool integers = same(first.type, TYPE_UNTYPED_INTEGER) && same(second.type, TYPE_UNTYPED_INTEGER);
+                if (!integers)
+                {
+                    if (bitwise)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                        if (operation == _operator_t::bit_xor)
+                        {
+                            diagnostics::note(checker->diagnostics, core::text("`^` is exclusive or, of integers: `math.pow` raises to a power"));
+                        }
+                        return ERROR_OPERAND;
+                    }
+                    return _untyped_float_binary(checker, context, operation, left, right, range);
+                }
+                if (division && core::is_zero(second.integer))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0306, right.range);
+                    return ERROR_OPERAND;
+                }
+                core::exact_integer_t result = {};
+                bool kept = true;
+                switch (operation)
+                {
+                case _operator_t::add:
+                    kept = core::add(first.integer, second.integer, &result);
+                    break;
+                case _operator_t::subtract:
+                    kept = core::subtract(first.integer, second.integer, &result);
+                    break;
+                case _operator_t::multiply:
+                    kept = core::multiply(first.integer, second.integer, &result);
+                    break;
+                case _operator_t::divide:
+                    result = core::divide(first.integer, second.integer);
+                    break;
+                case _operator_t::remainder:
+                    result = core::remainder(first.integer, second.integer);
+                    break;
+                case _operator_t::bit_and:
+                    kept = core::bit_and(first.integer, second.integer, &result);
+                    break;
+                case _operator_t::bit_or:
+                    kept = core::bit_or(first.integer, second.integer, &result);
+                    break;
+                case _operator_t::bit_xor:
+                    kept = core::bit_xor(first.integer, second.integer, &result);
+                    break;
+                default:
+                    PYCO_SCRIPT_ASSERT(false, "an arithmetic or bitwise operator");
+                    break;
+                }
+                if (!kept)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e9902, range);
+                    return ERROR_OPERAND;
+                }
+                return {.type = TYPE_UNTYPED_INTEGER, .value = _integer_value(checker, result)};
+            }
+            // One type for both: an untyped side takes the other's.
+            if (!left_untyped && !right_untyped && !same(left.operand.type, right.operand.type))
+            {
+                _different_types(checker, left, right, range);
+                return ERROR_OPERAND;
+            }
+            if (left_untyped && _adapt(checker, context, left.node, left.range, &left.operand, right.operand.type) != _adapted_t::adapted)
+            {
+                return ERROR_OPERAND;
+            }
+            if (left_untyped && left.chain != 0)
+            {
+                _record_prefix(checker, context, left.chain, left.operand.value);
+            }
+            if (right_untyped && _adapt(checker, context, right.node, right.range, &right.operand, left.operand.type) != _adapted_t::adapted)
+            {
+                return ERROR_OPERAND;
+            }
+            type_t type = left.operand.type;
+            if (bitwise && !is_integer(type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                if (operation == _operator_t::bit_xor && is_float(type))
+                {
+                    diagnostics::note(checker->diagnostics, core::text("`^` is exclusive or, of integers: `math.pow` raises to a power"));
+                }
+                return ERROR_OPERAND;
+            }
+            // A constant zero divisor is an error in any expression, constant or not (03 "Integers").
+            if (division && is_integer(type) && _is_constant_zero(checker, right.operand))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0306, right.range);
+                return ERROR_OPERAND;
+            }
+            if (left.operand.value._value == 0 || right.operand.value._value == 0)
+            {
+                return {.type = type, .value = {0}};
+            }
+            uint64_t first = _constant(checker, left.operand.value).bits;
+            uint64_t second = _constant(checker, right.operand.value).bits;
+            uint64_t bits = 0;
+            if (_fold_binary(type, operation, first, second, &bits) != core::scalar_trap_t::none)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0308, range);
+                return ERROR_OPERAND;
+            }
+            if (_is_finite(type, first) && _is_finite(type, second) && !_is_finite(type, bits))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0309, range);
+                return ERROR_OPERAND;
+            }
+            return {.type = type, .value = _typed_value(checker, type, bits)};
+        }
+
+        // `&&` and `||` take two `bool`s, the only truth values (03 "Logic").
+        PYCO_SCRIPT_NOINLINE static _operand_t _logic(_checker_t *checker, _operator_t operation, _side_t left, _side_t right, source::range_t range)
+        {
+            if (!same(left.operand.type, TYPE_BOOL) || !same(right.operand.type, TYPE_BOOL))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
+            if (left.operand.value._value == 0 || right.operand.value._value == 0)
+            {
+                return {.type = TYPE_BOOL, .value = {0}};
+            }
+            uint64_t bits = 0;
+            PYCO_SCRIPT_UNUSED(_fold_binary(TYPE_BOOL, operation, _constant(checker, left.operand.value).bits, _constant(checker, right.operand.value).bits, &bits));
+            return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, bits)};
+        }
+
+        // A chain's operand `index` applied to what the operands before it made, the chain read as a left-associative
+        // tree.
+        PYCO_SCRIPT_NOINLINE static _operand_t _chain_step(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, _operand_t accumulated, _operand_t right)
+        {
+            if (same(accumulated.type, TYPE_ERROR) || same(right.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            uint32_t first = syntax::child(context.tree, node, 0);
+            uint32_t operand_node = syntax::child(context.tree, node, index);
+            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, index))));
+            source::range_t start = _range(context, first);
+            source::range_t right_range = _range(context, operand_node);
+            // Operands before this one that are all untyped constants folded into one, which no node holds, so the
+            // chain keeps it for the IR builder when this operand gives it a type.
+            _side_t left_side = {.operand = accumulated, .node = index == 1 ? first : 0, .range = _span(start, _range(context, syntax::child(context.tree, node, index - 1))), .chain = index == 1 ? 0 : node};
+            _side_t right_side = {.operand = right, .node = operand_node, .range = right_range};
+            source::range_t whole = _span(start, right_range);
+            if (operation == _operator_t::logic_and || operation == _operator_t::logic_or)
+            {
+                return _logic(checker, operation, left_side, right_side, whole);
+            }
+            return _arithmetic(checker, context, operation, left_side, right_side, whole);
+        }
+
+        // A chain of one operator kind, left to right: `a + b - c`, `x & y & z`, `p && q && r`. Its frame, live across
+        // each operand's checking, keeps the operands alone (K3).
+        PYCO_SCRIPT_NOINLINE static _operand_t _chain(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            _operand_t accumulated = _expression(checker, context, syntax::child(context.tree, node, 0), expected);
+            for (uint32_t index = 1; index < count; index++)
+            {
+                _operand_t right = _expression(checker, context, syntax::child(context.tree, node, index), expected);
+                accumulated = _chain_step(checker, context, node, index, accumulated, right);
+            }
+            return accumulated;
+        }
+
+        // A shift: its count of any integer type, constant out of range E0307, and on untyped constants exact (03).
+        PYCO_SCRIPT_NOINLINE static _operand_t _shift_step(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t count, source::range_t range, type_t expected)
+        {
+            if (same(count.operand.type, TYPE_UNTYPED_FLOAT))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0305, count.range);
+                return ERROR_OPERAND;
+            }
+            if (!is_integer(count.operand.type) && !same(count.operand.type, TYPE_UNTYPED_INTEGER))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
+            // The count's value as an exact integer, when it is constant.
+            bool constant_count = count.operand.value._value != 0;
+            core::exact_integer_t by = {};
+            if (constant_count)
+            {
+                const constant_t constant = _constant(checker, count.operand.value);
+                by = same(constant.type, TYPE_UNTYPED_INTEGER) ? constant.integer : (is_signed(constant.type) ? core::exact_from_signed(static_cast<int64_t>(constant.bits)) : core::exact_from_unsigned(constant.bits));
+            }
+            if (same(left.operand.type, TYPE_UNTYPED_FLOAT))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0305, left.range);
+                return ERROR_OPERAND;
+            }
+            if (same(left.operand.type, TYPE_UNTYPED_INTEGER))
+            {
+                if (constant_count)
+                {
+                    if (by.negative)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0307, count.range);
+                        return ERROR_OPERAND;
+                    }
+                    const constant_t value = _constant(checker, left.operand.value);
+                    uint64_t amount = by.magnitude.high != 0 ? UINT64_MAX : by.magnitude.low;
+                    core::exact_integer_t result = {};
+                    if (operation == _operator_t::shift_left)
+                    {
+                        if (!core::shift_left(value.integer, amount, &result))
+                        {
+                            diagnostics::report(checker->diagnostics, code_t::e9902, range);
+                            return ERROR_OPERAND;
+                        }
+                    }
+                    else
+                    {
+                        result = core::shift_right(value.integer, amount);
+                    }
+                    return {.type = TYPE_UNTYPED_INTEGER, .value = _integer_value(checker, result)};
+                }
+                // The type it would take if the shift were its left operand alone (03's fifth rule): only a body's
+                // shift has a count that is not constant.
+                if (_adapt(checker, context, left.node, left.range, &left.operand, is_integer(expected) ? expected : TYPE_INT32) != _adapted_t::adapted)
+                {
+                    return ERROR_OPERAND;
+                }
+            }
+            type_t type = left.operand.type;
+            if (!is_integer(type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
+            if (!constant_count)
+            {
+                return {.type = type, .value = {0}};
+            }
+            if (by.negative || by.magnitude.high != 0 || by.magnitude.low >= bit_width(type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0307, count.range);
+                return ERROR_OPERAND;
+            }
+            // An untyped count takes its default type, `int` (03), which holds any count in range.
+            if (same(count.operand.type, TYPE_UNTYPED_INTEGER) && _adapt(checker, context, count.node, count.range, &count.operand, TYPE_INT32) != _adapted_t::adapted)
+            {
+                return ERROR_OPERAND;
+            }
+            if (left.operand.value._value == 0)
+            {
+                return {.type = type, .value = {0}};
+            }
+            uint64_t bits = 0;
+            PYCO_SCRIPT_UNUSED(_fold_shift(type, operation, _constant(checker, left.operand.value).bits, TYPE_INT64, by.magnitude.low, &bits)); // the count is in range
+            return {.type = type, .value = _typed_value(checker, type, bits)};
+        }
+
+        _operand_t _binary(_checker_t *checker, const _context_t &context, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range)
+        {
+            if (operation == _operator_t::shift_left || operation == _operator_t::shift_right)
+            {
+                return _shift_step(checker, context, operation, left, right, range, TYPE_NONE);
+            }
+            return _arithmetic(checker, context, operation, left, right, range);
+        }
+
+        // A shift's count `index` applied to what came before it (_chain_step's rule).
+        PYCO_SCRIPT_NOINLINE static _operand_t _shift_next(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, _operand_t accumulated, _operand_t by, type_t expected)
+        {
+            if (same(accumulated.type, TYPE_ERROR) || same(by.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            uint32_t first = syntax::child(context.tree, node, 0);
+            uint32_t count_node = syntax::child(context.tree, node, index);
+            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, index))));
+            source::range_t start = _range(context, first);
+            _side_t left = {.operand = accumulated, .node = index == 1 ? first : 0, .range = _span(start, _range(context, syntax::child(context.tree, node, index - 1)))};
+            _side_t right = {.operand = by, .node = count_node, .range = _range(context, count_node)};
+            return _shift_step(checker, context, operation, left, right, _span(start, right.range), expected);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _shift(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            // Two operands; more is E0312, the parser's, and the chain is read left to right as C does.
+            uint32_t count = syntax::child_count(context.tree, node);
+            _operand_t accumulated = _expression(checker, context, syntax::child(context.tree, node, 0), expected);
+            for (uint32_t index = 1; index < count; index++)
+            {
+                _operand_t by = _expression(checker, context, syntax::child(context.tree, node, index), TYPE_NONE);
+                accumulated = _shift_next(checker, context, node, index, accumulated, by, expected);
+            }
+            return accumulated;
+        }
+
+        // A comparison gives a `bool` of two values of one type (03 "Comparisons"); two untyped constants compare
+        // exactly as integers, and with a float on either side, both in the default type, `float` (C3).
+        PYCO_SCRIPT_NOINLINE static _operand_t _compared(_checker_t *checker, const _context_t &context, uint32_t node, _operator_t operation, _side_t left, _side_t right)
+        {
+            uint32_t first = left.node;
+            uint32_t second = right.node;
+            source::range_t range = _range(context, node);
+            if (same(left.operand.type, TYPE_ERROR) || same(right.operand.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            bool left_untyped = is_untyped(left.operand.type);
+            bool right_untyped = is_untyped(right.operand.type);
+            if (left_untyped && right_untyped)
+            {
+                const constant_t first_value = _constant(checker, left.operand.value);
+                const constant_t second_value = _constant(checker, right.operand.value);
+                if (same(first_value.type, TYPE_UNTYPED_INTEGER) && same(second_value.type, TYPE_UNTYPED_INTEGER))
+                {
+                    int32_t order = core::compare(first_value.integer, second_value.integer);
+                    bool result = false;
+                    switch (operation)
+                    {
+                    case _operator_t::equal:
+                        result = order == 0;
+                        break;
+                    case _operator_t::not_equal:
+                        result = order != 0;
+                        break;
+                    case _operator_t::less:
+                        result = order < 0;
+                        break;
+                    case _operator_t::less_equal:
+                        result = order <= 0;
+                        break;
+                    case _operator_t::greater:
+                        result = order > 0;
+                        break;
+                    case _operator_t::greater_equal:
+                        result = order >= 0;
+                        break;
+                    default:
+                        PYCO_SCRIPT_ASSERT(false, "a comparison operator");
+                        break;
+                    }
+                    return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, result ? 1 : 0)};
+                }
+                if (_adapt(checker, context, first, left.range, &left.operand, TYPE_FLOAT32) != _adapted_t::adapted ||
+                    _adapt(checker, context, second, right.range, &right.operand, TYPE_FLOAT32) != _adapted_t::adapted)
+                {
+                    return ERROR_OPERAND;
+                }
+            }
+            else if (left_untyped || right_untyped)
+            {
+                _side_t *untyped = left_untyped ? &left : &right;
+                type_t target = left_untyped ? right.operand.type : left.operand.type;
+                _adapted_t adapted = _adapt(checker, context, untyped->node, untyped->range, &untyped->operand, target);
+                if (adapted == _adapted_t::failed)
+                {
+                    return ERROR_OPERAND;
+                }
+                if (adapted == _adapted_t::mismatch)
+                {
+                    _different_types(checker, left, right, range);
+                    return ERROR_OPERAND;
+                }
+            }
+            else if (!same(left.operand.type, right.operand.type))
+            {
+                _different_types(checker, left, right, range);
+                return ERROR_OPERAND;
+            }
+            type_t type = left.operand.type;
+            bool equality = operation == _operator_t::equal || operation == _operator_t::not_equal;
+            if (!is_scalar(type) || (same(type, TYPE_BOOL) && !equality))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
+            if (left.operand.value._value == 0 || right.operand.value._value == 0)
+            {
+                return {.type = TYPE_BOOL, .value = {0}};
+            }
+            bool result = _fold_comparison(type, operation, _constant(checker, left.operand.value).bits, _constant(checker, right.operand.value).bits);
+            return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, result ? 1 : 0)};
+        }
+
+        // A comparison's two operands, then the comparison (K3: _unary's rule).
+        PYCO_SCRIPT_NOINLINE static _operand_t _comparison(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t first = syntax::child(context.tree, node, 0);
+            uint32_t second = syntax::child(context.tree, node, 1);
+            _operator_t operation = _operator_of(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, 1))));
+            _side_t left = {.operand = _expression(checker, context, first, TYPE_NONE), .node = first, .range = _range(context, first)};
+            _side_t right = {.operand = _expression(checker, context, second, TYPE_NONE), .node = second, .range = _range(context, second)};
+            return _compared(checker, context, node, operation, left, right);
+        }
+
+        // ---- the ternary --------------------------------------------------------------------------------------------
+
+        // `if c then a else if d then b else e` (04 "The ternary"): each condition a `bool` (E0401), the arms of one
+        // type (E0418), untyped arms adapting as beside an operator. Constant when its conditions and arms are.
+        PYCO_SCRIPT_NOINLINE void _not_a_condition(_checker_t *checker, const _context_t &context, uint32_t part, _operand_t operand)
+        {
+            source::range_t written = _range(context, part);
+            diagnostics::report(checker->diagnostics, code_t::e0401, written);
+            if (is_integer(operand.type) || same(operand.type, TYPE_UNTYPED_INTEGER))
+            {
+                core::string_builder_t *replacement = _scratch(checker);
+                if (!core::append(replacement, _text(checker, written)) || !core::append(replacement, core::text(" != 0")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("compare with zero"));
+                diagnostics::edit(checker->diagnostics, written, core::view(replacement));
+            }
+        }
+
+        // What a ternary's checked parts make: the arms take the first typed arm's type, and with none they stay an
+        // untyped constant when the ternary is constant; a constant ternary is its chosen arm. Untyped arms of a
+        // ternary that is not constant take the type its place gives, or their default (03).
+        PYCO_SCRIPT_NOINLINE static _operand_t _ternary_value(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *parts, type_t type, bool any_float, bool constant, bool failed, type_t expected)
+        {
+            uint32_t count = parts->count;
+            if (same(type, TYPE_NONE) && !constant && !failed)
+            {
+                type = is_numeric(expected) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
+            }
+            for (uint32_t index = 1; index < count && !same(type, TYPE_NONE); index += (index + 2 < count ? 2 : 1))
+            {
+                uint32_t part = syntax::child(context.tree, node, index);
+                _operand_t *arm = &core::at(parts, index);
+                if (same(arm->type, TYPE_ERROR))
+                {
+                    continue;
+                }
+                _adapted_t adapted = _adapt(checker, context, part, _range(context, part), arm, type);
+                if (adapted == _adapted_t::failed)
+                {
+                    failed = true;
+                }
+                else if (adapted == _adapted_t::mismatch || !same(arm->type, type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0418, _range(context, part));
+                    failed = true;
+                }
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            _operand_t result = {.type = same(type, TYPE_NONE) ? (any_float ? TYPE_UNTYPED_FLOAT : TYPE_UNTYPED_INTEGER) : type, .value = {0}};
+            if (constant)
+            {
+                uint32_t chosen = count - 1;
+                for (uint32_t index = 0; index + 1 < count; index += 2)
+                {
+                    if (_constant(checker, core::at(parts, index).value).bits)
+                    {
+                        chosen = index + 1;
+                        break;
+                    }
+                }
+                uint32_t arm = syntax::child(context.tree, node, chosen);
+                _side_t side = {.operand = core::at(parts, chosen), .node = arm, .range = _range(context, arm)};
+                result.value = same(result.type, TYPE_UNTYPED_FLOAT) ? _arm_as_untyped_float(checker, context, side) : side.operand.value;
+            }
+            return result;
+        }
+
+        // A ternary's arm, which is a value: a call that returns nothing is E0419 (04), and one of several results
+        // E0514.
+        PYCO_SCRIPT_NOINLINE static _operand_t _arm(_checker_t *checker, const _context_t &context, uint32_t part, type_t expected)
+        {
+            _operand_t operand = _results_or_value(checker, context, part, expected);
+            if (!_is_results(checker, operand.type))
+            {
+                return operand;
+            }
+            bool none = result_count(&checker->model->types, operand.type) == 0;
+            diagnostics::report(checker->diagnostics, none ? code_t::e0419 : code_t::e0514, _range(context, part));
+            return ERROR_OPERAND;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _ternary(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            core::array_t<_operand_t> parts = {.allocator = checker->allocator};
+            if (!core::resize(&parts, count))
+            {
+                _refused(checker);
+                return ERROR_OPERAND;
+            }
+            bool failed = false;
+            bool constant = true;
+            type_t type = TYPE_NONE;
+            bool any_float = false;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t part = syntax::child(context.tree, node, index);
+                bool condition = index % 2 == 0 && index + 1 < count;
+                _operand_t operand = condition ? _expression(checker, context, part, TYPE_NONE) : _arm(checker, context, part, expected);
+                core::at(&parts, index) = operand;
+                if (same(operand.type, TYPE_ERROR))
+                {
+                    failed = true;
+                    continue;
+                }
+                constant = constant && operand.value._value != 0;
+                if (condition && !same(operand.type, TYPE_BOOL))
+                {
+                    _not_a_condition(checker, context, part, operand);
+                    failed = true;
+                }
+                else if (!condition && is_untyped(operand.type))
+                {
+                    any_float = any_float || same(operand.type, TYPE_UNTYPED_FLOAT);
+                }
+                else if (!condition && same(type, TYPE_NONE))
+                {
+                    type = operand.type;
+                }
+            }
+            _operand_t result = _ternary_value(checker, context, node, &parts, type, any_float, constant, failed, expected);
+            core::destroy(&parts);
+            return result;
+        }
+
+        // ---- types --------------------------------------------------------------------------------------------------
+
+        struct _spelling_t
+        {
+            const char *written;
+            const char *meant;
+        };
+
+        // Other languages' type names (03 "Type names"), for E0315's fix.
+        static const _spelling_t SPELLINGS[] = {
+            {"uint", "uint32"},
+            {"unsigned", "uint32"},
+            {"double", "float64"},
+            {"long", "int64"},
+            {"short", "int16"},
+            {"i8", "int8"},
+            {"i16", "int16"},
+            {"i32", "int32"},
+            {"i64", "int64"},
+            {"u8", "uint8"},
+            {"u16", "uint16"},
+            {"u32", "uint32"},
+            {"u64", "uint64"},
+            {"f32", "float32"},
+            {"f64", "float64"},
+            {"Vector2", "vec2"},
+            {"Vector3", "vec3"},
+            {"Vector4", "vec4"},
+            {"Vec2", "vec2"},
+            {"Vec3", "vec3"},
+            {"Vec4", "vec4"},
+            {"float2", "vec2"},
+            {"float3", "vec3"},
+            {"float4", "vec4"},
+            {"Quaternion", "quat"},
+            {"Quat", "quat"},
+        };
+
+        static void _not_a_type(_checker_t *checker, const _context_t &context, uint32_t node, bool known)
+        {
+            source::range_t range = _range(context, node);
+            core::string_view_t written = _text(checker, range);
+            diagnostics::report(checker->diagnostics, code_t::e0315, range, written);
+            if (known)
+            {
+                return;
+            }
+            for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(SPELLINGS); index++)
+            {
+                if (core::equal(written, core::text(SPELLINGS[index].written)))
+                {
+                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("Pyco Script's name for it"));
+                    diagnostics::edit(checker->diagnostics, range, core::text(SPELLINGS[index].meant));
+                    return;
+                }
+            }
+            // 16: neither is built in, and a module that wants one defines it.
+            if (core::equal(written, core::text("byte")))
+            {
+                diagnostics::note(checker->diagnostics, core::text("`byte` is not built in: a module that wants one defines it, `byte :: uint8`"));
+            }
+            else if (core::equal(written, core::text("rune")))
+            {
+                diagnostics::note(checker->diagnostics, core::text("`rune` is not built in: a module that wants one defines it, `rune :: uint32`"));
+            }
+        }
+
+        type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            type_t type = TYPE_ERROR;
+            source::range_t range = _range(context, node);
+            switch (_kind(context, node))
+            {
+            case syntax::node_kind_t::name:
+            {
+                symbol_t found = _lookup(checker, context, _name(context, node));
+                if (found._value == 0)
+                {
+                    _not_a_type(checker, context, node, false);
+                    break;
+                }
+                symbol_t symbol = _meaning(checker, found);
+                if (symbol._value != found._value)
+                {
+                    _use(checker, found);
+                }
+                _record_symbol(context, node, symbol);
+                _use(checker, symbol);
+                symbol_row_t &row = _row(checker, symbol);
+                if (row.flags & SYMBOL_ERRONEOUS)
+                {
+                    break; // reported where it was declared
+                }
+                if (row.kind == symbol_kind_t::module_name)
+                {
+                    _module_used(checker, context, node);
+                }
+                else if (row.kind == symbol_kind_t::built_in_type)
+                {
+                    type = row.type;
+                }
+                else if (row.kind == symbol_kind_t::unsupported_built_in && (row.flags & SYMBOL_TYPE))
+                {
+                    _unsupported(checker, row.feature, context.file, range);
+                }
+                else if (row.kind != symbol_kind_t::unsupported_definition && row.kind != symbol_kind_t::module_declaration)
+                {
+                    _not_a_type(checker, context, node, true);
+                }
+                break;
+            }
+            case syntax::node_kind_t::array_type:
+            case syntax::node_kind_t::fixed_array_type:
+                _unsupported(checker, feature_t::arrays, context.file, range);
+                break;
+            case syntax::node_kind_t::map_type:
+                _unsupported(checker, feature_t::maps, context.file, range);
+                break;
+            case syntax::node_kind_t::optional_type:
+                _unsupported(checker, feature_t::optionals, context.file, range);
+                break;
+            case syntax::node_kind_t::result_type:
+                _unsupported(checker, feature_t::results, context.file, range);
+                break;
+            case syntax::node_kind_t::function_type:
+                _unsupported(checker, (_node(context, node).flags & syntax::NODE_ASYNC) ? feature_t::coroutines : feature_t::function_values, context.file, range);
+                break;
+            case syntax::node_kind_t::task_type:
+                _unsupported(checker, feature_t::coroutines, context.file, range);
+                break;
+            case syntax::node_kind_t::postfix:
+            {
+                // A generic type's instance, `span[int]`, or a type a module exports, `shapes.circle`.
+                uint32_t operand = syntax::child(context.tree, node, 0);
+                symbol_t module = {0};
+                if (_is_qualified(checker, context, node, &module))
+                {
+                    _use(checker, module);
+                    _record_symbol(context, operand, module);
+                    symbol_t reached = _export(checker, context, node, module, true);
+                    if (reached._value == 0)
+                    {
+                        break; // E1713, or a module name in error
+                    }
+                    _record_symbol(context, syntax::child(context.tree, node, 1), reached);
+                    _record_resolution(context, syntax::child(context.tree, node, 1), resolution_t::export_name);
+                    const symbol_row_t &exported = _row(checker, reached);
+                    if (exported.kind == symbol_kind_t::unsupported_definition)
+                    {
+                        _unsupported(checker, exported.feature, context.file, range);
+                    }
+                    else if (!(exported.flags & SYMBOL_ERRONEOUS))
+                    {
+                        _not_a_type(checker, context, node, true);
+                    }
+                    break;
+                }
+                symbol_t symbol = _kind(context, operand) == syntax::node_kind_t::name ? _meaning(checker, _lookup(checker, context, _name(context, operand))) : symbol_t{0};
+                if (symbol._value == 0)
+                {
+                    _not_a_type(checker, context, operand, false);
+                    break;
+                }
+                const symbol_row_t &row = _row(checker, symbol);
+                if (row.flags & SYMBOL_ERRONEOUS)
+                {
+                    break;
+                }
+                if (row.kind == symbol_kind_t::module_name)
+                {
+                    _module_used(checker, context, operand); // `shapes[int]`, or `shapes?.circle`
+                }
+                else if (row.kind == symbol_kind_t::unsupported_built_in)
+                {
+                    _unsupported(checker, row.feature, context.file, range);
+                }
+                else if (row.kind == symbol_kind_t::built_in_type)
+                {
+                    _unsupported(checker, feature_t::generics, context.file, range);
+                }
+                else if (row.kind != symbol_kind_t::unsupported_definition && row.kind != symbol_kind_t::module_declaration)
+                {
+                    _not_a_type(checker, context, operand, true);
+                }
+                break;
+            }
+            case syntax::node_kind_t::error:
+                break;
+            default:
+                _not_a_type(checker, context, node, true);
+                break;
+            }
+            _record(context, node, type, {0});
+            return type;
+        }
+
+        // ---- the dispatch -------------------------------------------------------------------------------------------
+
+        // The parts of a construct beyond the subset that are expressions in their own right (05 R9): checked with no
+        // expected type, so their names resolve and their own errors are found, while an untyped constant among them
+        // takes no type that the construct might have given it.
+        PYCO_SCRIPT_NOINLINE static void _unsupported_parts(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            syntax::node_kind_t kind = _kind(context, node);
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t first = kind == syntax::node_kind_t::struct_literal ? 1 : 0; // after its type
+            if (kind == syntax::node_kind_t::inline_function)
+            {
+                return; // its block sees its own parameters
+            }
+            if (kind == syntax::node_kind_t::match || kind == syntax::node_kind_t::is_test)
+            {
+                count = count > 0 ? 1 : 0; // its subject alone: an arm's names are its pattern's, as an `is`'s are
+            }
+            for (uint32_t index = first; index < count; index++)
+            {
+                uint32_t part = syntax::child(context.tree, node, index);
+                switch (_kind(context, part))
+                {
+                case syntax::node_kind_t::string_part:
+                    break;
+                case syntax::node_kind_t::map_entry:
+                    _expression(checker, context, syntax::child(context.tree, part, 0), TYPE_NONE);
+                    _expression(checker, context, syntax::child(context.tree, part, 1), TYPE_NONE);
+                    break;
+                case syntax::node_kind_t::field_value:
+                case syntax::node_kind_t::undotted_field_value:
+                case syntax::node_kind_t::unnamed_field_value:
+                case syntax::node_kind_t::interpolation:
+                    _expression(checker, context, syntax::child(context.tree, part, 0), TYPE_NONE);
+                    break;
+                default:
+                    // What `await`, `async` or `emit` starts is a call, whose results are what the construct takes.
+                    _results_or_value(checker, context, part, TYPE_NONE);
+                    break;
+                }
+            }
+        }
+
+        // `T{}` of a scalar type (06 "Default values", 05's F3): its default value, `0`, `0.0` or `false`, a constant
+        // expression as a literal whose field values are all constant is, so E0205's fix `x := T{}` compiles in M3.
+        // Any other `T{...}` is beyond M3's subset.
+        static bool _scalar_default(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t *value)
+        {
+            uint32_t type_node = syntax::child(context.tree, node, 0);
+            if (syntax::child_count(context.tree, node) != 1 || _kind(context, type_node) != syntax::node_kind_t::name)
+            {
+                return false;
+            }
+            symbol_t found = _lookup(checker, context, _name(context, type_node));
+            symbol_t symbol = _meaning(checker, found);
+            if (symbol._value == 0 || _row(checker, symbol).kind != symbol_kind_t::built_in_type || !is_scalar(_row(checker, symbol).type))
+            {
+                return false;
+            }
+            if (symbol._value != found._value)
+            {
+                _use(checker, found);
+            }
+            _record_symbol(context, type_node, symbol);
+            _use(checker, symbol);
+            type_t type = _row(checker, symbol).type;
+            *value = {.type = type, .value = _typed_value(checker, type, 0)};
+            return true;
+        }
+
+        // Every form that does not recurse: the leaves, `_`, and the constructs beyond M3's subset, each ended
+        // `unsupported` with its feature (R5) and its parts checked.
+        PYCO_SCRIPT_NOINLINE static _operand_t _other_expression(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            source::range_t range = _range(context, node);
+            switch (_kind(context, node))
+            {
+            case syntax::node_kind_t::integer:
+            case syntax::node_kind_t::character:
+            case syntax::node_kind_t::floating:
+            case syntax::node_kind_t::boolean:
+                return _literal(checker, context, node);
+            case syntax::node_kind_t::name:
+                return _name_expression(checker, context, node);
+            case syntax::node_kind_t::blank:
+                diagnostics::report(checker->diagnostics, code_t::e0404, range);
+                break;
+            case syntax::node_kind_t::string:
+            case syntax::node_kind_t::interpolated_string:
+                _unsupported(checker, feature_t::strings, context.file, range);
+                break;
+            case syntax::node_kind_t::none:
+            case syntax::node_kind_t::fallback:
+                _unsupported(checker, feature_t::optionals, context.file, range);
+                break;
+            case syntax::node_kind_t::array_literal:
+                _unsupported(checker, feature_t::arrays, context.file, range);
+                break;
+            case syntax::node_kind_t::map_literal:
+                _unsupported(checker, feature_t::maps, context.file, range);
+                break;
+            case syntax::node_kind_t::struct_literal:
+            {
+                // `T { ... }` goes by its type (06): a scalar's default value is M3's, an array's, a map's or an
+                // optional's is theirs, and anything else a struct's.
+                _operand_t value = ERROR_OPERAND;
+                if (_scalar_default(checker, context, node, &value))
+                {
+                    return value;
+                }
+                syntax::node_kind_t type = _kind(context, syntax::child(context.tree, node, 0));
+                bool array = type == syntax::node_kind_t::array_type || type == syntax::node_kind_t::fixed_array_type;
+                feature_t feature = array ? feature_t::arrays : (type == syntax::node_kind_t::map_type ? feature_t::maps : (type == syntax::node_kind_t::optional_type ? feature_t::optionals : feature_t::structs));
+                _unsupported(checker, feature, context.file, range);
+                break;
+            }
+            case syntax::node_kind_t::inline_function:
+                _unsupported(checker, feature_t::function_values, context.file, range);
+                break;
+            case syntax::node_kind_t::match:
+            case syntax::node_kind_t::is_test:
+                _unsupported(checker, feature_t::match, context.file, range);
+                break;
+            case syntax::node_kind_t::try_expression:
+                _unsupported(checker, feature_t::results, context.file, range);
+                break;
+            case syntax::node_kind_t::await:
+            case syntax::node_kind_t::start:
+                _unsupported(checker, feature_t::coroutines, context.file, range);
+                break;
+            case syntax::node_kind_t::implicit_case:
+                _unsupported(checker, feature_t::enums, context.file, range);
+                break;
+            case syntax::node_kind_t::receiver:
+                _unsupported(checker, feature_t::methods, context.file, range);
+                break;
+            case syntax::node_kind_t::emit:
+                _unsupported(checker, feature_t::events, context.file, range);
+                break;
+            case syntax::node_kind_t::array_type:
+            case syntax::node_kind_t::fixed_array_type:
+            case syntax::node_kind_t::map_type:
+            case syntax::node_kind_t::optional_type:
+            case syntax::node_kind_t::result_type:
+            case syntax::node_kind_t::function_type:
+            case syntax::node_kind_t::task_type:
+                // A type's form where a value goes, `items := []int`, is 06's E0607, M4's: unsupported by its form's
+                // feature, as where a type goes, so `[]int` is arrays' and `?int` optionals'. A result type there,
+                // `values[ready or done]`, is E0313 when its operands are values (08), M4's too.
+                _resolve_type(checker, context, node);
+                return ERROR_OPERAND;
+            default:
+                // An error node, quiet (K4); nothing else stands where a value goes, since the parser builds statements
+                // only in their places.
+                return ERROR_OPERAND;
+            }
+            _unsupported_parts(checker, context, node);
+            return ERROR_OPERAND;
+        }
+
+        // A call's several results or none where one value goes (E0514).
+        PYCO_SCRIPT_NOINLINE static _operand_t _one_value(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand)
+        {
+            if (!_is_results(checker, operand.type))
+            {
+                return operand;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0514, _range(context, node));
+            return ERROR_OPERAND;
+        }
+
+        bool _is_results(const _checker_t *checker, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(&checker->model->types, type) == type_kind_t::results;
+        }
+
+        _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            if (_kind(context, node) != syntax::node_kind_t::postfix)
+            {
+                return _expression(checker, context, node, expected);
+            }
+            _operand_t result = _postfix(checker, context, node, expected);
+            _record(context, node, result.type, result.value);
+            return result;
+        }
+
+        // The dispatch, which every level of an expression passes through, so it holds the forms that recurse alone and
+        // keeps nothing else in its frame (K3).
+        _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            _operand_t result = ERROR_OPERAND;
+            switch (_kind(context, node))
+            {
+            case syntax::node_kind_t::parenthesized:
+                result = _expression(checker, context, syntax::child(context.tree, node, 0), expected);
+                break;
+            case syntax::node_kind_t::unary:
+                result = _unary(checker, context, node, expected);
+                break;
+            case syntax::node_kind_t::sum:
+            case syntax::node_kind_t::product:
+            case syntax::node_kind_t::bit_and:
+            case syntax::node_kind_t::bit_or:
+            case syntax::node_kind_t::bit_xor:
+            case syntax::node_kind_t::logic_and:
+            case syntax::node_kind_t::logic_or:
+                result = _chain(checker, context, node, expected);
+                break;
+            case syntax::node_kind_t::shift:
+                result = _shift(checker, context, node, expected);
+                break;
+            case syntax::node_kind_t::comparison:
+                result = _comparison(checker, context, node);
+                break;
+            case syntax::node_kind_t::ternary:
+                result = _ternary(checker, context, node, expected);
+                break;
+            case syntax::node_kind_t::postfix:
+                result = _one_value(checker, context, node, _postfix(checker, context, node, expected));
+                break;
+            default:
+                result = _other_expression(checker, context, node);
+                break;
+            }
+            _record(context, node, result.type, result.value);
+            return result;
+        }
+    } // namespace semantic
+} // namespace pyco_script

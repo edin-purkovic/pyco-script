@@ -1,7 +1,7 @@
 # 11 Values and references
 
-Every type in Pyco is a value type: assigning a value, passing it or returning it gives the receiver a value of its
-own, and changing one never changes another. There is no garbage collector and nothing a script can leak. References
+Every type in Pyco Script is a value type: assigning a value, passing it or returning it gives the receiver a value of
+its own, and changing one never changes another. There is no garbage collector and nothing a script can leak. References
 exist only as parameters, so no reference ever outlives the call it was made for.
 
 ## Value semantics
@@ -39,8 +39,8 @@ it, field by field; a struct holding an array copies the array's O(1) handle, no
 | `&` and `&mutable` | Not copied | Nothing | No | No | Yes | No |
 
 **When values are destroyed.** A local is destroyed at the end of its block, after the block's `defer`s have run; a
-temporary at the end of its statement. Destroying is never observable (there are no destructors), so Pyco promises
-only that the memory a value used comes back, never when; a trap stops an entry without running anything of the
+temporary at the end of its statement. Destroying is never observable (there are no destructors), so Pyco Script
+promises only that the memory a value used comes back, never when; a trap stops an entry without running anything of the
 script's, and the host reclaims what it used.
 
 **Never escaping.** A span, a function value or a reference exists only as a parameter. Storing one in a variable, a
@@ -110,8 +110,9 @@ provides, which is what a host's batches are built on ([20](20-the-host.md#batch
   is first given storage of its own if it shares any, and the argument is marked `&mutable` as usual.
 - **What a span has:** `length()`, indexing and assigning elements (trapping with `index_out_of_bounds`), slicing to a
   smaller span (passed on as an argument, since it is a span too), the four `for` forms, and `==`.
-- **Why a separate type.** A `&mutable []T` parameter can still push to its array and replace it (old Pyco Script's
-  `refit`), so it must be a script's array; a span can be any contiguous memory, part of an array included.
+- **Why a separate type.** A `&mutable []T` parameter can still push to its array and replace it (the old engine's
+  scripting language's `refit`), so it must be a script's array; a span can be any contiguous memory, part of an array
+  included.
 
 ```pyco
 total :: function(&values span[int]) int {

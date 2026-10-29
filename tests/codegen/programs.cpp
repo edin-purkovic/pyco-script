@@ -5,7 +5,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const interpreter::limits_t LIMITS = {.recursion_limit = 200, .step_budget = 1000000};
 
@@ -31,7 +31,7 @@ bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const
     bytecode::verified_program_t *program = kept != nullptr ? kept : &generated;
     if (!built->built || built->ir.entry < 0)
     {
-        PYCO_UNUSED(core::append(difference, core::text("not built: ")) && core::append(difference, core::view(&built->violation)));
+        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("not built: ")) && core::append(difference, core::view(&built->violation)));
         return false;
     }
     uint32_t entry = static_cast<uint32_t>(built->ir.entry);
@@ -39,12 +39,12 @@ bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const
     bool alike = interpreter::run(&built->ir, entry, {.data = nullptr, .count = 0}, limits, &expected) == interpreter::ran_t::ran;
     if (!alike)
     {
-        PYCO_UNUSED(core::append(difference, core::text("the interpreter did not run it")));
+        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the interpreter did not run it")));
     }
     differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, program, difference) : differential::compared_t::refused;
     if (alike && compared != differential::compared_t::alike)
     {
-        PYCO_UNUSED(core::append(difference, core::text(" (compared ")) && core::append_unsigned(difference, static_cast<uint32_t>(compared)) && core::append(difference, core::text(")")));
+        PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" (compared ")) && core::append_unsigned(difference, static_cast<uint32_t>(compared)) && core::append(difference, core::text(")")));
         alike = false;
     }
     interpreter::destroy(&expected);
@@ -75,7 +75,7 @@ bool runs_alike(test::context_t *context, const char *text, const interpreter::l
             if (built.built && generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &out) == codegen::generated_t::generated)
             {
                 core::clear(&out);
-                PYCO_UNUSED(bytecode::disassemble(bytecode::program(&program), nullptr, &out));
+                PYCO_SCRIPT_UNUSED(bytecode::disassemble(bytecode::program(&program), nullptr, &out));
                 printf("%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
             }
             bytecode::destroy(&program);

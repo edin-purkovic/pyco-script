@@ -7,10 +7,10 @@ CARRYING = True
 exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_003_08_1b.py"), encoding="utf-8").read(), globals())
 CARRYING = False
 
-VF = "pyco/src/bytecode/verifier.cpp"
+VF = "pyco-script/src/bytecode/verifier.cpp"
 EVF = "tests/evaluator/evaluator.cpp"
-BCH = "pyco/src/bytecode/bytecode.h"
-EMI = "pyco/src/codegen/emission.cpp"
+BCH = "pyco-script/src/bytecode/bytecode.h"
+EMI = "pyco-script/src/codegen/emission.cpp"
 
 exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_generated_08_2.py"), encoding="utf-8").read(), globals())
 
@@ -31,7 +31,7 @@ row("DV2 a call's registers past its results taken as set", VF,
     "            return slot < call.c ? _state_of(type_set(static_cast<type_t>(verifier->types[callee.types_first + callee.parameter_count + slot]))) : _state_of(type_set_t::all);\n", suite_name="bytecode")
 row("DV3 a call's range not carried to its block's successors", VF,
     "                        _carry(verifier, block, register_index, _called(verifier, call, register_index), frame_size);\n",
-    "                        PYCO_UNUSED(_called(verifier, call, register_index));\n", suite_name="bytecode")
+    "                        PYCO_SCRIPT_UNUSED(_called(verifier, call, register_index));\n", suite_name="bytecode")
 row("DV4 the entry's registers past its parameters taken as set", VF,
     "register_index < record.parameter_count ? _state_of(type_set(static_cast<type_t>(verifier->types[record.types_first + register_index]))) : _UNSET;\n",
     "register_index < record.parameter_count ? _state_of(type_set(static_cast<type_t>(verifier->types[record.types_first + register_index]))) : _state_of(type_set_t::all);\n", suite_name="bytecode")
@@ -46,13 +46,13 @@ row("DV7 a register a block leaves as it entered not carried on", VF,
     "                        if (kept && register_index < window && !_reversion)\n", flagged=True, suite_name="bytecode")
 row("DV8 a rise not reaching the block's nodes that read it", VF,
     "                            _push_node(verifier, verifier->entering.data[from].node);\n",
-    "                            PYCO_UNUSED(verifier->entering.data[from].node);\n", suite_name="bytecode")
+    "                            PYCO_SCRIPT_UNUSED(verifier->entering.data[from].node);\n", suite_name="bytecode")
 row("DV9 a node's rise not reaching its users", VF,
     "                    _push_node(verifier, verifier->users.data[user]);\n",
-    "                    PYCO_UNUSED(verifier->users.data[user]);\n", suite_name="bytecode")
+    "                    PYCO_SCRIPT_UNUSED(verifier->users.data[user]);\n", suite_name="bytecode")
 row("DV10 a class row's result the join itself, R25's lift dropped", VF,
     "            *lifted = _greatest_below(candidates);\n",
-    "            PYCO_UNUSED(_greatest_below(candidates));\n            *lifted = set;\n", suite_name="bytecode")
+    "            PYCO_SCRIPT_UNUSED(_greatest_below(candidates));\n            *lifted = set;\n", suite_name="bytecode")
 row("DV11 each block walked whole at every visit, a plain worklist (R20's cost row)", VF,
     "                if ((*leader & _PROCESSED) == 0)\n",
     "                if (true)\n", suite_name="bytecode")
@@ -62,7 +62,7 @@ row("DV13 a call's window taken as its block's last writes too", VF,
     "                        verifier->block_call.data[block] = at;\n", suite_name="codegen")
 row("DV14 the check pass's walk applying no write", VF,
     "                    _walk(instruction, frame);\n",
-    "                    PYCO_UNUSED(&_walk);\n", suite_name="bytecode")
+    "                    PYCO_SCRIPT_UNUSED(&_walk);\n", suite_name="bytecode")
 row("DV15 a block's last writes carried only from its first walk, a node's rise never", VF,
     "                if ((verifier->node_flags.data[at] & _FINAL) != 0 && state != verifier->node_carried.data[at])\n",
     "                if ((verifier->node_flags.data[at] & _FINAL) != 0 && state != verifier->node_carried.data[at] && !_reversion)\n", flagged=True, suite_name="bytecode")
@@ -97,7 +97,7 @@ row("EVSs every function's code decoded from function 0's, inside the block or n
 # ---- AQ9: a frame holds its parameters and results ----
 row("AQ9 the frame its registers' alone, below its results when it never returns", EMI,
     "            state->frame_size = used > window ? used : window;\n",
-    "            PYCO_UNUSED(window);\n            state->frame_size = used;\n", suite_name="codegen")
+    "            PYCO_SCRIPT_UNUSED(window);\n            state->frame_size = used;\n", suite_name="codegen")
 
 # ---- 07-1's evaluator rows, rewritten for 08-2's evaluator, whose return and step their edits changed ----
 row("AP2 a return's values copied last first", EVF,

@@ -57,7 +57,7 @@ what the fix does, and which kind it is.
 | E0117 | A character literal holding more than one character | manual: double quotes | [Character literals](01-lexical.md#character-literals) |
 | E0118 | An empty or unterminated character literal | | [Character literals](01-lexical.md#character-literals) |
 | E0119 | A reserved word used as a name | | [Keywords](01-lexical.md#keywords) |
-| E0120 | `//` or `/*`, which are not comments in Pyco | machine: `#` | [Comments](01-lexical.md#comments) |
+| E0120 | `//` or `/*`, which are not comments in Pyco Script | machine: `#` | [Comments](01-lexical.md#comments) |
 | E0121 | A syntax error: text that fits no rule of the grammar, naming what was expected and what was found | | [Syntax errors](01-lexical.md#syntax-errors) |
 | E0122 | A line that starts with a binary operator | machine: move the operator to the end of the previous line | [How statements end](01-lexical.md#how-statements-end) |
 | E0123 | A second statement on a line where one has just ended | machine: a line break | [How statements end](01-lexical.md#how-statements-end) |

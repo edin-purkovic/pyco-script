@@ -1,5 +1,5 @@
-# Pyco formatting, from the conventions doc: the style VS Code's C++ extension applies by default ("Visual Studio"
-# fallback) with namespaces indented. Check with `xcrun clang-format --dry-run --Werror --style=file <files>`.
+# Pyco Script formatting, from the conventions doc: the style VS Code's C++ extension applies by default ("Visual
+# Studio" fallback) with namespaces indented. Check with `xcrun clang-format --dry-run --Werror --style=file <files>`.
 BasedOnStyle: LLVM
 UseTab: Never
 IndentWidth: 4

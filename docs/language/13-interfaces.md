@@ -39,7 +39,7 @@ A value of an interface type holds one value of a type that satisfies it, togeth
   that must not know the type; in hot paths, generics resolve the same calls at compile time with no allocation and no
   dispatch ([14](14-generics.md)).
 - Interface values have no `==` (E0302) and no text form.
-- Old Pyco Script's mixed collections are `[]shape`, holding values of different types.
+- The old engine's scripting language's mixed collections are `[]shape`, holding values of different types.
 - Recovering the concrete type of an interface value, an interface that every type satisfies, and interfaces built
   from other interfaces are not in this version.
 

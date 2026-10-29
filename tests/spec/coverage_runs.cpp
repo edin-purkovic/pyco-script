@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 namespace
 {
@@ -39,7 +39,7 @@ namespace
             snprintf(path, sizeof(path), "%.*s", static_cast<int>(length), at);
             if (!fuzzer::read_corpus(path, bytes, sizes))
             {
-                printf("pyco-spec-tests: the corpus %s can't be read\n", path);
+                printf("pyco-script-spec-tests: the corpus %s can't be read\n", path);
                 return false;
             }
             at = end ? end + 1 : at + length;
@@ -69,10 +69,10 @@ namespace
         core::array_t<uint32_t> sizes = {.allocator = context->allocator};
         core::array_t<fuzzer::seed_t> views = {.allocator = context->allocator};
         bool read = fuzzer::read_corpus(_long_run.replay, &bytes, &sizes) && _views(bytes, sizes, &views);
-        PYCO_CHECK(context, read && views.count > 0);
+        PYCO_SCRIPT_CHECK(context, read && views.count > 0);
         if (!read || views.count == 0)
         {
-            printf("pyco-spec-tests: %s: the corpus %s can't be read whole, or holds nothing\n", options.name, _long_run.replay);
+            printf("pyco-script-spec-tests: %s: the corpus %s can't be read whole, or holds nothing\n", options.name, _long_run.replay);
         }
         fuzzer::result_t result = {};
         if (read && views.count > 0)
@@ -84,14 +84,14 @@ namespace
             options.progress_every = 0;
             options.corpus_path = nullptr;
             bool ran = fuzzer::run(context->allocator, target, context, {views.data, views.count}, options, &result);
-            PYCO_CHECK(context, ran && !result.failed);
+            PYCO_SCRIPT_CHECK(context, ran && !result.failed);
             if (ran)
             {
-                printf("pyco-spec-tests: %s: replayed %u entries of %s: %s\n", options.name, result.inputs, _long_run.replay, result.failed ? "a failure" : "each passed");
+                printf("pyco-script-spec-tests: %s: replayed %u entries of %s: %s\n", options.name, result.inputs, _long_run.replay, result.failed ? "a failure" : "each passed");
             }
             if (ran && result.failed)
             {
-                printf("pyco-spec-tests: %s: entry %u failed\n", options.name, result.found_at);
+                printf("pyco-script-spec-tests: %s: entry %u failed\n", options.name, result.found_at);
             }
         }
         core::destroy(&result.failing);
@@ -114,15 +114,15 @@ namespace
         {
             made = core::push(&chosen, views.data[kept.data[index]]);
         }
-        PYCO_CHECK(context, made);
+        PYCO_SCRIPT_CHECK(context, made);
         if (made)
         {
-            printf("pyco-spec-tests: %s: the merge kept %u of %u entries, digest %016llx, counters reached %u of %u\n", options.name, chosen.count, views.count, static_cast<unsigned long long>(fuzzer::corpus_digest({chosen.data, chosen.count})), reached, fuzzer::counter_count());
+            printf("pyco-script-spec-tests: %s: the merge kept %u of %u entries, digest %016llx, counters reached %u of %u\n", options.name, chosen.count, views.count, static_cast<unsigned long long>(fuzzer::corpus_digest({chosen.data, chosen.count})), reached, fuzzer::counter_count());
         }
         if (made && _long_run.corpus)
         {
             made = fuzzer::write_corpus(_long_run.corpus, {chosen.data, chosen.count});
-            PYCO_CHECK(context, made);
+            PYCO_SCRIPT_CHECK(context, made);
         }
         core::destroy(&chosen);
         core::destroy(&kept);
@@ -138,10 +138,10 @@ namespace
         core::array_t<uint8_t> input = {.allocator = context->allocator};
         core::array_t<uint8_t> reduced = {.allocator = context->allocator};
         bool read = _long_run.debugger && fuzzer::read_mapped(_long_run.reduce, &input);
-        PYCO_CHECK(context, read);
+        PYCO_SCRIPT_CHECK(context, read);
         if (!read)
         {
-            printf("pyco-spec-tests: %s: the mapped file %s can't be read, or no --debugger was given\n", options.name, _long_run.reduce);
+            printf("pyco-script-spec-tests: %s: the mapped file %s can't be read, or no --debugger was given\n", options.name, _long_run.reduce);
         }
         char candidate[1024];
         snprintf(candidate, sizeof(candidate), "%s.candidate", _long_run.reduce);
@@ -155,17 +155,17 @@ namespace
         made = made && fuzzer::write_corpus(written, {&kept, 1});
         if (read)
         {
-            printf("pyco-spec-tests: %s: the mapped input, %u bytes, %s%s\n", options.name, input.count, result.fails ? "fails: " : "does not fail when replayed", result.original);
+            printf("pyco-script-spec-tests: %s: the mapped input, %u bytes, %s%s\n", options.name, input.count, result.fails ? "fails: " : "does not fail when replayed", result.original);
         }
         if (made)
         {
-            printf("pyco-spec-tests: %s: reduced to %u bytes in %u candidates, written to %s; it fails: %s\n", options.name, reduced.count, result.candidates, written, result.reduced);
+            printf("pyco-script-spec-tests: %s: reduced to %u bytes in %u candidates, written to %s; it fails: %s\n", options.name, reduced.count, result.candidates, written, result.reduced);
         }
         else if (result.fails)
         {
-            printf("pyco-spec-tests: %s: the reduction was refused, or the reduced input fails otherwise: %s\n", options.name, result.reduced);
+            printf("pyco-script-spec-tests: %s: the reduction was refused, or the reduced input fails otherwise: %s\n", options.name, result.reduced);
         }
-        PYCO_CHECK(context, made);
+        PYCO_SCRIPT_CHECK(context, made);
         core::destroy(&reduced);
         core::destroy(&input);
     }
@@ -243,7 +243,7 @@ namespace
     {
         const uint32_t shapes[] = {0, 8, 64, 512, UINT32_MAX};
         double most = 0;
-        for (uint32_t index = 0; index < PYCO_COUNT_OF(shapes); index++)
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(shapes); index++)
         {
             // The longest code: one function's branches, as many as fit.
             uint32_t branches = shapes[index];
@@ -267,28 +267,28 @@ namespace
             {
                 functions = _fitted(context->allocator, options.maximum_size, branches, &program);
             }
-            PYCO_CHECK(context, functions > 0);
+            PYCO_SCRIPT_CHECK(context, functions > 0);
             if (functions == 0)
             {
                 continue;
             }
             bytecode::rejection_t rejection = {};
             bool accepted = bytecode::verify(nullptr, &program, &rejection) == bytecode::verified_t::accepted;
-            PYCO_CHECK(context, accepted);
+            PYCO_SCRIPT_CHECK(context, accepted);
             constexpr uint32_t RUNS = 20;
             test::thread_clock_t clock = test::this_thread_clock();
             uint64_t started = test::thread_nanoseconds(clock);
             for (uint32_t run = 0; run < RUNS && accepted; run++)
             {
-                PYCO_UNUSED(bytecode::verify(nullptr, &program, &rejection));
+                PYCO_SCRIPT_UNUSED(bytecode::verify(nullptr, &program, &rejection));
             }
             double each = static_cast<double>(test::thread_nanoseconds(clock) - started) / RUNS;
             test::release_thread_clock(clock);
             most = accepted && each > most ? each : most;
-            printf("pyco-spec-tests: the verifier's cost: %u functions of %u branches, %u bytes of %u: %s, %.0f us\n", functions, branches, program.size, options.maximum_size, accepted ? "accepted" : "REJECTED", each / 1000);
+            printf("pyco-script-spec-tests: the verifier's cost: %u functions of %u branches, %u bytes of %u: %s, %.0f us\n", functions, branches, program.size, options.maximum_size, accepted ? "accepted" : "REJECTED", each / 1000);
             bytecode::destroy(&program);
         }
-        printf("pyco-spec-tests: the verifier's cost at %u bytes: at most %.0f us\n", options.maximum_size, most / 1000);
+        printf("pyco-script-spec-tests: the verifier's cost at %u bytes: at most %.0f us\n", options.maximum_size, most / 1000);
     }
 
     // `--fuzz-source-cost`, an informative figure, not the hang bound's source (cases.h): main.pyco texts of the
@@ -325,7 +325,7 @@ namespace
         core::array_t<char> &text = built.bytes;
         double most = 0;
         const char *costliest = "";
-        for (uint32_t index = 0; index < PYCO_COUNT_OF(shapes); index++)
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(shapes); index++)
         {
             const _source_shape_t &shape = shapes[index];
             core::clear(&text);
@@ -350,7 +350,7 @@ namespace
                 }
             }
             made = made && core::append(&built, core::text(shape.tail));
-            PYCO_CHECK(context, made);
+            PYCO_SCRIPT_CHECK(context, made);
             if (!made)
             {
                 continue;
@@ -360,15 +360,15 @@ namespace
             bool passed = target(context, reinterpret_cast<const uint8_t *>(text.data), text.count);
             double taken = static_cast<double>(test::thread_nanoseconds(clock) - started);
             test::release_thread_clock(clock);
-            PYCO_CHECK(context, passed);
-            printf("pyco-spec-tests: the source target's cost: %s, %u bytes: %.1f ms, %.0f ns a byte\n", shape.name, text.count, taken / 1e6, taken / text.count);
+            PYCO_SCRIPT_CHECK(context, passed);
+            printf("pyco-script-spec-tests: the source target's cost: %s, %u bytes: %.1f ms, %.0f ns a byte\n", shape.name, text.count, taken / 1e6, taken / text.count);
             if (taken > most)
             {
                 most = taken;
                 costliest = shape.name;
             }
         }
-        printf("pyco-spec-tests: the source target's cost at %u bytes: at most %.1f ms (%s)\n", options.maximum_size, most / 1e6, costliest);
+        printf("pyco-script-spec-tests: the source target's cost at %u bytes: at most %.1f ms (%s)\n", options.maximum_size, most / 1e6, costliest);
         core::destroy(&built.bytes);
     }
 } // namespace
@@ -391,7 +391,7 @@ bool coverage_option(const char *program, const char *argument)
         const char *prefix;
         const char **value;
     } const names[] = {{"--fuzz-mapped=", &_long_run.mapped}, {"--fuzz-corpus=", &_long_run.corpus}, {"--fuzz-merge=", &_long_run.merge}, {"--fuzz-replay=", &_long_run.replay}, {"--fuzz-reduce=", &_long_run.reduce}, {"--debugger=", &_long_run.debugger}};
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(names); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(names); index++)
     {
         size_t length = strlen(names[index].prefix);
         if (strncmp(argument, names[index].prefix, length) == 0)
@@ -439,12 +439,12 @@ void run_coverage_target(test::context_t *context, const char *case_name, fuzzer
     options.progress_every = _long_run.progress_every;
     options.corpus_path = _long_run.corpus;
     fuzzer::result_t result = {};
-    PYCO_REQUIRE(context, fuzzer::run(context->allocator, target, context, seeds, options, &result));
-    PYCO_CHECK(context, !result.failed);
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::run(context->allocator, target, context, seeds, options, &result));
+    PYCO_SCRIPT_CHECK(context, !result.failed);
     // R4's first line names the seed and the input a finding came from.
     if (result.failed)
     {
-        printf("pyco-spec-tests: %s: input %u of seed %llu failed\n", options.name, result.found_at, static_cast<unsigned long long>(options.seed));
+        printf("pyco-script-spec-tests: %s: input %u of seed %llu failed\n", options.name, result.found_at, static_cast<unsigned long long>(options.seed));
     }
     core::destroy(&result.failing);
 }
@@ -454,13 +454,13 @@ namespace
     // A corpus directory's files, each a reduced finding of one of the two targets (plans/003 10 R4, R20), listed at
     // run time by their extension (test::list_files), so a finding added changes no binary: its first line
     // `# broke: <check> at <snapshot>, <seed>/<input>`, then the input. A source finding is main.pyco whole, that line
-    // a Pyco comment in it; a block finding's input is its bytes in hex after that line, whitespace between them, since
-    // a block is no text. Each is run through its target, which must pass it now.
+    // a Pyco Script comment in it; a block finding's input is its bytes in hex after that line, whitespace between
+    // them, since a block is no text. Each is run through its target, which must pass it now.
     void _replay_directory(test::context_t *context, const char *directory, const char *extension, bool hex, fuzzer::target_t target, const char *what)
     {
         test::file_names_t names = {};
         bool listed = test::list_files(context->allocator, directory, extension, &names);
-        PYCO_CHECK(context, listed);
+        PYCO_SCRIPT_CHECK(context, listed);
         uint32_t files = 0;
         const char *at = names.bytes;
         for (uint32_t file = 0; file < names.count; file++, at += strlen(at) + 1)
@@ -481,7 +481,7 @@ namespace
             }
             const char *broke = "# broke: ";
             bool opens = kept && text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0;
-            PYCO_CHECK(context, opens);
+            PYCO_SCRIPT_CHECK(context, opens);
             uint32_t first = 0;
             while (first < text.count && text.data[first] != '\n')
             {
@@ -507,33 +507,33 @@ namespace
                 parsed = ++digits % 2 != 0 || core::push(&input, value);
             }
             parsed = parsed && (!hex || (digits % 2 == 0 && input.count > 0));
-            PYCO_CHECK(context, parsed);
+            PYCO_SCRIPT_CHECK(context, parsed);
             const core::array_t<uint8_t> &run = hex ? input : text;
             bool passed = parsed && target(context, run.data, run.count);
-            PYCO_CHECK(context, !parsed || passed);
+            PYCO_SCRIPT_CHECK(context, !parsed || passed);
             if (!parsed)
             {
-                printf("pyco-spec-tests: %s: %s can't be read, or is no corpus file (its first line, or its hex)\n", what, path);
+                printf("pyco-script-spec-tests: %s: %s can't be read, or is no corpus file (its first line, or its hex)\n", what, path);
             }
             else if (!passed)
             {
-                printf("pyco-spec-tests: %s: %s no longer passes\n", what, path);
+                printf("pyco-script-spec-tests: %s: %s no longer passes\n", what, path);
             }
             files += parsed ? 1 : 0;
             core::destroy(&input);
             core::destroy(&text);
         }
-        printf("pyco-spec-tests: %s: %u files replayed\n", what, files);
+        printf("pyco-script-spec-tests: %s: %u files replayed\n", what, files);
         test::destroy(&names);
     }
 } // namespace
 
 void the_block_corpus_still_holds(test::context_t *context)
 {
-    _replay_directory(context, PYCO_BLOCK_CORPUS_DIRECTORY, ".block", true, fuzz_block, "the block corpus");
+    _replay_directory(context, PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY, ".block", true, fuzz_block, "the block corpus");
 }
 
 void the_source_corpus_still_holds(test::context_t *context)
 {
-    _replay_directory(context, PYCO_SOURCE_CORPUS_DIRECTORY, ".pyco", false, fuzz_source, "the source corpus");
+    _replay_directory(context, PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY, ".pyco", false, fuzz_source, "the source corpus");
 }

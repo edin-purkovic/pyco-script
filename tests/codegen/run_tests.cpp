@@ -1,10 +1,10 @@
-// tests/codegen/run_tests.cpp - pyco-codegen-tests: codegen (plans/003 07): selection, allocation and emission, held to
-// the IR interpreter by the bytecode evaluator, and the limits. Each case's table row is here; the cases themselves
-// are in the files cases.h names.
+// tests/codegen/run_tests.cpp - pyco-script-codegen-tests: codegen (plans/003 07): selection, allocation and emission,
+// held to the IR interpreter by the bytecode evaluator, and the limits. Each case's table row is here; the cases
+// themselves are in the files cases.h names.
 
 #include "cases.h"
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"every_family_runs_alike_on_bytecode", every_family_runs_alike_on_bytecode},
@@ -38,5 +38,5 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

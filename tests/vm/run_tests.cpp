@@ -1,14 +1,14 @@
-// tests/vm/run_tests.cpp - pyco-vm-tests: the VM (plans/003 09): its handlers against the table and the evaluator, what
-// it checks itself, traps as values, its stacks, fib(30)'s time, and the float environment. Each case's table row is
-// here; the cases themselves are in the files cases.h names. `--deliberate-<what>` trips one of the debug net's
-// asserts on purpose (assert_tests.cpp), which ctest runs under lldb. Every codegen case and spec example is held on
-// the VM as well, by differential::run_alike, in those suites.
+// tests/vm/run_tests.cpp - pyco-script-vm-tests: the VM (plans/003 09): its handlers against the table and the
+// evaluator, what it checks itself, traps as values, its stacks, fib(30)'s time, and the float environment. Each case's
+// table row is here; the cases themselves are in the files cases.h names. `--deliberate-<what>` trips one of the debug
+// net's asserts on purpose (assert_tests.cpp), which ctest runs under lldb. Every codegen case and spec example is held
+// on the VM as well, by differential::run_alike, in those suites.
 
 #include "cases.h"
 
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"the_vms_codes_are_the_tables", the_vms_codes_are_the_tables},
@@ -50,5 +50,5 @@ int main(int argument_count, char **arguments)
             passed[count++] = arguments[index];
         }
     }
-    return test::run(CASES, PYCO_COUNT_OF(CASES), count, passed);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), count, passed);
 }

@@ -5,18 +5,18 @@
 
 #include "differential/differential.h"
 
-#include <pyco/src/codegen/codegen.h>
+#include <pyco-script/src/codegen/codegen.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "refused"};
-static_assert(PYCO_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::refused) + 1, "a name for each check");
+static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::refused) + 1, "a name for each check");
 
 static const char *const _TWIN_OUTCOME_NAMES[] = {"alike", "E0308 integer_overflow", "E0304 conversion_out_of_range", "E0306 division_by_zero", "E0307 shift_out_of_range", "E0309 an infinity or NaN", "E0309 inside"};
-static_assert(PYCO_COUNT_OF(_TWIN_OUTCOME_NAMES) == TWIN_OUTCOMES, "a name for each twin outcome");
+static_assert(PYCO_SCRIPT_COUNT_OF(_TWIN_OUTCOME_NAMES) == TWIN_OUTCOMES, "a name for each twin outcome");
 
 const char *oracle_check_name(oracle_check_t check)
 {
@@ -42,7 +42,7 @@ static void _fail(oracle_report_t *report, oracle_check_t check, core::string_vi
     if (report->check == oracle_check_t::none)
     {
         report->check = check;
-        PYCO_UNUSED(core::append(&report->detail, detail));
+        PYCO_SCRIPT_UNUSED(core::append(&report->detail, detail));
     }
 }
 
@@ -62,8 +62,8 @@ static bool _pressure_limited(const allocator_t *allocator, const generator::pro
         if (!pressure)
         {
             report->code = static_cast<uint32_t>(shown.code);
-            PYCO_UNUSED(core::append(&report->detail, core::text("codegen's ")) && core::append(&report->detail, diagnostics::code_text(shown.code)) && core::append(&report->detail, core::text(" at `")) && core::append(&report->detail, at) &&
-                        core::append(&report->detail, core::text("`, no pressure function")));
+            PYCO_SCRIPT_UNUSED(core::append(&report->detail, core::text("codegen's ")) && core::append(&report->detail, diagnostics::code_text(shown.code)) && core::append(&report->detail, core::text(" at `")) && core::append(&report->detail, at) &&
+                               core::append(&report->detail, core::text("`, no pressure function")));
         }
         limited = pressure;
     }
@@ -106,7 +106,7 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
     {
         char limits_text[96];
         snprintf(limits_text, sizeof(limits_text), " (a recursion limit of %u, a step budget of %llu)", limits.recursion_limit, static_cast<unsigned long long>(limits.step_budget));
-        PYCO_UNUSED(core::append(&difference, core::text(limits_text)));
+        PYCO_SCRIPT_UNUSED(core::append(&difference, core::text(limits_text)));
         _fail(report, oracle_check_t::ladder, core::view(&difference));
     }
     evaluator::destroy(&outcome);
@@ -161,7 +161,7 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
     }
     else if (compared == differential::compared_t::different)
     {
-        PYCO_UNUSED(core::append(&difference, core::text(" (")) && core::append(&difference, core::text(level)) && core::append(&difference, core::text(")")));
+        PYCO_SCRIPT_UNUSED(core::append(&difference, core::text(" (")) && core::append(&difference, core::text(level)) && core::append(&difference, core::text(")")));
         _fail(report, oracle_check_t::bytecode, core::view(&difference));
     }
     else
@@ -232,7 +232,7 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
                 report->code = static_cast<uint32_t>(shown.code);
             }
         }
-        PYCO_UNUSED(diagnostics::render_text(&built.diagnostics, &built.registry, &report->detail));
+        PYCO_SCRIPT_UNUSED(diagnostics::render_text(&built.diagnostics, &built.registry, &report->detail));
         bool unsupported = built.model.status == semantic::status_t::unsupported;
         report->check = unsupported ? oracle_check_t::unsupported : oracle_check_t::diagnostic;
     }
@@ -241,7 +241,7 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
         bool violated = built.violation.bytes.count > 0;
         if (!violated)
         {
-            PYCO_UNUSED(diagnostics::render_text(&built.diagnostics, &built.registry, &report->detail));
+            PYCO_SCRIPT_UNUSED(diagnostics::render_text(&built.diagnostics, &built.registry, &report->detail));
         }
         _fail(report, violated ? oracle_check_t::verifier : oracle_check_t::diagnostic, core::view(&built.violation));
     }
@@ -400,7 +400,7 @@ static bool _twin_errors(const built_program_t *built, const generator::twin_spa
         }
         else
         {
-            PYCO_UNUSED(_append_text(why, "an error outside the literal copies: ") && core::append(why, diagnostics::code_text(shown.code)) && _append_text(why, " at `") && core::append(why, source::text(&built->registry, shown.range)) && _append_text(why, "`"));
+            PYCO_SCRIPT_UNUSED(_append_text(why, "an error outside the literal copies: ") && core::append(why, diagnostics::code_text(shown.code)) && _append_text(why, " at `") && core::append(why, source::text(&built->registry, shown.range)) && _append_text(why, "`"));
             return false;
         }
     }
@@ -450,7 +450,7 @@ static bool _expected(const _twin_errors_t *errors, core::string_view_t literal,
         *outcome = _paired(error.code, trap);
         if (*outcome == twin_outcome_t::alike)
         {
-            PYCO_UNUSED(_append_text(why, "an error no trap pairs with: ") && core::append(why, diagnostics::code_text(error.code)));
+            PYCO_SCRIPT_UNUSED(_append_text(why, "an error no trap pairs with: ") && core::append(why, diagnostics::code_text(error.code)));
             return false;
         }
         return true;
@@ -513,18 +513,18 @@ void judge_twin(const allocator_t *allocator, ir::type_t type, core::string_view
         }
         else if (run.check != oracle_check_t::none)
         {
-            PYCO_UNUSED(_append_text(&why, "its side program failed the oracle's ") && _append_text(&why, oracle_check_name(run.check)) && _append_text(&why, ": ") && core::append(&why, core::view(&run.detail)));
+            PYCO_SCRIPT_UNUSED(_append_text(&why, "its side program failed the oracle's ") && _append_text(&why, oracle_check_name(run.check)) && _append_text(&why, ": ") && core::append(&why, core::view(&run.detail)));
         }
         else if (run.trap != ir::trap_t::none)
         {
-            PYCO_UNUSED(_append_text(&why, "it folded, but its run trapped with ") && core::append(&why, ir::trap_name(run.trap)));
+            PYCO_SCRIPT_UNUSED(_append_text(&why, "it folded, but its run trapped with ") && core::append(&why, ir::trap_name(run.trap)));
         }
         else if (run.results.count != 3 || !_same_value(type, run.results.data[0], run.results.data[2]) || !_same_value(type, run.results.data[1], run.results.data[2]))
         {
-            PYCO_UNUSED(_append_text(&why, "X, the folded local and the run differ:"));
+            PYCO_SCRIPT_UNUSED(_append_text(&why, "X, the folded local and the run differ:"));
             for (uint32_t result = 0; result < run.results.count; result++)
             {
-                PYCO_UNUSED(_append_text(&why, " ") && _append_value(&why, run.results.data[result]));
+                PYCO_SCRIPT_UNUSED(_append_text(&why, " ") && _append_value(&why, run.results.data[result]));
             }
         }
     }
@@ -538,7 +538,7 @@ void judge_twin(const allocator_t *allocator, ir::type_t type, core::string_view
         bool judged = _twin_errors(&built, spans, &constant, &local, &why);
         if (judged && (constant.count == 0 || !_same_errors(&constant, &local)))
         {
-            PYCO_UNUSED(_append_text(&why, constant.count == 0 ? "it did not compile, and no error is at X" : "X and the folded local erred unlike"));
+            PYCO_SCRIPT_UNUSED(_append_text(&why, constant.count == 0 ? "it did not compile, and no error is at X" : "X and the folded local erred unlike"));
             judged = false;
         }
         judged = judged && _expected(&constant, literal, &outcome, &trap, &why);
@@ -557,22 +557,22 @@ void judge_twin(const allocator_t *allocator, ir::type_t type, core::string_view
             }
             else if (run.check != oracle_check_t::none)
             {
-                PYCO_UNUSED(_append_text(&why, "the opaque twin alone failed the oracle's ") && _append_text(&why, oracle_check_name(run.check)) && _append_text(&why, ": ") && core::append(&why, core::view(&run.detail)));
+                PYCO_SCRIPT_UNUSED(_append_text(&why, "the opaque twin alone failed the oracle's ") && _append_text(&why, oracle_check_name(run.check)) && _append_text(&why, ": ") && core::append(&why, core::view(&run.detail)));
             }
             else if (trap != ir::trap_t::none && run.trap != trap)
             {
-                PYCO_UNUSED(_append_text(&why, "it erred with ") && core::append(&why, diagnostics::code_text(constant.errors[0].code)) && _append_text(&why, ", but the opaque twin's run ended with ") && core::append(&why, run.trap == ir::trap_t::none ? core::text("a return") : ir::trap_name(run.trap)));
+                PYCO_SCRIPT_UNUSED(_append_text(&why, "it erred with ") && core::append(&why, diagnostics::code_text(constant.errors[0].code)) && _append_text(&why, ", but the opaque twin's run ended with ") && core::append(&why, run.trap == ir::trap_t::none ? core::text("a return") : ir::trap_name(run.trap)));
             }
             else if (outcome == twin_outcome_t::non_finite && (run.trap != ir::trap_t::none || run.results.count != 1 || !_non_finite(type, run.results.data[0])))
             {
-                PYCO_UNUSED(_append_text(&why, "it erred with E0309 at its root, but the opaque twin's run gave no infinity or NaN"));
+                PYCO_SCRIPT_UNUSED(_append_text(&why, "it erred with E0309 at its root, but the opaque twin's run gave no infinity or NaN"));
             }
         }
     }
     if (why.bytes.count > 0)
     {
         core::string_view_t side = written ? generator::text(&folded, 0) : core::string_view_t{};
-        PYCO_UNUSED(_append_text(&why, "\n--- the twins\n") && core::append(&why, side) && _append_text(&why, "---"));
+        PYCO_SCRIPT_UNUSED(_append_text(&why, "\n--- the twins\n") && core::append(&why, side) && _append_text(&why, "---"));
         _fail(report, oracle_check_t::twins, core::view(&why));
     }
     else if (report->check == oracle_check_t::none)

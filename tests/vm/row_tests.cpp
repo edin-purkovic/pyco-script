@@ -10,7 +10,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::format_t;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
@@ -33,7 +33,7 @@ void the_vms_codes_are_the_tables(test::context_t *context)
             printf("the row `%.*s`: code %u, the table's %u\n", static_cast<int>(info.name.length), info.name.data, bytecode::code_of(opcode), info.code);
         }
     }
-    PYCO_CHECK(context, alike);
+    PYCO_SCRIPT_CHECK(context, alike);
     core::string_view_t dispatch = vm::dispatch_name();
     printf("the VM dispatches by %.*s\n", static_cast<int>(dispatch.length), dispatch.data);
 }
@@ -148,14 +148,14 @@ static void _run(_rows_t *rows, const char *row, const type_t *parameters, uint3
         for (uint32_t run = 0; run < _TIMED_RUNS; run++)
         {
             evaluator::outcome_t outcome = {.allocator = rows->context->allocator};
-            PYCO_UNUSED(evaluator::run(bytecode::program(&program), 0, {arguments, parameter_count}, LIMITS, &outcome, evaluator::mode_t::trusting));
+            PYCO_SCRIPT_UNUSED(evaluator::run(bytecode::program(&program), 0, {arguments, parameter_count}, LIMITS, &outcome, evaluator::mode_t::trusting));
             evaluator::destroy(&outcome);
         }
         uint64_t evaluated = test::thread_nanoseconds(clock);
         for (uint32_t run = 0; run < _TIMED_RUNS; run++)
         {
             uint64_t results[1] = {};
-            PYCO_UNUSED(vm::run(&rows->vm, &program, 0, {arguments, parameter_count}, results));
+            PYCO_SCRIPT_UNUSED(vm::run(&rows->vm, &program, 0, {arguments, parameter_count}, results));
         }
         uint64_t ended = test::thread_nanoseconds(clock);
         test::release_thread_clock(clock);
@@ -326,7 +326,7 @@ static void _load_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode
 void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
 {
     _rows_t rows = {.context = context, .random = {.state = test::seed(context)}, .vm = {}, .programs = 0, .runs = 0, .failures = 0, .alike = true};
-    PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .register_capacity = 0, .relocate_at_every_call = false}, &rows.vm));
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .register_capacity = 0, .relocate_at_every_call = false}, &rows.vm));
     uint32_t value_rows = 0;
     for (uint32_t index = 0; index < bytecode::opcode_count() && rows.alike; index++)
     {
@@ -379,7 +379,7 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         }
     }
     vm::destroy(&rows.vm);
-    PYCO_CHECK(context, rows.alike);
+    PYCO_SCRIPT_CHECK(context, rows.alike);
     printf("%u rows of %u, in %u programs, %llu runs alike\n", value_rows, bytecode::opcode_count(), rows.programs, static_cast<unsigned long long>(rows.runs));
 }
 
@@ -403,7 +403,7 @@ void step_costs_are_measured_when_asked(test::context_t *context)
     // (calls_and_steps_cost). Printed, never asserted; without the option nothing is measured.
     if (!step_costs_asked)
     {
-        printf("pyco-vm-tests: step costs: not asked (--step-costs)\n");
+        printf("pyco-script-vm-tests: step costs: not asked (--step-costs)\n");
         return;
     }
     step_costs_t costs = {};
@@ -412,6 +412,6 @@ void step_costs_are_measured_when_asked(test::context_t *context)
     _costs = nullptr;
     step_costs_t rows = costs;
     calls_and_steps_cost(context, &costs);
-    printf("pyco-vm-tests: step costs, the rows' whole runs: the evaluator's most %.0f ns (%s), the VM's %.0f ns (%s)\n", rows.evaluator.nanoseconds, rows.evaluator.what, rows.vm.nanoseconds, rows.vm.what);
-    printf("pyco-vm-tests: step costs, a step of each engine at most: the evaluator %.0f ns (%s), the VM %.0f ns (%s)\n", costs.evaluator.nanoseconds, costs.evaluator.what, costs.vm.nanoseconds, costs.vm.what);
+    printf("pyco-script-vm-tests: step costs, the rows' whole runs: the evaluator's most %.0f ns (%s), the VM's %.0f ns (%s)\n", rows.evaluator.nanoseconds, rows.evaluator.what, rows.vm.nanoseconds, rows.vm.what);
+    printf("pyco-script-vm-tests: step costs, a step of each engine at most: the evaluator %.0f ns (%s), the VM %.0f ns (%s)\n", costs.evaluator.nanoseconds, costs.evaluator.what, costs.vm.nanoseconds, costs.vm.what);
 }

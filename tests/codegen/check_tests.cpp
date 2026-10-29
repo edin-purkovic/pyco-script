@@ -8,11 +8,11 @@
 
 #include "programs.h"
 
-#include <pyco/src/codegen/generator.h>
+#include <pyco-script/src/codegen/generator.h>
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 enum class _breakage_t : uint32_t
 {
@@ -159,13 +159,13 @@ void the_check_finds_wrong_code(test::context_t *context)
     {
         built_program_t built = {};
         build_text(context->allocator, broken.text, &built);
-        PYCO_REQUIRE(context, built.built);
+        PYCO_SCRIPT_REQUIRE(context, built.built);
         uint32_t index = 0;
         while (index < built.ir.functions.count && !core::equal(source::text(&built.registry, built.ir.functions.data[index].name), core::text(broken.function)))
         {
             index++;
         }
-        PYCO_REQUIRE(context, index < built.ir.functions.count);
+        PYCO_SCRIPT_REQUIRE(context, index < built.ir.functions.count);
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         bool whole = _checked(context, &built, index, _breakage_t::none, &message) == ir::verified_t::held && message.bytes.count == 0;
         core::clear(&message);
@@ -177,7 +177,7 @@ void the_check_finds_wrong_code(test::context_t *context)
         {
             printf("%s: whole %u, broken %u: %.*s\n", broken.name, whole, static_cast<uint32_t>(checked), static_cast<int>(found.length), found.data);
         }
-        PYCO_CHECK(context, whole && named);
+        PYCO_SCRIPT_CHECK(context, whole && named);
         core::destroy(&message.bytes);
         destroy(&built);
     }

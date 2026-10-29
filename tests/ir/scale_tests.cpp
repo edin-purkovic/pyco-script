@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <time.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 using write_t = bool (*)(core::string_builder_t *out, uint32_t count);
 
@@ -95,33 +95,33 @@ void verifying_an_else_if_chain_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"verifying an else if chain"};
     _measured_t measured = {.write = _write_else_ifs, .passes = false};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void verifying_a_loop_of_breaks_scales_linearly(test::context_t *context)
 {
     const char *const names[1] = {"verifying a loop of breaks"};
     _measured_t measured = {.write = _write_breaks, .passes = false};
-    PYCO_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }
 
 void optimizing_an_else_if_chain_scales_linearly(test::context_t *context)
 {
     const char *const names[ir::PASS_COUNT] = {"the constants pass on an else if chain", "the control_flow pass on an else if chain", "the copies pass on an else if chain", "the dead_code pass on an else if chain"};
     _measured_t measured = {.write = _write_else_ifs, .passes = true};
-    PYCO_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
 
 void optimizing_a_loop_of_breaks_scales_linearly(test::context_t *context)
 {
     const char *const names[ir::PASS_COUNT] = {"the constants pass on a loop of breaks", "the control_flow pass on a loop of breaks", "the copies pass on a loop of breaks", "the dead_code pass on a loop of breaks"};
     _measured_t measured = {.write = _write_breaks, .passes = true};
-    PYCO_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
 
 void optimizing_deciding_ifs_scales_linearly(test::context_t *context)
 {
     const char *const names[ir::PASS_COUNT] = {"the constants pass on deciding ifs", "the control_flow pass on deciding ifs", "the copies pass on deciding ifs", "the dead_code pass on deciding ifs"};
     _measured_t measured = {.write = _write_deciding_ifs, .passes = true};
-    PYCO_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }

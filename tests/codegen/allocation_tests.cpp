@@ -9,7 +9,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 struct _shape_t
 {
@@ -42,7 +42,7 @@ static const _shape_t SHAPES[] = {
 
 void coalescing_leaves_the_moves_a_shape_needs(test::context_t *context)
 {
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(SHAPES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(SHAPES); index++)
     {
         const _shape_t &shape = SHAPES[index];
         uint32_t o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::move);
@@ -51,7 +51,7 @@ void coalescing_leaves_the_moves_a_shape_needs(test::context_t *context)
         {
             printf("%s: %u moves at O0 and %u optimized, %u and %u expected\n", shape.name, o0, optimized, shape.o0, shape.optimized);
         }
-        PYCO_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && runs_alike(context, shape.text, shape.name));
+        PYCO_SCRIPT_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && runs_alike(context, shape.text, shape.name));
     }
 }
 
@@ -80,9 +80,9 @@ void values_live_through_loops_keep_their_registers(test::context_t *context)
          "spin :: function(n int) int {\n    kept := n * 5\n    step := 0\n    while {\n        step += 3\n        if step > n {\n            return kept + step\n        }\n        if step == 7 {\n            return kept\n        }\n    }\n}\n\n"
          "main :: function() int {\n    return spin(20) + spin(6)\n}\n"},
     };
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(PROGRAMS); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {
-        PYCO_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
     }
 }
 
@@ -128,11 +128,11 @@ void constants_are_hoisted_unless_that_passes_r254(test::context_t *context)
     // 12 constants, each used twice, are 12 loads. With 245, hoisting them all would pass r254 (245 values, `total`,
     // the index and 13 constants, the loop's 1 among them), so the function is allocated again with each loaded at its
     // use: 24 loads, and no E9909. At 254 even that passes r254.
-    PYCO_CHECK_EQUAL(context, _pool_loads(context, 10, 12), 12u);
-    PYCO_CHECK_EQUAL(context, _pool_loads(context, 245, 12), 24u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _pool_loads(context, 10, 12), 12u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _pool_loads(context, 245, 12), 24u);
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, _write_hoisting(&text, 254, 12));
-    PYCO_CHECK(context, generates_as(context, text.bytes.data, true, false, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "254 live and constants"));
+    PYCO_SCRIPT_REQUIRE(context, _write_hoisting(&text, 254, 12));
+    PYCO_SCRIPT_CHECK(context, generates_as(context, text.bytes.data, true, false, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "254 live and constants"));
     core::destroy(&text.bytes);
 }
 
@@ -163,13 +163,13 @@ void a_hoisted_constant_lives_to_its_loops_end(test::context_t *context)
     // iteration reads the constant whole. With 251 the hoisted constants would pass r254, so each is loaded at its
     // reads, the pool constant twice. The check (AQ3) and the run hold both.
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, _write_pressed(&text, 250));
-    PYCO_CHECK_EQUAL(context, opcodes_in(context, text.bytes.data, false, bytecode::opcode_t::load_constant), 1u);
-    PYCO_CHECK(context, runs_alike(context, text.bytes.data, "250 values after a hoisted constant"));
+    PYCO_SCRIPT_REQUIRE(context, _write_pressed(&text, 250));
+    PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, text.bytes.data, false, bytecode::opcode_t::load_constant), 1u);
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, "250 values after a hoisted constant"));
     core::clear(&text.bytes);
-    PYCO_REQUIRE(context, _write_pressed(&text, 251));
-    PYCO_CHECK_EQUAL(context, opcodes_in(context, text.bytes.data, false, bytecode::opcode_t::load_constant), 2u);
-    PYCO_CHECK(context, runs_alike(context, text.bytes.data, "251 values after the constant, loaded at its reads"));
+    PYCO_SCRIPT_REQUIRE(context, _write_pressed(&text, 251));
+    PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, text.bytes.data, false, bytecode::opcode_t::load_constant), 2u);
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, "251 values after the constant, loaded at its reads"));
     core::destroy(&text.bytes);
 }
 
@@ -204,8 +204,8 @@ void a_hint_past_r127_is_taken_only_when_free(test::context_t *context)
     for (uint32_t conversion = 0; conversion < 2; conversion++)
     {
         core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-        PYCO_REQUIRE(context, _write_high_hint(&text, conversion == 1));
-        PYCO_CHECK(context, runs_alike(context, text.bytes.data, conversion == 1 ? "a free conversion hinted past r127" : "a loop's parameter hinted past r127"));
+        PYCO_SCRIPT_REQUIRE(context, _write_high_hint(&text, conversion == 1));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, conversion == 1 ? "a free conversion hinted past r127" : "a loop's parameter hinted past r127"));
         core::destroy(&text.bytes);
     }
 }

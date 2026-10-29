@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // A function with a selection that returns, and a caller with a loop whose body holds a `defer`, and a `break` and a
 // `continue` through it, so its chain ends in a `switch` of two cases; a call, an `assert` and a trapping conversion.
@@ -323,7 +323,7 @@ void the_verifier_finds_each_violation(test::context_t *context)
     };
     built_program_t built = {};
     build_text(context->allocator, PROGRAM, &built);
-    PYCO_REQUIRE(context, built.built && built.ir.functions.count == 2);
+    PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 2);
     destroy(&built);
     for (const row_t &row : ROWS)
     {
@@ -337,7 +337,7 @@ void the_verifier_finds_each_violation(test::context_t *context)
         {
             printf("rule %u (%s): %s%.*s\n", static_cast<uint32_t>(row.broken), row.rule, broken ? "" : "not broken; ", static_cast<int>(message.bytes.count), message.bytes.data);
         }
-        PYCO_CHECK(context, broken && named);
+        PYCO_SCRIPT_CHECK(context, broken && named);
         core::destroy(&message.bytes);
         destroy(&built);
     }
@@ -394,7 +394,7 @@ void a_refusal_is_no_violation(test::context_t *context)
                 break;
             }
         }
-        PYCO_CHECK(context, clean && refused >= 2 && refused < 4000);
+        PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 4000);
     }
 }
 
@@ -480,7 +480,7 @@ static void _random_function(ir::program_t *program, test::random_t *random, uin
     {
         function.operands.data[function.instructions.data[use].first_operand] = result;
     }
-    PYCO_UNUSED(kept && core::push(&program->functions, function));
+    PYCO_SCRIPT_UNUSED(kept && core::push(&program->functions, function));
 }
 
 // Whether `defined` dominates `used`: no path from the entry reaches `used` without passing `defined`.
@@ -541,7 +541,7 @@ void the_verifier_judges_dominance_on_random_graphs(test::context_t *context)
         uint32_t used = test::below(&random, count);
         bool after = test::below(&random, 2) == 0;
         _random_function(&program, &random, count, defined, used, after, &successors);
-        PYCO_REQUIRE(context, program.functions.count == 1);
+        PYCO_SCRIPT_REQUIRE(context, program.functions.count == 1);
         bool expected = defined == used ? after : _dominates_by_search(count, defined, used, &successors, &stack);
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         bool accepted = ir::verify(&program, 0, &message) == ir::verified_t::held;
@@ -558,7 +558,7 @@ void the_verifier_judges_dominance_on_random_graphs(test::context_t *context)
         ir::destroy(&program);
     }
     // Both answers come up often enough to be tested.
-    PYCO_CHECK(context, wrong == 0 && dominated > iterations / 8 && dominated < iterations - iterations / 8);
+    PYCO_SCRIPT_CHECK(context, wrong == 0 && dominated > iterations / 8 && dominated < iterations - iterations / 8);
     core::destroy(&successors);
     core::destroy(&stack);
 }

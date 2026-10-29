@@ -4,7 +4,7 @@
 
 #include "spec.h"
 
-namespace pyco
+namespace pyco_script
 {
     namespace spec
     {
@@ -198,4 +198,4 @@ namespace pyco
             return nullptr;
         }
     } // namespace spec
-} // namespace pyco
+} // namespace pyco_script

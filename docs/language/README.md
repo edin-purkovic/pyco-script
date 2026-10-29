@@ -1,7 +1,7 @@
-# The Pyco language
+# The Pyco Script language
 
-Pyco is a statically typed scripting language for embedding in game engines and tools. A script always compiles to
-optimized bytecode, which a register VM runs. This directory is the language specification: the contract the
+Pyco Script is a statically typed scripting language for embedding in game engines and tools. A script always compiles
+to optimized bytecode, which a register VM runs. This directory is the language specification: the contract the
 compiler, the VM and every test are built against.
 
 ## Chapters
@@ -48,16 +48,16 @@ This specification is normative. Its words mean exactly this:
   position of the operation that trapped and the call stack. Nothing after the trap runs, and `defer` blocks do not run
   ([04](04-statements.md#defer)). What the host then does with the script is the host's business.
 
-**Every operation is defined for every input.** Nothing in Pyco is undefined, unspecified or implementation-defined:
-an operation produces its stated result or traps with a named trap, and the result is the same on every machine, at
-every optimization level and in every build configuration. Three traps, `stack_overflow`, `budget_exhausted` and
-`out_of_memory` ([05](05-functions.md#limits-the-host-sets)), and the traps host functions raise
+**Every operation is defined for every input.** Nothing in Pyco Script is undefined, unspecified or
+implementation-defined: an operation produces its stated result or traps with a named trap, and the result is the same
+on every machine, at every optimization level and in every build configuration. Three traps, `stack_overflow`,
+`budget_exhausted` and `out_of_memory` ([05](05-functions.md#limits-the-host-sets)), and the traps host functions raise
 ([20](20-the-host.md#host-traps)), are the only ones whose occurrence depends on the host.
 
 ## Grammar notation
 
 Grammar is written in ```` ```grammar ```` blocks, in the notation of the Go specification. The notation itself is
-written in it below, in a block marked ```` ```notation ````, since it is no part of Pyco's grammar:
+written in it below, in a block marked ```` ```notation ````, since it is no part of Pyco Script's grammar:
 
 ```notation
 production  = name "=" [ expression ] "." .
@@ -98,13 +98,13 @@ main :: function() int {
 # expect: 49
 ```
 
-**Every ```` ```pyco ```` block is an example and is run**; there are no illustration-only Pyco blocks. Each is a
+**Every ```` ```pyco ```` block is an example and is run**; there are no illustration-only Pyco Script blocks. Each is a
 complete program: one module, or several written as files ([below](#programs-of-several-files)). The runner is a host
 ([the test host](#the-runners-test-host)): it registers `main` as the one required entry point
 ([20](20-the-host.md#entry-points)) and, if the program compiles, calls `main` with no arguments. An async `main`
 ([23](23-coroutines.md)) it drives to its end, turn by turn ([below](#the-runners-test-host)).
 
-The expectations are ordinary `#` comments, so an example is valid Pyco exactly as written and can be copied out:
+The expectations are ordinary `#` comments, so an example is valid Pyco Script exactly as written and can be copied out:
 
 | Tag | Meaning |
 |---|---|
@@ -188,7 +188,7 @@ A diagnostic carries:
 - its **primary range**: the exact source text it is about;
 - its **message**, one sentence;
 - **labels**: secondary ranges with a short message each, such as "first declared here" for a name declared twice;
-- **notes**: further sentences, such as the Pyco spelling of an idiom from another language;
+- **notes**: further sentences, such as the Pyco Script spelling of an idiom from another language;
 - **fixes**: each a message and a list of edits (a range and its replacement text), marked `machine` when applying
   the edits is always correct, or `manual` when they are a suggestion a person or an author must check.
 
@@ -220,7 +220,7 @@ the module of the [shadowing example](02-declarations-and-scopes.md#the-shadowin
           "message": "first declared here"
         }
       ],
-      "notes": ["Pyco does not allow a name to be declared again while it is visible."],
+      "notes": ["Pyco Script does not allow a name to be declared again while it is visible."],
       "fixes": [
         {
           "message": "assign to the existing `count` instead",
@@ -251,8 +251,8 @@ is a new `version`, which a tool checks before it reads the rest.
 ## Reading this specification
 
 The chapters build on each other in order. Each states its rules, then shows them. Where a rule exists to catch a
-mistake that authors commonly make, coming from another language or from old Pyco Script, the chapter says so and
-the diagnostic names the Pyco spelling.
+mistake that authors commonly make, coming from another language or from the old engine's scripting language, the
+chapter says so and the diagnostic names the Pyco Script spelling.
 
 ## The runner's test host
 

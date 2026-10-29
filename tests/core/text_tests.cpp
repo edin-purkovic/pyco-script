@@ -1,14 +1,15 @@
-// core/text_tests.cpp - pyco-core-tests' cases for text (pyco/src/core/text.h): string views, UTF-8 against a
-// reference decoder of the test's own, the builder, the interner against a model, and the byte hash's statistics.
+// core/text_tests.cpp - pyco-script-core-tests' cases for text (pyco-script/src/core/text.h): string views, UTF-8
+// against a reference decoder of the test's own, the builder, the interner against a model, and the byte hash's
+// statistics.
 
 #include "cases.h"
 
-#include <pyco/src/internal.h>
+#include <pyco-script/src/internal.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // ---- string views ---------------------------------------------------------------------------------------------------
 
@@ -16,21 +17,21 @@ void string_views_compare_and_search(test::context_t *context)
 {
     core::string_view_t text = core::text("hello world");
     uint32_t offset = 99;
-    PYCO_CHECK(context, text.length == 11);
-    PYCO_CHECK(context, core::equal(core::slice(text, 6, 11), core::text("world")));
-    PYCO_CHECK(context, core::starts_with(text, core::text("hello")) && !core::starts_with(text, core::text("world")));
-    PYCO_CHECK(context, core::ends_with(text, core::text("world")) && core::ends_with(text, core::text("")));
-    PYCO_CHECK(context, core::find(text, core::text("o"), &offset) && offset == 4);
-    PYCO_CHECK(context, core::find(text, core::text(""), &offset) && offset == 0);
-    PYCO_CHECK(context, !core::find(text, core::text("xyz"), &offset));
-    PYCO_CHECK(context, core::compare(core::text("abc"), core::text("abd")) < 0);
-    PYCO_CHECK(context, core::compare(core::text("ab"), core::text("abc")) < 0);
-    PYCO_CHECK(context, core::compare(core::text("b"), core::text("abc")) > 0);
-    PYCO_CHECK(context, core::compare(core::text("é"), core::text("z")) > 0); // byte order is code-point order
-    PYCO_CHECK(context, core::compare(core::text("same"), core::text("same")) == 0);
+    PYCO_SCRIPT_CHECK(context, text.length == 11);
+    PYCO_SCRIPT_CHECK(context, core::equal(core::slice(text, 6, 11), core::text("world")));
+    PYCO_SCRIPT_CHECK(context, core::starts_with(text, core::text("hello")) && !core::starts_with(text, core::text("world")));
+    PYCO_SCRIPT_CHECK(context, core::ends_with(text, core::text("world")) && core::ends_with(text, core::text("")));
+    PYCO_SCRIPT_CHECK(context, core::find(text, core::text("o"), &offset) && offset == 4);
+    PYCO_SCRIPT_CHECK(context, core::find(text, core::text(""), &offset) && offset == 0);
+    PYCO_SCRIPT_CHECK(context, !core::find(text, core::text("xyz"), &offset));
+    PYCO_SCRIPT_CHECK(context, core::compare(core::text("abc"), core::text("abd")) < 0);
+    PYCO_SCRIPT_CHECK(context, core::compare(core::text("ab"), core::text("abc")) < 0);
+    PYCO_SCRIPT_CHECK(context, core::compare(core::text("b"), core::text("abc")) > 0);
+    PYCO_SCRIPT_CHECK(context, core::compare(core::text("é"), core::text("z")) > 0); // byte order is code-point order
+    PYCO_SCRIPT_CHECK(context, core::compare(core::text("same"), core::text("same")) == 0);
     // Views compare by bytes, so a NUL inside is just a byte.
     const char with_nul[] = {'a', '\0', 'b'};
-    PYCO_CHECK(context, !core::equal({.data = with_nul, .length = 3}, core::text("a")));
+    PYCO_SCRIPT_CHECK(context, !core::equal({.data = with_nul, .length = 3}, core::text("a")));
 }
 
 // ---- UTF-8 ----------------------------------------------------------------------------------------------------------
@@ -90,7 +91,7 @@ void utf8_matches_the_reference_for_every_short_sequence(test::context_t *contex
             same = valid ? (library_whole && decoded == expected) : !library_whole || core::valid_utf8_length(reinterpret_cast<const char *>(bytes), length) != length;
         }
     }
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
 }
 
 void utf8_encodes_every_scalar_value(test::context_t *context)
@@ -109,7 +110,7 @@ void utf8_encodes_every_scalar_value(test::context_t *context)
         uint32_t decoded = 0;
         all = size >= 1 && core::decode_utf8(bytes, size, &decoded) == size && decoded == code_point && core::valid_utf8_length(bytes, size) == size;
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
 }
 
 void utf8_validation_names_the_first_bad_byte(test::context_t *context)
@@ -138,8 +139,8 @@ void utf8_validation_names_the_first_bad_byte(test::context_t *context)
     {
         all = all && core::valid_utf8_length(row.bytes, row.length) == row.valid;
     }
-    PYCO_CHECK(context, all);
-    PYCO_CHECK(context, core::count_code_points(core::text("aé€😀")) == 4);
+    PYCO_SCRIPT_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, core::count_code_points(core::text("aé€😀")) == 4);
 }
 
 // ---- the builder ----------------------------------------------------------------------------------------------------
@@ -147,17 +148,17 @@ void utf8_validation_names_the_first_bad_byte(test::context_t *context)
 void builder_appends_and_ends_with_a_nul(test::context_t *context)
 {
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, core::append(&text, core::text("value: ")));
-    PYCO_REQUIRE(context, core::append_integer(&text, -42));
-    PYCO_REQUIRE(context, core::append_byte(&text, ' '));
-    PYCO_REQUIRE(context, core::append_code_point(&text, 0x20AC)); // €
-    PYCO_CHECK(context, !core::append_code_point(&text, 0xD800));  // a surrogate is refused
-    PYCO_CHECK(context, core::equal(core::view(&text), core::text("value: -42 €")));
+    PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text("value: ")));
+    PYCO_SCRIPT_REQUIRE(context, core::append_integer(&text, -42));
+    PYCO_SCRIPT_REQUIRE(context, core::append_byte(&text, ' '));
+    PYCO_SCRIPT_REQUIRE(context, core::append_code_point(&text, 0x20AC)); // €
+    PYCO_SCRIPT_CHECK(context, !core::append_code_point(&text, 0xD800));  // a surrogate is refused
+    PYCO_SCRIPT_CHECK(context, core::equal(core::view(&text), core::text("value: -42 €")));
     const char *c_string = core::c_string(&text);
-    PYCO_REQUIRE(context, c_string != nullptr);
-    PYCO_CHECK(context, strcmp(c_string, "value: -42 €") == 0 && core::view(&text).length == 14); // the NUL is not counted
+    PYCO_SCRIPT_REQUIRE(context, c_string != nullptr);
+    PYCO_SCRIPT_CHECK(context, strcmp(c_string, "value: -42 €") == 0 && core::view(&text).length == 14); // the NUL is not counted
     core::clear(&text);
-    PYCO_CHECK(context, core::view(&text).length == 0);
+    PYCO_SCRIPT_CHECK(context, core::view(&text).length == 0);
     core::destroy(&text);
 }
 
@@ -206,7 +207,7 @@ void builder_refusal_changes_nothing(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && fail_at > 3 && fail_at < 30);
+    PYCO_SCRIPT_CHECK(context, clean && fail_at > 3 && fail_at < 30);
 }
 
 // ---- the interner ---------------------------------------------------------------------------------------------------
@@ -215,8 +216,8 @@ void interner_gives_dense_stable_names(test::context_t *context)
 {
     core::interner_t interner = {.allocator = context->allocator};
     core::name_t empty = {._value = 99};
-    PYCO_REQUIRE(context, core::intern(&interner, core::text(""), &empty));
-    PYCO_CHECK(context, empty._value == 0 && core::name_count(&interner) == 0);
+    PYCO_SCRIPT_REQUIRE(context, core::intern(&interner, core::text(""), &empty));
+    PYCO_SCRIPT_CHECK(context, empty._value == 0 && core::name_count(&interner) == 0);
     // 10,000 names, interned twice over, against the model: name i is the i-th new text.
     char text[32];
     bool all = true;
@@ -229,7 +230,7 @@ void interner_gives_dense_stable_names(test::context_t *context)
             all = core::intern(&interner, {.data = text, .length = static_cast<uint32_t>(length)}, &name) && name._value == index + 1;
         }
     }
-    PYCO_CHECK(context, all && core::name_count(&interner) == 10000);
+    PYCO_SCRIPT_CHECK(context, all && core::name_count(&interner) == 10000);
     // The texts stayed where they were through the arena's growth, and carry their NUL.
     bool stable = true;
     for (uint32_t index = 0; index < 10000 && stable; index++)
@@ -238,7 +239,7 @@ void interner_gives_dense_stable_names(test::context_t *context)
         core::string_view_t stored = core::text_of(&interner, {._value = index + 1});
         stable = core::equal(stored, {.data = text, .length = static_cast<uint32_t>(length)}) && stored.data[stored.length] == '\0';
     }
-    PYCO_CHECK(context, stable);
+    PYCO_SCRIPT_CHECK(context, stable);
     core::destroy(&interner);
 }
 
@@ -278,7 +279,7 @@ void interner_refusal_changes_nothing(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && fail_at > 3 && fail_at < 60);
+    PYCO_SCRIPT_CHECK(context, clean && fail_at > 3 && fail_at < 60);
 }
 
 // ---- the byte hash --------------------------------------------------------------------------------------------------
@@ -318,7 +319,7 @@ void byte_hash_avalanches(test::context_t *context)
         float64_t rate = static_cast<float64_t>(flips[output]) / trials;
         balanced = balanced && rate > 0.45 && rate < 0.55;
     }
-    PYCO_CHECK(context, balanced);
+    PYCO_SCRIPT_CHECK(context, balanced);
 }
 
 void byte_hash_has_no_collisions_on_dense_keys(test::context_t *context)
@@ -333,7 +334,7 @@ void byte_hash_has_no_collisions_on_dense_keys(test::context_t *context)
         uint64_t hashed = core::hash_bytes(bytes, 2, 0);
         distinct = !core::find(&seen, hashed) && core::insert(&seen, hashed, key);
     }
-    PYCO_CHECK(context, distinct);
+    PYCO_SCRIPT_CHECK(context, distinct);
     core::clear(&seen);
     char text[32];
     uint32_t count = test::iterations(context, 1000000);
@@ -343,7 +344,7 @@ void byte_hash_has_no_collisions_on_dense_keys(test::context_t *context)
         uint64_t hashed = core::hash_bytes(text, static_cast<size_t>(length), 0);
         distinct = !core::find(&seen, hashed) && core::insert(&seen, hashed, index);
     }
-    PYCO_CHECK(context, distinct);
+    PYCO_SCRIPT_CHECK(context, distinct);
     core::clear(&seen);
     uint8_t zeros[64] = {};
     for (uint32_t length = 0; length <= 64 && distinct; length++)
@@ -351,9 +352,9 @@ void byte_hash_has_no_collisions_on_dense_keys(test::context_t *context)
         uint64_t hashed = core::hash_bytes(zeros, length, 0);
         distinct = !core::find(&seen, hashed) && core::insert(&seen, hashed, length);
     }
-    PYCO_CHECK(context, distinct);
-    PYCO_CHECK(context, core::hash_bytes("pyco", 4, 1) != core::hash_bytes("pyco", 4, 2));
-    PYCO_CHECK(context, core::hash(core::text("pyco"), 7) == core::hash_bytes("pyco", 4, 7));
+    PYCO_SCRIPT_CHECK(context, distinct);
+    PYCO_SCRIPT_CHECK(context, core::hash_bytes("pyco", 4, 1) != core::hash_bytes("pyco", 4, 2));
+    PYCO_SCRIPT_CHECK(context, core::hash(core::text("pyco"), 7) == core::hash_bytes("pyco", 4, 7));
     core::destroy(&seen);
 }
 
@@ -370,11 +371,11 @@ void string_views_key_a_hash_map(test::context_t *context)
         }
         else
         {
-            PYCO_REQUIRE(context, core::insert(&counts, core::text(word), 1u));
+            PYCO_SCRIPT_REQUIRE(context, core::insert(&counts, core::text(word), 1u));
         }
     }
     char copy[] = "ana"; // other bytes, the same text
-    PYCO_CHECK(context, *core::find(&counts, core::string_view_t{.data = copy, .length = 3}) == 3);
-    PYCO_CHECK(context, *core::find(&counts, core::text("bo")) == 2 && counts.count == 3);
+    PYCO_SCRIPT_CHECK(context, *core::find(&counts, core::string_view_t{.data = copy, .length = 3}) == 3);
+    PYCO_SCRIPT_CHECK(context, *core::find(&counts, core::text("bo")) == 2 && counts.count == 3);
     core::destroy(&counts);
 }

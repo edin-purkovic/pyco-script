@@ -1,11 +1,11 @@
-// bytecode/run_tests.cpp - pyco-bytecode-tests: the bytecode (plans/003 07, 08): the opcode table against core's
+// bytecode/run_tests.cpp - pyco-script-bytecode-tests: the bytecode (plans/003 07, 08): the opcode table against core's
 // evaluator and the IR's, the encoding, the program and its builder, the disassembler's goldens, the test-only
 // evaluator on hand-built programs, and the verifier. Each case's table row is here; the cases themselves are in the
 // files cases.h names.
 
 #include "cases.h"
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"the_table_traps_as_the_evaluator_does", the_table_traps_as_the_evaluator_does},
@@ -37,5 +37,5 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

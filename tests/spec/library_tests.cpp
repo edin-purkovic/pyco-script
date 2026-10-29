@@ -9,12 +9,12 @@
 #include "fuzzer/fuzzer.h"
 #include "generator/generator.h"
 
-#include <pyco/pyco.h>
+#include <pyco-script/pyco_script.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static bool _is(core::string_view_t text, const char *expected)
 {
@@ -28,7 +28,7 @@ void codes_match_the_catalogue(test::context_t *context)
     // diagnostics.md's rows: a retired code is one the table must not have; every other row's code must be in the
     // table, and every table code a row, once (plans/003 01 R3).
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification));
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
     core::string_view_t path = core::text("docs/language/diagnostics.md");
     core::array_t<diagnostics::code_t> listed = {.allocator = context->allocator};
     uint32_t retired_count = 0;
@@ -56,10 +56,10 @@ void codes_match_the_catalogue(test::context_t *context)
         }
         else
         {
-            PYCO_REQUIRE(context, core::push(&listed, code));
+            PYCO_SCRIPT_REQUIRE(context, core::push(&listed, code));
         }
     }
-    PYCO_CHECK(context, all_known && none_retired && retired_count == 1);
+    PYCO_SCRIPT_CHECK(context, all_known && none_retired && retired_count == 1);
     // The reverse: every table code is a catalogue row, once.
     bool all_listed = true;
     for (uint32_t index = 0; index < diagnostics::code_count(); index++)
@@ -72,7 +72,7 @@ void codes_match_the_catalogue(test::context_t *context)
         }
         all_listed = all_listed && seen == 1;
     }
-    PYCO_CHECK(context, all_listed && listed.count == diagnostics::code_count());
+    PYCO_SCRIPT_CHECK(context, all_listed && listed.count == diagnostics::code_count());
     core::destroy(&listed);
     spec::destroy(&specification);
 }
@@ -86,7 +86,7 @@ void json_is_the_readmes_example(test::context_t *context)
     // edit, the `:=` after the tag made `=`. The checker that reports E0201 comes in stage 04, so the diagnostic is
     // built here, at the places the example's own text gives.
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification));
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
     core::string_view_t expected = {};
     uint32_t json_blocks = 0;
     for (uint32_t index = 0; index < specification.fences.count; index++)
@@ -98,37 +98,37 @@ void json_is_the_readmes_example(test::context_t *context)
             json_blocks++;
         }
     }
-    PYCO_REQUIRE(context, json_blocks == 1);
+    PYCO_SCRIPT_REQUIRE(context, json_blocks == 1);
     uint32_t example = 0;
-    PYCO_REQUIRE(context, spec::find_example(&specification, core::text("02-declarations-and-scopes.md"), core::text("the-shadowing-ban"), 0, &example));
+    PYCO_SCRIPT_REQUIRE(context, spec::find_example(&specification, core::text("02-declarations-and-scopes.md"), core::text("the-shadowing-ban"), 0, &example));
     const spec::example_t &shown = specification.examples.data[example];
-    PYCO_REQUIRE(context, shown.file_count == 1 && shown.tag_count == 1);
+    PYCO_SCRIPT_REQUIRE(context, shown.file_count == 1 && shown.tag_count == 1);
     const spec::tag_t &tag = specification.tags.data[shown.first_tag];
-    PYCO_REQUIRE(context, tag.code == diagnostics::code_t::e0201);
+    PYCO_SCRIPT_REQUIRE(context, tag.code == diagnostics::code_t::e0201);
     core::string_view_t text = specification.files.data[shown.first_file].text;
     core::string_view_t name = core::slice(text, tag.start, tag.end);
     uint32_t declared = 0;
     uint32_t assign = 0;
-    PYCO_REQUIRE(context, core::find(text, name, &declared) && declared < tag.start && core::find(core::slice(text, tag.end, text.length), core::text(":="), &assign));
+    PYCO_SCRIPT_REQUIRE(context, core::find(text, name, &declared) && declared < tag.start && core::find(core::slice(text, tag.end, text.length), core::text(":="), &assign));
     assign += tag.end;
 
     source::registry_t registry = {.allocator = context->allocator};
     diagnostics::list_t list = {.allocator = context->allocator};
     core::string_builder_t fix = {.bytes = {.allocator = context->allocator}};
     uint32_t file = 0;
-    PYCO_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), text, 0, &file) == source::add_result_t::added);
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("player.pyco"), text, 0, &file) == source::add_result_t::added);
     source::range_t reported = {.start = source::location(&registry, file, tag.start), .end = source::location(&registry, file, tag.end)};
     source::range_t first = {.start = source::location(&registry, file, declared), .end = source::location(&registry, file, declared + name.length)};
     source::range_t replaced = {.start = source::location(&registry, file, assign), .end = source::location(&registry, file, assign + 2)};
-    PYCO_REQUIRE(context, core::append(&fix, core::text("assign to the existing `")) && core::append(&fix, name) && core::append(&fix, core::text("` instead")));
-    PYCO_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0201, reported, name) && diagnostics::label(&list, first, core::text("first declared here")) &&
-                              diagnostics::note(&list, core::text("Pyco does not allow a name to be declared again while it is visible.")) &&
-                              diagnostics::fix(&list, diagnostics::applicability_t::manual, core::view(&fix)) && diagnostics::edit(&list, replaced, core::text("=")));
-    PYCO_REQUIRE(context, diagnostics::finish(&list, &registry));
+    PYCO_SCRIPT_REQUIRE(context, core::append(&fix, core::text("assign to the existing `")) && core::append(&fix, name) && core::append(&fix, core::text("` instead")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&list, diagnostics::code_t::e0201, reported, name) && diagnostics::label(&list, first, core::text("first declared here")) &&
+                                     diagnostics::note(&list, core::text("Pyco Script does not allow a name to be declared again while it is visible.")) &&
+                                     diagnostics::fix(&list, diagnostics::applicability_t::manual, core::view(&fix)) && diagnostics::edit(&list, replaced, core::text("=")));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&list, &registry));
     core::string_builder_t json = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, diagnostics::render_json(&list, &registry, &json));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::render_json(&list, &registry, &json));
     bool same = core::equal(core::view(&json), expected);
-    PYCO_CHECK(context, same);
+    PYCO_SCRIPT_CHECK(context, same);
     if (!same)
     {
         fprintf(stderr, "rendered:\n%.*s\nexpected:\n%.*s\n", static_cast<int>(json.bytes.count), json.bytes.data, static_cast<int>(expected.length), expected.data);
@@ -211,7 +211,7 @@ static bool _mutate(const allocator_t *allocator, test::random_t *random, core::
         char byte = original.data[index];
         if (mutation == 0 && index == at)
         {
-            byte = FLIPS[test::below(random, PYCO_COUNT_OF(FLIPS))];
+            byte = FLIPS[test::below(random, PYCO_SCRIPT_COUNT_OF(FLIPS))];
         }
         if (mutation == 1 && index >= from && index < to)
         {
@@ -239,7 +239,7 @@ void parser_survives_mutated_examples(test::context_t *context)
     // invariants and dumps, with no crash, no hang and no assert, the progress asserts that each item takes a token
     // among them.
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.files.count > 400);
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.files.count > 400);
     test::random_t random = {.state = test::seed(context)};
     uint32_t count = test::iterations(context, 3000);
     core::array_t<char> mutated = {.allocator = context->allocator};
@@ -257,7 +257,7 @@ void parser_survives_mutated_examples(test::context_t *context)
         }
         _destroy(&parsed);
     }
-    PYCO_CHECK(context, sound);
+    PYCO_SCRIPT_CHECK(context, sound);
     core::destroy(&mutated);
     spec::destroy(&specification);
 }
@@ -345,13 +345,13 @@ static bool _example_read(void *user_data, core::string_view_t path, core::strin
 
 static bool _example_host(void *user_data, core::string_view_t path)
 {
-    PYCO_UNUSED(user_data);
+    PYCO_SCRIPT_UNUSED(user_data);
     return core::equal(path, core::text("test"));
 }
 
-// R7 (plans/003 10): the example, its mutated file as mutated, compiled once more through pyco.h as a host compiles it,
-// one allocation of the compile refused, `draw` choosing which: it must end refused, with nothing leaked. How each
-// refusal ended goes to `endings` (the compile refused, or no compiler), as the census counts it.
+// R7 (plans/003 10): the example, its mutated file as mutated, compiled once more through pyco_script.h as a host
+// compiles it, one allocation of the compile refused, `draw` choosing which: it must end refused, with nothing leaked.
+// How each refusal ended goes to `endings` (the compile refused, or no compiler), as the census counts it.
 static bool _refused_once(const allocator_t *allocator, const _mutated_example_t *source, uint64_t draw, uint32_t *endings)
 {
     core::array_t<differential::hosted_file_t> files = {.allocator = allocator};
@@ -492,7 +492,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     bytecode::destroy(&built_bytecode);
     interpreter::destroy(&optimized);
     interpreter::destroy(&unoptimized);
-    PYCO_UNUSED(program);
+    PYCO_SCRIPT_UNUSED(program);
     core::destroy(&out.bytes);
     return sound;
 }
@@ -604,12 +604,12 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
     // filling each fresh byte with complementary patterns: the same diagnostics, as text and as JSON, and, where it
     // compiled, the same bytecode at O0 and optimized, to the byte.
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     test::random_t random = {.state = test::seed(context)};
     core::array_t<generator::program_t> generated = {.allocator = context->allocator};
     core::array_t<uint32_t> added = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &added));
-    PYCO_REQUIRE(context, _add_own(&specification, _MODULES_WITH_ERRORS, PYCO_COUNT_OF(_MODULES_WITH_ERRORS)));
+    PYCO_SCRIPT_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &added));
+    PYCO_SCRIPT_REQUIRE(context, _add_own(&specification, _MODULES_WITH_ERRORS, PYCO_SCRIPT_COUNT_OF(_MODULES_WITH_ERRORS)));
     const uint64_t SEEDS[2] = {1, 0x9E3779B97F4A7C15ull};
     uint32_t compared = 0;
     uint32_t with_bytes = 0;
@@ -630,7 +630,7 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
             runs[run] = {.text = {.bytes = {.allocator = context->allocator}}, .json = {.bytes = {.allocator = context->allocator}}, .built = {.bytes = {.allocator = context->allocator}}, .optimized = {.bytes = {.allocator = context->allocator}}};
             kept = _compile_seeded(&specification, &example, differential::filling(&fills[run]), SEEDS[run], &runs[run]);
         }
-        PYCO_CHECK(context, kept);
+        PYCO_SCRIPT_CHECK(context, kept);
         const char *differs = !core::equal(core::view(&runs[0].text), core::view(&runs[1].text))             ? "the diagnostics' text"
                               : !core::equal(core::view(&runs[0].json), core::view(&runs[1].json))           ? "the diagnostics' JSON"
                               : !core::equal(core::view(&runs[0].built), core::view(&runs[1].built))         ? "the bytecode as built"
@@ -648,8 +648,8 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
         _destroy_seeded(&runs[0]);
         _destroy_seeded(&runs[1]);
     }
-    printf("pyco-spec-tests: the map seed: %u examples compiled under two seeds alike, %u with bytecode, %u with diagnostics\n", compared, with_bytes, with_diagnostics);
-    PYCO_CHECK(context, same && compared > 400 && with_bytes > 100 && with_diagnostics > 100);
+    printf("pyco-script-spec-tests: the map seed: %u examples compiled under two seeds alike, %u with bytecode, %u with diagnostics\n", compared, with_bytes, with_diagnostics);
+    PYCO_SCRIPT_CHECK(context, same && compared > 400 && with_bytes > 100 && with_diagnostics > 100);
     _destroy_generated(&generated);
     core::destroy(&added);
     spec::destroy(&specification);
@@ -693,11 +693,11 @@ void checker_survives_mutated_examples(test::context_t *context)
     // optimized with the verifier after each pass, and run again alike, and, as built and as optimized, generated into
     // bytecode and run there alike (07 R11, _built_and_run). Its long run goes on `sanitize`.
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     test::random_t random = {.state = test::seed(context)};
     core::array_t<generator::program_t> generated = {.allocator = context->allocator};
     core::array_t<uint32_t> added = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &added));
+    PYCO_SCRIPT_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &added));
     uint32_t count = test::iterations(context, 2000);
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
@@ -733,9 +733,9 @@ void checker_survives_mutated_examples(test::context_t *context)
             printf("the checker %s on %.*s, mutated to:\n%.*s\n", what, static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
         }
     }
-    printf("pyco-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR and bytecode\n", count, carried);
-    printf("pyco-spec-tests: the checker's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
-    PYCO_CHECK(context, sound && accounted);
+    printf("pyco-script-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR and bytecode\n", count, carried);
+    printf("pyco-script-spec-tests: the checker's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
+    PYCO_SCRIPT_CHECK(context, sound && accounted);
     core::destroy(&mutated);
     core::destroy(&added);
     _destroy_generated(&generated);
@@ -765,23 +765,23 @@ static bool _family_of(syntax::token_kind_t kind, _family_t *family)
     switch (kind)
     {
     case syntax::token_kind_t::integer:
-        *family = {INTEGERS, PYCO_COUNT_OF(INTEGERS)};
+        *family = {INTEGERS, PYCO_SCRIPT_COUNT_OF(INTEGERS)};
         return true;
     case syntax::token_kind_t::plus:
     case syntax::token_kind_t::minus:
     case syntax::token_kind_t::star:
     case syntax::token_kind_t::slash:
     case syntax::token_kind_t::percent:
-        *family = {ARITHMETIC, PYCO_COUNT_OF(ARITHMETIC)};
+        *family = {ARITHMETIC, PYCO_SCRIPT_COUNT_OF(ARITHMETIC)};
         return true;
     case syntax::token_kind_t::ampersand:
     case syntax::token_kind_t::bar:
     case syntax::token_kind_t::caret:
-        *family = {BITWISE, PYCO_COUNT_OF(BITWISE)};
+        *family = {BITWISE, PYCO_SCRIPT_COUNT_OF(BITWISE)};
         return true;
     case syntax::token_kind_t::shift_left:
     case syntax::token_kind_t::shift_right:
-        *family = {SHIFTS, PYCO_COUNT_OF(SHIFTS)};
+        *family = {SHIFTS, PYCO_SCRIPT_COUNT_OF(SHIFTS)};
         return true;
     case syntax::token_kind_t::equal_equal:
     case syntax::token_kind_t::bang_equal:
@@ -789,15 +789,15 @@ static bool _family_of(syntax::token_kind_t kind, _family_t *family)
     case syntax::token_kind_t::less_equal:
     case syntax::token_kind_t::greater:
     case syntax::token_kind_t::greater_equal:
-        *family = {COMPARISONS, PYCO_COUNT_OF(COMPARISONS)};
+        *family = {COMPARISONS, PYCO_SCRIPT_COUNT_OF(COMPARISONS)};
         return true;
     case syntax::token_kind_t::and_and:
     case syntax::token_kind_t::bar_bar:
-        *family = {LOGIC, PYCO_COUNT_OF(LOGIC)};
+        *family = {LOGIC, PYCO_SCRIPT_COUNT_OF(LOGIC)};
         return true;
     case syntax::token_kind_t::keyword_true:
     case syntax::token_kind_t::keyword_false:
-        *family = {TRUTHS, PYCO_COUNT_OF(TRUTHS)};
+        *family = {TRUTHS, PYCO_SCRIPT_COUNT_OF(TRUTHS)};
         return true;
     default:
         return false;
@@ -858,7 +858,7 @@ void ir_survives_mutated_programs(test::context_t *context)
     // verified, dumped, run, optimized and run again, and generated into bytecode and run there as built and as
     // optimized (_built_and_run), as the checker's fuzz carries its own. Its long run goes on `sanitize`.
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     core::array_t<uint32_t> running = {.allocator = context->allocator};
     for (uint32_t example = 0; example < specification.examples.count; example++)
     {
@@ -869,13 +869,13 @@ void ir_survives_mutated_programs(test::context_t *context)
             spec::tag_kind_t kind = specification.tags.data[shown.first_tag + tag].kind;
             runs = runs || kind == spec::tag_kind_t::value || kind == spec::tag_kind_t::trap;
         }
-        PYCO_REQUIRE(context, !runs || core::push(&running, example));
+        PYCO_SCRIPT_REQUIRE(context, !runs || core::push(&running, example));
     }
-    PYCO_REQUIRE(context, running.count > 50);
+    PYCO_SCRIPT_REQUIRE(context, running.count > 50);
     test::random_t random = {.state = test::seed(context)};
     // Generated programs run too, so each joins the examples that do (plans/003 10 R1).
     core::array_t<generator::program_t> generated = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &running));
+    PYCO_SCRIPT_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &running));
     uint32_t count = test::iterations(context, 2000);
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
@@ -917,9 +917,9 @@ void ir_survives_mutated_programs(test::context_t *context)
         core::destroy(&interner);
         source::destroy(&registry);
     }
-    printf("pyco-spec-tests: the IR's fuzz: %u mutated programs, %u of them compiled and carried through the IR and bytecode\n", count, carried);
-    printf("pyco-spec-tests: the IR's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
-    PYCO_CHECK(context, sound && carried > 0);
+    printf("pyco-script-spec-tests: the IR's fuzz: %u mutated programs, %u of them compiled and carried through the IR and bytecode\n", count, carried);
+    printf("pyco-script-spec-tests: the IR's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
+    PYCO_SCRIPT_CHECK(context, sound && carried > 0);
     core::destroy(&mutated);
     core::destroy(&running);
     _destroy_generated(&generated);
@@ -936,7 +936,7 @@ struct _one_file_t
 
 static bool _one_file_list(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths)
 {
-    PYCO_UNUSED(user_data);
+    PYCO_SCRIPT_UNUSED(user_data);
     return directory.length > 0 || core::push(paths, core::text("main.pyco"));
 }
 
@@ -947,27 +947,28 @@ static bool _one_file_read(void *user_data, core::string_view_t path, core::stri
 }
 
 // How a host's compile of `text` ended at one level.
-static pyco::compiled_t _compiled_by_the_api(core::string_view_t text, bool unoptimized)
+static pyco_script::compiled_t _compiled_by_the_api(core::string_view_t text, bool unoptimized)
 {
-    pyco::compiler_t *compiler = pyco::create_compiler();
+    pyco_script::compiler_t *compiler = pyco_script::create_compiler();
     if (compiler == nullptr)
     {
-        return pyco::compiled_t::refused;
+        return pyco_script::compiled_t::refused;
     }
-    pyco::program_t *program = nullptr;
-    pyco::compiled_t compiled = pyco::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .required_entry = {.data = "main", .length = 4}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    pyco_script::program_t *program = nullptr;
+    pyco_script::compiled_t compiled = pyco_script::compile_text(compiler, {.data = text.data, .length = text.length}, {.root = {}, .files = {}, .required_entry = {.data = "main", .length = 4}, .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
     if (program != nullptr)
     {
-        pyco::destroy(program);
+        pyco_script::destroy(program);
     }
-    pyco::destroy(compiler);
+    pyco_script::destroy(compiler);
     return compiled;
 }
 
 bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
 {
-    // The bytes are main.pyco, alone: the checker's fuzz's step (_check_one), and then a host's compile through pyco.h
-    // at O0 and optimized, neither refused nor faulted and the two ending alike. False with the failure printed.
+    // The bytes are main.pyco, alone: the checker's fuzz's step (_check_one), and then a host's compile through
+    // pyco_script.h at O0 and optimized, neither refused nor faulted and the two ending alike. False with the failure
+    // printed.
     test::context_t *context = static_cast<test::context_t *>(user_data);
     _one_file_t file = {.text = {.data = reinterpret_cast<const char *>(data), .length = static_cast<uint32_t>(size)}};
     semantic::resolver_source_t source = {.user_data = &file, .list = _one_file_list, .read = _one_file_read, .is_host_module = _example_host};
@@ -978,10 +979,10 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
     _check_one(context, source, core::text("main.pyco"), &sound, &accounted, &compiled, &what);
     if (sound && accounted)
     {
-        pyco::compiled_t unoptimized = _compiled_by_the_api(file.text, true);
-        pyco::compiled_t optimized = _compiled_by_the_api(file.text, false);
-        sound = unoptimized == optimized && unoptimized != pyco::compiled_t::refused && unoptimized != pyco::compiled_t::faulted;
-        what = unoptimized != optimized ? "compiled through pyco.h unlike at the two levels" : "was refused or faulted through pyco.h";
+        pyco_script::compiled_t unoptimized = _compiled_by_the_api(file.text, true);
+        pyco_script::compiled_t optimized = _compiled_by_the_api(file.text, false);
+        sound = unoptimized == optimized && unoptimized != pyco_script::compiled_t::refused && unoptimized != pyco_script::compiled_t::faulted;
+        what = unoptimized != optimized ? "compiled through pyco_script.h unlike at the two levels" : "was refused or faulted through pyco_script.h";
     }
     if (!sound || !accounted)
     {
@@ -1040,16 +1041,16 @@ static bool _read_corpus_file(const char *path, core::array_t<char> *text)
 void sources_fuzzed_by_coverage(test::context_t *context)
 {
     // R20: the source target run by the coverage-guided engine (tests/fuzzer), its corpus grown from the seeds, with
-    // feedback, the compares, Pyco's dictionary and the structured mutator, for a fixed number of inputs on the case's
-    // seed: no input may fail. Without the instrumentation the engine runs as a plain mutator (R23).
+    // feedback, the compares, Pyco Script's dictionary and the structured mutator, for a fixed number of inputs on the
+    // case's seed: no input may fail. Without the instrumentation the engine runs as a plain mutator (R23).
     spec::specification_t specification = {};
-    PYCO_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
     core::array_t<fuzzer::seed_t> seeds = {.allocator = context->allocator};
     for (uint32_t example = 0; example < specification.examples.count; example++)
     {
         const spec::example_t &shown = specification.examples.data[example];
         core::string_view_t text = shown.file_count == 1 ? specification.files.data[shown.first_file].text : core::string_view_t{};
-        PYCO_REQUIRE(context, text.length == 0 || core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(text.data), .size = text.length}));
+        PYCO_SCRIPT_REQUIRE(context, text.length == 0 || core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(text.data), .size = text.length}));
     }
     uint32_t from_examples = seeds.count;
     test::random_t random = {.state = test::seed(context)};
@@ -1059,32 +1060,32 @@ void sources_fuzzed_by_coverage(test::context_t *context)
     for (uint32_t index = 0; index < GENERATED_SEEDS; index++)
     {
         generator::program_t program = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, generator::generate(&random, one_file, &program) && core::push(&generated, program));
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, one_file, &program) && core::push(&generated, program));
     }
     for (uint32_t index = 0; index < generated.count; index++)
     {
         core::string_view_t text = generator::text(&generated.data[index], 0);
-        PYCO_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(text.data), .size = text.length}));
+        PYCO_SCRIPT_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(text.data), .size = text.length}));
     }
     core::array_t<core::array_t<char>> corpus = {.allocator = context->allocator};
     // The generator's corpus, listed at run time (test::list_files), so a file added to it changes no binary.
     test::file_names_t names = {};
-    PYCO_REQUIRE(context, test::list_files(context->allocator, PYCO_GENERATOR_CORPUS_DIRECTORY, ".pyco", &names));
+    PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY, ".pyco", &names));
     bool read = true;
     const char *at = names.bytes;
     for (uint32_t index = 0; index < names.count && read; index++, at += strlen(at) + 1)
     {
         char path[1024];
-        snprintf(path, sizeof(path), "%s/%s", PYCO_GENERATOR_CORPUS_DIRECTORY, at);
+        snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY, at);
         read = core::push(&corpus, core::array_t<char>{.allocator = context->allocator}) && _read_corpus_file(path, &corpus.data[corpus.count - 1]);
     }
     test::destroy(&names);
-    PYCO_REQUIRE(context, read);
+    PYCO_SCRIPT_REQUIRE(context, read);
     for (uint32_t index = 0; index < corpus.count; index++)
     {
-        PYCO_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(corpus.data[index].data), .size = corpus.data[index].count}));
+        PYCO_SCRIPT_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(corpus.data[index].data), .size = corpus.data[index].count}));
     }
-    printf("pyco-spec-tests: the source target's seeds: %u examples of one file, %u generated programs, %u from the generator's corpus\n", from_examples, generated.count, corpus.count);
+    printf("pyco-script-spec-tests: the source target's seeds: %u examples of one file, %u generated programs, %u from the generator's corpus\n", from_examples, generated.count, corpus.count);
     uint32_t dictionary_count = 0;
     const core::string_view_t *dictionary = fuzzer::pyco_dictionary(&dictionary_count);
     fuzzer::options_t options = {.seed = test::seed(context),

@@ -1,19 +1,20 @@
-// core/run_tests.cpp - pyco-core-tests: the macros of pyco/src/internal.h and the build settings they and the VM depend
-// on, and the table of every case in the suite (the allocation cases are core/allocation_tests.cpp, the container
-// cases core/container_tests.cpp). `pyco-core-tests --deliberate-assert` fails a PYCO_ASSERT on purpose,
-// `--deliberate-break-at` reaches a tracking allocator's break_at, and `--deliberate-out-of-bounds` and
+// core/run_tests.cpp - pyco-script-core-tests: the macros of pyco-script/src/internal.h and the build settings they and
+// the VM depend on, and the table of every case in the suite (the allocation cases are core/allocation_tests.cpp, the
+// container cases core/container_tests.cpp). `pyco-script-core-tests --deliberate-assert` fails a PYCO_SCRIPT_ASSERT on
+// purpose, `--deliberate-break-at` reaches a tracking allocator's break_at, and `--deliberate-out-of-bounds` and
 // `--deliberate-change-during-iteration` trip the containers' asserts; ctest entries run each under lldb and check the
 // report and the trap (tests/CMakeLists.txt).
 
 #include "cases.h"
 
-#include <pyco/src/internal.h>
+#include <pyco-script/src/internal.h>
 
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
-// ---- PYCO_COUNT_OF --------------------------------------------------------------------------------------------------
+// ---- PYCO_SCRIPT_COUNT_OF
+// --------------------------------------------------------------------------------------------------
 
 static void count_of_counts_elements(test::context_t *context)
 {
@@ -27,36 +28,38 @@ static void count_of_counts_elements(test::context_t *context)
     const char *names[] = {"first", "second"};
     int32_t grid[2][3] = {};
     // A constant expression even on local arrays that are not constants: sizeof never evaluates its operand.
-    static_assert(PYCO_COUNT_OF(bytes) == 5, "PYCO_COUNT_OF is a constant expression");
-    PYCO_CHECK_EQUAL(context, PYCO_COUNT_OF(bytes), 5);
-    PYCO_CHECK_EQUAL(context, PYCO_COUNT_OF(pairs), 3);
-    PYCO_CHECK_EQUAL(context, PYCO_COUNT_OF(names), 2);
-    PYCO_CHECK_EQUAL(context, PYCO_COUNT_OF(grid), 2);
-    PYCO_CHECK_EQUAL(context, PYCO_COUNT_OF(grid[0]), 3);
+    static_assert(PYCO_SCRIPT_COUNT_OF(bytes) == 5, "PYCO_SCRIPT_COUNT_OF is a constant expression");
+    PYCO_SCRIPT_CHECK_EQUAL(context, PYCO_SCRIPT_COUNT_OF(bytes), 5);
+    PYCO_SCRIPT_CHECK_EQUAL(context, PYCO_SCRIPT_COUNT_OF(pairs), 3);
+    PYCO_SCRIPT_CHECK_EQUAL(context, PYCO_SCRIPT_COUNT_OF(names), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, PYCO_SCRIPT_COUNT_OF(grid), 2);
+    PYCO_SCRIPT_CHECK_EQUAL(context, PYCO_SCRIPT_COUNT_OF(grid[0]), 3);
 }
 
-// ---- PYCO_UNUSED ----------------------------------------------------------------------------------------------------
+// ---- PYCO_SCRIPT_UNUSED
+// ----------------------------------------------------------------------------------------------------
 
-// A parameter the signature needs and the body does not, which is what PYCO_UNUSED is for. The check is that this file
-// builds under -Wunused-parameter and -Werror.
+// A parameter the signature needs and the body does not, which is what PYCO_SCRIPT_UNUSED is for. The check is that
+// this file builds under -Wunused-parameter and -Werror.
 static int32_t _first_of(int32_t first, int32_t second)
 {
-    PYCO_UNUSED(second); // the pair's signature is the point of the case; only the first value is wanted
+    PYCO_SCRIPT_UNUSED(second); // the pair's signature is the point of the case; only the first value is wanted
     return first;
 }
 
 static void unused_marks_a_parameter(test::context_t *context)
 {
-    PYCO_CHECK_EQUAL(context, _first_of(4, 5), 4);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _first_of(4, 5), 4);
 }
 
-// ---- PYCO_ASSERT ----------------------------------------------------------------------------------------------------
+// ---- PYCO_SCRIPT_ASSERT
+// ----------------------------------------------------------------------------------------------------
 
-// PYCO_TEST_EXPECTS_ASSERTS comes from the build type alone (tests/CMakeLists.txt), not from the PYCO_ASSERTS option,
-// so a preset that turns asserts on in a release build, or off in any other, fails here.
+// PYCO_SCRIPT_TEST_EXPECTS_ASSERTS comes from the build type alone (tests/CMakeLists.txt), not from the
+// PYCO_SCRIPT_ASSERTS option, so a preset that turns asserts on in a release build, or off in any other, fails here.
 static void assert_setting_matches_the_build(test::context_t *context)
 {
-    PYCO_CHECK_EQUAL(context, PYCO_ASSERTS, PYCO_TEST_EXPECTS_ASSERTS);
+    PYCO_SCRIPT_CHECK_EQUAL(context, PYCO_SCRIPT_ASSERTS, PYCO_SCRIPT_TEST_EXPECTS_ASSERTS);
 }
 
 // Only an assert calls this, so with asserts off it is never emitted.
@@ -69,35 +72,35 @@ static void assert_setting_matches_the_build(test::context_t *context)
 static void assert_evaluates_its_condition_only_when_on(test::context_t *context)
 {
     uint32_t evaluations = 0;
-    PYCO_ASSERT(_count_and_hold(&evaluations), "a condition that holds");
-    PYCO_CHECK_EQUAL(context, evaluations, PYCO_TEST_EXPECTS_ASSERTS ? 1u : 0u);
+    PYCO_SCRIPT_ASSERT(_count_and_hold(&evaluations), "a condition that holds");
+    PYCO_SCRIPT_CHECK_EQUAL(context, evaluations, PYCO_SCRIPT_TEST_EXPECTS_ASSERTS ? 1u : 0u);
     // `limit` is read only by the assert below. With asserts off this still builds under -Werror, because a disabled
     // assert keeps its condition compiled, and so counts it as a use.
     int32_t limit = 3;
-    PYCO_ASSERT(limit > 0, "the limit is positive");
+    PYCO_SCRIPT_ASSERT(limit > 0, "the limit is positive");
 }
 
 // What `--deliberate-assert` runs. The return is reached only in a build with asserts off.
 static int32_t _deliberate_assert(int32_t argument_count)
 {
-    PYCO_ASSERT(argument_count < 0, "this assert fails on purpose");
+    PYCO_SCRIPT_ASSERT(argument_count < 0, "this assert fails on purpose");
     return 3;
 }
 
 // ---- floating point -------------------------------------------------------------------------------------------------
 
-// No fused multiply-add (cmake/pyco_flags.cmake, -ffp-contract=off). With a = 1 + 2^-12 and c = 1 + 2^-11, the exact
-// a * a is 1 + 2^-11 + 2^-24, which float32 rounds to c, so separate operations give a * a - c == 0. A fused
+// No fused multiply-add (cmake/pyco_script_flags.cmake, -ffp-contract=off). With a = 1 + 2^-12 and c = 1 + 2^-11, the
+// exact a * a is 1 + 2^-11 + 2^-24, which float32 rounds to c, so separate operations give a * a - c == 0. A fused
 // multiply-subtract rounds only once, at the end, and gives 2^-24. float64 the same, at 2^-27. The inputs pass through
 // a volatile so the compiler can't fold the expressions away.
 static void float_arithmetic_is_not_contracted(test::context_t *context)
 {
     volatile float32_t single_input = 1.0f + 0x1p-12f;
     float32_t single = single_input;
-    PYCO_CHECK_EQUAL(context, single * single - (1.0f + 0x1p-11f), 0.0f);
+    PYCO_SCRIPT_CHECK_EQUAL(context, single * single - (1.0f + 0x1p-11f), 0.0f);
     volatile float64_t double_input = 1.0 + 0x1p-27;
     float64_t precise = double_input;
-    PYCO_CHECK_EQUAL(context, precise * precise - (1.0 + 0x1p-26), 0.0);
+    PYCO_SCRIPT_CHECK_EQUAL(context, precise * precise - (1.0 + 0x1p-26), 0.0);
 }
 
 // What `--deliberate-break-at` runs: allocation 2 of a tracker with break_at 2 traps.
@@ -107,7 +110,7 @@ static int32_t _deliberate_break_at()
     const allocator_t *view = core::allocator_of(&tracking);
     void *first = core::allocate(view, 8);
     void *second = core::allocate(view, 8);
-    PYCO_UNUSED(second); // allocation 2 traps, so this is never reached
+    PYCO_SCRIPT_UNUSED(second); // allocation 2 traps, so this is never reached
     core::free(view, first, 8);
     core::destroy(&tracking);
     return 3;
@@ -123,7 +126,7 @@ static int32_t _deliberate_out_of_bounds()
         return 4;
     }
     int32_t past = core::at(&values, 1);
-    PYCO_UNUSED(past); // the read above traps
+    PYCO_SCRIPT_UNUSED(past); // the read above traps
     core::destroy(&values);
     return 3;
 }
@@ -141,9 +144,9 @@ static int32_t _deliberate_change_during_iteration()
     bool first = core::next(&map, &cursor, &entry);
     bool inserted = core::insert(&map, 3u, 30u);
     bool second = core::next(&map, &cursor, &entry); // traps
-    PYCO_UNUSED(first);
-    PYCO_UNUSED(inserted);
-    PYCO_UNUSED(second);
+    PYCO_SCRIPT_UNUSED(first);
+    PYCO_SCRIPT_UNUSED(inserted);
+    PYCO_SCRIPT_UNUSED(second);
     core::destroy(&map);
     return 3;
 }
@@ -267,5 +270,5 @@ int main(int argument_count, char **arguments)
     {
         return _deliberate_change_during_iteration();
     }
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

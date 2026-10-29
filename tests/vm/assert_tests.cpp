@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
 using bytecode::type_t;
@@ -30,7 +30,7 @@ int deliberate_vm_assert(const char *what)
 {
     bytecode::verified_program_t program = {};
     vm::context_t machine = {};
-    if (!verify_hand(nullptr, FUNCTIONS, PYCO_COUNT_OF(FUNCTIONS), false, &program) || !vm::create({.allocator = nullptr, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
+    if (!verify_hand(nullptr, FUNCTIONS, PYCO_SCRIPT_COUNT_OF(FUNCTIONS), false, &program) || !vm::create({.allocator = nullptr, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
     {
         printf("the deliberate assert's program was not made\n");
         return 2;

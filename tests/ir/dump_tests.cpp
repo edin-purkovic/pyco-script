@@ -4,7 +4,7 @@
 
 #include "programs.h"
 
-using namespace pyco;
+using namespace pyco_script;
 
 void the_dump_shows_operations_and_calls(test::context_t *context)
 {
@@ -14,7 +14,7 @@ void the_dump_shows_operations_and_calls(test::context_t *context)
     build_text(context->allocator, "swap :: function(&mutable first int, second int) int {\n    old := first\n    first = second\n    return old\n}\n\n"
                                    "main :: function() (int, int8) {\n    total := 3\n    kept := swap(&mutable total, 7)\n    small := int8(total)\n    return 1 + 2 + kept * total, -small >> 1\n}\n",
                &built);
-    PYCO_CHECK(context, dumps_as(context, &built, R"dump(function 0 swap (int32, int32) -> (int32, int32), write-backs 1 @1:1
+    PYCO_SCRIPT_CHECK(context, dumps_as(context, &built, R"dump(function 0 swap (int32, int32) -> (int32, int32), write-backs 1 @1:1
   region 0 function, header b0
   b0(%1 int32, %2 int32) in 0:
     return %1, %2
@@ -29,7 +29,7 @@ function 1 main () -> (int32, int8) @7:1
     %10 int8 = shift_right %8, int32 1 @11:41
     return %7, %10
 )dump",
-                                 "operations and calls"));
+                                        "operations and calls"));
     destroy(&built);
 }
 
@@ -43,7 +43,7 @@ void the_dump_shows_branches_and_loops(test::context_t *context)
                                    "main :: function() int {\n    total := 0\n    count := 0\n    while count < 3 && total >= 0 {\n        count++\n        total += classify(count)\n    }\n"
                                    "    for index in 0 ..= 2 {\n        total += if index > 0 then index else 10\n    }\n    return total\n}\n",
                &built);
-    PYCO_CHECK(context, dumps_as(context, &built, R"dump(function 0 classify (int32) -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, dumps_as(context, &built, R"dump(function 0 classify (int32) -> (int32) @1:1
   region 0 function, header b0
   region 1 selection in 0, header b0, merge none, exits return
   b0(%1 int32) in 0:
@@ -101,7 +101,7 @@ function 1 main () -> (int32) @11:1
     %22 bool = equal %15, int32 2
     branch %22, b7(%20), b6(%21, %20)
 )dump",
-                                 "branches and loops"));
+                                        "branches and loops"));
     destroy(&built);
 }
 
@@ -113,7 +113,7 @@ void the_dump_shows_a_defer_chain(test::context_t *context)
     build_text(context->allocator, "main :: function() int {\n    total := 0\n    outer: for index in 0 ..< 3 {\n        defer { total += 100 }\n        for inner in 0 ..< 3 {\n"
                                    "            if inner == 1 {\n                continue outer\n            }\n            total += 1\n        }\n    }\n    return total\n}\n",
                &built);
-    PYCO_CHECK(context, dumps_as(context, &built, R"dump(function 0 main () -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, dumps_as(context, &built, R"dump(function 0 main () -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b1, continue b10, merge b2
   region 2 loop in 1, header b3, body b3, continue b8, merge b4, exits defer
@@ -152,7 +152,7 @@ void the_dump_shows_a_defer_chain(test::context_t *context)
     %25 bool = less %24, int32 3
     branch %25, b1(%24, %20, %23), b2(%20, %23)
 )dump",
-                                 "a defer chain"));
+                                        "a defer chain"));
     destroy(&built);
 }
 
@@ -164,7 +164,7 @@ void the_dump_shows_asserts_and_endless_loops(test::context_t *context)
     build_text(context->allocator, "main :: function() int {\n    count := 0\n    while {\n        count++\n        if count == 3 {\n            break\n        }\n    }\n"
                                    "    while true {\n        break\n    }\n    while (true) {\n        break\n    }\n    assert(count == 3)\n    return count\n}\n",
                &built);
-    PYCO_CHECK(context, dumps_as(context, &built, R"dump(function 0 main () -> (int32) @1:1
+    PYCO_SCRIPT_CHECK(context, dumps_as(context, &built, R"dump(function 0 main () -> (int32) @1:1
   region 0 function, header b0
   region 1 loop in 0, header b1, body b1, continue b1, merge b4
   region 2 selection in 1, header b1, merge b3
@@ -200,6 +200,6 @@ void the_dump_shows_asserts_and_endless_loops(test::context_t *context)
   b10 in 0:
     return %4
 )dump",
-                                 "asserts and endless loops"));
+                                        "asserts and endless loops"));
     destroy(&built);
 }

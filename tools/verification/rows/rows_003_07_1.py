@@ -1,23 +1,23 @@
 # 003-06-2's rows: 06-1b's table (rows no test can catch retired by the driver's RETIRED), then 06-2's.
 
-H = "pyco/src/core/scalars.h"
-F = "pyco/src/core/scalars.cpp"
-E = "pyco/src/core/exact_integer.cpp"
-D = "pyco/src/semantic/declarations.cpp"
-C = "pyco/src/semantic/constants.cpp"
-X = "pyco/src/semantic/expressions.cpp"
-K = "pyco/src/semantic/calls.cpp"
-G = "pyco/src/semantic/folding.cpp"
-T = "pyco/src/semantic/types.cpp"
-U = "pyco/src/semantic/universe.cpp"
-P = "pyco/src/semantic/dump.cpp"
-L = "pyco/src/syntax/lexer.cpp"
-Q = "pyco/src/syntax/parser.cpp"
-R = "pyco/src/semantic/resolver.cpp"
+H = "pyco-script/src/core/scalars.h"
+F = "pyco-script/src/core/scalars.cpp"
+E = "pyco-script/src/core/exact_integer.cpp"
+D = "pyco-script/src/semantic/declarations.cpp"
+C = "pyco-script/src/semantic/constants.cpp"
+X = "pyco-script/src/semantic/expressions.cpp"
+K = "pyco-script/src/semantic/calls.cpp"
+G = "pyco-script/src/semantic/folding.cpp"
+T = "pyco-script/src/semantic/types.cpp"
+U = "pyco-script/src/semantic/universe.cpp"
+P = "pyco-script/src/semantic/dump.cpp"
+L = "pyco-script/src/syntax/lexer.cpp"
+Q = "pyco-script/src/syntax/parser.cpp"
+R = "pyco-script/src/semantic/resolver.cpp"
 SE = "tests/spec/expectations.cpp"
 SM = "tests/spec/manifest.cpp"
-UZ = "pyco/src/semantic/uses.cpp"
-RV = "pyco/src/semantic/resolver.cpp"
+UZ = "pyco-script/src/semantic/uses.cpp"
+RV = "pyco-script/src/semantic/resolver.cpp"
 
 # ---- core: the typed operations (K2) ----
 
@@ -96,12 +96,12 @@ row("C15 bit_cast of a NaN not canonical", H,
             {
                 if (false)""", suite_name="core")
 row("C16 the remainder's sign dropped", F,
-    "result_bits = static_cast<B>(result_bits | static_cast<B>(sign << (width - 1)));", "PYCO_UNUSED(sign);", suite_name="core")
+    "result_bits = static_cast<B>(result_bits | static_cast<B>(sign << (width - 1)));", "PYCO_SCRIPT_UNUSED(sign);", suite_name="core")
 row("C17 a denormal dividend normalized one bit short", F,
     "dividend_significand = static_cast<B>(dividend_bits << static_cast<uint32_t>(1 - dividend_exponent));",
     "dividend_significand = static_cast<B>(dividend_bits << static_cast<uint32_t>(-dividend_exponent));", suite_name="core")
 row("C18 an exact sum's carry out of 128 bits ignored", E,
-    "            *carried = high_carried || (carry && sum.high == 0);", "            *carried = false;\n            PYCO_UNUSED(high_carried);", suite_name="core")
+    "            *carried = high_carried || (carry && sum.high == 0);", "            *carried = false;\n            PYCO_SCRIPT_UNUSED(high_carried);", suite_name="core")
 row("C19 an exact product's cross term past 64 bits ignored", E,
     "if (cross_first.high != 0 || cross_second.high != 0)", "if (cross_second.high != 0)", suite_name="core")
 row("C20 a negative exact shift right rounded toward zero", E,
@@ -124,16 +124,16 @@ row("C26 an exact quotient's sign the dividend's alone", E,
     "return exact_integer(quotient, dividend.negative != divisor.negative);", "return exact_integer(quotient, dividend.negative);", suite_name="core")
 row("Y1 a keyword after `@` without its name", L,
     "            bool named = !is_keyword || (tokens.count > 0 && kind(tokens.data[tokens.count - 1]) == token_kind_t::at);",
-    "            bool named = !is_keyword;\n            PYCO_UNUSED(tokens);", suite_name="syntax")
+    "            bool named = !is_keyword;\n            PYCO_SCRIPT_UNUSED(tokens);", suite_name="syntax")
 row("Y2 a keyword after `@` refused as a name", Q,
     "            if (_kind(parser) != token_kind_t::identifier && !(token_flags(_kind(parser)) & TOKEN_KEYWORD))\n            {\n                return _expected(parser, core::text(\"an annotation's name\"));",
     "            if (_kind(parser) != token_kind_t::identifier)\n            {\n                return token_flags(_kind(parser)) & TOKEN_KEYWORD ? _reserved(parser) : _expected(parser, core::text(\"an annotation's name\"));", suite_name="syntax")
 row("Y3 an import's empty list accepted", Q,
     "                for (bool first = true; !parser->skipping && (first || _kind(parser) != token_kind_t::right_brace); first = false)",
     "                for (bool first = false; !parser->skipping && (first || _kind(parser) != token_kind_t::right_brace); first = false)", suite_name="syntax")
-row("M47 set_module changing nothing (AJ1)", "pyco/src/source/source.cpp",
+row("M47 set_module changing nothing (AJ1)", "pyco-script/src/source/source.cpp",
     "            core::at(&registry->_files, file).module = module;\n",
-    "            PYCO_UNUSED(registry);\n            PYCO_UNUSED(file);\n            PYCO_UNUSED(module);\n", suite_name="source")
+    "            PYCO_SCRIPT_UNUSED(registry);\n            PYCO_SCRIPT_UNUSED(file);\n            PYCO_SCRIPT_UNUSED(module);\n", suite_name="source")
 
 row("S1 vec3 left out of the universe", U,
     """            {"vec3", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},\n""", "")
@@ -206,7 +206,7 @@ row("S13 a parameter shadowing a module name accepted", D,
 row("S14 a parameter's name not checked", D,
     "            _check_name(checker, context, name_node, false);\n            const _parameter_name_t *earlier", "            const _parameter_name_t *earlier")
 row("S15 an annotation not ending unsupported", D,
-    "                    _unsupported(checker, feature_t::annotations, context.file, _range(context, syntax::child(context.tree, node, index)));\n", "                    PYCO_UNUSED(checker);\n")
+    "                    _unsupported(checker, feature_t::annotations, context.file, _range(context, syntax::child(context.tree, node, index)));\n", "                    PYCO_SCRIPT_UNUSED(checker);\n")
 row("S16 the status naming the last feature met", D,
     "            bool earlier = model->feature == feature_t::none || file < model->feature_file || (file == model->feature_file && range.start._value < model->feature_range.start._value);",
     "            bool earlier = true;")
@@ -229,20 +229,20 @@ row("S20 a duplicate's label at the later file", D,
     "                diagnostics::label(checker->diagnostics, _range(context, other.name_node), core::text(\"declared here first\"));\n                return false;")
 # ---- semantic: constants and cycles ----
 row("S21 a self-reference not a cycle", C,
-    "declared.self_dependent = declared.self_dependent || dependency._value == current._value;", "PYCO_UNUSED(current);")
+    "declared.self_dependent = declared.self_dependent || dependency._value == current._value;", "PYCO_SCRIPT_UNUSED(current);")
 row("S22 a child's lowlink not passed to its parent", C,
-    "parent.lowlink = lowlink < parent.lowlink ? lowlink : parent.lowlink;", "PYCO_UNUSED(parent);")
+    "parent.lowlink = lowlink < parent.lowlink ? lowlink : parent.lowlink;", "PYCO_SCRIPT_UNUSED(parent);")
 row("S23 E0210 at the component's root, not its first member", C,
     "            if (members > 1 && !core::stable_sort(component, _earlier, nullptr, checker->allocator))",
     "            if (false && members > 1 && !core::stable_sort(component, _earlier, nullptr, checker->allocator))")
 row("S24 a cycle's members not made erroneous", C,
-    "                    member.flags |= SYMBOL_ERRONEOUS;\n                    member.type = TYPE_ERROR;", "                    PYCO_UNUSED(member);")
+    "                    member.flags |= SYMBOL_ERRONEOUS;\n                    member.type = TYPE_ERROR;", "                    PYCO_SCRIPT_UNUSED(member);")
 row("S25 a constant's dependencies not gathered", C,
     "if (symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::constant && !core::push(&checker->dependencies, symbol))",
     "if (symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::none && !core::push(&checker->dependencies, symbol))")
 row("S26 an unused untyped float not given its default type", C,
-    "                PYCO_UNUSED(_take_float(checker, row.value, TYPE_FLOAT32, _range(context, _value_node(context, row.node)), false, &bits)); // an error is reported where it stands",
-    "                PYCO_UNUSED(context);\n                PYCO_UNUSED(bits);")
+    "                PYCO_SCRIPT_UNUSED(_take_float(checker, row.value, TYPE_FLOAT32, _range(context, _value_node(context, row.node)), false, &bits)); // an error is reported where it stands",
+    "                PYCO_SCRIPT_UNUSED(context);\n                PYCO_SCRIPT_UNUSED(bits);")
 row("S27 E0211's fix machine where it is manual", C,
     "bool certain = is_scalar(type) && is_untyped(value.type);", "bool certain = true;")
 row("S28 a typed definition's untyped value not converted", C,
@@ -260,7 +260,7 @@ row("S29 E9902 not reported", X,
                     diagnostics::report(checker->diagnostics, code_t::e9902, range);""")
 row("S30 an untyped integer not held to its type's range", X,
     "bool fits = is_integer(target) ? core::fits(constant.integer, bit_width(target), is_signed(target), &bits) : _integer_as_float(constant.integer, same(target, TYPE_FLOAT32) ? 0 : 1, &bits);",
-    "bool fits = true;\n                if (is_integer(target))\n                {\n                    bits = core::low_bits(constant.integer);\n                }\n                else\n                {\n                    PYCO_UNUSED(_integer_as_float(constant.integer, same(target, TYPE_FLOAT32) ? 0 : 1, &bits));\n                }")
+    "bool fits = true;\n                if (is_integer(target))\n                {\n                    bits = core::low_bits(constant.integer);\n                }\n                else\n                {\n                    PYCO_SCRIPT_UNUSED(_integer_as_float(constant.integer, same(target, TYPE_FLOAT32) ? 0 : 1, &bits));\n                }")
 row("S31 a float constant taken by an integer type", X,
     """            else if (is_integer(target))
             {
@@ -344,7 +344,7 @@ row("S52 a type interned again each time", T,
                     *type = {candidate};
                     return true;
                 }""")
-row("S53 `%` folded as `/`", "pyco/src/core/evaluate.cpp",
+row("S53 `%` folded as `/`", "pyco-script/src/core/evaluate.cpp",
     "                        trap = remainder(left, right, &value);", "                        trap = divide(left, right, &value);")
 row("S54 the dump without resolutions", P,
     """            if (written && resolution != resolution_t::none)""", """            if (false)""")
@@ -375,7 +375,7 @@ row("M2 a path that names nothing reported as E1703", R,
     "                return _answer(resolver, dotted, {.kind = import_kind_t::none, .code = code_t::e1702});",
     "                return _answer(resolver, dotted, {.kind = import_kind_t::none, .code = code_t::e1703});")
 row("M3 a directory module not taking a file a file module read (E1704)", R,
-    "                core::at(&resolver->reads, *read).found = found;\n", "                PYCO_UNUSED(found);\n")
+    "                core::at(&resolver->reads, *read).found = found;\n", "                PYCO_SCRIPT_UNUSED(found);\n")
 row("M4 a file module of a file a directory module holds accepted (E1704)", R,
     "                if (read && core::at(&resolver->found, core::at(&resolver->reads, *read).found).directory)",
     "                if (read && false)")
@@ -385,8 +385,8 @@ row("M6 the host's modules not asked about", R,
     "            bool host = resolver->source->is_host_module(resolver->source->user_data, dotted);",
     "            bool host = false;")
 row("M7 a directory's files read in the source's order", R,
-    "            PYCO_UNUSED(user_data); // paths alone order paths\n            return core::compare(first, second) < 0;",
-    "            PYCO_UNUSED(user_data); // paths alone order paths\n            return false && core::compare(first, second) < 0;")
+    "            PYCO_SCRIPT_UNUSED(user_data); // paths alone order paths\n            return core::compare(first, second) < 0;",
+    "            PYCO_SCRIPT_UNUSED(user_data); // paths alone order paths\n            return false && core::compare(first, second) < 0;")
 row("M8 the modules out of path order", R,
     "            return core::compare(core::at(&resolver->found, first).path, core::at(&resolver->found, second).path) < 0;",
     "            return core::compare(core::at(&resolver->found, first).path, core::at(&resolver->found, second).path) > 0;")
@@ -400,7 +400,7 @@ row("M11 E1711's labels not written", R,
     "core::at(&graph->member, import.module) && index != closing)", "core::at(&graph->member, import.module) && false)")
 row("M12 a module's lowlink not passed to the importing module", R,
     "                        uint32_t &parent = core::at(&graph.lowlink, core::at(&graph.frames, graph.frames.count - 1).module);\n                        parent = lowlink < parent ? lowlink : parent;",
-    "                        PYCO_UNUSED(lowlink);")
+    "                        PYCO_SCRIPT_UNUSED(lowlink);")
 row("M13 a covered file module's imports reported with the answer's code (E1704)", R,
     "                code_t code = answer.kind == import_kind_t::module ? code_t::e1704 : answer.code;",
     "                code_t code = answer.kind == import_kind_t::module ? code_t::e1703 : answer.code;")
@@ -471,7 +471,7 @@ row("M27 two imports of one name accepted", D,
     "            if (earlier && false)\n            {\n                diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));\n                diagnostics::label(checker->diagnostics, _range(context, _row(checker, *earlier).name_node), core::text(\"declared here first\"));")
 row("M28 a missing entry point unreported (E2006)", D,
     "                diagnostics::report(checker->diagnostics, code_t::e2006, {.start = end, .end = end}, required);",
-    "                PYCO_UNUSED(end);")
+    "                PYCO_SCRIPT_UNUSED(end);")
 row("M29 an entry point's parameters accepted (E2007)", D,
     "                entry = !generic && (same(row.type, TYPE_ERROR) || parameter_count(&checker->model->types, row.type) == 0);",
     "                entry = !generic;")
@@ -493,12 +493,12 @@ row("M33 an import of a host's module not ending the compilation", D,
             {
                 _unsupported(checker, feature, context.file, _range(context, syntax::child(context.tree, item, 0)));""")
 row("M34 a qualified constant not a dependency", C,
-    "                _depend(checker, _export(checker, context, node, module, false));", "                PYCO_UNUSED(module);")
+    "                _depend(checker, _export(checker, context, node, module, false));", "                PYCO_SCRIPT_UNUSED(module);")
 row("M35 a qualified name's resolution not recorded", K,
     "                _record_resolution(context, callee_node, resolution_t::export_name);\n", "")
 row("M36 a module path's case unchecked (E0207)", D,
     "                    _check_spelling(checker, _range(context, syntax::child(context.tree, path, name)), false); // E0207's module paths",
-    "                    PYCO_UNUSED(name); // E0207's module paths")
+    "                    PYCO_SCRIPT_UNUSED(name); // E0207's module paths")
 row("M37 a diagnostic beyond the reach not held to a tag", SE,
     "                if (!found)\n                {\n                    kept = core::push(&comparison->mismatches, mismatch_t{.kind = reached(diagnostic.code)",
     "                if (!found && reached(diagnostic.code))\n                {\n                    kept = core::push(&comparison->mismatches, mismatch_t{.kind = reached(diagnostic.code)", suite_name="spec")
@@ -547,7 +547,7 @@ row("M57 a second qualified import under its own name fixed by hand (AJ3, machin
     "            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::view(message));\n            diagnostics::edit(checker->diagnostics, removed, {});\n            // The second's name")
 row("M58 a second qualified import of the same name fixed by hand (AJ3)", D,
     "            if (_bound_before(seen, slot, false, _name(context, bound)) != 0)\n", "            if (_bound_before(seen, slot, false, _name(context, bound)) != 0 && false)\n")
-BD = "pyco/src/semantic/bodies.cpp"
+BD = "pyco-script/src/semantic/bodies.cpp"
 row("B1 a block's names visible after it", BD,
     "                core::remove(&body->names, _row(checker, core::at(&body->declared, index)).name);\n",
     "                if (!_reversion)\n                {\n                    core::remove(&body->names, _row(checker, core::at(&body->declared, index)).name);\n                }\n", flagged=True)
@@ -598,7 +598,7 @@ row("B23 a qualified constant assigned as E0413", BD,
     "                if (row.kind == symbol_kind_t::constant && !_reversion)\n                {\n                    diagnostics::report(checker->diagnostics, code_t::e0204, range, _text(checker, range));\n                }\n                else if", flagged=True)
 row("B24 none discarded (E0514)", BD,
     "                if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)\n                {\n                    diagnostics::report(checker->diagnostics, code_t::e0514, _range(context, value));\n                }\n            }\n            else if (count == 1 && target_count > 1)",
-    "                PYCO_UNUSED(operand);\n            }\n            else if (count == 1 && target_count > 1)")
+    "                PYCO_SCRIPT_UNUSED(operand);\n            }\n            else if (count == 1 && target_count > 1)")
 row("B26 a compound assignment's operator unchecked", BD,
     "            _operand_t result = _binary(checker, context, operation, left, right, _range(context, node));", "            _operand_t result = _reversion ? operand : _binary(checker, context, operation, left, right, _range(context, node));", flagged=True)
 row("B27 a bool incremented", BD,
@@ -655,7 +655,7 @@ row("B53 the bodies of the root module alone", BD,
 row("B54 E0505's label missing", K,
     "                    diagnostics::label(checker->diagnostics, _range(_context(checker, row.file), row.name_node), core::text(\"defined here\"));\n", "")
 row("B55 E0506's label missing", K,
-    "            diagnostics::label(checker->diagnostics, _range(defined, syntax::child(defined.tree, parameter, _past_annotations(checker, defined, parameter))), core::view(label));\n", "            PYCO_UNUSED(parameter);\n")
+    "            diagnostics::label(checker->diagnostics, _range(defined, syntax::child(defined.tree, parameter, _past_annotations(checker, defined, parameter))), core::view(label));\n", "            PYCO_SCRIPT_UNUSED(parameter);\n")
 row("B56 an untyped argument not taking its parameter's type", K,
     "            _adapted_t adapted = _adapt(checker, context, inner, _range(context, inner), &operand, type);\n            if (adapted == _adapted_t::failed)\n            {\n                return false;\n            }\n            if (adapted == _adapted_t::mismatch || !same(operand.type, type))",
     "            _adapted_t adapted = _adapted_t::adapted;\n            if (adapted == _adapted_t::failed)\n            {\n                return false;\n            }\n            if (adapted == _adapted_t::mismatch || !same(operand.type, type))")
@@ -721,7 +721,7 @@ row("B87 the status naming the first construct met", D,
 row("B85 a name with E0104's character its case's error too", D,
     "                if (static_cast<unsigned char>(name.data[at]) >= 0x80)\n                {\n                    return code_t::none;", "                if (static_cast<unsigned char>(name.data[at]) >= 0x80 && !_reversion)\n                {\n                    return code_t::none;", flagged=True, suite_name="spec")
 row("B88 an import a later definition clashes with still reached", D,
-    "                bound.flags |= SYMBOL_ERRONEOUS;\n                bound.target = {0};\n", "                PYCO_UNUSED(bound);\n", suite_name="spec")
+    "                bound.flags |= SYMBOL_ERRONEOUS;\n                bound.target = {0};\n", "                PYCO_SCRIPT_UNUSED(bound);\n", suite_name="spec")
 row("B90 C4's end pass skipped for programs with functions", D,
     "            if (model->feature == feature_t::none)\n            {\n                _finish_untyped_floats(&checker);", "            if (model->feature == feature_t::none && !_reversion)\n            {\n                _finish_untyped_floats(&checker);", flagged=True)
 row("B89 C4's end pass skipping local constants", C,
@@ -769,7 +769,7 @@ row("F2 a statement that ends what follows ignored", BD,
 row("F3 W0401 again inside code that can't run", BD,
     "                if (!runs && !context.body->dead)\n", "                if (!runs)\n")
 row("F4 a block's dead code left dead after it", BD,
-    "            context.body->dead = dead;\n            return runs;", "            PYCO_UNUSED(dead);\n            return runs;")
+    "            context.body->dead = dead;\n            return runs;", "            PYCO_SCRIPT_UNUSED(dead);\n            return runs;")
 row("F5 an `if` without an `else` ending what follows", BD,
     "            return runs || !otherwise;", "            return runs || (!otherwise && _reversion && false);", flagged=True)
 row("F6 an `if` ending when one branch ends", BD,
@@ -801,7 +801,7 @@ row("F18 E0501 for one of several results in error", BD,
 row("W1 writes counted as uses", BD,
     "            _row(checker, symbol).writes++; // a write alone, never a use (05 R5)", "            _use(checker, symbol);")
 row("W2 writes not counted", BD,
-    "            _row(checker, symbol).writes++; // a write alone, never a use (05 R5)", "            PYCO_UNUSED(symbol);")
+    "            _row(checker, symbol).writes++; // a write alone, never a use (05 R5)", "            PYCO_SCRIPT_UNUSED(symbol);")
 row("W3 W0202 as W0201", UZ,
     "row.writes == 0 ? code_t::w0201 : code_t::w0202", "code_t::w0201")
 row("W4 `_` exempting nothing", UZ,
@@ -887,9 +887,9 @@ row("K4 F4's example still `math`'s", "docs/language/17-modules.md",
 
 
 # ---- 003-05-2b: AL1, the siblings read only for a note ----
-LI = "pyco/src/diagnostics/list.cpp"
-CH = "pyco/src/core/containers.h"
-SO = "pyco/src/source/source.cpp"
+LI = "pyco-script/src/diagnostics/list.cpp"
+CH = "pyco-script/src/core/containers.h"
+SO = "pyco-script/src/source/source.cpp"
 row("N1 every sibling directory read at the check's start", D,
     "            model->first_declared = model->symbols.count;\n            return true;",
     "            for (uint32_t directory = 0; _reversion && directory < program->sibling_directories.count; directory++)\n            {\n                core::at(&checker->siblings_read, directory) = true;\n                _read_siblings(checker, directory);\n            }\n            model->first_declared = model->symbols.count;\n            return true;", flagged=True)
@@ -900,13 +900,13 @@ row("N3 the source not kept in the program", RV,
 # ---- AL2 and its sweep: each scan per item put back, which only the suite's time limit can catch ----
 row("N4 a rename's places by a scan of every recorded node", UZ,
     "            for (uint32_t index = naming->start.data[symbol._value]; index < naming->start.data[symbol._value + 1] && !checker->refused; index++)\n            {\n                const _named_t &named = naming->named.data[index];\n                source::range_t range = {};\n                if (!_name_token(_context(checker, named.file), named.node, name, &range))",
-    "            PYCO_UNUSED(naming);\n            const model_t *model = checker->model;\n            for (uint32_t index = 0; index < model->files.count && !checker->refused; index++)\n            for (uint32_t node = 1; node < core::at(&model->files, index).symbols.count; node++)\n            {\n                symbol_t at = core::at(&model->files, index).symbols.data[node];\n                if (at._value == 0 || (at._value != symbol._value && _also_named(model, at)._value != symbol._value))\n                {\n                    continue;\n                }\n                const _named_t named = {.file = index, .node = node};\n                source::range_t range = {};\n                if (!_name_token(_context(checker, named.file), named.node, name, &range))")
+    "            PYCO_SCRIPT_UNUSED(naming);\n            const model_t *model = checker->model;\n            for (uint32_t index = 0; index < model->files.count && !checker->refused; index++)\n            for (uint32_t node = 1; node < core::at(&model->files, index).symbols.count; node++)\n            {\n                symbol_t at = core::at(&model->files, index).symbols.data[node];\n                if (at._value == 0 || (at._value != symbol._value && _also_named(model, at)._value != symbol._value))\n                {\n                    continue;\n                }\n                const _named_t named = {.file = index, .node = node};\n                source::range_t range = {};\n                if (!_name_token(_context(checker, named.file), named.node, name, &range))")
 row("N5 a rename's collisions by a scan of every symbol", UZ,
     "            const symbol_row_t &row = checker->model->symbols.data[symbol._value];\n            if (row.flags & SYMBOL_EXPORTED)\n            {\n                return core::find(&taken->anywhere, renamed) != nullptr;\n            }\n            return core::find(&taken->in_module, _in_module(row.module, renamed)) != nullptr;",
-    "            PYCO_UNUSED(taken);\n            const model_t *model = checker->model;\n            const symbol_row_t &row = model->symbols.data[symbol._value];\n            bool everywhere = (row.flags & SYMBOL_EXPORTED) != 0;\n            for (uint32_t index = model->first_declared; index < model->symbols.count; index++)\n            {\n                const symbol_row_t &other = model->symbols.data[index];\n                if (core::equal(other.name, renamed) && (everywhere || other.module == row.module))\n                {\n                    return true;\n                }\n            }\n            return false;")
+    "            PYCO_SCRIPT_UNUSED(taken);\n            const model_t *model = checker->model;\n            const symbol_row_t &row = model->symbols.data[symbol._value];\n            bool everywhere = (row.flags & SYMBOL_EXPORTED) != 0;\n            for (uint32_t index = model->first_declared; index < model->symbols.count; index++)\n            {\n                const symbol_row_t &other = model->symbols.data[index];\n                if (core::equal(other.name, renamed) && (everywhere || other.module == row.module))\n                {\n                    return true;\n                }\n            }\n            return false;")
 row("N6 E1706's uses by a scan of its file's recorded nodes", UZ,
     "            for (uint32_t index = naming->start.data[second._value]; index < naming->start.data[second._value + 1]; index++)\n            {\n                uint32_t node = naming->named.data[index].node;\n                if (naming->named.data[index].file != repetition.file)\n                {\n                    continue;\n                }",
-    "            PYCO_UNUSED(naming);\n            for (uint32_t node = 1; node < context.side->symbols.count; node++)\n            {\n                if (context.side->symbols.data[node]._value != second._value)\n                {\n                    continue;\n                }")
+    "            PYCO_SCRIPT_UNUSED(naming);\n            for (uint32_t node = 1; node < context.side->symbols.count; node++)\n            {\n                if (context.side->symbols.data[node]._value != second._value)\n                {\n                    continue;\n                }")
 row("N7 W1702's list read again for each unused name", UZ,
     "            bool all = known ? *known : true;\n            for (uint32_t listed = 0; listed < count && !known; listed++)",
     "            bool all = true;\n            for (uint32_t listed = 0; listed < count; listed++)")
@@ -924,7 +924,7 @@ row("N11 a scan of its own list's earlier names for each name of a second list",
     "                for (uint32_t earlier = 0; _reversion && earlier < listed; earlier++)\n                {\n                    _reversion_sink = _reversion_sink + _name(context, syntax::child(context.tree, names, earlier))._value;\n                }\n                // A name the list holds twice is added once.\n", flagged=True)
 row("N12 a path's file by a scan of its directory's listing", RV,
     "            core::string_view_t file = _listed(resolver, _list(resolver, parent), core::view(path));",
-    "            _listing_t siblings = _list(resolver, parent);\n            core::string_view_t file = {};\n            for (uint32_t index = 0; index < siblings.count; index++)\n            {\n                core::string_view_t listed = core::at(&resolver->listed, siblings.first + index);\n                if (core::equal(listed, core::view(path)))\n                {\n                    file = listed;\n                }\n            }\n            PYCO_UNUSED(&_listed);")
+    "            _listing_t siblings = _list(resolver, parent);\n            core::string_view_t file = {};\n            for (uint32_t index = 0; index < siblings.count; index++)\n            {\n                core::string_view_t listed = core::at(&resolver->listed, siblings.first + index);\n                if (core::equal(listed, core::view(path)))\n                {\n                    file = listed;\n                }\n            }\n            PYCO_SCRIPT_UNUSED(&_listed);")
 row("N13 a cycle's labels by a scan of every import", RV,
     "            for (uint32_t at = 0; at < graph->members.count; at++)\n            {\n                uint32_t module = core::at(&graph->members, at);\n                uint32_t begin_of = core::at(&graph->first_import, module);\n                for (uint32_t index = begin_of; index < begin_of + core::at(&graph->import_count, module); index++)\n                {\n                    const import_t &import = core::at(&program->imports, index);\n                    if (_is_edge(program, index) && core::at(&graph->member, import.module) && index != closing)",
     "            for (uint32_t at = 0; at < 1; at++)\n            {\n                for (uint32_t index = 0; index < program->imports.count; index++)\n                {\n                    const import_t &import = core::at(&program->imports, index);\n                    if (_is_edge(program, index) && core::at(&graph->member, import.module) && core::at(&graph->member, core::at(&graph->file_module, import.file)) && index != closing)")
@@ -982,12 +982,12 @@ row("N30 an import's path slotted without its file", D,
     "            const uint32_t *known = kept ? core::find(&seen->slots, _pair(first_of_file, dotted._value)) : nullptr;",
     "            const uint32_t *known = kept ? core::find(&seen->slots, _pair(0, dotted._value)) : nullptr;")
 # ---- AL5: rendering costs a bounded size per diagnostic ----
-RT = "pyco/src/diagnostics/render_text.cpp"
+RT = "pyco-script/src/diagnostics/render_text.cpp"
 row("N31 a column counted from its line's start, marks unread", SO,
     "            bool marked = mark.offset <= offset && mark.offset >= line_start;", "            bool marked = false && mark.offset <= offset && mark.offset >= line_start;")
 row("N32 the excerpt the whole line", RT,
     "            uint32_t from = before > SHOWN_BYTES ? _character_after(line, before - SHOWN_BYTES, before) : 0;\n            uint32_t to = before < line.length && line.length - before > SHOWN_BYTES ? _character_start(line, before + SHOWN_BYTES) : line.length;",
-    "            uint32_t from = 0;\n            uint32_t to = line.length;\n            PYCO_UNUSED(&_character_after);")
+    "            uint32_t from = 0;\n            uint32_t to = line.length;\n            PYCO_SCRIPT_UNUSED(&_character_after);")
 row("N33 a mark's column one short", SO,
     "                        marks[block++] = {.offset = at, .column = counted};", "                        marks[block++] = {.offset = at, .column = counted > 0 ? counted - 1 : 0};", suite_name="source")
 row("N34 a mark at a line's end with that line's count", SO,
@@ -998,7 +998,7 @@ row("N35 an edit's text shown whole", RT,
 
 
 # ---- 003-06-1: Found 3, core's one evaluator ----
-EV = "pyco/src/core/evaluate.cpp"
+EV = "pyco-script/src/core/evaluate.cpp"
 row("EV1 a signed result's bits zero-extended", EV,
     "            else if constexpr (scalar_traits_t<T>::is_signed)\n            {\n                return static_cast<uint64_t>(static_cast<int64_t>(value));\n            }",
     "            else if constexpr (scalar_traits_t<T>::is_signed)\n            {\n                return static_cast<uint64_t>(static_cast<typename scalar_traits_t<T>::unsigned_t>(value));\n            }", suite_name="core")
@@ -1029,9 +1029,9 @@ row("EV9 `<` evaluated as `<=`", EV,
 row("EN1 the entry named whatever its signature", D,
     "checker->model->entry = same(row.type, TYPE_ERROR) ? symbol_t{0} : *found;", "checker->model->entry = *found;")
 row("EN2 the entry never named", D,
-    "checker->model->entry = same(row.type, TYPE_ERROR) ? symbol_t{0} : *found;", "PYCO_UNUSED(found);")
+    "checker->model->entry = same(row.type, TYPE_ERROR) ? symbol_t{0} : *found;", "PYCO_SCRIPT_UNUSED(found);")
 row("EN2s the entry never named, the spec suite", D,
-    "checker->model->entry = same(row.type, TYPE_ERROR) ? symbol_t{0} : *found;", "PYCO_UNUSED(found);", suite_name="spec")
+    "checker->model->entry = same(row.type, TYPE_ERROR) ? symbol_t{0} : *found;", "PYCO_SCRIPT_UNUSED(found);", suite_name="spec")
 # ---- G1 and G2: what the IR builder reads ----
 row("G1 a chain's folded prefix not kept", X,
     "            if (left_untyped && left.chain != 0)\n", "            if (false && left_untyped && left.chain != 0)\n")
@@ -1045,9 +1045,9 @@ row("G2 an untyped shift count left untyped", X,
 row("G2i an untyped shift count left untyped, the IR suite", X,
     "            if (same(count.operand.type, TYPE_UNTYPED_INTEGER) && _adapt(", "            if (false && same(count.operand.type, TYPE_UNTYPED_INTEGER) && _adapt(", suite_name="ir")
 # ---- Found 9: E9908 ----
-IB = "pyco/src/ir/builder.cpp"
-IH = "pyco/src/ir/ir.h"
-IV = "pyco/src/ir/verifier.cpp"
+IB = "pyco-script/src/ir/builder.cpp"
+IH = "pyco-script/src/ir/ir.h"
+IV = "pyco-script/src/ir/verifier.cpp"
 IN = "tests/interpreter/interpreter.cpp"
 row("L1 no limit", IB, "            if (builder->counted > builder->limit)\n", "            if (false && builder->counted > builder->limit)\n", suite_name="ir")
 row("L2 a join's recorded values not counted", IB, "            _limit(builder, builder->snapshots.count - first);\n", "", suite_name="ir")
@@ -1080,16 +1080,16 @@ row("BU7 a `while`'s condition counted as an iteration too", IB,
     "            uint32_t body = header;\n            if (!endless)\n",
     "            _emit(builder, opcode_t::step, nullptr, 0, nullptr, 0, 0, _keyword(builder, node));\n            uint32_t body = header;\n            if (!endless)\n", suite_name="ir")
 row("BU8 a call's write-backs dropped", IB,
-    "                    core::at(&builder->values, slot) = {first + declared + write_back};\n", "                    PYCO_UNUSED(slot);\n", suite_name="spec")
+    "                    core::at(&builder->values, slot) = {first + declared + write_back};\n", "                    PYCO_SCRIPT_UNUSED(slot);\n", suite_name="spec")
 row("BU9 an exit entering a block's first cleanup", IB,
     "            return core::at(&builder->defers, row.first_defer + row.defer_count - 1).cleanup;", "            return core::at(&builder->defers, row.first_defer).cleanup;", suite_name="spec")
 row("BU10 a labelled jump to the innermost loop", IB,
-    "loop = labelled == 0 || core::at(&builder->loops, index - 1).node == labelled ? index - 1 : UINT32_MAX;", "PYCO_UNUSED(labelled);\n                loop = index - 1;", suite_name="ir")
+    "loop = labelled == 0 || core::at(&builder->loops, index - 1).node == labelled ? index - 1 : UINT32_MAX;", "PYCO_SCRIPT_UNUSED(labelled);\n                loop = index - 1;", suite_name="ir")
 row("BU11 `while true` not endless", IB,
-    "            bool endless = condition == 0 || (folded._value != 0 && semantic::constant(builder->model, folded).bits == 1);", "            PYCO_UNUSED(folded);\n            bool endless = condition == 0;", suite_name="ir")
+    "            bool endless = condition == 0 || (folded._value != 0 && semantic::constant(builder->model, folded).bits == 1);", "            PYCO_SCRIPT_UNUSED(folded);\n            bool endless = condition == 0;", suite_name="ir")
 row("BU12 a chain's exits not recorded", IB,
     "            _edge_to_join(builder, edge, cleanup, value_t{0});\n            _mark_exits(builder, from, _join_region(builder, cleanup), REGION_EXIT_DEFER);",
-    "            _edge_to_join(builder, edge, cleanup, value_t{0});\n            PYCO_UNUSED(from);", suite_name="ir")
+    "            _edge_to_join(builder, edge, cleanup, value_t{0});\n            PYCO_SCRIPT_UNUSED(from);", suite_name="ir")
 row("BU13 a return's exits not recorded", IB,
     "            while (region != 0 && !_stopped(builder))\n            {\n                core::at(&builder->function->regions, region).exits |= REGION_EXIT_RETURN;",
     "            while (false && region != 0 && !_stopped(builder))\n            {\n                core::at(&builder->function->regions, region).exits |= REGION_EXIT_RETURN;", suite_name="ir")
@@ -1100,7 +1100,7 @@ row("BU15 an operator's trap at its chain", IB,
     "accumulated = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), accumulated, right, type, _range(builder, node));", suite_name="ir")
 row("BU16 an assert's trap at its condition", IB,
     "            value_t condition = _value(builder, _argument_node(builder, _child(builder, arguments, 0)));\n            source::range_t range = _range(builder, node);",
-    "            value_t condition = _value(builder, _argument_node(builder, _child(builder, arguments, 0)));\n            PYCO_UNUSED(node);\n            source::range_t range = _range(builder, _argument_node(builder, _child(builder, arguments, 0)));", suite_name="ir")
+    "            value_t condition = _value(builder, _argument_node(builder, _child(builder, arguments, 0)));\n            PYCO_SCRIPT_UNUSED(node);\n            source::range_t range = _range(builder, _argument_node(builder, _child(builder, arguments, 0)));", suite_name="ir")
 row("BU17 a conversion's trap at its argument", IB,
     "            return _unary_operation(builder, opcode, value, to, _range(builder, node));", "            return _unary_operation(builder, opcode, value, to, _range(builder, argument));", suite_name="ir")
 row("BU18 `||` deciding on `false`", IB,
@@ -1136,7 +1136,7 @@ row("V5 a constant's bits not checked", IV, "                if (!canonical)\n",
 row("RU1 a value tag met by any value", SE,
     "                *met = kept && core::equal(core::view(&written), expected.text);", "                *met = kept;", suite_name="spec")
 row("RU2 a trap tag met on any line", SE,
-    "            *met = file == expected.file && position.line == _line_in(specification->files.data[expected.file].text, expected.at);", "            PYCO_UNUSED(specification);\n            PYCO_UNUSED(&_line_in);\n            *met = file == expected.file;", suite_name="spec")
+    "            *met = file == expected.file && position.line == _line_in(specification->files.data[expected.file].text, expected.at);", "            PYCO_SCRIPT_UNUSED(specification);\n            PYCO_SCRIPT_UNUSED(&_line_in);\n            *met = file == expected.file;", suite_name="spec")
 row("RU3 the run never judged", SE,
     "            compared = compared && compiled && compare_run(specification, example, &judgement->compiled, &judgement->comparison);", "            compared = compared && compiled;", suite_name="spec")
 row("RU4 E9908's row gone from the catalogue", "docs/language/diagnostics.md",
@@ -1148,7 +1148,7 @@ _verifier_text = open(IV, encoding="utf-8").read()
 _lt_start = _verifier_text.index("            uint32_t *semi = verifier->semi.data;\n")
 _lt_end = _verifier_text.index("                dominator[verifier->vertex.data[w]] = verifier->vertex.data[immediate[w]];\n            }\n") + len("                dominator[verifier->vertex.data[w]] = verifier->vertex.data[immediate[w]];\n            }\n")
 CHK = """            // Cooper, Harvey and Kennedy's walks put back: a postorder of their own, then the fixed point.
-            PYCO_UNUSED(&_evaluate);
+            PYCO_SCRIPT_UNUSED(&_evaluate);
             uint32_t *dominator = verifier->dominator.data;
             core::array_t<uint32_t> post = {.allocator = verifier->program->allocator};
             core::array_t<uint32_t> order = {.allocator = verifier->program->allocator};
@@ -1242,9 +1242,9 @@ row("V10 a repeated case admitted", IV,
 
 
 # ---- 003-06-2: the passes (R7), capabilities (R8), the O0 and optimized comparison (R12) and the table (G3) ----
-IP = "pyco/src/ir/passes.cpp"
-IA = "pyco/src/ir/capabilities.cpp"
-IO = "pyco/src/ir/operations.inc"
+IP = "pyco-script/src/ir/passes.cpp"
+IA = "pyco-script/src/ir/capabilities.cpp"
+IO = "pyco-script/src/ir/operations.inc"
 IT = "tests/interpreter/interpreter.cpp"
 
 # SCCP
@@ -1267,7 +1267,7 @@ row("CF1 R2's merge rule ignores the regions' blocks", IP, "if (alone && togethe
 row("CF1s R2's merge rule ignores the regions' blocks, the spec", IP, "if (alone && together && predecessor != block && !pass.special.data[block])", "if (alone && together && predecessor != block)", suite_name="spec")
 row("CF2 a loop whose body went kept", IP, "                    dissolved = dissolved || !pass.reached.data[row.body];\n", "", suite_name="ir")
 row("CF3 a folded selection kept", IP,
-    "                    dissolved = dissolved || rewrite->taken.data[terminator] != UINT32_MAX || function->instructions.data[terminator].opcode == opcode_t::jump;\n", "                    PYCO_UNUSED(terminator);\n", suite_name="ir")
+    "                    dissolved = dissolved || rewrite->taken.data[terminator] != UINT32_MAX || function->instructions.data[terminator].opcode == opcode_t::jump;\n", "                    PYCO_SCRIPT_UNUSED(terminator);\n", suite_name="ir")
 row("CF4 blocks merged across regions", IP, "if (alone && together && predecessor != block", "if (alone && (together || _reversion) && predecessor != block", flagged=True, suite_name="ir")
 row("CF5 a block of one edge takes its first argument for every parameter", IP,
     "rewrite->becomes.data[parameter] = {.value = function->arguments.data[row.first_argument + index]._value", "rewrite->becomes.data[parameter] = {.value = function->arguments.data[row.first_argument]._value", suite_name="ir")
@@ -1295,7 +1295,7 @@ row("DC3 steps are no roots", IP,
     "if (is_terminator(opcode) || has_effect(opcode))", "if (is_terminator(opcode) || (has_effect(opcode) && opcode != opcode_t::step))", suite_name="ir")
 row("DC4 a used parameter's arguments not followed", IP,
     "                        pass.refused = pass.refused || !core::push(&pass.values, function->arguments.data[edge.first_argument + row.index]._value);\n",
-    "                        PYCO_UNUSED(edge);\n", suite_name="ir")
+    "                        PYCO_SCRIPT_UNUSED(edge);\n", suite_name="ir")
 
 # The rebuild
 row("RB1 successors in reverse order", IP, "_edge_at(rewrite, row, terminator, count - 1 - next)", "_edge_at(rewrite, row, terminator, next)", suite_name="ir")
@@ -1311,20 +1311,20 @@ row("RB4 a refused rebuild swapped in", IP,
 
 # The table (G3)
 row("OP1 divide's trap kinds emptied", IO,
-    "PYCO_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)", "PYCO_OPERATION(divide, \"divide\", binary, integers, 0, divide)", suite_name="ir")
+    "PYCO_SCRIPT_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)", "PYCO_SCRIPT_OPERATION(divide, \"divide\", binary, integers, 0, divide)", suite_name="ir")
 row("OP1s divide's trap kinds emptied, the spec", IO,
-    "PYCO_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)", "PYCO_OPERATION(divide, \"divide\", binary, integers, 0, divide)", suite_name="spec")
+    "PYCO_SCRIPT_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)", "PYCO_SCRIPT_OPERATION(divide, \"divide\", binary, integers, 0, divide)", suite_name="spec")
 row("OP2 divide's division_by_zero dropped", IO,
-    "PYCO_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)", "PYCO_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW, divide)", suite_name="ir")
+    "PYCO_SCRIPT_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)", "PYCO_SCRIPT_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW, divide)", suite_name="ir")
 row("OP2s divide's division_by_zero dropped, the spec", IO,
-    "PYCO_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)", "PYCO_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW, divide)", suite_name="spec")
+    "PYCO_SCRIPT_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, divide)", "PYCO_SCRIPT_OPERATION(divide, \"divide\", binary, integers, TRAP_INTEGER_OVERFLOW, divide)", suite_name="spec")
 
 # Capabilities (R8)
 row("CA1 recursion only a call of its own function", IA,
     "capabilities |= callee == function || check->component.data[callee] == check->component.data[function] ? CAPABILITY_RECURSION : 0;",
     "capabilities |= callee == function ? CAPABILITY_RECURSION : 0;", suite_name="ir")
 row("CA2 a finished callee's low link not taken", IA,
-    "                        check->low.data[caller] = check->low.data[function] < check->low.data[caller] ? check->low.data[function] : check->low.data[caller];\n", "                        PYCO_UNUSED(caller);\n", suite_name="ir")
+    "                        check->low.data[caller] = check->low.data[function] < check->low.data[caller] ? check->low.data[function] : check->low.data[caller];\n", "                        PYCO_SCRIPT_UNUSED(caller);\n", suite_name="ir")
 row("CA3 the regions' exits not read", IA,
     "            for (uint32_t region = 0; region < row.regions.count; region++)", "            for (uint32_t region = 0; region < row.regions.count && !_reversion; region++)", flagged=True, suite_name="ir")
 row("CA4 edges' arguments' types not read", IA,
@@ -1348,7 +1348,7 @@ row("CF8 a block of one edge's predecessor found by a scan", IP,
 """, suite_name="ir")
 
 # ---- 003-06-2b: the audit's AN1-AN5, each the auditor's reversion, and the case written for it ----
-PS = "pyco/src/ir/passes.cpp"
+PS = "pyco-script/src/ir/passes.cpp"
 row("AN1 a parameter lowered to itself not met again", PS,
     """                *state = static_cast<uint8_t>(_copy_t::itself);
             }
@@ -1379,7 +1379,7 @@ row("AN2 replacements resolved one step only", PS,
 row("AN3 a shift's count read with the value's kind", PS,
     "other = scalar_kind(function->values.data[operands[1]._value].type);",
     "other = kind;", suite_name="ir")
-row("AN4 assertion_failed not one of the traps capability's kinds", "pyco/src/ir/capabilities.cpp",
+row("AN4 assertion_failed not one of the traps capability's kinds", "pyco-script/src/ir/capabilities.cpp",
     "TRAP_CONVERSION_OUT_OF_RANGE | TRAP_ASSERTION_FAILED;",
     "TRAP_CONVERSION_OUT_OF_RANGE;", suite_name="ir")
 row("AN5 no verifier after each pass", PS,
@@ -1388,21 +1388,21 @@ row("AN5 no verifier after each pass", PS,
 
 # ---- 003-07-1: the owed items, the five early defects, the syntax work, and the bytecode ----
 TT = "tests/test/test.cpp"
-VF = "pyco/src/ir/verifier.cpp"
-PS = "pyco/src/ir/passes.cpp"
-BU = "pyco/src/ir/builder.cpp"
+VF = "pyco-script/src/ir/verifier.cpp"
+PS = "pyco-script/src/ir/passes.cpp"
+BU = "pyco-script/src/ir/builder.cpp"
 SE_ = "tests/spec/expectations.cpp"
-TK = "pyco/src/syntax/tokens.inc"
-PA = "pyco/src/syntax/parser.cpp"
-BO = "pyco/src/semantic/bodies.cpp"
-EX = "pyco/src/semantic/expressions.cpp"
-UV = "pyco/src/semantic/universe.cpp"
-DE = "pyco/src/semantic/declarations.cpp"
-OI = "pyco/src/bytecode/opcodes.inc"
-OC = "pyco/src/bytecode/opcodes.cpp"
-PR = "pyco/src/bytecode/program.cpp"
-BH = "pyco/src/bytecode/bytecode.h"
-DS = "pyco/src/bytecode/disassembler.cpp"
+TK = "pyco-script/src/syntax/tokens.inc"
+PA = "pyco-script/src/syntax/parser.cpp"
+BO = "pyco-script/src/semantic/bodies.cpp"
+EX = "pyco-script/src/semantic/expressions.cpp"
+UV = "pyco-script/src/semantic/universe.cpp"
+DE = "pyco-script/src/semantic/declarations.cpp"
+OI = "pyco-script/src/bytecode/opcodes.inc"
+OC = "pyco-script/src/bytecode/opcodes.cpp"
+PR = "pyco-script/src/bytecode/program.cpp"
+BH = "pyco-script/src/bytecode/bytecode.h"
+DS = "pyco-script/src/bytecode/disassembler.cpp"
 EV = "tests/evaluator/evaluator.cpp"
 # The owed items.
 row("WT1 the whole run not timed", TT,
@@ -1448,7 +1448,7 @@ row("D2 a refused instruction's index returned", BU,
             return instruction;""", suite_name="ir")
 row("D3 optimize's prefix written before every verify", PS,
     "                verified_t verified = verify(program, function, &found);",
-    "                PYCO_UNUSED(core::append(message, core::text(\"after the \")));\n                verified_t verified = verify(program, function, &found);", suite_name="ir")
+    "                PYCO_SCRIPT_UNUSED(core::append(message, core::text(\"after the \")));\n                verified_t verified = verify(program, function, &found);", suite_name="ir")
 row("D4 the pre-walk's range read past a refused push", BU,
     """            if (_stopped(builder))
             {
@@ -1465,7 +1465,7 @@ row("D6 a slot given once the builder stopped", BU,
     "return _stopped(builder) ? _NO_SLOT : slot;", "return slot;", suite_name="ir")
 # The syntax work: the lexer and the parser.
 row("SY1 `is` no operator a line can't start with", TK,
-    'PYCO_TOKEN(keyword_is, "`is`", TOKEN_KEYWORD | TOKEN_BINARY)', 'PYCO_TOKEN(keyword_is, "`is`", TOKEN_KEYWORD)', suite_name="syntax")
+    'PYCO_SCRIPT_TOKEN(keyword_is, "`is`", TOKEN_KEYWORD | TOKEN_BINARY)', 'PYCO_SCRIPT_TOKEN(keyword_is, "`is`", TOKEN_KEYWORD)', suite_name="syntax")
 row("SY2 `try` no prefix", PA,
     """            else if (current == token_kind_t::keyword_try)
             {
@@ -1532,7 +1532,7 @@ row("RE2 `?` binding looser than `or`", PA,
                 return parser->skipping ? 0 : _node(parser, node_kind_t::optional_type""", """                uint32_t inner = _part_type(parser);
                 return parser->skipping ? 0 : _node(parser, node_kind_t::optional_type""", suite_name="syntax")
 row("RE3 a second error type quiet", PA,
-    "diagnostics::report(parser->diagnostics, code_t::e0810, _span(parser, token, _previous(parser)));", "PYCO_UNUSED(parser);\n            PYCO_UNUSED(token);", suite_name="syntax")
+    "diagnostics::report(parser->diagnostics, code_t::e0810, _span(parser, token, _previous(parser)));", "PYCO_SCRIPT_UNUSED(parser);\n            PYCO_SCRIPT_UNUSED(token);", suite_name="syntax")
 row("RE4 several results' `or` not read", PA,
     """            if (!_continues(parser, token_kind_t::keyword_or))
             {
@@ -1591,17 +1591,17 @@ row("RE16 a definition's right side no place for a type", PA,
     "parser->type_site = {.place = _type_place_t::none, .level = parser->level};", suite_name="syntax")
 # The bytecode: the table, the encoding, the program and the disassembler.
 row("BC1 an unsigned divide's row given overflow", OI,
-    "PYCO_OPCODE(divide_uint8, abc, primary, uint8, uint8, TRAP_DIVISION_BY_ZERO,",
-    "PYCO_OPCODE(divide_uint8, abc, primary, uint8, uint8, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO,", suite_name="bytecode")
+    "PYCO_SCRIPT_OPCODE(divide_uint8, abc, primary, uint8, uint8, TRAP_DIVISION_BY_ZERO,",
+    "PYCO_SCRIPT_OPCODE(divide_uint8, abc, primary, uint8, uint8, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO,", suite_name="bytecode")
 row("BC2 a shift's count read with the value's kind", OI,
-    "PYCO_OPCODE(shift_left_int8, abc_count, primary, int8, int8, TRAP_SHIFT_OUT_OF_RANGE, shift_left, int8, int64,",
-    "PYCO_OPCODE(shift_left_int8, abc_count, primary, int8, int8, TRAP_SHIFT_OUT_OF_RANGE, shift_left, int8, int8,", suite_name="bytecode")
+    "PYCO_SCRIPT_OPCODE(shift_left_int8, abc_count, primary, int8, int8, TRAP_SHIFT_OUT_OF_RANGE, shift_left, int8, int64,",
+    "PYCO_SCRIPT_OPCODE(shift_left_int8, abc_count, primary, int8, int8, TRAP_SHIFT_OUT_OF_RANGE, shift_left, int8, int8,", suite_name="bytecode")
 row("BC3 the signed bit_not read as an int8", OI,
-    'PYCO_OPCODE(bit_not_signed, ab, primary, signed_integer, signed_integer, 0, bit_not, int64, int64,',
-    'PYCO_OPCODE(bit_not_signed, ab, primary, signed_integer, signed_integer, 0, bit_not, int16, int16,', suite_name="bytecode")
+    'PYCO_SCRIPT_OPCODE(bit_not_signed, ab, primary, signed_integer, signed_integer, 0, bit_not, int64, int64,',
+    'PYCO_SCRIPT_OPCODE(bit_not_signed, ab, primary, signed_integer, signed_integer, 0, bit_not, int16, int16,', suite_name="bytecode")
 row("BC4 equality without bool", OI,
-    "PYCO_OPCODE(equal, abc, primary, boolean, integer_or_bool,",
-    "PYCO_OPCODE(equal, abc, primary, boolean, integer,", suite_name="bytecode")
+    "PYCO_SCRIPT_OPCODE(equal, abc, primary, boolean, integer_or_bool,",
+    "PYCO_SCRIPT_OPCODE(equal, abc, primary, boolean, integer,", suite_name="bytecode")
 row("BC5 a row's code counted over every page", OC,
     "code += PAGES[earlier] == PAGES[index] ? 1 : 0;", "code += 1;", suite_name="bytecode")
 row("BC6 an extended row's third register dropped", OC,
@@ -1638,9 +1638,9 @@ row("BC16 a table's low word read high", PR,
     ".low = static_cast<uint64_t>(words[0]) | static_cast<uint64_t>(words[1]) << 32,",
     ".low = static_cast<uint64_t>(words[1]) | static_cast<uint64_t>(words[0]) << 32,", suite_name="bytecode")
 row("BC19 float to integer bit_casts taken as free, a NaN's payload kept", OI,
-    """PYCO_OPCODE(bit_cast_float32_to_uint32, ab, extended, uint32, float32, 0, bit_cast, uint32, float32, "a = b's bits as a uint32, a NaN the canonical quiet NaN's")
-PYCO_OPCODE(bit_cast_float64_to_int64, ab, extended, int64, float64, 0, bit_cast, int64, float64, "a = b's bits as an int64, a NaN the canonical quiet NaN's")
-PYCO_OPCODE(bit_cast_float64_to_uint64, ab, extended, uint64, float64, 0, bit_cast, uint64, float64, "a = b's bits as a uint64, a NaN the canonical quiet NaN's")
+    """PYCO_SCRIPT_OPCODE(bit_cast_float32_to_uint32, ab, extended, uint32, float32, 0, bit_cast, uint32, float32, "a = b's bits as a uint32, a NaN the canonical quiet NaN's")
+PYCO_SCRIPT_OPCODE(bit_cast_float64_to_int64, ab, extended, int64, float64, 0, bit_cast, int64, float64, "a = b's bits as an int64, a NaN the canonical quiet NaN's")
+PYCO_SCRIPT_OPCODE(bit_cast_float64_to_uint64, ab, extended, uint64, float64, 0, bit_cast, uint64, float64, "a = b's bits as a uint64, a NaN the canonical quiet NaN's")
 """, "", suite_name="bytecode")
 row("BC17 a target shown from the instruction's start", DS,
     "int64_t target = target_of(at, words, word);", "int64_t target = target_of(at, 0 * words, word);", suite_name="bytecode")

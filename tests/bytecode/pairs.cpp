@@ -2,7 +2,7 @@
 
 #include "pairs.h"
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::format_t;
 using bytecode::type_t;
 

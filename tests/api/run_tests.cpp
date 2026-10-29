@@ -1,11 +1,11 @@
-// tests/api/run_tests.cpp - pyco-api-tests: the public API (pyco/pyco.h, plans/003 09 R6): compiling a host's files
-// with its diagnostics, finding and calling functions with checked arguments, traps read back with their stacks and
-// positions, the interrupt and the limits, the float environment at compile, and a refusal anywhere in it. Each case's
-// table row is here; the cases themselves are in the files cases.h names.
+// tests/api/run_tests.cpp - pyco-script-api-tests: the public API (pyco-script/pyco_script.h, plans/003 09 R6):
+// compiling a host's files with its diagnostics, finding and calling functions with checked arguments, traps read back
+// with their stacks and positions, the interrupt and the limits, the float environment at compile, and a refusal
+// anywhere in it. Each case's table row is here; the cases themselves are in the files cases.h names.
 
 #include "cases.h"
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"a_host_compiles_a_program_of_its_files", a_host_compiles_a_program_of_its_files},
@@ -31,5 +31,5 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

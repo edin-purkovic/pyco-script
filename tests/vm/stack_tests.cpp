@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <time.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static const char DOWN[] = "down :: function(n int) int {\n    if n == 0 {\n        return 0\n    }\n    return down(n - 1) + 1\n}\n\nmain :: function() int {\n    return down(10)\n}\n";
 
@@ -43,22 +43,22 @@ void the_cpp_stack_is_constant_in_the_depth(test::context_t *context)
     // what growing itself takes, which is the same at any depth. Each figure is printed for the stage to record.
     built_program_t built = {};
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, generate_text(context, DOWN, false, true, &built, &program));
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, DOWN, false, true, &built, &program));
     uint32_t down = function_named(&program, "down");
-    PYCO_REQUIRE(context, down != UINT32_MAX);
+    PYCO_SCRIPT_REQUIRE(context, down != UINT32_MAX);
     const uint32_t capacities[] = {(VM_RECURSION_LIMIT + 1) * 256, 1};
     for (uint32_t capacity : capacities)
     {
         vm::context_t machine = {};
-        PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = capacity, .relocate_at_every_call = false}, &machine));
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = capacity, .relocate_at_every_call = false}, &machine));
         _stack_run_t shallow = {.machine = &machine, .program = &program, .function = down, .argument = 10, .result = 0, .ran = vm::ran_t::trapped};
         size_t shallow_used = _stack_used(&shallow);
         _stack_run_t deep = {.machine = &machine, .program = &program, .function = down, .argument = 1000, .result = 0, .ran = vm::ran_t::trapped};
         size_t deep_used = _stack_used(&deep);
         bool grown = capacity == 1;
         printf("the VM's stack from %u registers: %zu bytes at depth 11, %zu at depth 1001\n", capacity, shallow_used, deep_used);
-        PYCO_CHECK(context, shallow_used > 0 && deep_used > 0 && shallow.result == 10 && deep.result == 1000);
-        PYCO_CHECK(context, grown ? deep_used <= shallow_used + 1024 : deep_used == shallow_used);
+        PYCO_SCRIPT_CHECK(context, shallow_used > 0 && deep_used > 0 && shallow.result == 10 && deep.result == 1000);
+        PYCO_SCRIPT_CHECK(context, grown ? deep_used <= shallow_used + 1024 : deep_used == shallow_used);
         vm::destroy(&machine);
     }
     bytecode::destroy(&program);
@@ -67,20 +67,20 @@ void the_cpp_stack_is_constant_in_the_depth(test::context_t *context)
 
 static const char NOTHING[] = "nothing :: function() int {\n    return 0\n}\n\nmain :: function() int {\n    return nothing()\n}\n";
 
-// R5 (plans/003 11): the VM's entry alone, a function that returns 0 run through vm::run, Pyco's float environment
-// set at the entry and the host's back at the return (09 R7), the host's here being Pyco's already. Nanoseconds an
-// entry, the least and the median of 5 measurements of 1,000,000 entries on the wall clock, printed for stage 11's
-// boundary to be read against, never asserted (D3): a call through pyco.h is this, its float environment and its
-// handle's and arguments' checks.
+// R5 (plans/003 11): the VM's entry alone, a function that returns 0 run through vm::run, Pyco Script's float
+// environment set at the entry and the host's back at the return (09 R7), the host's here being Pyco Script's already.
+// Nanoseconds an entry, the least and the median of 5 measurements of 1,000,000 entries on the wall clock, printed for
+// stage 11's boundary to be read against, never asserted (D3): a call through pyco_script.h is this, its float
+// environment and its handle's and arguments' checks.
 void an_entry_is_timed(test::context_t *context)
 {
     built_program_t built = {};
     bytecode::verified_program_t program = {};
-    PYCO_REQUIRE(context, generate_text(context, NOTHING, true, false, &built, &program));
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, NOTHING, true, false, &built, &program));
     uint32_t nothing = function_named(&program, "nothing");
     vm::context_t machine = {};
     bool made = nothing != UINT32_MAX && vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine);
-    PYCO_CHECK(context, made);
+    PYCO_SCRIPT_CHECK(context, made);
     if (made)
     {
         constexpr uint32_t entries = 1000000;
@@ -109,7 +109,7 @@ void an_entry_is_timed(test::context_t *context)
         }
         core::string_view_t dispatch = vm::dispatch_name();
         printf("an entry on the VM (%.*s): %.1f ns the least, %.1f the median, of 5 measurements of %u entries\n", static_cast<int>(dispatch.length), dispatch.data, measured[0], measured[2], entries);
-        PYCO_CHECK(context, returned && sum == 0);
+        PYCO_SCRIPT_CHECK(context, returned && sum == 0);
         vm::destroy(&machine);
     }
     bytecode::destroy(&program);
@@ -124,13 +124,13 @@ void fib_30_is_timed(test::context_t *context)
     {
         built_program_t built = {};
         bytecode::verified_program_t program = {};
-        PYCO_REQUIRE(context, generate_text(context, FIB, optimized == 1, false, &built, &program));
+        PYCO_SCRIPT_REQUIRE(context, generate_text(context, FIB, optimized == 1, false, &built, &program));
         uint32_t fib = function_named(&program, "fib");
-        PYCO_REQUIRE(context, fib != UINT32_MAX);
+        PYCO_SCRIPT_REQUIRE(context, fib != UINT32_MAX);
         const uint64_t twenty[] = {20};
-        PYCO_CHECK(context, vm_runs_alike(context, &program, fib, {twenty, 1}, {.recursion_limit = 64, .step_budget = UINT64_MAX}, "fib(20)"));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, fib, {twenty, 1}, {.recursion_limit = 64, .step_budget = UINT64_MAX}, "fib(20)"));
         vm::context_t machine = {};
-        PYCO_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
         const uint64_t thirty[] = {30};
         uint64_t result = 0;
         clock_t started = clock();
@@ -139,7 +139,7 @@ void fib_30_is_timed(test::context_t *context)
         core::string_view_t dispatch = vm::dispatch_name();
         printf("fib(30) %s on the VM (%.*s): %.3f s, %llu steps, %.1f ns a step\n", optimized == 1 ? "optimized" : "at O0", static_cast<int>(dispatch.length), dispatch.data, seconds, static_cast<unsigned long long>(machine.steps),
                seconds * 1e9 / static_cast<double>(machine.steps));
-        PYCO_CHECK(context, ran == vm::ran_t::returned && result == 832040);
+        PYCO_SCRIPT_CHECK(context, ran == vm::ran_t::returned && result == 832040);
         vm::destroy(&machine);
         bytecode::destroy(&program);
         destroy(&built);

@@ -1,6 +1,6 @@
 # benchmarks/other/kernels.rb - three of the benchmarks (fib, loops, mandelbrot) in Ruby, for the ruby macOS ships
-# (run.sh, by hand only, plans/003 11 R10). Each kernel is the Pyco program's algorithm, run three times, the least
-# time printed with the result: "kernel(size) result milliseconds".
+# (run.sh, by hand only, plans/003 11 R10). Each kernel is the Pyco Script program's algorithm, run three times, the
+# least time printed with the result: "kernel(size) result milliseconds".
 
 def fib(n)
   n < 2 ? n : fib(n - 1) + fib(n - 2)

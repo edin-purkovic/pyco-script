@@ -47,9 +47,9 @@ row("IX1 infix float productions over constants kept", GG,
 # the limit read as milliseconds ends at once, every time.
 row("WD2 the limit read as milliseconds", "tests/test/test.cpp",
     "watchdog->deadline = _milliseconds() + static_cast<uint64_t>(watchdog->seconds) * 1000;", "watchdog->deadline = _milliseconds() + static_cast<uint64_t>(watchdog->seconds);",
-    suite_name="runner", rewritten=True, ctest="pyco-runner-keeps-a-case-inside-its-limit")
-# A nested run's end written to its capture alone: pyco-runner-ends-a-nested-run-aloud must see nothing on standard
-# output.
+    suite_name="runner", rewritten=True, ctest="pyco-script-runner-keeps-a-case-inside-its-limit")
+# A nested run's end written to its capture alone: pyco-script-runner-ends-a-nested-run-aloud must see nothing on
+# standard output.
 row("NA1 a nested run's end written to its capture alone", "tests/test/test.cpp",
     "            _write(output, line);\n            if (output.write)\n            {\n                _write_standard_output(line);\n            }\n",
-    "            _write(output, line);\n", suite_name="runner", ctest="pyco-runner-ends-a-nested-run-aloud")
+    "            _write(output, line);\n", suite_name="runner", ctest="pyco-script-runner-ends-a-nested-run-aloud")

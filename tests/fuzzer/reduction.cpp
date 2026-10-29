@@ -7,24 +7,28 @@
 #include <stdio.h>
 #include <string.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace fuzzer
     {
         namespace
         {
-            // Whether `function`, a frame's demangled name, is the library's: `pyco::<module>::` for one of its modules
-            // (PYCO_LIBRARY_MODULES, CMake's PYCO_MODULES).
+            // The library's namespace as a frame's demangled name begins with it. Its length is the literal's own,
+            // never a number written beside it, which a rename of the namespace would leave behind (AQ57).
+            constexpr char _LIBRARY_PREFIX[] = "pyco_script::";
+
+            // Whether `function`, a frame's demangled name, is the library's: `pyco_script::<module>::` for one of its
+            // modules (PYCO_SCRIPT_LIBRARY_MODULES, CMake's PYCO_SCRIPT_MODULES).
             bool _in_library(const char *function)
             {
-                if (strncmp(function, "pyco::", 6) != 0)
+                if (strncmp(function, _LIBRARY_PREFIX, sizeof(_LIBRARY_PREFIX) - 1) != 0)
                 {
                     return false;
                 }
-                const char *name = function + 6;
+                const char *name = function + sizeof(_LIBRARY_PREFIX) - 1;
                 const char *end = strstr(name, "::");
                 size_t length = end ? static_cast<size_t>(end - name) : 0;
-                for (const char *at = PYCO_LIBRARY_MODULES; length > 0 && *at != '\0';)
+                for (const char *at = PYCO_SCRIPT_LIBRARY_MODULES; length > 0 && *at != '\0';)
                 {
                     const char *next = strchr(at, ' ');
                     size_t module = next ? static_cast<size_t>(next - at) : strlen(at);
@@ -102,7 +106,7 @@ namespace pyco
                 const char *what = reported + 14;
                 snprintf(reader->reported, sizeof(reader->reported), "%.*s", static_cast<int>(strcspn(what, "\r\n")), what);
             }
-            else if (strstr(line, "pyco-fuzzer: ") && strstr(line, "passed its") && strstr(line, "bound"))
+            else if (strstr(line, "pyco-script-fuzzer: ") && strstr(line, "passed its") && strstr(line, "bound"))
             {
                 reader->hang = true;
             }
@@ -144,4 +148,4 @@ namespace pyco
             return made && strcmp(result->original, result->reduced) == 0;
         }
     } // namespace fuzzer
-} // namespace pyco
+} // namespace pyco_script

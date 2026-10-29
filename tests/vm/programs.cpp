@@ -4,7 +4,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 bool verify_hand(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::verified_program_t *program)
 {

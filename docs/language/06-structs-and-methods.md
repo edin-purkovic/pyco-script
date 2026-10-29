@@ -1,8 +1,8 @@
 # 06 Structs and methods
 
-A struct is a named group of fields. Like every type in Pyco it is a value: assigning one, passing it or returning it
-gives the receiver its own copy ([11](11-values-and-references.md)). Methods are functions attached to a type, reached
-through a value of it, and they read the value's fields through `this`.
+A struct is a named group of fields. Like every type in Pyco Script it is a value: assigning one, passing it or
+returning it gives the receiver its own copy ([11](11-values-and-references.md)). Methods are functions attached to a
+type, reached through a value of it, and they read the value's fields through `this`.
 
 ## Struct definitions
 
@@ -95,8 +95,8 @@ main :: function() int {
 The default value is always a valid value of its type, which is why a quaternion's is the identity, not zero. Generic
 code relies on it ([14](14-generics.md)): `total := T{}` works for every `T`.
 
-**A type is not a value.** Old Pyco Script wrote `p := point` for a new point and `items := []int` for an empty array;
-in Pyco a type name where a value is expected is an error (E0607) whose fix appends `{}`.
+**A type is not a value.** The old engine's scripting language wrote `p := point` for a new point and `items := []int`
+for an empty array; in Pyco Script a type name where a value is expected is an error (E0607) whose fix appends `{}`.
 
 ```pyco
 point :: struct { x int, y int }
@@ -212,12 +212,13 @@ its type, `ticks.next()`, and inside it that value is `this`.
   at the call: `ticks.advance()`, like `items.push(x)`, already names what changes. (A `&mutable` argument of a free
   function is still marked, [05](05-functions.md#parameters).)
 - **Fields are reached only through `this.`.** A bare name is never a field. When a bare name that nothing declares
-  matches a field of `this`, the undefined-name error (E0202) notes "did you mean `this.value`?": old Pyco Script
-  turned such a name into a new local, which then quietly went unused.
+  matches a field of `this`, the undefined-name error (E0202) notes "did you mean `this.value`?": the old engine's
+  scripting language turned such a name into a new local, which then quietly went unused.
 - **A local never takes a member's name.** Inside a method, a `:=` declaration of a name that is a field or method of
   `this`'s type, in a multiple declaration or an `if` binding as well, is an error (E0614) whose fix writes
-  `this.name = ...`: old Pyco Script made such a name a local, which the rest of the method then read where the field
-  was meant. A parameter may share a field's name (`this.value = value`), because a parameter can't be assigned.
+  `this.name = ...`: the old engine's scripting language made such a name a local, which the rest of the method then
+  read where the field was meant. A parameter may share a field's name (`this.value = value`), because a parameter can't
+  be assigned.
 - **One namespace for members.** A type's fields and methods share their names: a method named like a field, or two
   methods with one name, is an error (E0610).
 - **Methods belong to their type.** A method is defined in the module that defines its type

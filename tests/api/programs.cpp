@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 text_t text_of(const char *text)
 {

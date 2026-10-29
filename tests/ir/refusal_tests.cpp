@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // A function of sixteen parameters of four types and one result, declared first, so the signatures' types grow at a
 // parameter of a one-result function, where a refusal absorbed would shift the signature (07-1's D1); a defer chain
@@ -78,7 +78,7 @@ static bool _sweep(test::context_t *context, const char *text)
     built_program_t built = {};
     compile_program(context->allocator, context->allocator, &file, 1, true, &built);
     bool built_whole = built.compiled && build_ir(&built);
-    PYCO_CHECK(context, built_whole);
+    PYCO_SCRIPT_CHECK(context, built_whole);
     if (!built_whole)
     {
         destroy(&built);
@@ -91,7 +91,7 @@ static bool _sweep(test::context_t *context, const char *text)
     interpreter::outcome_t expected = {.allocator = context->allocator};
     interpreter::outcome_t optimized = {.allocator = context->allocator};
     bool whole = _through(&built, &built.ir, &expected, &optimized, &why) == _ended_t::whole;
-    PYCO_CHECK(context, whole && expected.trap == ir::trap_t::none && interpreter::same(&expected, &optimized, &why));
+    PYCO_SCRIPT_CHECK(context, whole && expected.trap == ir::trap_t::none && interpreter::same(&expected, &optimized, &why));
     interpreter::destroy(&optimized);
     bool clean = whole;
     uint64_t refused = 1;
@@ -137,7 +137,7 @@ static bool _sweep(test::context_t *context, const char *text)
 
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
-    PYCO_CHECK(context, _sweep(context, EVERY_PATH));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH));
     // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
     // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).
     bool clean = true;
@@ -158,5 +158,5 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             clean = _sweep(context, text);
         }
     }
-    PYCO_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, clean);
 }

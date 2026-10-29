@@ -23,13 +23,13 @@
 #include "evaluator/evaluator.h"
 #include "fuzzer/fuzzer.h"
 
-#include <pyco/src/bytecode/block.h>
-#include <pyco/src/codegen/codegen.h>
+#include <pyco-script/src/bytecode/block.h>
+#include <pyco-script/src/codegen/codegen.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 using bytecode::format_t;
 using bytecode::instruction_t;
 
@@ -69,7 +69,7 @@ enum class _mutation_t : uint32_t
 };
 
 static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated"};
-static_assert(PYCO_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
+static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
 static const allocator_t *const HEAP = nullptr;
@@ -213,7 +213,7 @@ static bytecode::opcode_t _another_of_format(test::random_t *random, bytecode::o
 static void _set_instruction(uint8_t *block, uint32_t offset, const instruction_t &instruction, _change_t *change)
 {
     uint32_t encoded[2] = {};
-    PYCO_UNUSED(bytecode::encode(instruction, encoded));
+    PYCO_SCRIPT_UNUSED(bytecode::encode(instruction, encoded));
     change->offset = offset;
     change->before = _word_at(block, offset) | static_cast<uint64_t>(_word_at(block, offset + 4)) << 32;
     change->after = encoded[0] | static_cast<uint64_t>(encoded[1]) << 32;
@@ -424,7 +424,7 @@ static bool _clobbered_read(const bytecode::program_t *program, uint8_t *block, 
         {
             instruction_t call = {};
             uint32_t words = 0;
-            PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &call, &words));
+            PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &call, &words));
             uint32_t clobbered = static_cast<uint32_t>(call.a) + call.c;
             if (bytecode::opcode_info(call.opcode).format != format_t::call || clobbered >= shown.frame_size || test::below(random, 2) == 0)
             {
@@ -434,14 +434,14 @@ static bool _clobbered_read(const bytecode::program_t *program, uint8_t *block, 
             for (uint32_t next = index + 1; next < offsets.count && !done; next++)
             {
                 instruction_t read = {};
-                PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[next], &read, &words));
+                PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[next], &read, &words));
                 _register_fields_t fields = _register_fields(&read);
                 if (fields.reads_from < fields.count)
                 {
                     *fields.fields[fields.reads_from + test::below(random, fields.count - fields.reads_from)] = static_cast<uint8_t>(moved);
                     uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + offsets.data[next]) - program->block);
                     uint32_t encoded[2] = {};
-                    PYCO_UNUSED(bytecode::encode(read, encoded));
+                    PYCO_SCRIPT_UNUSED(bytecode::encode(read, encoded));
                     _set_word(block, at, encoded[0], change);
                     if (words == 2)
                     {
@@ -479,7 +479,7 @@ static bool _is_target(const bytecode::program_t *program, uint32_t function, co
         instruction_t instruction = {};
         uint32_t words = 0;
         uint32_t at = offsets->data[index];
-        PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words));
+        PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words));
         format_t format = bytecode::opcode_info(instruction.opcode).format;
         int64_t end = static_cast<int64_t>(at) + words;
         bool branches = format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless;
@@ -533,7 +533,7 @@ static bool _swap_independent(const bytecode::program_t *program, uint8_t *block
             uint32_t trapping = 0;
             for (uint32_t which = 0; which < 2; which++)
             {
-                PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index + which], &pair[which], &words[which]));
+                PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index + which], &pair[which], &words[which]));
                 bytecode::registers_of(pair[which], &registers[which]);
                 format_t format = bytecode::opcode_info(pair[which].opcode).format;
                 simple = simple && (format == format_t::abc || format == format_t::abc_count || format == format_t::abcd || format == format_t::ab || format == format_t::ab_immediate || format == format_t::a_type_immediate || format == format_t::a_type_constant);
@@ -639,7 +639,7 @@ static bool _rename_register(const bytecode::program_t *program, uint8_t *block,
         {
             instruction_t instruction = {};
             uint32_t words = 0;
-            PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
+            PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
             format_t format = bytecode::opcode_info(instruction.opcode).format;
             below = format == format_t::call && instruction.a < below ? instruction.a : below;
             bytecode::registers_t registers = {};
@@ -694,7 +694,7 @@ static bool _rename_register(const bytecode::program_t *program, uint8_t *block,
         {
             instruction_t instruction = {};
             uint32_t words = 0;
-            PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
+            PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
             _register_fields_t fields = _register_fields(&instruction);
             bool renamed = false;
             for (uint32_t field = 0; field < fields.count; field++)
@@ -710,7 +710,7 @@ static bool _rename_register(const bytecode::program_t *program, uint8_t *block,
             }
             uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + offsets.data[index]) - program->block);
             uint32_t encoded[2] = {};
-            PYCO_UNUSED(bytecode::encode(instruction, encoded));
+            PYCO_SCRIPT_UNUSED(bytecode::encode(instruction, encoded));
             if (change->offset == UINT32_MAX)
             {
                 change->offset = at;
@@ -751,7 +751,7 @@ static bool _duplicate_call(const bytecode::program_t *program, test::random_t *
             {
                 instruction_t instruction = {};
                 uint32_t words = 0;
-                PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
+                PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
                 if (bytecode::opcode_info(instruction.opcode).format != format_t::call || instruction.b != 0)
                 {
                     continue;
@@ -779,7 +779,7 @@ static bool _duplicate_call(const bytecode::program_t *program, test::random_t *
         return false;
     }
     bytecode::function_t shown = bytecode::function(program, function);
-    PYCO_UNUSED(_offsets(shown, &offsets));
+    PYCO_SCRIPT_UNUSED(_offsets(shown, &offsets));
     const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
     const bytecode::_extent_t code = header->sections[static_cast<uint32_t>(bytecode::_section_t::code)];
     const bytecode::_function_record_t *records = reinterpret_cast<const bytecode::_function_record_t *>(program->block + header->sections[static_cast<uint32_t>(bytecode::_section_t::functions)].offset);
@@ -841,7 +841,7 @@ static bool _duplicate_call(const bytecode::program_t *program, test::random_t *
         instruction_t instruction = {};
         uint32_t words = 0;
         uint32_t at = offsets.data[index];
-        PYCO_UNUSED(bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words));
+        PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words));
         format_t format = bytecode::opcode_info(instruction.opcode).format;
         bool branches = format == format_t::jump || format == format_t::branch_registers || format == format_t::branch_registers_unless || format == format_t::branch_short || format == format_t::branch_bool || format == format_t::branch_bool_unless;
         int64_t end = static_cast<int64_t>(at) + words;
@@ -959,7 +959,7 @@ static void _mutate(const bytecode::program_t *program, uint8_t *block, test::ra
         {
             instruction.opcode = _another_of_format(random, instruction.opcode);
             uint32_t encoded[2] = {};
-            PYCO_UNUSED(bytecode::encode(instruction, encoded));
+            PYCO_SCRIPT_UNUSED(bytecode::encode(instruction, encoded));
             _set_word(block, offset, encoded[0], change);
             return;
         }
@@ -1356,10 +1356,10 @@ static void _print_census(const core::array_t<_corpus_block_t> *blocks)
             }
         }
     }
-    printf("pyco-spec-tests: the bytecode fuzz's corpus: %u blocks: %llu traps, %llu loads, %llu switches, %llu calls, %llu short branches, %llu debug entries, parameters %llu by value, %llu &, %llu &mutable\n", blocks->count,
+    printf("pyco-script-spec-tests: the bytecode fuzz's corpus: %u blocks: %llu traps, %llu loads, %llu switches, %llu calls, %llu short branches, %llu debug entries, parameters %llu by value, %llu &, %llu &mutable\n", blocks->count,
            static_cast<unsigned long long>(traps), static_cast<unsigned long long>(loads), static_cast<unsigned long long>(switches), static_cast<unsigned long long>(calls), static_cast<unsigned long long>(short_branches),
            static_cast<unsigned long long>(entries), static_cast<unsigned long long>(modes[0]), static_cast<unsigned long long>(modes[1]), static_cast<unsigned long long>(modes[2]));
-    printf("pyco-spec-tests: the bytecode fuzz's corpus: %llu bytes of blocks, the debug info's %llu in entries, %llu in name positions, %llu in paths\n", static_cast<unsigned long long>(block_bytes), static_cast<unsigned long long>(entry_bytes),
+    printf("pyco-script-spec-tests: the bytecode fuzz's corpus: %llu bytes of blocks, the debug info's %llu in entries, %llu in name positions, %llu in paths\n", static_cast<unsigned long long>(block_bytes), static_cast<unsigned long long>(entry_bytes),
            static_cast<unsigned long long>(name_position_bytes), static_cast<unsigned long long>(path_bytes));
 }
 
@@ -1539,7 +1539,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     {
         return false;
     }
-    constexpr uint32_t own_count = PYCO_COUNT_OF(_OWN_PROGRAMS) + 1;
+    constexpr uint32_t own_count = PYCO_SCRIPT_COUNT_OF(_OWN_PROGRAMS) + 1;
     core::string_view_t own[own_count] = {};
     for (uint32_t index = 0; index + 1 < own_count; index++)
     {
@@ -1557,7 +1557,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     {
         own_blocks += blocks->data[index].example >= first_own ? 1 : 0;
     }
-    PYCO_CHECK(context, own_blocks == 2 * own_count);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count);
     return true;
 }
 
@@ -1566,30 +1566,30 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     spec::specification_t specification = {};
     core::array_t<_corpus_block_t> blocks = {.allocator = context->allocator};
     core::string_builder_t spread = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
+    PYCO_SCRIPT_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
     _print_census(&blocks);
     // The blocks a duplicate is drawn from, so it is made rather than falling back to a bit.
     core::array_t<uint32_t> calling = {.allocator = context->allocator};
     for (uint32_t index = 0; index < blocks.count; index++)
     {
-        PYCO_REQUIRE(context, !_has_bare_call(bytecode::program(&blocks.data[index].program)) || core::push(&calling, index));
+        PYCO_SCRIPT_REQUIRE(context, !_has_bare_call(bytecode::program(&blocks.data[index].program)) || core::push(&calling, index));
     }
-    PYCO_CHECK(context, calling.count > 0);
+    PYCO_SCRIPT_CHECK(context, calling.count > 0);
     // And those the mutations of a table and of a trap are drawn from, so each is aimed at what it changes rather than
     // falling back to a bit in the many blocks without one (AQ39).
     core::array_t<uint32_t> tabled = {.allocator = context->allocator};
     core::array_t<uint32_t> trapping = {.allocator = context->allocator};
     for (uint32_t index = 0; index < blocks.count; index++)
     {
-        PYCO_REQUIRE(context, !_has_tables(bytecode::program(&blocks.data[index].program)) || core::push(&tabled, index));
-        PYCO_REQUIRE(context, !_has_trap(bytecode::program(&blocks.data[index].program)) || core::push(&trapping, index));
+        PYCO_SCRIPT_REQUIRE(context, !_has_tables(bytecode::program(&blocks.data[index].program)) || core::push(&tabled, index));
+        PYCO_SCRIPT_REQUIRE(context, !_has_trap(bytecode::program(&blocks.data[index].program)) || core::push(&trapping, index));
     }
-    PYCO_CHECK(context, tabled.count > 0 && trapping.count > 0);
+    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     uint32_t count = test::iterations(context, 2000);
     core::array_t<uint32_t> rejected = {.allocator = context->allocator};
-    PYCO_REQUIRE(context, core::resize(&rejected, bytecode::rule_count()));
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&rejected, bytecode::rule_count()));
     uint32_t accepted = 0;
     _tally_t tally = {};
     uint32_t kept_valid = 0;     // the mutants that keep a program valid, each accepted
@@ -1611,9 +1611,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         // A copy of exactly the block's size, so a read past it is ASan's to see.
         _copy_t copy = {};
         const bytecode::program_t *original = bytecode::program(&chosen.program);
-        PYCO_REQUIRE(context, _copy(original->block, original->size, 0, &copy));
+        PYCO_SCRIPT_REQUIRE(context, _copy(original->block, original->size, 0, &copy));
         _change_t change = {};
-        PYCO_REQUIRE(context, _mutate_copy(original, mutation, &copy, &random, &change));
+        PYCO_SCRIPT_REQUIRE(context, _mutate_copy(original, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         trapping_pairs += change.trapping_pairs;
         far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
@@ -1627,7 +1627,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
         if (verified == bytecode::verified_t::accepted)
         {
-            PYCO_REQUIRE(context, bytecode::program(&verified_program)->block == copy.allocation);
+            PYCO_SCRIPT_REQUIRE(context, bytecode::program(&verified_program)->block == copy.allocation);
             copy = {};
         }
         if (verified == bytecode::verified_t::refused)
@@ -1668,21 +1668,21 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         bytecode::destroy(&verified_program);
         _free_copy(&copy);
     }
-    printf("pyco-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM\n", count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs), static_cast<unsigned long long>(tally.vm_runs));
-    printf("pyco-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(tally.held),
+    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM\n", count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs), static_cast<unsigned long long>(tally.vm_runs));
+    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(tally.held),
            static_cast<unsigned long long>(tally.unheld), tally.traps_read, static_cast<unsigned long long>(tally.api_reads % 1000));
-    printf("pyco-spec-tests: the bytecode fuzz's swaps: %u made, %llu independent pairs turned away as both able to trap; its duplicates: %u made, from the %u blocks with a call without arguments\n", applied[static_cast<uint32_t>(_mutation_t::swapped)], static_cast<unsigned long long>(trapping_pairs),
+    printf("pyco-script-spec-tests: the bytecode fuzz's swaps: %u made, %llu independent pairs turned away as both able to trap; its duplicates: %u made, from the %u blocks with a call without arguments\n", applied[static_cast<uint32_t>(_mutation_t::swapped)], static_cast<unsigned long long>(trapping_pairs),
            applied[static_cast<uint32_t>(_mutation_t::call_duplicated)], calling.count);
-    printf("pyco-spec-tests: the bytecode fuzz's aimed mutations: table directory entries %u moved, %u of them far past the tables, each rejected by table_extent; switches' indices %u moved past their functions' tables, each rejected by table_index; drawn from the %u blocks with a table, and a trap's code from the %u with a trap\n",
+    printf("pyco-script-spec-tests: the bytecode fuzz's aimed mutations: table directory entries %u moved, %u of them far past the tables, each rejected by table_extent; switches' indices %u moved past their functions' tables, each rejected by table_index; drawn from the %u blocks with a table, and a trap's code from the %u with a trap\n",
            applied[static_cast<uint32_t>(_mutation_t::directory_entry)], far_entries, moved_indices, tabled.count, trapping.count);
-    printf("pyco-spec-tests: the bytecode fuzz's mutations as made:");
+    printf("pyco-script-spec-tests: the bytecode fuzz's mutations as made:");
     for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
     {
         printf("%s %s %u", mutation > 0 ? "," : "", _MUTATION_NAMES[mutation], applied[mutation]);
     }
     printf("\n");
     core::string_builder_t line = {.bytes = {.allocator = context->allocator}};
-    bool written = core::append(&line, core::text("pyco-spec-tests: the bytecode fuzz's rejections by rule:"));
+    bool written = core::append(&line, core::text("pyco-script-spec-tests: the bytecode fuzz's rejections by rule:"));
     for (uint32_t rule = 0; rule < bytecode::rule_count() && written; rule++)
     {
         if (rejected.data[rule] > 0)
@@ -1694,7 +1694,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     // The rules no mutant broke, named, which the coverage run reports as the verifier's unreached rules (R5).
     core::clear(&line.bytes);
     uint32_t unbroken = 0;
-    written = written && core::append(&line, core::text("pyco-spec-tests: the bytecode fuzz's rules no mutant broke:"));
+    written = written && core::append(&line, core::text("pyco-script-spec-tests: the bytecode fuzz's rules no mutant broke:"));
     for (uint32_t rule = 0; rule < bytecode::rule_count() && written; rule++)
     {
         if (rejected.data[rule] == 0)
@@ -1705,7 +1705,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     }
     written = written && core::append(&line, core::text(unbroken == 0 ? " none" : ""));
     printf("%.*s\n", static_cast<int>(line.bytes.count), line.bytes.data);
-    PYCO_CHECK(context, sound && written);
+    PYCO_SCRIPT_CHECK(context, sound && written);
     core::destroy(&line.bytes);
     core::destroy(&spread.bytes);
     core::destroy(&rejected);
@@ -1774,7 +1774,7 @@ size_t mutate_block(void *user_data, test::random_t *random, uint8_t *data, size
     // since the structured ones read its header and functions as valid; 0 for any other block, and for a mutant that
     // does not fit. The block misaligned is no mutation of bytes, which the target copies to an allocation of their
     // own, so it is cut short instead.
-    PYCO_UNUSED(user_data);
+    PYCO_SCRIPT_UNUSED(user_data);
     _copy_t copy = {};
     if (size == 0 || !_copy(data, static_cast<uint32_t>(size), 0, &copy))
     {
@@ -1816,16 +1816,16 @@ void blocks_fuzzed_by_coverage(test::context_t *context)
     spec::specification_t specification = {};
     core::array_t<_corpus_block_t> blocks = {.allocator = context->allocator};
     core::string_builder_t spread = {.bytes = {.allocator = context->allocator}};
-    PYCO_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
+    PYCO_SCRIPT_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
     core::array_t<fuzzer::seed_t> seeds = {.allocator = context->allocator};
     uint32_t largest = 0;
     for (uint32_t index = 0; index < blocks.count; index++)
     {
         const bytecode::program_t *program = bytecode::program(&blocks.data[index].program);
         largest = program->size > largest ? program->size : largest;
-        PYCO_REQUIRE(context, core::push(&seeds, {.data = program->block, .size = program->size}));
+        PYCO_SCRIPT_REQUIRE(context, core::push(&seeds, {.data = program->block, .size = program->size}));
     }
-    printf("pyco-spec-tests: the block target's seeds: %u blocks, the largest %u bytes\n", seeds.count, largest);
+    printf("pyco-script-spec-tests: the block target's seeds: %u blocks, the largest %u bytes\n", seeds.count, largest);
     fuzzer::options_t options = {.seed = test::seed(context),
                                  .inputs = test::iterations(context, fuzzer::instrumented() ? 20000 : 2000),
                                  .maximum_size = 2 * largest,

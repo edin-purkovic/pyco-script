@@ -1,9 +1,9 @@
 #!/bin/bash
 # benchmarks/other/run.sh - by hand only, never in ctest (plans/003 11 R10): three of the benchmarks (fib 35, loops
-# 5000, mandelbrot 500) on the runtimes macOS ships, nothing installed and nothing linked into Pyco: JavaScriptCore's
-# shell with its JIT off and on, the system's python3 and its ruby. Each result is held to the benchmarks' own (the
-# C++ reference's at these sizes); the times are each runtime's least of three, in milliseconds, to set beside
-# `pyco-benchmark-tests --benchmark`'s, with the load printed. Usage: bash benchmarks/other/run.sh
+# 5000, mandelbrot 500) on the runtimes macOS ships, nothing installed and nothing linked into Pyco Script:
+# JavaScriptCore's shell with its JIT off and on, the system's python3 and its ruby. Each result is held to the
+# benchmarks' own (the C++ reference's at these sizes); the times are each runtime's least of three, in milliseconds, to
+# set beside `pyco-script-benchmark-tests --benchmark`'s, with the load printed. Usage: bash benchmarks/other/run.sh
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 jsc=/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc
@@ -17,7 +17,7 @@ run() {
     output=$("$@" 2>&1)
     while read -r kernel result milliseconds; do
         want=$(echo "$expected" | awk -v k="$kernel" '$1 == k {print $2}')
-        if [ "$result" = "$want" ]; then mark="the same result"; else mark="FAIL: Pyco's is $want"; status=1; fi
+        if [ "$result" = "$want" ]; then mark="the same result"; else mark="FAIL: Pyco Script's is $want"; status=1; fi
         echo "  $name: $kernel $result, $milliseconds ms, $mark"
     done <<< "$output"
 }

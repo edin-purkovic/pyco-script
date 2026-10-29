@@ -6,14 +6,14 @@
 
 exec(open(os.path.join(os.path.dirname(ROWS_FILE), "rows_003_08_2.py"), encoding="utf-8").read(), globals())
 
-VMF = "pyco/src/vm/vm.cpp"
-SCH = "pyco/src/core/scalars.h"
-EVC = "pyco/src/core/evaluate.cpp"
-BCH = "pyco/src/bytecode/bytecode.h"
-OPI = "pyco/src/bytecode/opcodes.inc"
-OPC = "pyco/src/bytecode/opcodes.cpp"
-IRO = "pyco/src/ir/operations.inc"
-VFC = "pyco/src/bytecode/verifier.cpp"
+VMF = "pyco-script/src/vm/vm.cpp"
+SCH = "pyco-script/src/core/scalars.h"
+EVC = "pyco-script/src/core/evaluate.cpp"
+BCH = "pyco-script/src/bytecode/bytecode.h"
+OPI = "pyco-script/src/bytecode/opcodes.inc"
+OPC = "pyco-script/src/bytecode/opcodes.cpp"
+IRO = "pyco-script/src/ir/operations.inc"
+VFC = "pyco-script/src/bytecode/verifier.cpp"
 
 
 # The whole line of `path` holding `fragment`, its `nth` holding, as the tree has it: a row whose line clang-format
@@ -145,11 +145,11 @@ row("VM31 a limit past the most a context counts kept", VMF,
 
 # ---- the traps' out_of_memory (R2) and the proof (R6) ----
 row("OM1 the call row's out_of_memory dropped from bytecode's table", OPI,
-    "PYCO_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY,",
-    "PYCO_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW,", suite_name="bytecode")
+    "PYCO_SCRIPT_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY,",
+    "PYCO_SCRIPT_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW,", suite_name="bytecode")
 row("OM2 the call operation's out_of_memory dropped from the IR's table", IRO,
-    "PYCO_OPERATION(call, \"call\", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)",
-    "PYCO_OPERATION(call, \"call\", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW, none)", suite_name="bytecode")
+    "PYCO_SCRIPT_OPERATION(call, \"call\", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)",
+    "PYCO_SCRIPT_OPERATION(call, \"call\", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW, none)", suite_name="bytecode")
 row("OM3 out_of_memory misnamed in bytecode's names", OPC,
     "\"stack_overflow\", \"out_of_memory\"};", "\"stack_overflow\", \"out_of_room\"};", suite_name="bytecode")
 row("PF1 an accepted block left in the program as well as moved into the proof", VFC,

@@ -83,8 +83,9 @@ main :: function() int {
 # expect: 49
 ```
 
-`//` and `/*` start comments in C-family languages; in Pyco they are an error (E0120) whose fix replaces them with `#`.
-The compiler then reads the rest of the line after `//` as a comment, and everything from `/*` to the next `*/`.
+`//` and `/*` start comments in C-family languages; in Pyco Script they are an error (E0120) whose fix replaces them
+with `#`. The compiler then reads the rest of the line after `//` as a comment, and everything from `/*` to the next
+`*/`.
 
 ```pyco
 main :: function() int {
@@ -394,8 +395,8 @@ character_literal = "'" ( quoted_character | escape | `\'` ) "'" .
 quotes. The escapes of a string literal apply, with `\'` in place of `\"`, and any character, ASCII or not, may stand
 between the quotes. Its default type is `int` ([03](03-scalars-and-operators.md#untyped-constants)).
 
-- More than one character between single quotes is an error (E0117), with a fix to double quotes: Pyco strings are
-  always written in double quotes.
+- More than one character between single quotes is an error (E0117), with a fix to double quotes: Pyco Script strings
+  are always written in double quotes.
 - An empty `''`, or a `'` with no closing quote on its line, is an error (E0118).
 
 ```pyco
@@ -444,8 +445,8 @@ The line ending is the only thing that ends a statement. There are no semicolons
    E0124 or E0125, each with a fix. In the header of an `if`, `while`, `for` or `match`, `name {` always opens the body;
    a struct literal there is written in parentheses ([06](06-structs-and-methods.md#struct-literals)).
 7. **No semicolons.** `;` is an error (E0106) whose fix removes it, or replaces it with a line break where two
-   statements share the line. Old Pyco Script allowed semicolons as optional terminators; Pyco drops them so that every
-   statement has one spelling. There is no backslash line continuation either.
+   statements share the line. The old engine's scripting language allowed semicolons as optional terminators; Pyco
+   Script drops them so that every statement has one spelling. There is no backslash line continuation either.
 
 ```pyco
 clamp_sum :: function(first int,

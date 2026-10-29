@@ -9,7 +9,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 void every_family_runs_alike_on_bytecode(test::context_t *context)
 {
@@ -52,21 +52,21 @@ void every_family_runs_alike_on_bytecode(test::context_t *context)
         {"an empty else carrying its value",
          "pick :: function(c bool, a int) int {\n    x := a\n    if c {\n        x = 5\n    } else {\n    }\n    return x\n}\n\nmain :: function() int {\n    return pick(true, 1) * 10 + pick(false, 3)\n}\n"},
     };
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(PROGRAMS); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {
-        PYCO_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
     }
     // The host's limits: a recursion past its limit traps at the same call, and a loop spends the step budget at the
     // same step, on bytecode as on the IR.
     const interpreter::limits_t limits = {.recursion_limit = 50, .step_budget = 5000};
     const char *recursion = "down :: function(n int) int {\n    if n == 0 {\n        return 0\n    }\n    return down(n - 1) + 1\n}\n\nmain :: function() int {\n    return down(1000)\n}\n";
     const char *endless = "main :: function() int {\n    count := 0\n    while count >= 0 {\n        count++\n    }\n    return count\n}\n";
-    PYCO_CHECK(context, runs_as(context, recursion, limits, "trapped with stack_overflow at 5:12", "recursion past its limit") && runs_alike(context, recursion, limits, "recursion past its limit"));
-    PYCO_CHECK(context, runs_as(context, endless, limits, "trapped with budget_exhausted at 3:5", "the step budget spent") && runs_alike(context, endless, limits, "the step budget spent"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, recursion, limits, "trapped with stack_overflow at 5:12", "recursion past its limit") && runs_alike(context, recursion, limits, "recursion past its limit"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, endless, limits, "trapped with budget_exhausted at 3:5", "the step budget spent") && runs_alike(context, endless, limits, "the step budget spent"));
     // A function with a result that never returns still has a frame for it, so its call is no malformed program
     // (AQ9): both runs spend the budget in its loop.
     const char *spinning = "spin :: function() int {\n    while {\n    }\n}\n\nmain :: function() int {\n    return spin()\n}\n";
-    PYCO_CHECK(context, runs_as(context, spinning, limits, "trapped with budget_exhausted at 2:5", "a call that never returns") && runs_alike(context, spinning, limits, "a call that never returns"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, spinning, limits, "trapped with budget_exhausted at 2:5", "a call that never returns") && runs_alike(context, spinning, limits, "a call that never returns"));
 }
 
 // A branch whose two edges go to one block: the IR's rules allow it, though no M3 source makes one, so its body is
@@ -152,13 +152,13 @@ void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
     {
         built_program_t built = {};
         build_text(context->allocator, SHARED_TEXT, &built);
-        PYCO_REQUIRE(context, built.built);
+        PYCO_SCRIPT_REQUIRE(context, built.built);
         uint32_t index = 0;
         while (index < built.ir.functions.count && !core::equal(source::text(&built.registry, built.ir.functions.data[index].name), core::text("shared")))
         {
             index++;
         }
-        PYCO_REQUIRE(context, index < built.ir.functions.count && _build_shared(&built.ir.functions.data[index], shared));
+        PYCO_SCRIPT_REQUIRE(context, index < built.ir.functions.count && _build_shared(&built.ir.functions.data[index], shared));
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         bool alike = ir::verify(&built.ir, index, &message) == ir::verified_t::held;
         bytecode::verified_program_t program = {};
@@ -180,7 +180,7 @@ void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
         {
             printf("%s: not alike: %.*s\n", shared.name, static_cast<int>(message.bytes.count), message.bytes.data);
         }
-        PYCO_CHECK(context, alike);
+        PYCO_SCRIPT_CHECK(context, alike);
         bytecode::destroy(&program);
         core::destroy(&message.bytes);
         destroy(&built);
@@ -212,7 +212,7 @@ void a_bytecode_run_is_alike_only_whole(test::context_t *context)
         bool trapped = change >= 7;
         interpreter::outcome_t ir = {.allocator = context->allocator};
         evaluator::outcome_t bytecode = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, _outcomes(&ir, &bytecode, trapped ? ir::trap_t::integer_overflow : ir::trap_t::none));
+        PYCO_SCRIPT_REQUIRE(context, _outcomes(&ir, &bytecode, trapped ? ir::trap_t::integer_overflow : ir::trap_t::none));
         switch (change)
         {
         case 1:
@@ -228,7 +228,7 @@ void a_bytecode_run_is_alike_only_whole(test::context_t *context)
             bytecode.types.data[0] = bytecode::type_t::uint32;
             break;
         case 5:
-            PYCO_REQUIRE(context, core::push(&bytecode.results, uint64_t{1}) && core::push(&bytecode.types, bytecode::type_t::int32));
+            PYCO_SCRIPT_REQUIRE(context, core::push(&bytecode.results, uint64_t{1}) && core::push(&bytecode.types, bytecode::type_t::int32));
             break;
         case 6:
             bytecode.trap = bytecode::trap_t::integer_overflow;
@@ -252,7 +252,7 @@ void a_bytecode_run_is_alike_only_whole(test::context_t *context)
         {
             printf("change %u: alike %u, %.*s\n", change, alike, static_cast<int>(difference.bytes.count), difference.bytes.data);
         }
-        PYCO_CHECK(context, alike == expected && (alike || difference.bytes.count > 0));
+        PYCO_SCRIPT_CHECK(context, alike == expected && (alike || difference.bytes.count > 0));
         core::destroy(&difference.bytes);
         evaluator::destroy(&bytecode);
         interpreter::destroy(&ir);

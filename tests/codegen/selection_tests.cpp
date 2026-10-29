@@ -10,7 +10,7 @@
 
 #include <stdio.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 struct _selection_check_t
 {
@@ -49,8 +49,8 @@ void selection_is_the_sampled_row(test::context_t *context)
     _selection_check_t check = {.pairs = 0, .free = 0, .held = true};
     test::random_t random = {.state = test::seed(context)};
     visit_ir_pairs(&random, _check_pair, &check);
-    printf("pyco-codegen-tests: selection: %u pairs of the IR's operations and types, %u of them free conversions, each as sampled\n", check.pairs, check.free);
-    PYCO_CHECK(context, check.held && check.pairs > 0 && check.free > 0);
+    printf("pyco-script-codegen-tests: selection: %u pairs of the IR's operations and types, %u of them free conversions, each as sampled\n", check.pairs, check.free);
+    PYCO_SCRIPT_CHECK(context, check.held && check.pairs > 0 && check.free > 0);
 }
 
 void immediates_are_taken_on_the_sides_r2_allows(test::context_t *context)
@@ -63,8 +63,8 @@ void immediates_are_taken_on_the_sides_r2_allows(test::context_t *context)
     for (uint32_t level = 0; level < 2; level++)
     {
         bool optimized = level == 1;
-        PYCO_CHECK_EQUAL(context, opcodes_in(context, RIGHT, optimized, bytecode::opcode_t::add_immediate_int32), 1u);
-        PYCO_CHECK_EQUAL(context, opcodes_in(context, LEFT, optimized, bytecode::opcode_t::add_immediate_int32), 1u);
-        PYCO_CHECK_EQUAL(context, opcodes_in(context, SUBTRACT, optimized, bytecode::opcode_t::subtract_immediate_int32), 0u);
+        PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, RIGHT, optimized, bytecode::opcode_t::add_immediate_int32), 1u);
+        PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, LEFT, optimized, bytecode::opcode_t::add_immediate_int32), 1u);
+        PYCO_SCRIPT_CHECK_EQUAL(context, opcodes_in(context, SUBTRACT, optimized, bytecode::opcode_t::subtract_immediate_int32), 0u);
     }
 }

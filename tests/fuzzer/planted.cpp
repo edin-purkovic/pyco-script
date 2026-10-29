@@ -1,10 +1,10 @@
 // tests/fuzzer/planted.cpp - the self-tests' planted targets (plans/003 10 R22), the one file of the tests built with
 // the coverage instrumentation on the `fuzz` preset (tests/CMakeLists.txt), since feedback reads the counters of
 // instrumented code alone and the library holds no such target.
-// - `planted_magic` fails only when the input begins with the four bytes "Pyco", each tested on its own, and then holds
-//   a 32-bit magic value. Feedback keeps each byte won, so the four are reached one at a time; the magic, at 2^-32 a
-//   draw, is reached only through the compare's operands. A volatile write between the tests keeps the compiler from
-//   merging the four byte tests into one compare of 32 bits, which the operands alone would solve.
+// - `planted_magic` fails only when the input begins with the four bytes "Pyco Script", each tested on its own, and
+//   then holds a 32-bit magic value. Feedback keeps each byte won, so the four are reached one at a time; the magic, at
+//   2^-32 a draw, is reached only through the compare's operands. A volatile write between the tests keeps the compiler
+//   from merging the four byte tests into one compare of 32 bits, which the operands alone would solve.
 // - `planted_crash` traps when the input holds "PYCO!" anywhere, as an assert would, for the mapped file's case.
 // - `planted_hang` never returns when the input holds "HANG!" anywhere, for the hang bound's case (R19).
 // - `planted_keyword` fails when the input holds KEYWORD anywhere, a target behind a keyword (plans/003 10 Q21): it
@@ -15,14 +15,14 @@
 
 #include <string.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace planted
     {
         namespace
         {
-            // A mark per byte of "Pyco" won, only stored: a compare here would be traced too, and its operands would
-            // crowd the magic's out of the compare ring, which the cases measure.
+            // A mark per byte of "Pyco Script" won, only stored: a compare here would be traced too, and its operands
+            // would crowd the magic's out of the compare ring, which the cases measure.
             volatile uint8_t _reached[5] = {};
             volatile uint64_t _spun = 0;
             int (*volatile _memcmp)(const void *, const void *, size_t) = memcmp;
@@ -118,4 +118,4 @@ namespace pyco
             }
         }
     } // namespace planted
-} // namespace pyco
+} // namespace pyco_script

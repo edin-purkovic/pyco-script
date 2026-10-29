@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 uint32_t planted_slow_input = UINT32_MAX;
 
@@ -248,7 +248,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
 }
 
 static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory"};
-static_assert(PYCO_COUNT_OF(_TRAP_NAMES) == generator::TRAP_KINDS, "a name for each trap kind");
+static_assert(PYCO_SCRIPT_COUNT_OF(_TRAP_NAMES) == generator::TRAP_KINDS, "a name for each trap kind");
 
 static void _print_census(const char *program_name, const _census_t *census)
 {
@@ -371,7 +371,7 @@ void generated_programs_run_alike(test::context_t *context)
         generator::program_t program = {};
         oracle_report_t report = {};
         uint64_t started = test::thread_nanoseconds(clock);
-        PYCO_REQUIRE(context, fuzz_one(context->allocator, data, sizeof(data), &program, &report));
+        PYCO_SCRIPT_REQUIRE(context, fuzz_one(context->allocator, data, sizeof(data), &program, &report));
         // The planted slow input (cases.h): the processor spun past the bound, as a hang spins.
         while (input == planted_slow_input && (test::thread_nanoseconds(clock) - started) / 1000000 <= GENERATOR_INPUT_MILLISECONDS)
         {
@@ -396,7 +396,7 @@ void generated_programs_run_alike(test::context_t *context)
         core::array_t<differential::hosted_file_t> hosted_files = {.allocator = context->allocator};
         for (uint32_t file = 0; file < program.files.count; file++)
         {
-            PYCO_REQUIRE(context, core::push(&hosted_files, {.path = generator::path(&program, file), .text = generator::text(&program, file)}));
+            PYCO_SCRIPT_REQUIRE(context, core::push(&hosted_files, {.path = generator::path(&program, file), .text = generator::text(&program, file)}));
         }
         differential::hosted_input_t hosted = {.files = {.data = hosted_files.data, .count = hosted_files.count}, .calls = true, .results = {}, .result_count = program.main_result_count};
         for (uint32_t result = 0; result < program.main_result_count; result++)
@@ -412,7 +412,7 @@ void generated_programs_run_alike(test::context_t *context)
             sound = false;
         }
         static const char *const ENDINGS[] = {"no compiler", "the compile refused", "no context", "out_of_memory"};
-        for (uint32_t ending = 0; ending < PYCO_COUNT_OF(ENDINGS) && refusal.ended != nullptr; ending++)
+        for (uint32_t ending = 0; ending < PYCO_SCRIPT_COUNT_OF(ENDINGS) && refusal.ended != nullptr; ending++)
         {
             census.refusals[ending] += strcmp(refusal.ended, ENDINGS[ending]) == 0 ? 1 : 0;
         }
@@ -422,24 +422,24 @@ void generated_programs_run_alike(test::context_t *context)
         generator::destroy(&program);
     }
     test::release_thread_clock(clock);
-    _print_census("pyco-generator-tests", &census);
-    PYCO_CHECK(context, sound && census.programs > 0);
+    _print_census("pyco-script-generator-tests", &census);
+    PYCO_SCRIPT_CHECK(context, sound && census.programs > 0);
     // R2: guarded, most runs return, and the planted traps are the rest; a guard lost would make most of them trap.
     // A mix needs a sample: one input alone (`--input=K`), the run a failure says repeats it, may well trap.
-    PYCO_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || census.trapped[0] * 2 > census.programs);
+    PYCO_SCRIPT_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || census.trapped[0] * 2 > census.programs);
     // R7: over a sample, refusals land in each part of a run: the compile's, the context's making and the call's, so
     // "no context" and `out_of_memory` both occur.
-    PYCO_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || (census.refusals[1] > 0 && census.refusals[2] > 0 && census.refusals[3] > 0));
+    PYCO_SCRIPT_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || (census.refusals[1] > 0 && census.refusals[2] > 0 && census.refusals[3] > 0));
     // R15: over a sample, twins fold alike with their runs, and twins err at both copies and run to the paired trap.
     uint64_t trapping_twins = 0;
     for (uint32_t index = static_cast<uint32_t>(twin_outcome_t::integer_overflow); index <= static_cast<uint32_t>(twin_outcome_t::shift_out_of_range); index++)
     {
         trapping_twins += census.twin_outcomes[index];
     }
-    PYCO_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || (census.twin_outcomes[static_cast<uint32_t>(twin_outcome_t::alike)] > 0 && trapping_twins > 0));
+    PYCO_SCRIPT_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || (census.twin_outcomes[static_cast<uint32_t>(twin_outcome_t::alike)] > 0 && trapping_twins > 0));
     // AQ25: most pressure functions keep 129 to 254 values live, past r127 inside the frame, over a sample of them.
     uint32_t pressured = census.pressure_values[0] + census.pressure_values[1] + census.pressure_values[2];
-    PYCO_CHECK(context, !sound || pressured < PRESSURE_SAMPLE_LEAST || census.pressure_values[1] * 2 > pressured);
+    PYCO_SCRIPT_CHECK(context, !sound || pressured < PRESSURE_SAMPLE_LEAST || census.pressure_values[1] * 2 > pressured);
 }
 
 void every_production_compiles(test::context_t *context)
@@ -456,7 +456,7 @@ void every_production_compiles(test::context_t *context)
     for (uint32_t input = 0; input < count && sound; input++)
     {
         generator::program_t program = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, generator::generate(&random, options, &program));
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
         oracle_report_t report = {};
         judge(context->allocator, &program, &report);
         if (report.check != oracle_check_t::none)
@@ -487,7 +487,7 @@ void every_production_compiles(test::context_t *context)
             test::fail_at(context, __FILE__, __LINE__, "every construct written");
         }
     }
-    PYCO_CHECK(context, sound);
+    PYCO_SCRIPT_CHECK(context, sound);
 }
 
 void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)
@@ -505,7 +505,7 @@ void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)
     for (uint32_t input = 0; input < 40; input++)
     {
         generator::program_t program = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, generator::generate(&random, options, &program));
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
         oracle_report_t report = {};
         judge(context->allocator, &program, &report);
         if (report.check != oracle_check_t::none)
@@ -521,8 +521,8 @@ void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)
         destroy(&report);
         generator::destroy(&program);
     }
-    printf("pyco-generator-tests: the pressure function: %u programs met E9909, %u compiled, the most values live %u\n", limited, compiled, most);
-    PYCO_CHECK(context, limited > 0 && compiled > 0);
+    printf("pyco-script-generator-tests: the pressure function: %u programs met E9909, %u compiled, the most values live %u\n", limited, compiled, most);
+    PYCO_SCRIPT_CHECK(context, limited > 0 && compiled > 0);
 }
 
 // What a program of literal leaves converts to a float, read from its text (AQ52): each `float(`, `float32(` and
@@ -586,7 +586,7 @@ static void _count_float_conversions(core::string_view_t text, _float_conversion
             found->deliberate++;
             continue;
         }
-        for (uint32_t spelling = 0; spelling < PYCO_COUNT_OF(SPELLINGS); spelling++)
+        for (uint32_t spelling = 0; spelling < PYCO_SCRIPT_COUNT_OF(SPELLINGS); spelling++)
         {
             if (!_starts(text, at, SPELLINGS[spelling]))
             {
@@ -629,7 +629,7 @@ void a_float_production_over_constants_is_taken_back(test::context_t *context)
     for (uint32_t input = 0; input < FLOAT_CONSTANT_PROGRAMS && sound; input++)
     {
         generator::program_t program = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, generator::generate(&random, options, &program));
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
         uint64_t others = found.others;
         for (uint32_t file = 0; file < program.files.count; file++)
         {
@@ -637,7 +637,7 @@ void a_float_production_over_constants_is_taken_back(test::context_t *context)
         }
         if (found.others > others && offending_programs++ == 0)
         {
-            printf("pyco-generator-tests: the first program converting more than a literal to a float, input %u:\n", input);
+            printf("pyco-script-generator-tests: the first program converting more than a literal to a float, input %u:\n", input);
             print_program(&program);
         }
         oracle_report_t report = {};
@@ -656,11 +656,11 @@ void a_float_production_over_constants_is_taken_back(test::context_t *context)
         destroy(&report);
         generator::destroy(&program);
     }
-    printf("pyco-generator-tests: %u programs of literal leaves: literals converted to a float: float %llu, float32 %llu, float64 %llu; anything else converted to a float %llu, in %u programs (a production in parentheses %llu, a negation %llu, a name, a call or another type's literal %llu, a "
+    printf("pyco-script-generator-tests: %u programs of literal leaves: literals converted to a float: float %llu, float32 %llu, float64 %llu; anything else converted to a float %llu, in %u programs (a production in parentheses %llu, a negation %llu, a name, a call or another type's literal %llu, a "
            "bit_cast or saturating_convert %llu)\n",
            programs, static_cast<unsigned long long>(found.literals[0]), static_cast<unsigned long long>(found.literals[1]), static_cast<unsigned long long>(found.literals[2]), static_cast<unsigned long long>(found.others), offending_programs, static_cast<unsigned long long>(found.parenthesized),
            static_cast<unsigned long long>(found.negated), static_cast<unsigned long long>(found.named), static_cast<unsigned long long>(found.deliberate));
-    printf("pyco-generator-tests: the float productions over constants taken back:");
+    printf("pyco-script-generator-tests: the float productions over constants taken back:");
     for (uint32_t index = 0; index < generator::OPCODE_SLOTS; index++)
     {
         if (taken_back[index] > 0)
@@ -670,11 +670,11 @@ void a_float_production_over_constants_is_taken_back(test::context_t *context)
         }
     }
     printf("\n");
-    PYCO_CHECK(context, sound);
-    PYCO_CHECK_EQUAL(context, found.others, 0u);
-    PYCO_CHECK(context, found.literals[0] > 0 && found.literals[1] > 0 && found.literals[2] > 0);
-    PYCO_CHECK(context, taken_back[static_cast<uint32_t>(ir::opcode_t::convert)] > 0);
-    PYCO_CHECK(context, taken_back[static_cast<uint32_t>(ir::opcode_t::bit_cast)] > 0);
+    PYCO_SCRIPT_CHECK(context, sound);
+    PYCO_SCRIPT_CHECK_EQUAL(context, found.others, 0u);
+    PYCO_SCRIPT_CHECK(context, found.literals[0] > 0 && found.literals[1] > 0 && found.literals[2] > 0);
+    PYCO_SCRIPT_CHECK(context, taken_back[static_cast<uint32_t>(ir::opcode_t::convert)] > 0);
+    PYCO_SCRIPT_CHECK(context, taken_back[static_cast<uint32_t>(ir::opcode_t::bit_cast)] > 0);
 }
 
 // What the reducer's case keeps: a run that compiles, runs alike and traps with `trap`.
@@ -705,7 +705,7 @@ void the_reducer_keeps_the_failure(test::context_t *context)
     for (uint32_t input = 0; input < 200; input++)
     {
         generator::program_t program = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, generator::generate(&random, options, &program));
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
         oracle_report_t report = {};
         judge(context->allocator, &program, &report);
         // A trap of an operation's, cheap to judge again: a budget's or a depth's costs each candidate its whole run.
@@ -716,12 +716,12 @@ void the_reducer_keeps_the_failure(test::context_t *context)
             _trapping_t trapping = {.allocator = context->allocator, .trap = report.trap};
             uint32_t before = program.bytes.count;
             generator::reduced_t reduced = {};
-            PYCO_CHECK(context, generator::reduce(&program, _traps_alike, &trapping, generator::REDUCE_CANDIDATES_MOST, generator::REDUCE_MILLISECONDS_MOST, &reduced));
+            PYCO_SCRIPT_CHECK(context, generator::reduce(&program, _traps_alike, &trapping, generator::REDUCE_CANDIDATES_MOST, generator::REDUCE_MILLISECONDS_MOST, &reduced));
             oracle_report_t after = {};
             judge(context->allocator, &program, &after);
-            printf("pyco-generator-tests: the reducer: a program trapping with %s, from %u bytes to %u, %u of %u candidates kept, in %llu ms\n", _TRAP_NAMES[static_cast<uint32_t>(report.trap)], before, program.bytes.count, reduced.kept, reduced.candidates, static_cast<unsigned long long>(reduced.milliseconds));
+            printf("pyco-script-generator-tests: the reducer: a program trapping with %s, from %u bytes to %u, %u of %u candidates kept, in %llu ms\n", _TRAP_NAMES[static_cast<uint32_t>(report.trap)], before, program.bytes.count, reduced.kept, reduced.candidates, static_cast<unsigned long long>(reduced.milliseconds));
             print_program(&program);
-            PYCO_CHECK(context, reduced.finished && program.bytes.count < before && after.check == oracle_check_t::none && after.trap == report.trap);
+            PYCO_SCRIPT_CHECK(context, reduced.finished && program.bytes.count < before && after.check == oracle_check_t::none && after.trap == report.trap);
             destroy(&after);
             destroy(&report);
             generator::destroy(&program);
@@ -784,7 +784,7 @@ void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(test::conte
     for (uint32_t input = 0; input < 40; input++)
     {
         generator::program_t program = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, generator::generate(&random, options, &program));
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
         oracle_report_t report = {};
         judge(context->allocator, &program, &report);
         uint32_t values = _pressure_values(&program);
@@ -795,11 +795,11 @@ void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(test::conte
             _limited_t limited = {.allocator = context->allocator};
             uint32_t before = program.bytes.count;
             generator::reduced_t reduced = {};
-            PYCO_CHECK(context, generator::reduce(&program, _still_limited, &limited, generator::REDUCE_CANDIDATES_MOST, generator::REDUCE_MILLISECONDS_MOST, &reduced));
+            PYCO_SCRIPT_CHECK(context, generator::reduce(&program, _still_limited, &limited, generator::REDUCE_CANDIDATES_MOST, generator::REDUCE_MILLISECONDS_MOST, &reduced));
             uint32_t left = _pressure_values(&program);
-            printf("pyco-generator-tests: the reducer: a program meeting E9909 at %u values live, from %u bytes to %u and %u values, %u of %u candidates kept, in %llu ms\n", values, before, program.bytes.count, left, reduced.kept, reduced.candidates,
+            printf("pyco-script-generator-tests: the reducer: a program meeting E9909 at %u values live, from %u bytes to %u and %u values, %u of %u candidates kept, in %llu ms\n", values, before, program.bytes.count, left, reduced.kept, reduced.candidates,
                    static_cast<unsigned long long>(reduced.milliseconds));
-            PYCO_CHECK(context, reduced.finished && program.bytes.count < before && left < values && _still_limited(&limited, &program));
+            PYCO_SCRIPT_CHECK(context, reduced.finished && program.bytes.count < before && left < values && _still_limited(&limited, &program));
             destroy(&report);
             generator::destroy(&program);
             return;
@@ -842,13 +842,13 @@ void the_corpus_still_holds(test::context_t *context)
     // program it holds, its modules after their marks (program_of_text), now passes the oracle.
     // The corpus is listed at run time (test::list_files), so a file added to it changes no binary.
     test::file_names_t names = {};
-    PYCO_REQUIRE(context, test::list_files(context->allocator, PYCO_CORPUS_DIRECTORY, ".pyco", &names));
+    PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_CORPUS_DIRECTORY, ".pyco", &names));
     uint32_t files = 0;
     const char *at = names.bytes;
     for (uint32_t file = 0; file < names.count; file++, at += strlen(at) + 1)
     {
         char path[1024];
-        snprintf(path, sizeof(path), "%s/%s", PYCO_CORPUS_DIRECTORY, at);
+        snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_CORPUS_DIRECTORY, at);
         FILE *opened = fopen(path, "rb");
         if (opened == nullptr)
         {
@@ -867,11 +867,11 @@ void the_corpus_still_holds(test::context_t *context)
             }
         }
         fclose(opened);
-        PYCO_REQUIRE(context, kept);
+        PYCO_SCRIPT_REQUIRE(context, kept);
         const char *broke = "# broke: ";
-        PYCO_CHECK(context, text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0);
+        PYCO_SCRIPT_CHECK(context, text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0);
         oracle_report_t report = {};
-        PYCO_REQUIRE(context, _replay(context->allocator, {.data = text.data, .length = text.count}, &report));
+        PYCO_SCRIPT_REQUIRE(context, _replay(context->allocator, {.data = text.data, .length = text.count}, &report));
         if (report.check != oracle_check_t::none)
         {
             printf("%s: %s %u: %.*s\n", path, oracle_check_name(report.check), report.code, static_cast<int>(report.detail.bytes.count), report.detail.bytes.data);
@@ -882,7 +882,7 @@ void the_corpus_still_holds(test::context_t *context)
         files++;
     }
     test::destroy(&names);
-    printf("pyco-generator-tests: the corpus: %u files\n", files);
+    printf("pyco-script-generator-tests: the corpus: %u files\n", files);
 }
 
 // One side pair's text, as a corpus file holds it, replayed (R15): its check, and its outcome when it passed.
@@ -911,13 +911,13 @@ static void _side_text(test::context_t *context, ir::type_t type, const char *li
 {
     generator::program_t side = {.allocator = context->allocator};
     generator::twin_spans_t spans = {};
-    PYCO_REQUIRE(context, generator::write_twin_program(type, core::text(literal), core::text(opaque), true, &side, &spans));
+    PYCO_SCRIPT_REQUIRE(context, generator::write_twin_program(type, core::text(literal), core::text(opaque), true, &side, &spans));
     core::string_view_t written = generator::text(&side, 0);
     for (uint32_t at = 0; at < written.length; at++)
     {
-        PYCO_REQUIRE(context, core::push(text, written.data[at]));
+        PYCO_SCRIPT_REQUIRE(context, core::push(text, written.data[at]));
     }
-    PYCO_REQUIRE(context, core::push(text, '\0'));
+    PYCO_SCRIPT_REQUIRE(context, core::push(text, '\0'));
     generator::destroy(&side);
 }
 
@@ -936,7 +936,7 @@ void a_twins_entry_replays_as_a_side_pair(test::context_t *context)
         {"int32", "(int32(9) / (int32(5) & 0))", "(_opaque_int32(int32(9)) / (_opaque_int32(int32(5)) & 0))", "division_by_zero"},
         {"float32", "(float32(3.0e30) * float32(3.0e30))", "(_opaque_float32(float32(3.0e30)) * _opaque_float32(float32(3.0e30)))", "non_finite"},
     };
-    for (uint32_t index = 0; index < PYCO_COUNT_OF(ENTRIES); index++)
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ENTRIES); index++)
     {
         ir::type_t type = {};
         for (uint32_t value = 1; value < ir::TYPE_COUNT; value++)
@@ -950,7 +950,7 @@ void a_twins_entry_replays_as_a_side_pair(test::context_t *context)
         const char *expected = ENTRIES[index][3];
         bool failing = strcmp(expected, "twins") == 0;
         static const char *const OUTCOMES[] = {"alike", "integer_overflow", "conversion_out_of_range", "division_by_zero", "shift_out_of_range", "non_finite", "non_finite_inside"};
-        static_assert(PYCO_COUNT_OF(OUTCOMES) == TWIN_OUTCOMES, "a word for each outcome");
+        static_assert(PYCO_SCRIPT_COUNT_OF(OUTCOMES) == TWIN_OUTCOMES, "a word for each outcome");
         bool held = failing ? check == oracle_check_t::twins : check == oracle_check_t::none && outcome != twin_outcome_t::count && strcmp(OUTCOMES[static_cast<uint32_t>(outcome)], expected) == 0;
         if (!held)
         {
@@ -975,11 +975,11 @@ void a_corpus_file_holds_every_file_of_its_program(test::context_t *context)
     for (uint32_t input = 0; input < count; input++)
     {
         generator::program_t program = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, generator::generate(&random, options, &program));
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
         core::array_t<char> text = {.allocator = context->allocator};
-        PYCO_REQUIRE(context, text_of_program(&program, &text));
+        PYCO_SCRIPT_REQUIRE(context, text_of_program(&program, &text));
         generator::program_t read = {};
-        PYCO_REQUIRE(context, program_of_text(context->allocator, {.data = text.data, .length = text.count}, &read));
+        PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, {.data = text.data, .length = text.count}, &read));
         bool same = read.files.count == program.files.count;
         for (uint32_t file = 0; same && file < program.files.count; file++)
         {
@@ -993,20 +993,20 @@ void a_corpus_file_holds_every_file_of_its_program(test::context_t *context)
         }
         oracle_report_t report = {};
         judge(context->allocator, &read, &report);
-        PYCO_CHECK(context, report.check == oracle_check_t::none);
+        PYCO_SCRIPT_CHECK(context, report.check == oracle_check_t::none);
         modules += program.files.count - 1;
         destroy(&report);
         generator::destroy(&read);
         core::destroy(&text);
         generator::destroy(&program);
     }
-    printf("pyco-generator-tests: the corpus's form: %u programs, %u modules among them, read back as written\n", count, modules);
-    PYCO_CHECK(context, count == 0 || modules > 0);
+    printf("pyco-script-generator-tests: the corpus's form: %u programs, %u modules among them, read back as written\n", count, modules);
+    PYCO_SCRIPT_CHECK(context, count == 0 || modules > 0);
     const char *const refused[] = {"main :: function() int {\n    return 0\n}\n# file: m_0.pyco\n# file: m_0.pyco\n", "main :: function() int {\n    return 0\n}\n# file: main.pyco\n"};
     for (const char *written : refused)
     {
         generator::program_t read = {};
-        PYCO_CHECK(context, !program_of_text(context->allocator, core::text(written), &read));
+        PYCO_SCRIPT_CHECK(context, !program_of_text(context->allocator, core::text(written), &read));
     }
 }
 
@@ -1056,25 +1056,25 @@ void the_oracle_reports_each_fault(test::context_t *context)
     generator::options_t options = generator::DEFAULT_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     generator::program_t returning = {};
-    PYCO_REQUIRE(context, _first_passing(context, options, false, &returning));
+    PYCO_SCRIPT_REQUIRE(context, _first_passing(context, options, false, &returning));
     uint32_t code = 0;
-    PYCO_CHECK(context, _judged(context, &returning, oracle_fault_t::none, &code) == oracle_check_t::none);
-    PYCO_CHECK(context, _judged(context, &returning, oracle_fault_t::ladder_results, &code) == oracle_check_t::ladder);
-    PYCO_CHECK(context, _judged(context, &returning, oracle_fault_t::optimized_results, &code) == oracle_check_t::optimized);
+    PYCO_SCRIPT_CHECK(context, _judged(context, &returning, oracle_fault_t::none, &code) == oracle_check_t::none);
+    PYCO_SCRIPT_CHECK(context, _judged(context, &returning, oracle_fault_t::ladder_results, &code) == oracle_check_t::ladder);
+    PYCO_SCRIPT_CHECK(context, _judged(context, &returning, oracle_fault_t::optimized_results, &code) == oracle_check_t::optimized);
     generator::destroy(&returning);
     options.features = generator::FEATURE_PRESSURE | generator::FEATURE_CALLS;
     generator::program_t pressed = {};
-    PYCO_REQUIRE(context, _first_passing(context, options, true, &pressed));
+    PYCO_SCRIPT_REQUIRE(context, _first_passing(context, options, true, &pressed));
     // The same program with its pressure function no longer marked: its E9909 is now a diagnostic like any other.
     pressed.pressure.count = 0;
-    PYCO_CHECK(context, _judged(context, &pressed, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e9909));
+    PYCO_SCRIPT_CHECK(context, _judged(context, &pressed, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e9909));
     generator::destroy(&pressed);
     generator::program_t wrong = {};
-    PYCO_REQUIRE(context, program_of_text(context->allocator, core::text("main :: function() int {\n    return missing\n}\n"), &wrong));
-    PYCO_CHECK(context, _judged(context, &wrong, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e0202));
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("main :: function() int {\n    return missing\n}\n"), &wrong));
+    PYCO_SCRIPT_CHECK(context, _judged(context, &wrong, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e0202));
     generator::destroy(&wrong);
     generator::program_t beyond = {};
-    PYCO_REQUIRE(context, program_of_text(context->allocator, core::text("point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
-    PYCO_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
+    PYCO_SCRIPT_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
     generator::destroy(&beyond);
 }

@@ -1,6 +1,6 @@
 # benchmarks/other/kernels.py - three of the benchmarks (fib, loops, mandelbrot) in Python, for the python3 macOS ships
-# (run.sh, by hand only, plans/003 11 R10). Each kernel is the Pyco program's algorithm, run three times, the least
-# time printed with the result: "kernel(size) result milliseconds".
+# (run.sh, by hand only, plans/003 11 R10). Each kernel is the Pyco Script program's algorithm, run three times, the
+# least time printed with the result: "kernel(size) result milliseconds".
 import time
 
 

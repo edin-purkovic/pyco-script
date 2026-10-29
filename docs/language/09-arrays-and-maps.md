@@ -1,7 +1,7 @@
 # 09 Arrays and maps
 
-Pyco has three containers: the dynamic array `[]T`, the fixed array `[N]T` and the map `[K: V]`. Each is a value, so
-copying one gives a copy ([11](11-values-and-references.md)); dynamic arrays and maps make that copy cheap by sharing
+Pyco Script has three containers: the dynamic array `[]T`, the fixed array `[N]T` and the map `[K: V]`. Each is a value,
+so copying one gives a copy ([11](11-values-and-references.md)); dynamic arrays and maps make that copy cheap by sharing
 storage until one side changes it. Any type can be an element, and any hashable type a key.
 
 ## Types and literals
@@ -253,9 +253,9 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
 | `for value in scores`, `for key, value in scores` | Over a map, in insertion order: its values, or its keys and values (also with `&` and `&mutable` before `value`) |
 
 - **The position comes first** in the two-variable form, as it does in Go, Python and Rust: `for index, item`,
-  `for key, value`. Old Pyco Script put the value first; an author used to the common order would then swap the two
-  without any error whenever they have one type (`[]int`, `[int: int]`), so Pyco follows the common order instead.
-  Indices and keys are always read-only.
+  `for key, value`. The old engine's scripting language put the value first; an author used to the common order would
+  then swap the two without any error whenever they have one type (`[]int`, `[int: int]`), so Pyco Script follows the
+  common order instead. Indices and keys are always read-only.
 - **A by-value loop iterates the collection as it was when the loop began.** Taking that snapshot costs O(1), because
   the storage is shared. The body may change the collection (push to it, sort it, assign it); the loop goes on over
   the snapshot, and the change costs one copy of the storage, only if it happens.
@@ -265,8 +265,8 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
   temporary is an error (E0909).
 - **No write is ever lost.** Before a `&mutable` loop starts, the array is given storage of its own if it shares any,
   and each `item` is then the element in that storage. A write through `item` changes the array at once, so it stays
-  however the loop ends: at its end, by `break`, by `continue` or by `return`. (Old Pyco Script lost the write in
-  `for &mutable x in a { x = 99; break }`; the first example below is that loop.)
+  however the loop ends: at its end, by `break`, by `continue` or by `return`. (The old engine's scripting language lost
+  the write in `for &mutable x in a { x = 99; break }`; the first example below is that loop.)
 - **Steps.** `for value in first ..< last by step` and `..= last by step` count by `step`, any nonzero integer of the
   bounds' type. A negative step counts down, from `first` toward `last`: `5 ..= 1 by -2` is 5, 3, 1. A step that is a
   constant zero is an error (E0908); one that is zero when the loop starts **traps with `invalid_step`**. The loop never

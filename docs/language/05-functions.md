@@ -18,9 +18,9 @@ function body). Its name is in snake_case, and like every module-level definitio
 the module, before or after it.
 
 - **Parameters** are each a name and a type, in that order, separated by a space. A parameter without a type is an error
-  (E0513): old Pyco Script allowed untyped parameters, and generics ([14](14-generics.md)) are how one function serves
-  several types with its types still declared. `name: type`, the spelling of several other languages, is an error
-  (E0519) whose fix removes the colon.
+  (E0513): the old engine's scripting language allowed untyped parameters, and generics ([14](14-generics.md)) are how
+  one function serves several types with its types still declared. `name: type`, the spelling of several other
+  languages, is an error (E0519) whose fix removes the colon.
 - **Results** follow the parameter list: one type, or several in parentheses ([multiple results](#multiple-results)).
   A function with no result type returns nothing. A single result type in parentheses, `function() (int)`, is a second
   spelling of `function() int` and is an error (E0523) whose fix removes the parentheses. `->` before the result type

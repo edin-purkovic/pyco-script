@@ -1,4 +1,4 @@
-// tests/syntax/run_tests.cpp - pyco-syntax-tests: the lexer (pyco/src/syntax/syntax.h), rule by rule of
+// tests/syntax/run_tests.cpp - pyco-script-syntax-tests: the lexer (pyco-script/src/syntax/syntax.h), rule by rule of
 // docs/language 01, its recovery, and a fuzz smoke. The parser's cases are in parser_tests.cpp (cases.h), and this
 // table lists them too. The examples of docs/language are the spec suite's (tests/spec/, plans/003 03 R6).
 
@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // One file lexed, with everything it needs, so a case reads its tokens and diagnostics.
 struct _lexed_t
@@ -116,11 +116,11 @@ static void tokens_have_their_kinds_text_and_line_breaks(test::context_t *contex
 {
     _lexed_t lexed = {};
     _lex(context, "main :: function() int {\n    return 1 + 2\n}\n", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed);
     const kind_t kinds[] = {kind_t::identifier, kind_t::colon_colon, kind_t::keyword_function, kind_t::left_parenthesis, kind_t::right_parenthesis, kind_t::identifier, kind_t::left_brace, kind_t::keyword_return, kind_t::integer, kind_t::plus, kind_t::integer, kind_t::right_brace, kind_t::end};
-    PYCO_CHECK(context, _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds)));
-    PYCO_CHECK_EQUAL(context, diagnostics::count(&lexed.diagnostics), 0u);
-    PYCO_CHECK(context, _is(_text_of(&lexed, 0), "main") && _is(_text_of(&lexed, 5), "int"));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds)));
+    PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::count(&lexed.diagnostics), 0u);
+    PYCO_SCRIPT_CHECK(context, _is(_text_of(&lexed, 0), "main") && _is(_text_of(&lexed, 5), "int"));
     // A line ending before `return` and before `}`, none elsewhere.
     bool flags = true;
     for (uint32_t index = 0; index < lexed.tokens.tokens.count - 1; index++)
@@ -128,11 +128,11 @@ static void tokens_have_their_kinds_text_and_line_breaks(test::context_t *contex
         bool broken = (_token(&lexed, index).flags & syntax::TOKEN_LINE_BREAK_BEFORE) != 0;
         flags = flags && broken == (index == 7 || index == 11);
     }
-    PYCO_CHECK(context, flags);
+    PYCO_SCRIPT_CHECK(context, flags);
     // Names are interned: both `int`s would share a name; `main`'s text comes back from the interner.
-    PYCO_CHECK(context, _is(core::text_of(&lexed.interner, {._value = _token(&lexed, 0).payload}), "main"));
+    PYCO_SCRIPT_CHECK(context, _is(core::text_of(&lexed.interner, {._value = _token(&lexed, 0).payload}), "main"));
     // The end token sits at the file's end, after the last line ending.
-    PYCO_CHECK_EQUAL(context, _token(&lexed, 12).start._value, source::end_of(&lexed.registry, lexed.file)._value);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _token(&lexed, 12).start._value, source::end_of(&lexed.registry, lexed.file)._value);
     _destroy(&lexed);
 }
 
@@ -140,7 +140,7 @@ static void punctuation_takes_the_longest_match(test::context_t *context)
 {
     _lexed_t lexed = {};
     _lex(context, "a <<= b >>= c ..< d ..= e ?? f ?. g => h -> i ** j .. k && l || m != n :: o := p ++ -- ~ ! @ ? %= ^= &= |=", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed);
     const kind_t kinds[] = {
         kind_t::identifier,
         kind_t::shift_left_equal,
@@ -185,12 +185,12 @@ static void punctuation_takes_the_longest_match(test::context_t *context)
         kind_t::bar_equal,
         kind_t::end,
     };
-    PYCO_CHECK(context, _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds)));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds)));
     _destroy(&lexed);
     // A `.` before another `.` is never a number's: `0..<5` is three tokens (01 "Float literals").
     _lex(context, "0..<5", &lexed);
     const kind_t range[] = {kind_t::integer, kind_t::dot_dot_less, kind_t::integer, kind_t::end};
-    PYCO_CHECK(context, lexed.lexed && _kinds_are(&lexed, range, PYCO_COUNT_OF(range)) && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _kinds_are(&lexed, range, PYCO_SCRIPT_COUNT_OF(range)) && diagnostics::count(&lexed.diagnostics) == 0);
     _destroy(&lexed);
 }
 
@@ -211,14 +211,14 @@ static void keywords_and_reserved_words(test::context_t *context)
         _lexed_t lexed = {};
         _lex(context, text, &lexed);
         const kind_t kinds[] = {expected, kind_t::identifier, kind_t::end};
-        all = lexed.lexed && _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds));
+        all = lexed.lexed && _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds));
         _destroy(&lexed);
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
     _lexed_t lexed = {};
     _lex(context, "_ _x x_ async await and not or Match", &lexed);
     const kind_t kinds[] = {kind_t::blank, kind_t::identifier, kind_t::identifier, kind_t::keyword_async, kind_t::keyword_await, kind_t::keyword_and, kind_t::keyword_not, kind_t::keyword_or, kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, lexed.lexed && _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds)));
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds)));
     _destroy(&lexed);
 }
 
@@ -228,7 +228,7 @@ static void integer_literals_and_their_errors(test::context_t *context)
 {
     _lexed_t lexed = {};
     _lex(context, "0 1_000 0xFF_ff 0b1010 340282366920938463463374607431768211455", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
     const uint64_t lows[] = {0, 1000, 0xFFFF, 10, UINT64_MAX};
     bool values = true;
     for (uint32_t index = 0; index < 5; index++)
@@ -237,7 +237,7 @@ static void integer_literals_and_their_errors(test::context_t *context)
         core::uint128_t value = core::at(&lexed.tokens.integers, token.payload);
         values = values && syntax::kind(token) == kind_t::integer && value.low == lows[index] && value.high == (index == 4 ? UINT64_MAX : 0);
     }
-    PYCO_CHECK(context, values);
+    PYCO_SCRIPT_CHECK(context, values);
     _destroy(&lexed);
     struct case_t
     {
@@ -266,20 +266,20 @@ static void integer_literals_and_their_errors(test::context_t *context)
         }
         _destroy(&lexed);
     }
-    PYCO_CHECK(context, caught);
+    PYCO_SCRIPT_CHECK(context, caught);
     // In hex, `E` is a digit, so the sign after it is an operator: `0x1E+5` is three tokens.
     _lex(context, "0x1E+5", &lexed);
     const kind_t hex[] = {kind_t::integer, kind_t::plus, kind_t::integer, kind_t::end};
-    PYCO_CHECK(context, lexed.lexed && _kinds_are(&lexed, hex, PYCO_COUNT_OF(hex)) && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _kinds_are(&lexed, hex, PYCO_SCRIPT_COUNT_OF(hex)) && diagnostics::count(&lexed.diagnostics) == 0);
     _destroy(&lexed);
     // The fixes: a machine one where it is certain, a manual one for the leading zero.
     _lex(context, "1__0", &lexed);
     diagnostics::diagnostic_t separator = diagnostics::diagnostic(&lexed.diagnostics, 0);
-    PYCO_CHECK(context, separator.fixes.count == 1 && separator.fixes.data[0].applicability == diagnostics::applicability_t::machine && _is(separator.fixes.data[0].edits.data[0].replacement, ""));
+    PYCO_SCRIPT_CHECK(context, separator.fixes.count == 1 && separator.fixes.data[0].applicability == diagnostics::applicability_t::machine && _is(separator.fixes.data[0].edits.data[0].replacement, ""));
     _destroy(&lexed);
     _lex(context, "0XFF", &lexed);
     diagnostics::diagnostic_t upper = diagnostics::diagnostic(&lexed.diagnostics, 0);
-    PYCO_CHECK(context, upper.fixes.count == 1 && _is(upper.fixes.data[0].edits.data[0].replacement, "0x"));
+    PYCO_SCRIPT_CHECK(context, upper.fixes.count == 1 && _is(upper.fixes.data[0].edits.data[0].replacement, "0x"));
     _destroy(&lexed);
     // The leading zeros' fix takes them with the separators among and after them, and leaves at least one digit:
     // what it leaves is `fixed`, which lexes clean.
@@ -331,17 +331,17 @@ static void integer_literals_and_their_errors(test::context_t *context)
         }
         fixed = fixed && right;
     }
-    PYCO_CHECK(context, fixed);
+    PYCO_SCRIPT_CHECK(context, fixed);
 }
 
 static void float_literals_and_their_errors(test::context_t *context)
 {
     _lexed_t lexed = {};
     _lex(context, "1.5e-3 2_000.0 1e9", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
-    PYCO_CHECK(context, syntax::kind(_token(&lexed, 0)) == kind_t::floating && core::round_to_float64(core::at(&lexed.tokens.floats, _token(&lexed, 0).payload)) == 1.5e-3);
-    PYCO_CHECK(context, core::round_to_float64(core::at(&lexed.tokens.floats, _token(&lexed, 1).payload)) == 2000.0);
-    PYCO_CHECK(context, core::round_to_float32(core::at(&lexed.tokens.floats, _token(&lexed, 2).payload)) == 1e9f);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_CHECK(context, syntax::kind(_token(&lexed, 0)) == kind_t::floating && core::round_to_float64(core::at(&lexed.tokens.floats, _token(&lexed, 0).payload)) == 1.5e-3);
+    PYCO_SCRIPT_CHECK(context, core::round_to_float64(core::at(&lexed.tokens.floats, _token(&lexed, 1).payload)) == 2000.0);
+    PYCO_SCRIPT_CHECK(context, core::round_to_float32(core::at(&lexed.tokens.floats, _token(&lexed, 2).payload)) == 1e9f);
     _destroy(&lexed);
     struct case_t
     {
@@ -382,11 +382,11 @@ static void float_literals_and_their_errors(test::context_t *context)
         }
         _destroy(&lexed);
     }
-    PYCO_CHECK(context, caught);
+    PYCO_SCRIPT_CHECK(context, caught);
     // After a name or a closer, `.` is a member's: `a.5` is a name, a dot and a number.
     _lex(context, "a.5", &lexed);
     const kind_t member[] = {kind_t::identifier, kind_t::dot, kind_t::integer, kind_t::end};
-    PYCO_CHECK(context, lexed.lexed && _kinds_are(&lexed, member, PYCO_COUNT_OF(member)));
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _kinds_are(&lexed, member, PYCO_SCRIPT_COUNT_OF(member)));
     _destroy(&lexed);
 }
 
@@ -401,11 +401,11 @@ static void strings_and_their_escapes(test::context_t *context)
 {
     _lexed_t lexed = {};
     _lex(context, "\"tab:\\t, quote:\\\", \\x41\\u{2603}\\0\\\\ \t raw\"", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
-    PYCO_CHECK(context, syntax::kind(_token(&lexed, 0)) == kind_t::string);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_CHECK(context, syntax::kind(_token(&lexed, 0)) == kind_t::string);
     core::string_view_t value = _string_value(&lexed, 0);
     const char expected[] = "tab:\t, quote:\", A\xE2\x98\x83\0\\ \t raw";
-    PYCO_CHECK(context, core::equal(value, {.data = expected, .length = sizeof(expected) - 1}));
+    PYCO_SCRIPT_CHECK(context, core::equal(value, {.data = expected, .length = sizeof(expected) - 1}));
     _destroy(&lexed);
     struct case_t
     {
@@ -436,14 +436,14 @@ static void strings_and_their_escapes(test::context_t *context)
         }
         _destroy(&lexed);
     }
-    PYCO_CHECK(context, caught);
+    PYCO_SCRIPT_CHECK(context, caught);
     // An unterminated string: E0112 at its quote, the string ends at the line, and the next line lexes as before.
     _lex(context, "name := \"player\nreturn name\n", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed);
-    PYCO_CHECK(context, _one_at(&lexed, code_t::e0112, "\""));
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed);
+    PYCO_SCRIPT_CHECK(context, _one_at(&lexed, code_t::e0112, "\""));
     const kind_t kinds[] = {kind_t::identifier, kind_t::colon_equal, kind_t::string, kind_t::keyword_return, kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds)) && (_token(&lexed, 2).flags & syntax::TOKEN_ERROR) && (_token(&lexed, 3).flags & syntax::TOKEN_LINE_BREAK_BEFORE));
-    PYCO_CHECK(context, _is(_string_value(&lexed, 2), "player"));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds)) && (_token(&lexed, 2).flags & syntax::TOKEN_ERROR) && (_token(&lexed, 3).flags & syntax::TOKEN_LINE_BREAK_BEFORE));
+    PYCO_SCRIPT_CHECK(context, _is(_string_value(&lexed, 2), "player"));
     _destroy(&lexed);
 }
 
@@ -451,15 +451,15 @@ static void interpolations_are_template_tokens(test::context_t *context)
 {
     _lexed_t lexed = {};
     _lex(context, "\"a {b + c:.2} d {e} {{x}}\"", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
     const kind_t kinds[] = {kind_t::string_head, kind_t::identifier, kind_t::plus, kind_t::identifier, kind_t::format_specifier, kind_t::string_middle, kind_t::identifier, kind_t::string_tail, kind_t::end};
-    PYCO_CHECK(context, _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds)));
-    PYCO_CHECK(context, _is(_string_value(&lexed, 0), "a ") && _is(_string_value(&lexed, 5), " d ") && _is(_string_value(&lexed, 7), " {x}"));
-    PYCO_CHECK(context, _is(_text_of(&lexed, 4), ".2"));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds)));
+    PYCO_SCRIPT_CHECK(context, _is(_string_value(&lexed, 0), "a ") && _is(_string_value(&lexed, 5), " d ") && _is(_string_value(&lexed, 7), " {x}"));
+    PYCO_SCRIPT_CHECK(context, _is(_text_of(&lexed, 4), ".2"));
     _destroy(&lexed);
     // Brackets and braces inside an interpolation are counted, and a string inside one may interpolate too.
     _lex(context, "\"{point { .x = [1, 2][0] }} {\"in {n}\"}\"", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
     const kind_t nested[] = {
         kind_t::string_head,
         kind_t::identifier,
@@ -483,11 +483,11 @@ static void interpolations_are_template_tokens(test::context_t *context)
         kind_t::string_tail,
         kind_t::end,
     };
-    PYCO_CHECK(context, _kinds_are(&lexed, nested, PYCO_COUNT_OF(nested)));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, nested, PYCO_SCRIPT_COUNT_OF(nested)));
     _destroy(&lexed);
     // A `:` inside brackets is a map literal's, not the start of a format specifier.
     _lex(context, "\"{[\"a\": 1][\"a\"]:3}\"", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
     const kind_t mapped[] = {
         kind_t::string_head,
         kind_t::left_bracket,
@@ -502,33 +502,33 @@ static void interpolations_are_template_tokens(test::context_t *context)
         kind_t::string_tail,
         kind_t::end,
     };
-    PYCO_CHECK(context, _kinds_are(&lexed, mapped, PYCO_COUNT_OF(mapped)) && _is(_text_of(&lexed, 9), "3"));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, mapped, PYCO_SCRIPT_COUNT_OF(mapped)) && _is(_text_of(&lexed, 9), "3"));
     _destroy(&lexed);
     // An empty interpolation: E0116 at both braces, and the string stays one token.
     _lex(context, "\"value: {}\"", &lexed);
-    PYCO_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0116, "{}") && lexed.tokens.tokens.count == 2);
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0116, "{}") && lexed.tokens.tokens.count == 2);
     _destroy(&lexed);
     // Unclosed on its line: E0116 at the `{`, and the whole string folds into one error token, so the parser sees
     // no half expression; the next line is untouched.
     _lex(context, "x := \"a {b + \nreturn x\n", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed);
-    PYCO_CHECK(context, _one_at(&lexed, code_t::e0116, "{"));
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed);
+    PYCO_SCRIPT_CHECK(context, _one_at(&lexed, code_t::e0116, "{"));
     const kind_t folded[] = {kind_t::identifier, kind_t::colon_equal, kind_t::string, kind_t::keyword_return, kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, _kinds_are(&lexed, folded, PYCO_COUNT_OF(folded)) && (_token(&lexed, 2).flags & syntax::TOKEN_ERROR));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, folded, PYCO_SCRIPT_COUNT_OF(folded)) && (_token(&lexed, 2).flags & syntax::TOKEN_ERROR));
     _destroy(&lexed);
     // A `#` inside an interpolation starts a comment (R5): E0116, with a note and a label naming the `#`.
     _lex(context, "\"count: {count # how many}\"", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && _one_at(&lexed, code_t::e0116, "{"));
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && _one_at(&lexed, code_t::e0116, "{"));
     diagnostics::diagnostic_t comment = diagnostics::diagnostic(&lexed.diagnostics, 0);
-    PYCO_CHECK(context, comment.notes.count == 1 && comment.labels.count == 1 && _is(source::text(&lexed.registry, comment.labels.data[0].range), "#"));
+    PYCO_SCRIPT_CHECK(context, comment.notes.count == 1 && comment.labels.count == 1 && _is(source::text(&lexed.registry, comment.labels.data[0].range), "#"));
     _destroy(&lexed);
     // An unterminated string inside an interpolation: E0112 says why, and the interpolation folds without an E0116.
     _lex(context, "\"a {\"b\nnext\n", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed);
     const code_t codes[] = {code_t::e0112};
-    PYCO_CHECK(context, _codes_are(&lexed, codes, 1));
+    PYCO_SCRIPT_CHECK(context, _codes_are(&lexed, codes, 1));
     const kind_t after[] = {kind_t::string, kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, _kinds_are(&lexed, after, PYCO_COUNT_OF(after)));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, after, PYCO_SCRIPT_COUNT_OF(after)));
     _destroy(&lexed);
 }
 
@@ -553,21 +553,21 @@ static void interpolations_nest_sixteen_deep(test::context_t *context)
         text[length] = 0;
         _lexed_t lexed = {};
         _lex(context, text, &lexed);
-        PYCO_REQUIRE(context, lexed.lexed);
+        PYCO_SCRIPT_REQUIRE(context, lexed.lexed);
         if (depth == 16)
         {
-            PYCO_CHECK_EQUAL(context, diagnostics::count(&lexed.diagnostics), 0u);
+            PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::count(&lexed.diagnostics), 0u);
         }
         else
         {
-            PYCO_CHECK(context, diagnostics::count(&lexed.diagnostics) == 1 && diagnostics::diagnostic(&lexed.diagnostics, 0).code == code_t::e9906);
+            PYCO_SCRIPT_CHECK(context, diagnostics::count(&lexed.diagnostics) == 1 && diagnostics::diagnostic(&lexed.diagnostics, 0).code == code_t::e9906);
             if (diagnostics::count(&lexed.diagnostics) == 1)
             {
                 source::position_t position = source::position(&lexed.registry, diagnostics::diagnostic(&lexed.diagnostics, 0).range.start);
-                PYCO_CHECK_EQUAL(context, position.offset, 33u); // the 17th `{`: offsets 1, 3, ..., 33
+                PYCO_SCRIPT_CHECK_EQUAL(context, position.offset, 33u); // the 17th `{`: offsets 1, 3, ..., 33
             }
             const kind_t folded[] = {kind_t::string, kind_t::end};
-            PYCO_CHECK(context, _kinds_are(&lexed, folded, PYCO_COUNT_OF(folded)));
+            PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, folded, PYCO_SCRIPT_COUNT_OF(folded)));
         }
         _destroy(&lexed);
     }
@@ -604,7 +604,7 @@ static void a_folded_string_keeps_what_came_before_it(test::context_t *context)
     {
         _lexed_t lexed = {};
         _lex(context, item.source, &lexed);
-        bool right = lexed.lexed && diagnostics::count(&lexed.diagnostics) == 1 && diagnostics::diagnostic(&lexed.diagnostics, 0).code == item.code && _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds));
+        bool right = lexed.lexed && diagnostics::count(&lexed.diagnostics) == 1 && diagnostics::diagnostic(&lexed.diagnostics, 0).code == item.code && _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds));
         right = right && _token(&lexed, 3).flags == (before | syntax::TOKEN_ERROR) && (_token(&lexed, 4).flags & syntax::TOKEN_LINE_BREAK_BEFORE);
         right = right && lexed.tokens.documentation.count == 1 && lexed.tokens.documentation.data[0].token == 3 && _is(source::text(&lexed.registry, lexed.tokens.documentation.data[0].range), "# The string.");
         if (!right)
@@ -614,15 +614,15 @@ static void a_folded_string_keeps_what_came_before_it(test::context_t *context)
         kept = kept && right;
         _destroy(&lexed);
     }
-    PYCO_CHECK(context, kept);
+    PYCO_SCRIPT_CHECK(context, kept);
     // The string starts after `:=` on its line, so no break before it, though the comment inside ends a line.
     _lexed_t lexed = {};
     _lex(context, "x := \"a {b /*\n*/\nnext\n", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed);
     const code_t codes[] = {code_t::e0116, code_t::e0120};
     const kind_t inside[] = {kind_t::identifier, kind_t::colon_equal, kind_t::string, kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, _codes_are(&lexed, codes, PYCO_COUNT_OF(codes)) && _kinds_are(&lexed, inside, PYCO_COUNT_OF(inside)));
-    PYCO_CHECK(context, lexed.tokens.tokens.count == 5 && _token(&lexed, 2).flags == syntax::TOKEN_ERROR && (_token(&lexed, 3).flags & syntax::TOKEN_LINE_BREAK_BEFORE));
+    PYCO_SCRIPT_CHECK(context, _codes_are(&lexed, codes, PYCO_SCRIPT_COUNT_OF(codes)) && _kinds_are(&lexed, inside, PYCO_SCRIPT_COUNT_OF(inside)));
+    PYCO_SCRIPT_CHECK(context, lexed.tokens.tokens.count == 5 && _token(&lexed, 2).flags == syntax::TOKEN_ERROR && (_token(&lexed, 3).flags & syntax::TOKEN_LINE_BREAK_BEFORE));
     _destroy(&lexed);
 }
 
@@ -630,27 +630,27 @@ static void character_literals(test::context_t *context)
 {
     _lexed_t lexed = {};
     _lex(context, "'A' '\\n' '\xC3\xA9' '\\'' '\"'", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
     const uint32_t values[] = {'A', '\n', 0xE9, '\'', '"'};
     bool all = true;
     for (uint32_t index = 0; index < 5; index++)
     {
         all = all && syntax::kind(_token(&lexed, index)) == kind_t::character && _token(&lexed, index).payload == values[index];
     }
-    PYCO_CHECK(context, all);
+    PYCO_SCRIPT_CHECK(context, all);
     _destroy(&lexed);
     _lex(context, "answer := 'yes'", &lexed);
-    PYCO_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0117, "'yes'"));
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0117, "'yes'"));
     diagnostics::diagnostic_t many = diagnostics::diagnostic(&lexed.diagnostics, 0);
-    PYCO_CHECK(context, many.fixes.count == 1 && many.fixes.data[0].edits.count == 2 && many.fixes.data[0].applicability == diagnostics::applicability_t::manual);
+    PYCO_SCRIPT_CHECK(context, many.fixes.count == 1 && many.fixes.data[0].edits.count == 2 && many.fixes.data[0].applicability == diagnostics::applicability_t::manual);
     _destroy(&lexed);
     _lex(context, "x := ''", &lexed);
-    PYCO_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0118, "''"));
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0118, "''"));
     _destroy(&lexed);
     _lex(context, "x := 'a\ny", &lexed);
-    PYCO_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0118, "'a"));
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0118, "'a"));
     const kind_t kinds[] = {kind_t::identifier, kind_t::colon_equal, kind_t::character, kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds)));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds)));
     _destroy(&lexed);
 }
 
@@ -670,15 +670,15 @@ static void documentation_runs_attach_to_what_follows(test::context_t *context)
          "@note\n"
          "# At the end of the file: nothing.\n",
          &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
-    PYCO_REQUIRE(context, lexed.tokens.documentation.count == 2);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_REQUIRE(context, lexed.tokens.documentation.count == 2);
     const syntax::documentation_t &first = lexed.tokens.documentation.data[0];
     const syntax::documentation_t &second = lexed.tokens.documentation.data[1];
-    PYCO_CHECK(context, first.token == 0 && _is(source::text(&lexed.registry, first.range), "# The square.\n# Of a value."));
-    PYCO_CHECK(context, syntax::kind(_token(&lexed, second.token)) == kind_t::at && _is(source::text(&lexed.registry, second.range), "# Above an annotation."));
-    PYCO_CHECK(context, (_token(&lexed, 0).flags & syntax::TOKEN_DOCUMENTED) && !(_token(&lexed, 3).flags & syntax::TOKEN_DOCUMENTED));
+    PYCO_SCRIPT_CHECK(context, first.token == 0 && _is(source::text(&lexed.registry, first.range), "# The square.\n# Of a value."));
+    PYCO_SCRIPT_CHECK(context, syntax::kind(_token(&lexed, second.token)) == kind_t::at && _is(source::text(&lexed.registry, second.range), "# Above an annotation."));
+    PYCO_SCRIPT_CHECK(context, (_token(&lexed, 0).flags & syntax::TOKEN_DOCUMENTED) && !(_token(&lexed, 3).flags & syntax::TOKEN_DOCUMENTED));
     // `cube` has a blank line before it, and so no documentation, but the flag says the blank line was there.
-    PYCO_CHECK(context, syntax::kind(_token(&lexed, 3)) == kind_t::identifier && (_token(&lexed, 3).flags & syntax::TOKEN_BLANK_LINE_BEFORE));
+    PYCO_SCRIPT_CHECK(context, syntax::kind(_token(&lexed, 3)) == kind_t::identifier && (_token(&lexed, 3).flags & syntax::TOKEN_BLANK_LINE_BEFORE));
     _destroy(&lexed);
 }
 
@@ -686,19 +686,19 @@ static void other_languages_comments(test::context_t *context)
 {
     _lexed_t lexed = {};
     _lex(context, "a // the C spelling\nb", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && _one_at(&lexed, code_t::e0120, "//"));
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && _one_at(&lexed, code_t::e0120, "//"));
     diagnostics::diagnostic_t line = diagnostics::diagnostic(&lexed.diagnostics, 0);
-    PYCO_CHECK(context, line.fixes.count == 1 && _is(line.fixes.data[0].edits.data[0].replacement, "#"));
+    PYCO_SCRIPT_CHECK(context, line.fixes.count == 1 && _is(line.fixes.data[0].edits.data[0].replacement, "#"));
     const kind_t kinds[] = {kind_t::identifier, kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, _kinds_are(&lexed, kinds, PYCO_COUNT_OF(kinds)));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, kinds, PYCO_SCRIPT_COUNT_OF(kinds)));
     _destroy(&lexed);
     // On one line with nothing after it, `/* */` is fixed to `#`; over lines, it is read to its end, with no fix.
     _lex(context, "a /* one */\nb /* over\nlines */ c", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 2);
-    PYCO_CHECK(context, diagnostics::diagnostic(&lexed.diagnostics, 0).fixes.count == 1 && diagnostics::diagnostic(&lexed.diagnostics, 0).fixes.data[0].edits.count == 2);
-    PYCO_CHECK(context, diagnostics::diagnostic(&lexed.diagnostics, 1).fixes.count == 0);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 2);
+    PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&lexed.diagnostics, 0).fixes.count == 1 && diagnostics::diagnostic(&lexed.diagnostics, 0).fixes.data[0].edits.count == 2);
+    PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&lexed.diagnostics, 1).fixes.count == 0);
     const kind_t block[] = {kind_t::identifier, kind_t::identifier, kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, _kinds_are(&lexed, block, PYCO_COUNT_OF(block)) && (_token(&lexed, 2).flags & syntax::TOKEN_LINE_BREAK_BEFORE));
+    PYCO_SCRIPT_CHECK(context, _kinds_are(&lexed, block, PYCO_SCRIPT_COUNT_OF(block)) && (_token(&lexed, 2).flags & syntax::TOKEN_LINE_BREAK_BEFORE));
     _destroy(&lexed);
 }
 
@@ -710,7 +710,7 @@ static void source_text_errors_are_one_each(test::context_t *context)
     // A byte order mark at the start is skipped.
     _lex(context, "\xEF\xBB\xBFx", &lexed);
     const kind_t bom[] = {kind_t::identifier, kind_t::end};
-    PYCO_CHECK(context, lexed.lexed && _kinds_are(&lexed, bom, PYCO_COUNT_OF(bom)) && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _kinds_are(&lexed, bom, PYCO_SCRIPT_COUNT_OF(bom)) && diagnostics::count(&lexed.diagnostics) == 0);
     _destroy(&lexed);
     struct case_t
     {
@@ -743,19 +743,19 @@ static void source_text_errors_are_one_each(test::context_t *context)
         }
         _destroy(&lexed);
     }
-    PYCO_CHECK(context, caught);
+    PYCO_SCRIPT_CHECK(context, caught);
     // A name with non-ASCII in it keeps it, so its declaration and its use still agree.
     _lex(context, "na\xC3\xAFve := na\xC3\xAFve", &lexed);
-    PYCO_CHECK(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 2 && _token(&lexed, 0).payload == _token(&lexed, 2).payload);
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 2 && _token(&lexed, 0).payload == _token(&lexed, 2).payload);
     _destroy(&lexed);
     // `;` is a token with no diagnostic of the lexer's: E0106, or E0411 in a C-style `for` header, is the parser's.
     _lex(context, "first := 1; second := 2", &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
-    PYCO_CHECK(context, syntax::kind(_token(&lexed, 3)) == kind_t::semicolon);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0);
+    PYCO_SCRIPT_CHECK(context, syntax::kind(_token(&lexed, 3)) == kind_t::semicolon);
     _destroy(&lexed);
     // A lone carriage return ends a line, with a machine fix to a line feed.
     _lex(context, "a\rb", &lexed);
-    PYCO_CHECK(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 1 && (_token(&lexed, 1).flags & syntax::TOKEN_LINE_BREAK_BEFORE) && _is(diagnostics::diagnostic(&lexed.diagnostics, 0).fixes.data[0].edits.data[0].replacement, "\n"));
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 1 && (_token(&lexed, 1).flags & syntax::TOKEN_LINE_BREAK_BEFORE) && _is(diagnostics::diagnostic(&lexed.diagnostics, 0).fixes.data[0].edits.data[0].replacement, "\n"));
     _destroy(&lexed);
 }
 
@@ -764,7 +764,7 @@ static void the_ten_thousand_first_lexical_error_is_e9905(test::context_t *conte
     // E9905 from a generated source: 10,001 separate runs of an unexpected character, `$ $ $ ...`.
     const uint32_t runs = diagnostics::DIAGNOSTIC_MAXIMUM_COUNT + 1;
     char *text = static_cast<char *>(core::allocate(context->allocator, 2 * runs, 1));
-    PYCO_REQUIRE(context, text != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, text != nullptr);
     for (uint32_t index = 0; index < runs; index++)
     {
         text[2 * index] = '$';
@@ -772,11 +772,11 @@ static void the_ten_thousand_first_lexical_error_is_e9905(test::context_t *conte
     }
     _lexed_t lexed = {};
     _lex(context, {.data = text, .length = 2 * runs}, &lexed);
-    PYCO_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == runs);
+    PYCO_SCRIPT_REQUIRE(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == runs);
     diagnostics::diagnostic_t last_kept = diagnostics::diagnostic(&lexed.diagnostics, runs - 2);
     diagnostics::diagnostic_t limit = diagnostics::diagnostic(&lexed.diagnostics, runs - 1);
-    PYCO_CHECK(context, last_kept.code == code_t::e0105 && source::position(&lexed.registry, last_kept.range.start).offset == 2 * (runs - 2));
-    PYCO_CHECK(context, limit.code == code_t::e9905 && source::position(&lexed.registry, limit.range.start).offset == 2 * (runs - 1));
+    PYCO_SCRIPT_CHECK(context, last_kept.code == code_t::e0105 && source::position(&lexed.registry, last_kept.range.start).offset == 2 * (runs - 2));
+    PYCO_SCRIPT_CHECK(context, limit.code == code_t::e9905 && source::position(&lexed.registry, limit.range.start).offset == 2 * (runs - 1));
     _destroy(&lexed);
     core::free(context->allocator, text, 2 * runs, 1);
 }
@@ -788,7 +788,7 @@ static void lexer_refusal_is_reported(test::context_t *context)
     const char *source = "main :: function() string {\n    # doc\n    return \"a {b:.2} c {\"d {e}\"}\" + 'x' + 1.5\n}\n";
     _lexed_t reference = {};
     _lex(context, source, &reference);
-    PYCO_REQUIRE(context, reference.lexed);
+    PYCO_SCRIPT_REQUIRE(context, reference.lexed);
     bool clean = true;
     uint64_t fail_at = 1;
     for (; fail_at < 60; fail_at++)
@@ -797,7 +797,7 @@ static void lexer_refusal_is_reported(test::context_t *context)
         const allocator_t *allocator = core::allocator_of(&tracking);
         source::registry_t registry = {};
         uint32_t file = 0;
-        PYCO_REQUIRE(context, source::add_file(&registry, core::text("test.pyco"), core::text(source), 0, &file) == source::add_result_t::added);
+        PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("test.pyco"), core::text(source), 0, &file) == source::add_result_t::added);
         core::interner_t interner = {.allocator = allocator};
         diagnostics::list_t list = {};
         syntax::tokens_t tokens = {.allocator = allocator};
@@ -815,7 +815,7 @@ static void lexer_refusal_is_reported(test::context_t *context)
             break;
         }
     }
-    PYCO_CHECK(context, clean && fail_at > 3 && fail_at < 60);
+    PYCO_SCRIPT_CHECK(context, clean && fail_at > 3 && fail_at < 60);
     _destroy(&reference);
 }
 
@@ -870,7 +870,7 @@ static void lexer_survives_random_input(test::context_t *context)
         }
         _destroy(&lexed);
     }
-    PYCO_CHECK(context, sound);
+    PYCO_SCRIPT_CHECK(context, sound);
 }
 
 static const test::case_t CASES[] = {
@@ -910,5 +910,5 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
-    return test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+    return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

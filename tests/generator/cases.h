@@ -1,5 +1,5 @@
 #pragma once
-// tests/generator/cases.h - the cases of pyco-generator-tests by the file that holds them, and what they share.
+// tests/generator/cases.h - the cases of pyco-script-generator-tests by the file that holds them, and what they share.
 
 #include "oracle.h"
 
@@ -10,7 +10,7 @@
 // than the wall time it was calibrated on.
 constexpr uint64_t GENERATOR_INPUT_MILLISECONDS = 10000;
 // The input `--planted-slow-input=K` makes spin past that bound, on the processor, so the bound's check is held by a
-// ctest entry (pyco-generator-hang-is-bounded); UINT32_MAX when none.
+// ctest entry (pyco-script-generator-hang-is-bounded); UINT32_MAX when none.
 extern uint32_t planted_slow_input;
 // The fewest programs whose mix the fuzz holds to most returning (R2). About 9 in 100 do not return (003-10-1's 500k,
 // E9909 and the traps), so 20 programs, all guarded, fail it by chance about 3 times in a million.
@@ -25,23 +25,23 @@ constexpr uint32_t FLOAT_CONSTANT_PROGRAMS = 400;
 // The program `text` holds, as a corpus file holds one and print_program() prints it: main.pyco's text, then each
 // module's after a line `# file: <path>`, which is no part of either file. False when the allocator refused, or a path
 // is main.pyco or given twice.
-bool program_of_text(const pyco::allocator_t *allocator, pyco::core::string_view_t text, pyco::generator::program_t *program);
+bool program_of_text(const pyco_script::allocator_t *allocator, pyco_script::core::string_view_t text, pyco_script::generator::program_t *program);
 // `program` as program_of_text() reads it, appended to `text`; a file that does not end its last line has it ended,
 // so its text read back gains that newline. False when the allocator refused.
-bool text_of_program(const pyco::generator::program_t *program, pyco::core::array_t<char> *text);
+bool text_of_program(const pyco_script::generator::program_t *program, pyco_script::core::array_t<char> *text);
 // Prints text_of_program()'s text between a line `--- the program` and a line `---`.
-void print_program(const pyco::generator::program_t *program);
+void print_program(const pyco_script::generator::program_t *program);
 
 // generator_tests.cpp: the generator's table against the IR's, every production compiling, the fuzz with its census,
 // the pressure function, the reducer, the corpus, and the oracle against faults injected into it.
-void the_generators_table_is_the_irs(pyco::test::context_t *context);
-void every_production_compiles(pyco::test::context_t *context);
-void generated_programs_run_alike(pyco::test::context_t *context);
-void a_pressure_function_meets_e9909_or_compiles(pyco::test::context_t *context);
-void a_float_production_over_constants_is_taken_back(pyco::test::context_t *context);
-void the_reducer_keeps_the_failure(pyco::test::context_t *context);
-void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(pyco::test::context_t *context);
-void the_corpus_still_holds(pyco::test::context_t *context);
-void a_twins_entry_replays_as_a_side_pair(pyco::test::context_t *context);
-void a_corpus_file_holds_every_file_of_its_program(pyco::test::context_t *context);
-void the_oracle_reports_each_fault(pyco::test::context_t *context);
+void the_generators_table_is_the_irs(pyco_script::test::context_t *context);
+void every_production_compiles(pyco_script::test::context_t *context);
+void generated_programs_run_alike(pyco_script::test::context_t *context);
+void a_pressure_function_meets_e9909_or_compiles(pyco_script::test::context_t *context);
+void a_float_production_over_constants_is_taken_back(pyco_script::test::context_t *context);
+void the_reducer_keeps_the_failure(pyco_script::test::context_t *context);
+void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(pyco_script::test::context_t *context);
+void the_corpus_still_holds(pyco_script::test::context_t *context);
+void a_twins_entry_replays_as_a_side_pair(pyco_script::test::context_t *context);
+void a_corpus_file_holds_every_file_of_its_program(pyco_script::test::context_t *context);
+void the_oracle_reports_each_fault(pyco_script::test::context_t *context);

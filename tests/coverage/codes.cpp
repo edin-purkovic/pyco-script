@@ -1,16 +1,17 @@
-// tests/coverage/codes.cpp - pyco-coverage-codes, the coverage preset's tool (plans/003 10 R5): the VM's count of each
-// row's dispatches, as each process of the coverage run wrote it at exit (test.cpp, PYCO_CODE_COUNTS), summed over the
-// files named on its command line, and every row of the opcode table no process dispatched, named. Its figures are
-// printed, never asserted (R5, Q5); it fails only on a file it cannot read or a row the table does not have.
+// tests/coverage/codes.cpp - pyco-script-coverage-codes, the coverage preset's tool (plans/003 10 R5): the VM's count
+// of each row's dispatches, as each process of the coverage run wrote it at exit (test.cpp, PYCO_SCRIPT_CODE_COUNTS),
+// summed over the files named on its command line, and every row of the opcode table no process dispatched, named. Its
+// figures are printed, never asserted (R5, Q5); it fails only on a file it cannot read or a row the table does not
+// have.
 //
-//   pyco-coverage-codes <counts file>...
+//   pyco-script-coverage-codes <counts file>...
 
-#include <pyco/src/bytecode/bytecode.h>
+#include <pyco-script/src/bytecode/bytecode.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 constexpr uint32_t _ROWS_MOST = 512; // two pages of 256 codes
 
@@ -35,7 +36,7 @@ static bool _add_file(const char *path, uint64_t *counts)
     FILE *file = fopen(path, "r");
     if (!file)
     {
-        fprintf(stderr, "pyco-coverage-codes: %s cannot be read\n", path);
+        fprintf(stderr, "pyco-script-coverage-codes: %s cannot be read\n", path);
         return false;
     }
     char line[256];
@@ -52,7 +53,7 @@ static bool _add_file(const char *path, uint64_t *counts)
         }
         else
         {
-            fprintf(stderr, "pyco-coverage-codes: %s: a line naming no row of the table: %s", path, line);
+            fprintf(stderr, "pyco-script-coverage-codes: %s: a line naming no row of the table: %s", path, line);
         }
     }
     fclose(file);
@@ -64,7 +65,7 @@ int main(int argument_count, char **arguments)
     uint32_t rows = bytecode::opcode_count();
     if (argument_count < 2 || rows > _ROWS_MOST)
     {
-        fprintf(stderr, "usage: pyco-coverage-codes <counts file>...\n");
+        fprintf(stderr, "usage: pyco-script-coverage-codes <counts file>...\n");
         return 2;
     }
     uint64_t counts[_ROWS_MOST] = {};
@@ -80,8 +81,8 @@ int main(int argument_count, char **arguments)
     {
         dispatched += counts[row] > 0 ? 1 : 0;
     }
-    printf("pyco-coverage-codes: the VM dispatched %u of the table's %u rows, over %d processes\n", dispatched, rows, argument_count - 1);
-    printf("pyco-coverage-codes: the rows it never dispatched:");
+    printf("pyco-script-coverage-codes: the VM dispatched %u of the table's %u rows, over %d processes\n", dispatched, rows, argument_count - 1);
+    printf("pyco-script-coverage-codes: the rows it never dispatched:");
     for (uint32_t row = 0; row < rows; row++)
     {
         if (counts[row] == 0)

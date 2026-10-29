@@ -4,13 +4,13 @@
 //
 // A suite is tests/<suite>/run_tests.cpp. It writes its cases as functions, lists them in one table, and ends with
 //
-//     static const pyco::test::case_t CASES[] = {
+//     static const pyco_script::test::case_t CASES[] = {
 //         {"count_of_counts_elements", test_count_of_counts_elements},
 //     };
 //
 //     int main(int argument_count, char **arguments)
 //     {
-//         return pyco::test::run(CASES, PYCO_COUNT_OF(CASES), argument_count, arguments);
+//         return pyco_script::test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 //     }
 //
 // The table is written by hand: no static constructors register cases behind the reader's back. On the command line,
@@ -45,20 +45,20 @@
 //
 // Checks take the case's context first, like every function of a module takes its context:
 //
-//     PYCO_CHECK(context, count > 0);              records a failure and goes on
-//     PYCO_REQUIRE(context, buffer != nullptr);    records a failure and returns from the case
-//     PYCO_CHECK_EQUAL(context, count, 3);         records a failure and prints both values
+//     PYCO_SCRIPT_CHECK(context, count > 0);              records a failure and goes on
+//     PYCO_SCRIPT_REQUIRE(context, buffer != nullptr);    records a failure and returns from the case
+//     PYCO_SCRIPT_CHECK_EQUAL(context, count, 3);         records a failure and prints both values
 //
 // A failure whose text the case builds, or whose place is a line of some other file the case checks, is reported with
 // `test::fail_at(context, file, line, message)`: `__FILE__` and `__LINE__`, or the place in that file.
 //
-// PYCO_REQUIRE returns from the function it is written in, so it belongs in the case function itself. PYCO_CHECK_EQUAL
-// compares integers of any type, floats (with ==, so NaN is never equal to itself: check NaN with PYCO_CHECK), bools
-// and strings (by content). The expected value takes the actual value's type.
+// PYCO_SCRIPT_REQUIRE returns from the function it is written in, so it belongs in the case function itself.
+// PYCO_SCRIPT_CHECK_EQUAL compares integers of any type, floats (with ==, so NaN is never equal to itself: check NaN
+// with PYCO_SCRIPT_CHECK), bools and strings (by content). The expected value takes the actual value's type.
 
-#include <pyco/pyco.h>
+#include <pyco-script/pyco_script.h>
 
-namespace pyco
+namespace pyco_script
 {
     namespace test
     {
@@ -127,7 +127,7 @@ namespace pyco
         void join_thread(thread_t *thread); // waits for it to end
         // How many bytes of stack `function(argument)` takes: it runs on a thread whose stack, `size` bytes, is painted
         // first, and what it wrote over is what it used, the thread's own start included. The stack grows downward, as
-        // on every platform Pyco runs on. 0 when no thread or stack could be had.
+        // on every platform Pyco Script runs on. 0 when no thread or stack could be had.
         size_t stack_used(thread_function_t function, void *argument, size_t size);
         void sleep_microseconds(uint32_t microseconds); // at least that long; on Windows, to the millisecond above
         // Clocks, POSIX's or Win32's (unbuilt here, by hand), in nanoseconds from an origin of each clock's own, so
@@ -137,9 +137,9 @@ namespace pyco
         uint64_t wall_nanoseconds();
         uint64_t process_nanoseconds();
         // One thread's processor time, user and system, which another thread can read: a hang bound measured so ends
-        // an input that spins, as every hang in Pyco's code does, and never one the machine stalled, paging or not
-        // scheduling it (pyco-62's ruling at 10-3-2, after long runs sharing the machine lost three processes so). On
-        // macOS the thread's Mach port and thread_info, on Linux its processor clock, on Windows its handle and
+        // an input that spins, as every hang in Pyco Script's code does, and never one the machine stalled, paging or
+        // not scheduling it (pyco-62's ruling at 10-3-2, after long runs sharing the machine lost three processes so).
+        // On macOS the thread's Mach port and thread_info, on Linux its processor clock, on Windows its handle and
         // GetThreadTimes (unbuilt here, by hand). Released when no longer read. 0 when it can't be read.
         struct thread_clock_t
         {
@@ -247,7 +247,7 @@ namespace pyco
         template <typename T>
         void _format(char *text, uint32_t size, T value)
         {
-            static_assert(static_cast<T>(1) / static_cast<T>(2) == static_cast<T>(0), "PYCO_CHECK_EQUAL compares integers, floats, bools and strings");
+            static_assert(static_cast<T>(1) / static_cast<T>(2) == static_cast<T>(0), "PYCO_SCRIPT_CHECK_EQUAL compares integers, floats, bools and strings");
             if constexpr (static_cast<T>(-1) < static_cast<T>(1))
             {
                 _format_signed(text, size, static_cast<int64_t>(value));
@@ -281,17 +281,17 @@ namespace pyco
             return false;
         }
     } // namespace test
-} // namespace pyco
+} // namespace pyco_script
 
-#define PYCO_CHECK(context, expression) static_cast<void>(::pyco::test::_check((context), (expression), __FILE__, __LINE__, #expression))
+#define PYCO_SCRIPT_CHECK(context, expression) static_cast<void>(::pyco_script::test::_check((context), (expression), __FILE__, __LINE__, #expression))
 
-#define PYCO_REQUIRE(context, expression)                                                    \
-    do                                                                                       \
-    {                                                                                        \
-        if (!::pyco::test::_check((context), (expression), __FILE__, __LINE__, #expression)) \
-        {                                                                                    \
-            return;                                                                          \
-        }                                                                                    \
+#define PYCO_SCRIPT_REQUIRE(context, expression)                                                    \
+    do                                                                                              \
+    {                                                                                               \
+        if (!::pyco_script::test::_check((context), (expression), __FILE__, __LINE__, #expression)) \
+        {                                                                                           \
+            return;                                                                                 \
+        }                                                                                           \
     } while (0)
 
-#define PYCO_CHECK_EQUAL(context, actual, expected) static_cast<void>(::pyco::test::_check_equal((context), __FILE__, __LINE__, #actual, #expected, (actual), (expected)))
+#define PYCO_SCRIPT_CHECK_EQUAL(context, actual, expected) static_cast<void>(::pyco_script::test::_check_equal((context), __FILE__, __LINE__, #actual, #expected, (actual), (expected)))

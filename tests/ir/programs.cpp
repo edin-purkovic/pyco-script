@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 static bool _list(void *user_data, core::string_view_t directory, core::array_t<core::string_view_t> *paths)
 {
@@ -40,7 +40,7 @@ static bool _read(void *user_data, core::string_view_t path, core::string_view_t
 
 static bool _is_host_module(void *user_data, core::string_view_t path)
 {
-    PYCO_UNUSED(user_data);
+    PYCO_SCRIPT_UNUSED(user_data);
     return core::equal(path, core::text("test"));
 }
 
@@ -203,7 +203,7 @@ bool run_pass_on(built_program_t *built, ir::pass_t pass)
         built->built = ir::run_pass(&built->ir, function, pass);
         if (!built->built)
         {
-            PYCO_UNUSED(core::append(&built->violation, core::text("the pass could not grow its scratch")));
+            PYCO_SCRIPT_UNUSED(core::append(&built->violation, core::text("the pass could not grow its scratch")));
         }
         built->built = built->built && ir::verify(&built->ir, function, &built->violation) == ir::verified_t::held;
     }
@@ -214,7 +214,7 @@ bool optimizes_alike(test::context_t *context, built_program_t *built, const int
 {
     if (!built->built || built->ir.entry < 0)
     {
-        PYCO_UNUSED(core::append(difference, core::text("not built: ")) && core::append(difference, core::view(&built->violation)));
+        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("not built: ")) && core::append(difference, core::view(&built->violation)));
         return false;
     }
     // Capabilities are checked on the IR as built, and the passes only remove what a program uses (R8).
@@ -222,7 +222,7 @@ bool optimizes_alike(test::context_t *context, built_program_t *built, const int
     ir::capabilities_t optimized_uses = {};
     if (!ir::check_capabilities(&built->ir, ir::CAPABILITIES_BYTECODE, &built_uses) || built_uses.lacking != 0)
     {
-        PYCO_UNUSED(core::append(difference, core::text("bytecode lacks a capability the program uses, or the check refused")));
+        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("bytecode lacks a capability the program uses, or the check refused")));
         return false;
     }
     interpreter::outcome_t unoptimized = {.allocator = context->allocator};
@@ -230,12 +230,12 @@ bool optimizes_alike(test::context_t *context, built_program_t *built, const int
     bool alike = _run_main(built, limits, &unoptimized) == interpreter::ran_t::ran;
     if (alike && !optimize_program(built))
     {
-        PYCO_UNUSED(core::append(difference, core::text("not optimized: ")) && core::append(difference, core::view(&built->violation)));
+        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("not optimized: ")) && core::append(difference, core::view(&built->violation)));
         alike = false;
     }
     else if (alike && (!ir::check_capabilities(&built->ir, ir::CAPABILITIES_BYTECODE, &optimized_uses) || (optimized_uses.used & ~built_uses.used) != 0))
     {
-        PYCO_UNUSED(core::append(difference, core::text("the optimized program uses a capability the built one does not")));
+        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the optimized program uses a capability the built one does not")));
         alike = false;
     }
     else if (alike)
@@ -259,7 +259,7 @@ bool runs_as(test::context_t *context, const char *text, const interpreter::limi
     if (!same || !alike)
     {
         core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
-        PYCO_UNUSED(listing(&built, &shown));
+        PYCO_SCRIPT_UNUSED(listing(&built, &shown));
         printf("%s: %.*s%s%.*s\n%.*s", name, static_cast<int>(out.bytes.count), out.bytes.data, same ? "; optimized: " : "", static_cast<int>(difference.bytes.count), difference.bytes.data,
                static_cast<int>(shown.bytes.count), shown.bytes.data);
         core::destroy(&shown.bytes);

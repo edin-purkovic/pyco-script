@@ -4,14 +4,14 @@
 
 #include "cases.h"
 
-#include <pyco/src/api/api.h>
-#include <pyco/src/core/float_environment.h>
-#include <pyco/src/core/scalars.h>
+#include <pyco-script/src/api/api.h>
+#include <pyco-script/src/core/float_environment.h>
+#include <pyco-script/src/core/scalars.h>
 
 #include <stdio.h>
 #include <string.h>
 
-using namespace pyco;
+using namespace pyco_script;
 
 // Whether `text` holds `part`.
 static bool _contains(text_t text, const char *part)
@@ -35,22 +35,22 @@ void a_host_compiles_a_program_of_its_files(test::context_t *context)
 {
     // Compiled at both levels, its entry runs: the optimized program and the unoptimized give the same results.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
-    PYCO_REQUIRE(context, compiler != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
     for (uint32_t level = 0; level < 2 && machine; level++)
     {
         compiled_t compiled = compiled_t::none;
         program_t *program = compile_printed(compiler, SUM, {.root = {}, .files = {}, .required_entry = text_of("main"), .unoptimized = level == 0, .without_debug_info = false, .warnings_as_errors = false}, &compiled);
-        PYCO_CHECK(context, compiled == compiled_t::compiled && program != nullptr && diagnostic_count(compiler) == 0);
+        PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && program != nullptr && diagnostic_count(compiler) == 0);
         if (program)
         {
             function_t main = find(program, text_of("main"), {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1});
             value_t result = {};
-            PYCO_CHECK(context, call(machine, main, nullptr, 0, &result, 1) == call_status_t::returned && result.type == value_type_t::int32 && result.as.int32 == 5);
+            PYCO_SCRIPT_CHECK(context, call(machine, main, nullptr, 0, &result, 1) == call_status_t::returned && result.type == value_type_t::int32 && result.as.int32 == 5);
             destroy(program);
         }
     }
-    PYCO_CHECK(context, machine != nullptr);
+    PYCO_SCRIPT_CHECK(context, machine != nullptr);
     destroy(machine);
     destroy(compiler);
 }
@@ -60,24 +60,24 @@ void diagnostics_read_back_as_structs_text_and_json(test::context_t *context)
     // An undefined name: E0202 at its line and column, then the same rendered for people and as JSON; an index past the
     // list a zero diagnostic, the host's error as a value (V8); the next compile replaces them.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
-    PYCO_REQUIRE(context, compiler != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     compiled_t compiled = compiled_t::none;
     program_t *program = compile_printed(compiler, "main :: function() int {\n    return missing\n}\n", {}, &compiled);
-    PYCO_CHECK(context, compiled == compiled_t::failed && program == nullptr && diagnostic_count(compiler) == 1);
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::failed && program == nullptr && diagnostic_count(compiler) == 1);
     if (diagnostic_count(compiler) == 1)
     {
         diagnostic_t shown = diagnostic(compiler, 0);
-        PYCO_CHECK(context, same_text(shown.code, "E0202") && shown.severity == severity_t::error && same_text(shown.position.file, "main.pyco"));
-        PYCO_CHECK(context, shown.position.line == 2 && shown.position.column == 12 && shown.position.end_line == 2 && shown.position.end_column == 19 && shown.message.length > 0);
+        PYCO_SCRIPT_CHECK(context, same_text(shown.code, "E0202") && shown.severity == severity_t::error && same_text(shown.position.file, "main.pyco"));
+        PYCO_SCRIPT_CHECK(context, shown.position.line == 2 && shown.position.column == 12 && shown.position.end_line == 2 && shown.position.end_column == 19 && shown.message.length > 0);
     }
     diagnostic_t past = diagnostic(compiler, diagnostic_count(compiler));
-    PYCO_CHECK(context, past.code.length == 0 && past.message.length == 0 && past.position.line == 0 && past.position.file.length == 0);
+    PYCO_SCRIPT_CHECK(context, past.code.length == 0 && past.message.length == 0 && past.position.line == 0 && past.position.file.length == 0);
     text_t rendered = diagnostics_text(compiler);
     text_t json = diagnostics_json(compiler);
-    PYCO_CHECK(context, _contains(rendered, "E0202"));
-    PYCO_CHECK(context, json.length > 0 && json.data[0] == '{' && _contains(json, "\"E0202\""));
+    PYCO_SCRIPT_CHECK(context, _contains(rendered, "E0202"));
+    PYCO_SCRIPT_CHECK(context, json.length > 0 && json.data[0] == '{' && _contains(json, "\"E0202\""));
     program = compile_printed(compiler, SUM, {.root = {}, .files = {}, .required_entry = text_of("main"), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &compiled);
-    PYCO_CHECK(context, compiled == compiled_t::compiled && diagnostic_count(compiler) == 0);
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && diagnostic_count(compiler) == 0);
     destroy(program);
     destroy(compiler);
 }
@@ -86,12 +86,12 @@ void an_unsupported_construct_is_named(test::context_t *context)
 {
     // A construct beyond M3's subset, a struct, is neither an error nor a program: the compile names it.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
-    PYCO_REQUIRE(context, compiler != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     program_t *program = nullptr;
     const api_file_t file = {"main.pyco", "point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n"};
     const api_files_t files = {&file, 1};
     compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
-    PYCO_CHECK(context, compiled == compiled_t::unsupported && program == nullptr && same_text(unsupported_feature(compiler), "structs"));
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::unsupported && program == nullptr && same_text(unsupported_feature(compiler), "structs"));
     destroy(compiler);
 }
 
@@ -104,41 +104,41 @@ void one_text_compiles_as_its_files_do(test::context_t *context)
     // main.pyco or options.root; and an import from it finds no module, E1702.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     compiler_t *second = create_compiler({.allocator = context->allocator});
-    PYCO_REQUIRE(context, compiler != nullptr && second != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr && second != nullptr);
     const api_file_t file = {"main.pyco", WARNED};
     const api_files_t files = {&file, 1};
     program_t *from_files = nullptr;
     program_t *from_text = nullptr;
     compiled_t first_compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &from_files);
     compiled_t second_compiled = compile_text(second, text_of(WARNED), {}, &from_text);
-    PYCO_CHECK(context, first_compiled == compiled_t::compiled && second_compiled == compiled_t::compiled && from_files && from_text);
+    PYCO_SCRIPT_CHECK(context, first_compiled == compiled_t::compiled && second_compiled == compiled_t::compiled && from_files && from_text);
     if (from_files && from_text)
     {
         const bytecode::program_t *first_block = bytecode::program(&from_files->verified);
         const bytecode::program_t *second_block = bytecode::program(&from_text->verified);
-        PYCO_CHECK(context, first_block->size == second_block->size && memcmp(first_block->block, second_block->block, first_block->size) == 0);
+        PYCO_SCRIPT_CHECK(context, first_block->size == second_block->size && memcmp(first_block->block, second_block->block, first_block->size) == 0);
     }
-    PYCO_CHECK(context, diagnostic_count(compiler) > 0 && diagnostic_count(compiler) == diagnostic_count(second));
+    PYCO_SCRIPT_CHECK(context, diagnostic_count(compiler) > 0 && diagnostic_count(compiler) == diagnostic_count(second));
     for (uint32_t index = 0; index < diagnostic_count(compiler) && index < diagnostic_count(second); index++)
     {
         diagnostic_t one = diagnostic(compiler, index);
         diagnostic_t other = diagnostic(second, index);
-        PYCO_CHECK(context, one.severity == severity_t::warning && other.severity == severity_t::warning);
-        PYCO_CHECK(context, one.code.length == other.code.length && memcmp(one.code.data, other.code.data, one.code.length) == 0 && one.position.line == other.position.line && one.position.column == other.position.column);
+        PYCO_SCRIPT_CHECK(context, one.severity == severity_t::warning && other.severity == severity_t::warning);
+        PYCO_SCRIPT_CHECK(context, one.code.length == other.code.length && memcmp(one.code.data, other.code.data, one.code.length) == 0 && one.position.line == other.position.line && one.position.column == other.position.column);
     }
     text_t first_text = diagnostics_text(compiler);
     text_t second_text = diagnostics_text(second);
-    PYCO_CHECK(context, first_text.length > 0 && first_text.length == second_text.length && memcmp(first_text.data, second_text.data, first_text.length) == 0);
+    PYCO_SCRIPT_CHECK(context, first_text.length > 0 && first_text.length == second_text.length && memcmp(first_text.data, second_text.data, first_text.length) == 0);
     destroy(from_files);
     destroy(from_text);
     // Named by options.root, and an import of another module, which a one-text program has none of.
     program_t *imported = nullptr;
     compiled_t compiled = compile_text(second, text_of("import physics\n\nmain :: function() int {\n    return 0\n}\n"), {.root = text_of("game.pyco"), .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &imported);
-    PYCO_CHECK(context, compiled == compiled_t::failed && imported == nullptr && diagnostic_count(second) >= 1);
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::failed && imported == nullptr && diagnostic_count(second) >= 1);
     if (diagnostic_count(second) >= 1)
     {
         diagnostic_t shown = diagnostic(second, 0);
-        PYCO_CHECK(context, same_text(shown.code, "E1702") && same_text(shown.position.file, "game.pyco") && shown.position.line == 1 && shown.position.column == 8);
+        PYCO_SCRIPT_CHECK(context, same_text(shown.code, "E1702") && same_text(shown.position.file, "game.pyco") && shown.position.line == 1 && shown.position.column == 8);
     }
     destroy(second);
     destroy(compiler);
@@ -154,7 +154,7 @@ void compiling_runs_in_pycos_float_environment(test::context_t *context)
     // denormal; each equals the run of the same expression unfolded, and the host's register is as it was.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
-    PYCO_REQUIRE(context, compiler != nullptr && machine != nullptr);
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr && machine != nullptr);
     uint64_t host = core::float_control();
     uint64_t flushing = host | core::FLOAT_CONTROL_FLUSH_TO_ZERO | core::FLOAT_CONTROL_TOWARD_ZERO;
     core::set_float_control(flushing);
@@ -162,8 +162,8 @@ void compiling_runs_in_pycos_float_environment(test::context_t *context)
     program_t *program = compile_printed(compiler, FLOATS, {}, &compiled);
     uint64_t after = core::float_control();
     core::set_float_control(host);
-    PYCO_CHECK_EQUAL(context, after, flushing);
-    PYCO_CHECK(context, compiled == compiled_t::compiled && program != nullptr);
+    PYCO_SCRIPT_CHECK_EQUAL(context, after, flushing);
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && program != nullptr);
     if (program)
     {
         const value_type_t float64[] = {value_type_t::float64};
@@ -174,14 +174,14 @@ void compiling_runs_in_pycos_float_environment(test::context_t *context)
         value_t untiny = {};
         const value_t tenth[] = {{.type = value_type_t::float64, .as = {.float64 = 1.0}}, {.type = value_type_t::float64, .as = {.float64 = 10.0}}};
         const value_t small[] = {{.type = value_type_t::float64, .as = {.float64 = 1.0e-300}}, {.type = value_type_t::float64, .as = {.float64 = 1.0e-10}}};
-        PYCO_CHECK(context, call(machine, find(program, text_of("folded"), {.parameters = nullptr, .parameter_count = 0, .results = float64, .result_count = 1}), nullptr, 0, &folded, 1) == call_status_t::returned);
-        PYCO_CHECK(context, call(machine, find(program, text_of("unfolded"), {.parameters = pair, .parameter_count = 2, .results = float64, .result_count = 1}), tenth, 2, &unfolded, 1) == call_status_t::returned);
-        PYCO_CHECK(context, call(machine, find(program, text_of("tiny"), {.parameters = nullptr, .parameter_count = 0, .results = float64, .result_count = 1}), nullptr, 0, &tiny, 1) == call_status_t::returned);
-        PYCO_CHECK(context, call(machine, find(program, text_of("untiny"), {.parameters = pair, .parameter_count = 2, .results = float64, .result_count = 1}), small, 2, &untiny, 1) == call_status_t::returned);
-        PYCO_CHECK_EQUAL(context, core::to_bits<float64_t>(folded.as.float64), 0x3FB999999999999Aull);
-        PYCO_CHECK_EQUAL(context, core::to_bits<float64_t>(folded.as.float64), core::to_bits<float64_t>(unfolded.as.float64));
-        PYCO_CHECK(context, tiny.as.float64 != 0.0 && tiny.as.float64 < 2.2250738585072014e-308);
-        PYCO_CHECK_EQUAL(context, core::to_bits<float64_t>(tiny.as.float64), core::to_bits<float64_t>(untiny.as.float64));
+        PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("folded"), {.parameters = nullptr, .parameter_count = 0, .results = float64, .result_count = 1}), nullptr, 0, &folded, 1) == call_status_t::returned);
+        PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("unfolded"), {.parameters = pair, .parameter_count = 2, .results = float64, .result_count = 1}), tenth, 2, &unfolded, 1) == call_status_t::returned);
+        PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("tiny"), {.parameters = nullptr, .parameter_count = 0, .results = float64, .result_count = 1}), nullptr, 0, &tiny, 1) == call_status_t::returned);
+        PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("untiny"), {.parameters = pair, .parameter_count = 2, .results = float64, .result_count = 1}), small, 2, &untiny, 1) == call_status_t::returned);
+        PYCO_SCRIPT_CHECK_EQUAL(context, core::to_bits<float64_t>(folded.as.float64), 0x3FB999999999999Aull);
+        PYCO_SCRIPT_CHECK_EQUAL(context, core::to_bits<float64_t>(folded.as.float64), core::to_bits<float64_t>(unfolded.as.float64));
+        PYCO_SCRIPT_CHECK(context, tiny.as.float64 != 0.0 && tiny.as.float64 < 2.2250738585072014e-308);
+        PYCO_SCRIPT_CHECK_EQUAL(context, core::to_bits<float64_t>(tiny.as.float64), core::to_bits<float64_t>(untiny.as.float64));
         destroy(program);
     }
     destroy(machine);

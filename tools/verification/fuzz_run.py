@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+# tools/verification/fuzz_run.py: one long fuzz process, on the preset given (`sanitize` for the standing long fuzzes,
+# `release` for R3's), with any further arguments passed to the suite (a `--seed=N`), with --case-seconds=0, since a
+# long run passes the per-case limit (CLAUDE.md, "Nothing waits on stuck work"): in a session of its own under lldb
+# with a time limit, its survivors killed by path, and a timestamped progress log with a heartbeat every five minutes,
+# ending in RUN ENDED. long_fuzzes.py runs four of them per fuzz.
+# Usage: python3 -I tools/verification/fuzz_run.py <preset> <suite> <case> <iterations> <limit seconds> <log> [arg...]
+import os, signal, subprocess, sys, time
+
+preset, suite, case, iterations, limit, log_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6]
+extra = sys.argv[7:]
+tree = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+binary = os.path.join(tree, f"build/{preset}/bin/pyco-{suite}-tests")
+log = open(log_path, "w")
+
+def say(line):
+    log.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    log.flush()
+
+# Its own processes alone, by the binary and its whole command line, so runs of one binary side by side, each on its
+# own seed, never reap each other.
+def reap():
+    found = subprocess.run(["pgrep", "-f", " ".join([binary, case, f"--iterations={iterations}", "--case-seconds=0"] + extra)], capture_output=True, text=True).stdout.split()
+    for pid in found:
+        try:
+            os.kill(int(pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    return len(found)
+
+say(f"RUN BEGINS: {case} --iterations={iterations} on {preset}, limit {limit} s, --case-seconds=0" + "".join(" " + argument for argument in extra))
+command = ["perl", "-e", "alarm shift; exec @ARGV", str(limit), "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 8", "-k", "quit", "--", binary, case, f"--iterations={iterations}", "--case-seconds=0"] + extra
+started = time.time()
+process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, start_new_session=True, cwd=tree)
+output = []
+beat = started
+while True:
+    try:
+        out, _ = process.communicate(timeout=60)
+        output.append(out)
+        break
+    except subprocess.TimeoutExpired:
+        if time.time() - started > limit + 60:
+            os.killpg(process.pid, signal.SIGKILL)
+            out, _ = process.communicate()
+            output.append(out)
+            say("past its limit: its group killed")
+            break
+        if time.time() - beat >= 300:
+            beat = time.time()
+            say(f"running, {time.time() - started:.0f} s")
+killed = reap()
+text = "".join(output)
+for line in text.split("\n"):
+    # The suite's lines, and a fuzz's own failure lines ("the API fuzz, seed N, iteration M: ..."), which part 4's API
+    # failure showed this filter dropping; and the coverage-guided engine's ("pyco-fuzzer: ..."), its end line the
+    # inputs a run ran, which 10-3-2's release runs showed it dropping.
+    if line.startswith(f"pyco-{suite}-tests:") or line.startswith("pyco-fuzzer:") or (line.startswith("the ") and ", seed " in line) or line.startswith("FAIL") or "stop reason" in line or "PYCO_ASSERT" in line or "runtime error" in line or "ERROR: AddressSanitizer" in line or "exited with status" in line:
+        say(line.strip())
+if killed:
+    say(f"{killed} process(es) of the binary left behind, killed")
+say(f"RUN ENDED: {case} after {time.time() - started:.0f} s")

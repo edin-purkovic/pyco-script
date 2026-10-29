@@ -1,0 +1,91 @@
+#!/bin/bash
+# tools/verification/presets.sh: the presets, each from an empty build directory, after the preflight on the tree
+# itself (the column check; nothing is built past a failure): configure, build with -j 4, every suite under lldb with a
+# time limit and --case-times, the VM suite's figures, the parser's, the checker's, the builder's and codegen's stacks
+# at the nesting limit, then ctest. debug, dev, release, sanitize, then debug-switch (plans/003 09 R1), which runs the
+# suites linking vm::run, from nm, and their ctest entries, then fuzz (plans/003 10 R16), then coverage's one entry.
+# One preset at a time, alone (CLAUDE.md: they time things).
+# Usage: bash tools/verification/presets.sh <log directory> <title> [suite argument...], e.g. --case-seconds=0.
+# SUITES="api ..." runs those suites alone, without the stacks, and CTEST_REGEX limits ctest to its entries.
+# The log directory holds every log; build/<preset> is the repository's own. Crash reports are counted by our
+# binaries' exact names.
+set -u
+mkdir -p "$1" || exit 1
+LOGS=$(cd "$1" && pwd); TITLE="$2"; shift 2; extra=("$@")
+cd "$(dirname "$0")/../.." || exit 1
+if ! python3 -I tools/verification/preflight.py "$PWD" > "$LOGS/preflight.log" 2>&1; then
+    cat "$LOGS/preflight.log"
+    echo "the preflight failed: no run"
+    exit 1
+fi
+stamp() { while IFS= read -r line; do echo "$(date '+%Y-%m-%d %H:%M:%S') $line"; done; }
+# CLAUDE.md, "Nothing waits on stuck work": each run in a process group of its own, and any process of its binary left
+# behind, which debugserver starts in another group, killed by path and counted: its full path in this tree, anchored,
+# so no other project's process of the same name is ever matched (CLAUDE.md, pyco-62's rule at 10-3-2).
+reap() {
+    path="$PWD/$1"
+    left=$(pgrep -f "^$path" | wc -l | tr -d ' ')
+    [ "$left" != "0" ] && pkill -9 -f "^$path" && echo "  $left process(es) of $path left behind, killed"
+    return 0
+}
+exec > >(stamp) 2>&1
+echo "RUN BEGINS: the presets, $TITLE, this log; $(tail -1 "$LOGS/preflight.log"); suites given --case-times ${extra[*]:-}"
+echo "crash reports before: $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')"
+for preset in debug dev release sanitize debug-switch fuzz; do
+    rm -rf "build/$preset"
+    if ! cmake --preset "$preset" > "$LOGS/$preset-configure.log" 2>&1; then
+        echo "$preset: configure failed"
+        continue
+    fi
+    if ! cmake --build --preset "$preset" -j 4 > "$LOGS/$preset-build.log" 2>&1; then
+        echo "$preset: build failed: $(grep -m1 'error:' "$LOGS/$preset-build.log")"
+        continue
+    fi
+    echo "$preset: built with $(grep -c 'warning:' "$LOGS/$preset-build.log") warnings; $(grep -c 'Built target pyco-dependency-check' "$LOGS/$preset-build.log") dependency check; $(grep -c 'Built target pyco-column-check' "$LOGS/$preset-build.log") column check"
+    suites="${SUITES:-runner core source diagnostics syntax semantic ir bytecode codegen spec vm api generator benchmark fuzzer}"
+    regex="${CTEST_REGEX:-.}"
+    if [ "$preset" = "debug-switch" ]; then
+        # CLAUDE.md, a0351ec: debug-switch differs from debug in the VM's dispatch alone, so it runs the suites whose
+        # binary links vm::run, from nm, and their ctest entries.
+        linked=""
+        for suite in $suites; do
+            nm -C "build/$preset/bin/pyco-$suite-tests" 2>/dev/null | grep -q -E ' [Tt] pyco::vm::run\(' && linked="$linked $suite"
+        done
+        suites="${linked# }"
+        regex="pyco-($(echo $suites | tr ' ' '|'))"
+        echo "  the suites linking vm::run: $suites"
+    fi
+    for suite in $suites; do
+        perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 1200 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-$suite-tests" --case-times ${extra[@]+"${extra[@]}"} < /dev/null > "$LOGS/$preset-$suite.log" 2>&1
+        line=$(grep -E "^FAIL|pyco-$suite-tests: [0-9]+ cases|pyco-$suite-tests: 464|stop reason|PYCO_ASSERT|past its" "$LOGS/$preset-$suite.log" | head -8 | tr '\n' ' ')
+        echo "  $suite: $line"
+        reap "build/$preset/bin/pyco-$suite-tests"
+    done
+    if [ -n "${SUITES:-}" ] || [ "$preset" = "debug-switch" ]; then
+        for binary in build/$preset/bin/pyco-*-tests; do reap "$binary"; done
+        echo "  ctest: $(ctest --preset "$preset" -R "$regex" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
+        continue
+    fi
+    grep -E "the generator.s census|slowest|hang bound" "$LOGS/$preset-generator.log" | head -4 | cut -c1-400 | sed "s/^/  generator: /"
+    grep -E "dispatches by|rows of|refusal sweep|stack from|fib\(30\)|float environment" "$LOGS/$preset-vm.log" | sed 's/^/  vm: /'
+    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-semantic-tests" checker_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
+    echo "  stack: $stack"
+    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-ir-tests" builder_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
+    echo "  builder stack: $stack"
+    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-syntax-tests" parser_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
+    echo "  parser stack: $stack"
+    stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-codegen-tests" codegen_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason|FAIL' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
+    echo "  codegen stack: $stack"
+    for binary in build/$preset/bin/pyco-*-tests; do reap "$binary"; done
+    echo "  ctest: $(ctest --preset "$preset" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
+done
+# The coverage preset's one entry (plans/003 10 R5), from an empty build directory too.
+rm -rf build/coverage
+if cmake --preset coverage > "$LOGS/coverage-configure.log" 2>&1 && cmake --build --preset coverage -j 4 > "$LOGS/coverage-build.log" 2>&1; then
+    ctest --preset coverage > "$LOGS/coverage-ctest.log" 2>&1
+    grep -E "pyco coverage|pyco-coverage-codes|tests passed|tests failed" "$LOGS/coverage-ctest.log" | sed 's/^[0-9]*: //; s/^-- //; s/^/  coverage: /'
+else
+    echo "coverage: configure or build failed: $(grep -m1 -E 'error:|CMake Error' "$LOGS/coverage-build.log" "$LOGS/coverage-configure.log")"
+fi
+echo "crash reports after: $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')"
+echo "RUN ENDED"

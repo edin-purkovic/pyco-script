@@ -468,6 +468,27 @@ xcrun clang-format --dry-run --Werror --style=file $(find pyco tests -name '*.h'
 xcrun clang-format -i --style=file <files>                                                            # apply
 ```
 
+## The verification tools
+
+`tools/verification/` holds the implementor's tools (CLAUDE.md, the user's amendment of 2026-10-29), versioned and read
+at intake like any other file. Each finds the repository from its own place; the scratch directory each is given holds
+every build tree, log and list it makes, so nothing of a run is kept in the tree. A suite run is under lldb with a time
+limit in a process group of its own, anything left of its binary killed by its full path, crash reports counted by our
+binaries' exact names (other projects' `pyco-*` binaries write reports there too), and a log's last line `RUN ENDED`.
+
+| Tool | What it does | Run as |
+| --- | --- | --- |
+| `reversions.py` | The reversion table: every row of `rows/` takes one rule out, in scratch trees of the repository's bytes, and runs what must catch it; pass 1 on 3 workers without the growth cases, the fuzz column (the verifier's rows under the bytecode fuzz) and the generator's column (the passes', codegen's and the VM's rows under the generator's fuzz), pass 2 alone (every cost row and each row pass 1 did not catch), then the rows on other presets and the build rows; one seed, 20261025, for every suite of the table. `rows:<keys>` runs the named rows alone, `trial` pass 1 alone, `select:<file>` chooses the passes' rows by the carrying rules (the suites whose binaries changed beyond the framework whole, the framework's rows, the stage's own, one row of each other suite drawn from the rows each one's last table caught; the columns and the build rows carried as it says), `choose` and `dump` print, run nothing | `python3 -I tools/verification/reversions.py <repository> <scratch> [option...]` |
+| `rows/` | The rows: `rows_003_10_3_3.py`, the newest, reads 10-3-2's, and so on back to 07-1's, with 08-2's and 09-2's generated rows (`rows_generated_08_2.py`, `rows_generated_09_2.py`). A row is `row("KEY what it takes out", path, old, new, ...)`, its edit applied exactly once or the row is not shown; a later row of a key replaces an earlier one only when it says it rewrites it | read by `reversions.py` and `preflight.py` |
+| `preflight.py` | Before a run copies or builds: the column check on the tree itself, and every row's edits applying exactly once | `python3 -I tools/verification/preflight.py <repository> [rows:<rows file>]` |
+| `verify.sh` | A snapshot's verification: the table alone, then, if it ran clean (no edit unapplied, no build failed, no named row unrun, every base passing), the presets alone. Every gate reads the tools' own lines by their whole form | `bash tools/verification/verify.sh <scratch> <title> [table option...]` |
+| `presets.sh` | Every preset from an empty build directory after the preflight: every suite with `--case-times`, the stacks at the nesting limit, ctest; debug-switch the suites linking `vm::run`; then coverage's entry | `bash tools/verification/presets.sh <log directory> <title> [suite argument...]` |
+| `long_fuzzes.py` | The long fuzzes on the committed bytes, results-only, sharing the machine within 10 processes running inputs: the five standing fuzzes on sanitize (4 x 125,000 each), R3's seven on release (4 x 500,000 each), then the coverage targets' long runs; swap and free pages logged at each group's start and end, and a group started only while the machine's Pyco processes leave room for it | `python3 -I tools/verification/long_fuzzes.py <scratch> [standing] [release] [long]` |
+| `fuzz_run.py` | One long fuzz process: its suite's case on a preset, `--case-seconds=0`, a heartbeat every five minutes | run by `long_fuzzes.py` |
+| `coverage_long_runs.sh` | The coverage-guided targets' long runs on fuzz, one target at a time, four processes each, or three when the swap in use is 3,000 MB or more as a target begins, its inputs in all the same (blocks 216,000,000, then sources 12,600,000, at the bounds `tests/spec/cases.h` compiles in; since 004-00, after swap grew during 10-3-3's shared runs), then each target's corpora merged | run by `long_fuzzes.py` |
+| `snapshot.sh` | A snapshot: the files changed against the HEAD given (plans/, CLAUDE.md and .gitignore left out), as `snapshots/<name>.tar`, its manifest and its diff, unpacked and checked, and the sources hash | `bash tools/verification/snapshot.sh <name> <HEAD> <scratch>` |
+| `run_suite.sh` | One suite run by hand on the repository's build, a quick check, its result a line of `quick.log` | `bash tools/verification/run_suite.sh <log directory> <label> <preset> <suite binary> [argument...]` |
+
 ## A run expected to crash
 
 Anything expected to trap or crash runs under lldb, with no stdin and a time limit, so the debugger catches it and no

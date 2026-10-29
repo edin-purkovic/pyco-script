@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# tools/verification/long_fuzzes.py: the long fuzzes, results-only, sharing the machine within 10 processes running
+# inputs (CLAUDE.md, the amendment of 2026-10-28):
+# - `standing`: the five standing fuzzes on sanitize, each as four processes of 125,000 on fresh seeds (checker, IR,
+#   bytecode, generator, API);
+# - `release`: R3's seven on release, each a fixed 2,000,000 as four processes of 500,000;
+# - `long`: then the coverage targets' long runs (coverage_long_runs.sh: blocks 4 x 54,000,000, then sources
+#   4 x 3,150,000, one target at a time, at the bounds compiled in, tests/spec/cases.h).
+# A group of four starts only while at most 6 Pyco test processes run on the machine (both sessions' and any other
+# Pyco run's), the long runs' four likewise, so no more than 10 run inputs; groups run in the order above. Swap and
+# free pages logged at the start and the end of the whole run and of each group; a hang or a limit hit while sharing is
+# rerun alone before it is called a finding. Every process is run by fuzz_run.py (lldb, its own session, a time limit,
+# survivors killed by their whole command line, its own log); the long runs by coverage_long_runs.sh. The builds are
+# the repository's own: build/sanitize, build/release and build/fuzz, as the presets left them.
+# Usage: python3 -I tools/verification/long_fuzzes.py <scratch directory> [standing] [release] [long]
+# Logs go to <scratch directory>/long (start.log, one per process); the watchdog's list of logs in flight is
+# <scratch directory>/runs_in_flight.txt.
+import os, re, subprocess, sys, threading, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+S = os.path.abspath(sys.argv[1])
+RUNNER = os.path.join(HERE, "fuzz_run.py")
+LONG_RUNS = os.path.join(HERE, "coverage_long_runs.sh")
+LOGS = os.path.join(S, "long")
+os.makedirs(LOGS, exist_ok=True)
+STANDING = [("spec", "checker_survives_mutated_examples"), ("spec", "ir_survives_mutated_programs"), ("spec", "bytecode_survives_mutated_programs"), ("generator", "generated_programs_run_alike"), ("api", "api_operations_fuzzed")]
+RELEASE = STANDING + [("spec", "sources_fuzzed_by_coverage"), ("spec", "blocks_fuzzed_by_coverage")]
+start = open(os.path.join(LOGS, "start.log"), "a")
+lock = threading.Lock()
+
+def say(line):
+    with lock:
+        start.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+        start.flush()
+
+# Our crash reports alone, by our binaries' exact names (the auditor's rule at 10-3-3b): another project's pyco-* binaries
+# write reports here too.
+OURS = re.compile(r"^pyco-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-")
+
+def reports():
+    return sum(1 for name in os.listdir(os.path.expanduser("~/Library/Logs/DiagnosticReports")) if OURS.match(name))
+
+def memory():
+    swap = " ".join(subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout.split())
+    free = next((line for line in subprocess.run(["vm_stat"], capture_output=True, text=True).stdout.split("\n") if "Pages free" in line), "").strip()
+    return f"swap {swap}; {' '.join(free.split())}"
+
+def running():
+    names = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True).stdout.split("\n")
+    return sum(1 for name in names if re.search(r"/pyco-[a-z-]+-tests$", name.strip()))
+
+def flight(add=(), remove=()):
+    with lock:
+        path = os.path.join(S, "runs_in_flight.txt")
+        kept = [line for line in open(path).read().split() if line not in remove] if os.path.exists(path) else []
+        open(path, "w").write("\n".join(kept + [line for line in add if line not in kept]) + "\n")
+
+gate = threading.Lock()
+
+def wait_for(room):
+    while running() > 10 - room:
+        time.sleep(10)
+
+def four(preset, suite, case, count, limit):
+    paths = [os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in range(4)]
+    with gate:
+        wait_for(4)
+        flight(add=paths)
+        say(f"{preset} {case}: four processes of {count} begin; {running()} Pyco processes running before; {memory()}")
+        processes = []
+        for path in paths:
+            seed = int.from_bytes(os.urandom(4), "little")
+            processes.append(subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), path, f"--seed={seed}"], stdin=subprocess.DEVNULL))
+        time.sleep(20)  # until their binaries show, so the next gate counts them
+    for process in processes:
+        process.wait()
+    flight(remove=paths)
+    for k, path in enumerate(paths):
+        text = open(path, encoding="utf-8", errors="replace").read()
+        # Its end, not its start: the summary, any failure, a stop, a hang or a limit, and the runner's last line.
+        lines = [line for line in text.split("\n") if re.search(r"cases, [0-9]+ checks|^\S+ \S+ FAIL|stop reason|TIMED|passed its|ended after|killed|RUN ENDED", line)]
+        say(f"{preset} {case} {k}: " + " | ".join(re.sub(r"^\S+ \S+ ", "", line)[:300] for line in lines[-6:]))
+    say(f"{preset} {case}: ended; {memory()}")
+
+def main():
+    which = sys.argv[2:] or ["standing", "release", "long"]
+    say(f"RUN BEGINS: the long fuzzes ({', '.join(which)}), sharing within 10 processes; this log; crash reports before: {reports()}; {memory()}")
+    threads = []
+    if "standing" in which:
+        threads += [threading.Thread(target=four, args=("sanitize", suite, case, 125000, 3600)) for suite, case in STANDING]
+    if "release" in which:
+        threads += [threading.Thread(target=four, args=("release", suite, case, 500000, 7200)) for suite, case in RELEASE]
+    for thread in threads:
+        thread.start()
+        time.sleep(1)
+    for thread in threads:
+        thread.join()
+    if "long" in which:
+        with gate:
+            wait_for(4)
+            say(f"the coverage long runs begin (coverage_long_runs.sh, its own log long/step2.log); {running()} Pyco processes running before; {memory()}")
+            flight(add=[os.path.join(LOGS, "step2.log")])
+        subprocess.run(["bash", LONG_RUNS, LOGS, "54000000", "3150000", os.path.join(S, "runs_in_flight.txt")], stdin=subprocess.DEVNULL)
+        for line in open(os.path.join(LOGS, "step2.log"), encoding="utf-8"):
+            if re.search(r": (ended|KILLED|FINDING)|^\S+ \S+ (blocks|sources): |swap grew|survivors", line):
+                say("long runs: " + re.sub(r"^\S+ \S+ ", "", line.rstrip())[:500])
+        flight(remove=[os.path.join(LOGS, "step2.log")])
+    say(f"crash reports after: {reports()}; {memory()}")
+    say("RUN ENDED")
+
+main()

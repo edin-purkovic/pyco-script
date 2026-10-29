@@ -21,7 +21,9 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-project='path/to/pyco|-path-to-pyco'
+# This repository's path and its sessions' scratchpad key, each to its end, so the other projects beside it in
+# pyco-development never match.
+project='path/to/pyco-script/|-path-to-pyco-script/'
 problems=0
 # etime is [[dd-]hh:]mm:ss
 seconds() {

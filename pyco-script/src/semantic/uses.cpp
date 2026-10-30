@@ -539,6 +539,7 @@ namespace pyco_script
                     break;
                 case symbol_kind_t::constant:
                 case symbol_kind_t::function:
+                case symbol_kind_t::structure:
                     if (!core::at(&reached, symbol) && !(row.flags & SYMBOL_EXPORTED) && !_exempt(checker, row))
                     {
                         _warn(checker, code_t::w0203, row, range);

@@ -38,6 +38,7 @@ static const test::case_t CASES[] = {
     {"a_corpus_file_reads_back", a_corpus_file_reads_back, false},
     {"a_failure_signature_names_one_failure", a_failure_signature_names_one_failure, false},
     {"a_sleeping_input_is_not_ended", a_sleeping_input_is_not_ended, false},
+    {"an_input_begun_between_the_watchs_reads_is_not_ended", an_input_begun_between_the_watchs_reads_is_not_ended, false},
     {"a_quick_input_is_never_ended", a_quick_input_is_never_ended, false},
     {"a_spinning_input_under_its_bound_is_not_ended", a_spinning_input_under_its_bound_is_not_ended, false},
     {"a_failing_input_is_reduced", a_failing_input_is_reduced, false},

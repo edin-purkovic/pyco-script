@@ -16,6 +16,11 @@ namespace pyco_script
             return type._value >= TYPE_BOOL._value && type._value <= TYPE_FLOAT64._value;
         }
 
+        bool is_structure(type_t type)
+        {
+            return type._value >= TYPE_COUNT;
+        }
+
         bool is_integer(type_t type)
         {
             return type._value >= TYPE_INT8._value && type._value <= TYPE_UINT64._value;
@@ -136,7 +141,7 @@ namespace pyco_script
         bool has_effect(opcode_t opcode)
         {
             const operation_info_t &info = operation_info(opcode);
-            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call;
+            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant;
         }
 
         // Whether `to` holds every value of the integer type `from`: the same signedness and at least its width, or
@@ -196,6 +201,9 @@ namespace pyco_script
             function->edges = {.allocator = allocator};
             function->arguments = {.allocator = allocator};
             function->regions = {.allocator = allocator};
+            function->slots = {.allocator = allocator};
+            function->accesses = {.allocator = allocator};
+            function->path = {.allocator = allocator};
             function->_constants = {.allocator = allocator, .seed = map_seed};
         }
 
@@ -208,6 +216,9 @@ namespace pyco_script
             core::destroy(&function->edges);
             core::destroy(&function->arguments);
             core::destroy(&function->regions);
+            core::destroy(&function->slots);
+            core::destroy(&function->accesses);
+            core::destroy(&function->path);
             core::destroy(&function->_constants);
         }
 
@@ -222,6 +233,59 @@ namespace pyco_script
             core::destroy(&program->modes);
             core::destroy(&program->module_paths);
             core::destroy(&program->_by_symbol);
+            core::destroy(&program->structures);
+            core::destroy(&program->fields);
+            core::destroy(&program->field_leaves);
+            core::destroy(&program->constants);
+            core::destroy(&program->leaves);
+            core::destroy(&program->_by_structure);
+            core::destroy(&program->_by_constant);
+        }
+
+        type_t type_in(const program_t *program, semantic::type_t type)
+        {
+            const uint32_t *found = core::find(&program->_by_structure, type._value);
+            return found ? type_t{*found} : type_of(type);
+        }
+
+        const structure_t &structure(const program_t *program, type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_structure(type), "a struct type");
+            return core::at(&program->structures, type._value - TYPE_COUNT);
+        }
+
+        type_t field_type(const program_t *program, type_t type, uint32_t index)
+        {
+            const structure_t &row = structure(program, type);
+            PYCO_SCRIPT_ASSERT(index < row.field_count, "a field of the struct");
+            return core::at(&program->fields, row.first_field + index);
+        }
+
+        uint32_t leaf_count(const program_t *program, type_t type)
+        {
+            return is_structure(type) ? structure(program, type).leaves : 1;
+        }
+
+        type_t access_type(const program_t *program, const function_t *function, const access_t &access, uint32_t *leaf)
+        {
+            *leaf = 0;
+            if (access.slot == 0 || access.slot >= function->slots.count)
+            {
+                return TYPE_NONE;
+            }
+            type_t type = function->slots.data[access.slot].type;
+            for (uint32_t index = 0; index < access.index_count; index++)
+            {
+                uint32_t field = function->path.data[access.first_index + index];
+                if (!is_structure(type) || type._value - TYPE_COUNT >= program->structures.count || field >= structure(program, type).field_count)
+                {
+                    return TYPE_NONE;
+                }
+                const structure_t &row = structure(program, type);
+                *leaf += program->field_leaves.data[row.first_field + field];
+                type = program->fields.data[row.first_field + field];
+            }
+            return type;
         }
 
         bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index)

@@ -20,13 +20,21 @@ name is in snake_case, like every type's.
 - Two fields of one struct with the same name are an error (E0601).
 - **A field's default** follows `=` and is a constant expression of the field's type
   ([18](18-compile-time-evaluation.md#constant-expressions)), so it may call a script function, which runs when the
-  program is compiled. A field without one takes its
-  type's default value.
+  program is compiled. A field without one takes its type's default value.
+- **Defaults and constants are resolved together.** A literal, and `T{}`, take the default of every field they leave
+  out, so they depend on those defaults, and a default depends on what its expression names. A cycle through field
+  defaults and constants, with or without a constant in it, is an error (E0210), reported once at the first member of
+  the cycle in program order, a constant's name or a field's, with a label on each other member: `a :: struct { b
+  b_type = b_type{} }` beside `b_type :: struct { x int = a{}.b.x }` is a cycle of the two defaults alone. A default of
+  a struct that contains itself (E0603, below) is in error with its struct, and reported no further.
 - **A struct may not contain itself by value**, directly or through an optional (`?node`) or a fixed array (`[4]node`),
-  because its size would be infinite (E0603, reported once for the type, at the first field in source order through
-  which it contains itself). `[]node` and `[string: node]` hold their elements elsewhere and are allowed.
+  because its size would be infinite (E0603). It is reported once for each cycle of structs that contain one another,
+  at the first field in program order that is on the cycle, with a label at each other struct's field in it, so
+  `a :: struct { b b_type }` beside `b_type :: struct { a a }` is one error. `[]node` and `[string: node]` hold their
+  elements elsewhere and are allowed.
 - **Layout.** A struct's fields are laid out as C lays out a struct of the same fields: in declaration order, each at
-  its type's alignment, with the size rounded up to the largest alignment. A host can therefore declare the same struct
+  its type's alignment, with the size rounded up to the largest alignment, and a struct of no fields one byte, as in
+  C++. A host can therefore declare the same struct
   in C++ and share memory with a script, when its fields are scalars, vectors, matrices, and structs made of these
   ([15](15-vectors-and-matrices.md) gives the vector and matrix layouts). How strings, arrays, maps, optionals, enums
   and interface values look to a host is in [20](20-the-host.md#host-layouts).
@@ -70,6 +78,24 @@ main :: function() int {
 
 ```pyco
 node :: struct { value int, next ?node }   # expect error E0603 at "?node"
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+first_part :: struct { other second_part }   # expect error E0603 at "second_part"
+second_part :: struct { back first_part }
+
+main :: function() int {
+    return 1
+}
+```
+
+```pyco
+outer :: struct { inner inner_part = inner_part{} }   # expect error E0210 at "inner"
+inner_part :: struct { count int = outer{}.inner.count }
 
 main :: function() int {
     return 1
@@ -180,6 +206,8 @@ field or element of one, can be assigned, and so can a field of a field to any d
 
 - A field the type does not have is an error (E0604), with the nearest field named.
 - Writing a field of a constant is the constant error (E0204); a field of a parameter, the parameter's (E0507, E0512).
+  Each is reported at the variable's name, as a write of the whole variable is, since the variable is what can't be
+  written.
 
 ```pyco
 point :: struct { x int, y int }
@@ -187,6 +215,17 @@ point :: struct { x int, y int }
 main :: function() int {
     spot := point{}
     return spot.z   # expect error E0604 at "z"
+}
+```
+
+```pyco
+point :: struct { x int, y int }
+
+ORIGIN :: point{}
+
+main :: function() int {
+    ORIGIN.x = 1   # expect error E0204 at "ORIGIN"
+    return ORIGIN.x
 }
 ```
 

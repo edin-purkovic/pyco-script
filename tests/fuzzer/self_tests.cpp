@@ -423,6 +423,24 @@ namespace
         return true;
     }
 
+    // An input that spins 50 microseconds of its thread's processor time and returns: a run of 20,000 is a second of
+    // it, many of the watch's polls however loaded the machine, each input short beside any bound.
+    bool _spins_briefly(void *user_data, const uint8_t *data, size_t size)
+    {
+        static_cast<void>(user_data);
+        static_cast<void>(data);
+        static_cast<void>(size);
+        test::thread_clock_t clock = test::this_thread_clock();
+        uint64_t started = test::thread_nanoseconds(clock);
+        volatile uint64_t spun = 0;
+        while (test::thread_nanoseconds(clock) - started < 50000)
+        {
+            spun = spun + 1;
+        }
+        test::release_thread_clock(clock);
+        return true;
+    }
+
     // An input that spins 100 ms of its thread's processor time, as read on that thread, and returns.
     bool _spins_a_while(void *user_data, const uint8_t *data, size_t size)
     {
@@ -493,6 +511,43 @@ void a_quick_input_is_never_ended(test::context_t *context)
     fuzzer::result_t result = {};
     PYCO_SCRIPT_REQUIRE(context, fuzzer::run(context->allocator, _returns, nullptr, {seeds, 1}, options, &result));
     PYCO_SCRIPT_CHECK(context, result.inputs == 300000 && !result.failed);
+    core::destroy(&result.failing);
+}
+
+void an_input_begun_between_the_watchs_reads_is_not_ended(test::context_t *context)
+{
+    // AQ61: a_quick_input_is_never_ended met the old watch's race only when an input happened to begin between its two
+    // reads. Here the seam makes that order on every poll (fuzzer.h), so a watch that subtracts a start the input
+    // thread stored wraps at its first poll and ends the process. A run in which the seam arranged no race proves
+    // nothing, and fails: its inputs spin a second of processor time in all, so the watch polls many times even on a
+    // loaded machine (inputs that return at once once ended before its first race, under three of a table's workers).
+    const uint8_t quick[4] = {'q', 'u', 'i', 'k'};
+    const fuzzer::seed_t seeds[] = {{.data = quick, .size = sizeof(quick)}};
+    fuzzer::options_t options = {.seed = 1,
+                                 .inputs = 20000,
+                                 .maximum_size = 16,
+                                 .feedback = true,
+                                 .compares = true,
+                                 .dictionary = nullptr,
+                                 .dictionary_count = 0,
+                                 .structured = nullptr,
+                                 .mapped_path = nullptr,
+                                 .input_milliseconds = 200,
+                                 .progress_every = 0,
+                                 .name = "the raced target",
+                                 .corpus_path = nullptr};
+    fuzzer::result_t result = {};
+    fuzzer::race_the_watch(true);
+    bool ran = fuzzer::run(context->allocator, _spins_briefly, nullptr, {seeds, 1}, options, &result);
+    uint32_t races = fuzzer::races_arranged();
+    fuzzer::race_the_watch(false);
+    PYCO_SCRIPT_REQUIRE(context, ran);
+    printf("the raced target: %u races arranged\n", races);
+    if (races == 0)
+    {
+        test::fail_at(context, __FILE__, __LINE__, "the seam arranged no race");
+    }
+    PYCO_SCRIPT_CHECK(context, result.inputs == 20000 && !result.failed);
     core::destroy(&result.failing);
 }
 

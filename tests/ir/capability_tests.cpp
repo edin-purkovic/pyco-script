@@ -152,6 +152,9 @@ void a_target_lacking_a_capability_is_told_where(test::context_t *context)
     // A 64-bit value only ever passed between blocks, as a loop's slot no instruction reads.
     const char *carried = "main :: function() int {\n    wide := int64(0)\n    count := 0\n    while count < 2 {\n        count = wrapping_add(count, 1)\n        wide = int64(1)\n    }\n    return count\n}\n";
     PYCO_SCRIPT_CHECK(context, _checks_as(context, carried, _without(ir::CAPABILITY_INT64), ir::CAPABILITY_INT64 | ir::CAPABILITY_COUNTS, "int64 in function 0 at 4:5", "int64 in edges' arguments lacked"));
+    // A struct only in a function's slots, never its signature: at the first instruction that reaches a slot.
+    const char *spot = "point :: struct { x int }\n\nmain :: function() int {\n    base := 2\n    spot := point { .x = base }\n    return spot.x\n}\n";
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, spot, ir::CAPABILITIES_BYTECODE, ir::CAPABILITY_STRUCTURES, "structs in function 0 at 5:13", "structs lacked"));
     // A target lacking only what the program does not use finds nothing.
     PYCO_SCRIPT_CHECK(context, _checks_as(context, loop, _without(ir::CAPABILITY_FLOAT64), ir::CAPABILITY_COUNTS, "none", "a lack the program does not meet"));
 }

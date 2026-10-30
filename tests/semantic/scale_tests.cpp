@@ -701,3 +701,72 @@ void rendering_scales_linearly(test::context_t *context)
     const char *const forms[2] = {"the text form", "the JSON form"};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, forms, 2, _measure_rendering, nullptr, 10000));
 }
+
+// ---- structs (005/01 R14) -------------------------------------------------------------------------------------------
+
+static void _write_struct_fields(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "wide :: struct {");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, " f");
+        _put_number(written, index);
+        _put(written, " int,");
+    }
+    _put(written, " }\n\nmain :: function() int {\n    spot := wide {");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, " .f");
+        _put_number(written, index);
+        _put(written, " = 1,");
+    }
+    _put(written, " }\n    return spot.f0");
+    for (uint32_t index = 1; index < count; index++)
+    {
+        _put(written, " + spot.f");
+        _put_number(written, index);
+    }
+    _put(written, "\n}\n");
+    _end_part(written);
+}
+
+static bool _struct_fields_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_SCRIPT_UNUSED(count); // every size compiles
+    return _ends(compiled, semantic::status_t::compiled, 0);
+}
+
+void struct_fields_scale_linearly(test::context_t *context)
+{
+    // A struct of 65,535 fields, the limit (R12), a literal naming each and a read of each: each field found by one
+    // lookup, never a scan of the struct's fields, and the literal's given fields kept by index.
+    _scales_linearly(context, "struct fields", _phase_t::check, _write_struct_fields, _struct_fields_end_right, semantic::STRUCT_FIELDS_MAXIMUM);
+}
+
+static void _write_struct_chain(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "s0 :: struct { x int = 1 }\n");
+    for (uint32_t index = 1; index < count; index++)
+    {
+        _put(written, "s");
+        _put_number(written, index);
+        _put(written, " :: struct { held s");
+        _put_number(written, index - 1);
+        _put(written, ", y int = 2 }\n");
+    }
+    _put(written, "\nmain :: function() int {\n    spot := s");
+    _put_number(written, count - 1);
+    _put(written, "{}\n    return spot.y\n}\n");
+    _end_part(written);
+}
+
+void struct_chains_scale_linearly(test::context_t *context)
+{
+    // 10,000 structs each holding the one before (R14): containment's walk, the sizes and each struct's default value
+    // made once each, on explicit stacks, so the chain costs no native stack and no walk per struct.
+    _scales_linearly(context, "struct chains", _phase_t::check, _write_struct_chain, _struct_fields_end_right, 10000);
+}

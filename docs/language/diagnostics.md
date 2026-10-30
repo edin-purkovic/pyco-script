@@ -77,7 +77,7 @@ what the fix does, and which kind it is.
 | E0207 | A name, other than a constant's, that is not in snake_case | machine (manual on a collision): rename; none for a module path's, since renaming a path renames a file | [Names](02-declarations-and-scopes.md#names) |
 | E0208 | A name containing `__` | manual: rename | [Names](02-declarations-and-scopes.md#names) |
 | E0209 | A constant whose expression is not a constant expression | | [Constants](02-declarations-and-scopes.md#constants) |
-| E0210 | A constant that depends on itself, labels on every definition in the cycle | | [Constants](02-declarations-and-scopes.md#constants) |
+| E0210 | A constant or a field's default that depends on itself, through constants, field defaults or both: once per cycle, at its first member in program order, labels on every other member | | [Constants](02-declarations-and-scopes.md#constants), [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0211 | A typed constant written `NAME :: T = value` | as E0205's: machine `NAME :: T(value)` or `NAME :: value`, manual otherwise | [Constants](02-declarations-and-scopes.md#constants) |
 | E0212 | A function or a type defined inside a function body | | [Constants](02-declarations-and-scopes.md#constants) |
 | E0213 | A `:=` declaration or a statement at the module level | manual: a constant, for a declaration whose value is constant | [The module level](02-declarations-and-scopes.md#the-module-level) |
@@ -149,7 +149,7 @@ what the fix does, and which kind it is.
 | E0508 | A `&mutable` argument without its marker | machine: insert `&mutable` | [Parameters](05-functions.md#parameters) |
 | E0509 | A `&mutable` marker on an argument whose parameter is not `&mutable` | machine: remove it | [Parameters](05-functions.md#parameters) |
 | E0510 | A `&mutable` argument that is not an assignable variable | | [Parameters](05-functions.md#parameters) |
-| E0511 | A `&mutable` argument (a mutable method's receiver included) that overlaps another argument passed by reference in the same call: the same variable, or overlapping paths | | [Parameters](05-functions.md#parameters), [Exclusivity](11-values-and-references.md#exclusivity) |
+| E0511 | A `&mutable` argument (a mutable method's receiver included) that overlaps another argument passed by reference in the same call: the same variable, or overlapping paths; or a `&mutable` argument (or receiver) of a call inside a later argument of a call, writing a path an earlier argument of that call passes by reference, reported at the write | | [Parameters](05-functions.md#parameters), [Exclusivity](11-values-and-references.md#exclusivity) |
 | E0512 | An assignment to a `&` parameter | manual: make it `&mutable` | [Parameters](05-functions.md#parameters) |
 | E0513 | A parameter without a type | | [Definitions](05-functions.md#definitions) |
 | E0514 | A call returning several values, or none, used as one value; or a call returning none discarded with `_ =` | | [Multiple results](05-functions.md#multiple-results) |
@@ -170,7 +170,7 @@ what the fix does, and which kind it is.
 |---|---|---|---|
 | E0601 | Two fields of one struct with the same name | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0602 | Retired in 001/03: a field default that is not a constant expression. Since compile-time calls, every expression a default can hold is constant or is one of E1801, E1803 and E0613 | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
-| E0603 | A struct or enum that contains itself by value, directly or through an optional or a fixed array | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
+| E0603 | A struct or enum that contains itself by value, directly or through an optional or a fixed array: once per cycle, at its first field in program order, labels at the other structs' fields in it | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0604 | A field or method the type does not have; the note names the nearest one | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
 | E0605 | A field named twice in a literal | | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0606 | A literal value without its field's `.name =` | machine where the field is clear: add the names | [Struct literals](06-structs-and-methods.md#struct-literals) |
@@ -384,6 +384,8 @@ what the fix does, and which kind it is.
 | E9910 | A function with more than 255 parameters, or more than 255 results with its `&mutable` parameters' write-backs. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9912 | A function whose bytecode would pass 2^30 words, a branch's reach. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9913 | A program whose bytecode would pass 4 GiB. Reported at the entry's name, or at the first function's when there is no entry. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9914 | A struct with more than 65,535 fields. Reported at the struct's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9915 | A struct whose size, as 06 lays it out, would reach 2^31 bytes. Reported at the name of the first struct, in containment order, that reaches it: the structs that hold it are not reported again. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
 2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source
@@ -410,9 +412,15 @@ byte's count too (E9910), a branch reaches 2^30 words either way (E9912), and a 
 bits (E9913). There is no limit of a function's own on its constants: each is named by a whole word, so the code's size
 bounds them first. Written code stays far below each limit.
 
-A compiler has other limits, each of which will be an `E99xx` error rather than a crash, whatever the input: the
-fields of a struct, the cases of an enum, the type parameters of a generic, the length of a fixed array and of a string
-literal. Milestone M4, which brings those forms, sets their numbers and gives them codes; until then they have none.
+E9914 and E9915 are a struct's limits ([06](06-structs-and-methods.md#struct-definitions)): a field is named in the
+compiled program by its place, which 16 bits hold, and an offset into a struct is held in 31 bits. Structs that hold
+one another can double a size at every level, so a few lines of source could ask for a struct of 2^40 bytes; the size
+is computed in 64 bits, saturating, and the first struct past the limit is the one reported. No value's size causes
+E9909 (a struct lives in memory, D19).
+
+A compiler has other limits, each of which will be an `E99xx` error rather than a crash, whatever the input: the cases
+of an enum, the type parameters of a generic, the length of a fixed array and of a string literal. The stages of
+Milestones M4a and M4b that bring those forms set their numbers and give them codes; until then they have none.
 
 ## Traps
 

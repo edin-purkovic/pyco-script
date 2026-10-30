@@ -27,6 +27,7 @@ namespace pyco_script
             table->operands.allocator = table->allocator;
             table->_by_hash.allocator = table->allocator;
             table->_same_hash.allocator = table->allocator;
+            table->names.allocator = table->allocator;
             if (!core::reserve(&table->rows, BUILT_IN_TYPE_COUNT) || !core::reserve(&table->_same_hash, BUILT_IN_TYPE_COUNT))
             {
                 return false;
@@ -124,6 +125,24 @@ namespace pyco_script
             return _intern(table, type_kind_t::results, operands, results);
         }
 
+        bool intern_structure(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *structure)
+        {
+            if (!_intern(table, type_kind_t::structure, {.data = &symbol, .count = 1}, structure))
+            {
+                return false;
+            }
+            // Its name by its row, the rows before it with none.
+            while (table->names.count < table->rows.count)
+            {
+                if (!core::push(&table->names, core::string_view_t{}))
+                {
+                    return false;
+                }
+            }
+            core::at(&table->names, structure->_value) = name;
+            return true;
+        }
+
         type_kind_t kind_of(const type_table_t *table, type_t type)
         {
             return core::at(&table->rows, type._value).kind;
@@ -134,6 +153,17 @@ namespace pyco_script
             const type_row_t &row = core::at(&table->rows, type._value);
             PYCO_SCRIPT_ASSERT(index < row.count, "an operand of the type");
             return core::at(&table->operands, row.first + index);
+        }
+
+        uint32_t structure_symbol(const type_table_t *table, type_t structure)
+        {
+            PYCO_SCRIPT_ASSERT(kind_of(table, structure) == type_kind_t::structure, "a struct");
+            return _operand(table, structure, 0);
+        }
+
+        bool is_structure(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::structure;
         }
 
         uint32_t parameter_count(const type_table_t *table, type_t signature)
@@ -223,6 +253,7 @@ namespace pyco_script
             case type_kind_t::untyped_float:
             case type_kind_t::signature:
             case type_kind_t::results:
+            case type_kind_t::structure:
                 return 0;
             }
             return 0;
@@ -265,6 +296,7 @@ namespace pyco_script
                 return core::text("untyped float");
             case type_kind_t::signature:
             case type_kind_t::results:
+            case type_kind_t::structure:
                 return {};
             }
             return {};
@@ -303,6 +335,10 @@ namespace pyco_script
                     written = (index == 0 || core::append(out, core::text(", "))) && append_type_name(out, table, result_at(table, type, index));
                 }
                 return written && core::append(out, core::text(")"));
+            }
+            if (kind == type_kind_t::structure)
+            {
+                return core::append(out, core::at(&table->names, type._value));
             }
             if (kind != type_kind_t::signature)
             {

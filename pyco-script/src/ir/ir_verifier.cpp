@@ -7,6 +7,8 @@
 // - types: each operation's operands and results by operations.inc, each edge's arguments against its target's
 //   parameters, each call against its callee's signature, each `return` against the function's results, and each
 //   constant's bits canonical for its type;
+// - slots (005/01 R3): each a struct's, a parameter's and a result's one for each struct of the signature, each access
+//   a slot and a path its type has, and a slot only where an operation takes one, of the type it takes;
 // - positions: every trapping instruction and every call has a range;
 // - reachability: every block is reachable from the entry;
 // - SSA: each use is dominated by its definition, the dominators by Lengauer and Tarjan's algorithm with path
@@ -187,16 +189,23 @@ namespace pyco_script
             }
             const type_t *types = verifier->program->types.data + function->signature.first_type;
             const block_t &entry = function->blocks.data[0];
-            if (entry.parameter_count != function->signature.parameter_count)
+            // The entry's parameters are the scalar parameters, in order; a struct's is a slot.
+            uint32_t scalars = 0;
+            for (uint32_t index = 0; index < function->signature.parameter_count; index++)
             {
-                return _fail(verifier, 0, UINT32_MAX, "the entry's parameters are not the function's");
-            }
-            for (uint32_t index = 0; index < entry.parameter_count; index++)
-            {
-                if (!same(function->values.data[entry.first_parameter + index].type, types[index]))
+                if (is_structure(types[index]))
+                {
+                    continue;
+                }
+                if (scalars >= entry.parameter_count || !same(function->values.data[entry.first_parameter + scalars].type, types[index]))
                 {
                     return _fail(verifier, 0, UINT32_MAX, "an entry parameter's type is not the signature's");
                 }
+                scalars++;
+            }
+            if (entry.parameter_count != scalars)
+            {
+                return _fail(verifier, 0, UINT32_MAX, "the entry's parameters are not the function's");
             }
             for (uint32_t block = 0; block < function->blocks.count; block++)
             {
@@ -242,15 +251,102 @@ namespace pyco_script
             return true;
         }
 
-        // An instruction's operands, results and edges in range, each operand and argument a value.
+        // The function's slots (005/01 R3): slot 0 none and every other a struct's, local, temporary, parameter or
+        // result; a parameter's for each struct parameter of the signature, numbered by its place among them and of
+        // its type, and a result's likewise for each struct result.
+        static bool _check_slots(_verifier_t *verifier)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const signature_t &signature = function->signature;
+            const type_t *types = program->types.data + signature.first_type;
+            // A function built by hand may hold no slots at all, slot 0 included.
+            if (function->slots.count > 0 && function->slots.data[0].kind != slot_kind_t::none)
+            {
+                return _fail(verifier, NO_BLOCK, UINT32_MAX, "its slot 0 is not none");
+            }
+            uint32_t parameters = 0;
+            uint32_t results = 0;
+            for (uint32_t index = 0; index < signature.parameter_count; index++)
+            {
+                parameters += is_structure(types[index]) ? 1 : 0;
+            }
+            for (uint32_t index = 0; index < signature.result_count - signature.write_back_count; index++)
+            {
+                results += is_structure(types[signature.parameter_count + index]) ? 1 : 0;
+            }
+            uint32_t seen_parameters = 0;
+            uint32_t seen_results = 0;
+            for (uint32_t slot = 1; slot < function->slots.count; slot++)
+            {
+                const slot_t &row = function->slots.data[slot];
+                if (!is_structure(row.type) || row.type._value - TYPE_COUNT >= program->structures.count)
+                {
+                    return _fail(verifier, NO_BLOCK, UINT32_MAX, "a slot is no struct's");
+                }
+                bool parameter = row.kind == slot_kind_t::parameter;
+                bool result = row.kind == slot_kind_t::result;
+                if (parameter || result)
+                {
+                    // The struct of the signature at its place among them: its type, and only one slot for it.
+                    uint32_t place = 0;
+                    type_t expected = TYPE_NONE;
+                    uint32_t first = parameter ? 0 : signature.parameter_count;
+                    uint32_t count = parameter ? signature.parameter_count : signature.result_count - signature.write_back_count;
+                    for (uint32_t index = 0; index < count && same(expected, TYPE_NONE); index++)
+                    {
+                        if (is_structure(types[first + index]) && place++ == row.index)
+                        {
+                            expected = types[first + index];
+                        }
+                    }
+                    if (!same(expected, row.type) || (parameter ? row.index != seen_parameters++ : row.index != seen_results++))
+                    {
+                        return _fail(verifier, NO_BLOCK, UINT32_MAX, "a parameter's or a result's slot is not the signature's struct at its place, once, in order");
+                    }
+                }
+                else if (row.kind != slot_kind_t::local && row.kind != slot_kind_t::temporary)
+                {
+                    return _fail(verifier, NO_BLOCK, UINT32_MAX, "a slot has no kind");
+                }
+            }
+            if (seen_parameters != parameters || seen_results != results)
+            {
+                return _fail(verifier, NO_BLOCK, UINT32_MAX, "a struct of the signature has no slot");
+            }
+            return true;
+        }
+
+        // An access's type, or TYPE_NONE for one out of range or whose path leaves its type.
+        static type_t _access_type(const _verifier_t *verifier, const instruction_t &row, uint32_t index)
+        {
+            const function_t *function = verifier->function;
+            const access_t &access = function->accesses.data[row.first_access + index];
+            if (access.first_index + access.index_count > function->path.count)
+            {
+                return TYPE_NONE;
+            }
+            uint32_t leaf = 0;
+            return access_type(verifier->program, function, access, &leaf);
+        }
+
+        // An instruction's operands, results, accesses and edges in range, each operand and argument a value, each
+        // access a slot and a path its type has.
         static bool _check_ranges(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
             const instruction_t &row = function->instructions.data[instruction];
             if (row.first_operand + row.operand_count > function->operands.count || (row.result_count > 0 && row.first_result + row.result_count > function->values.count) ||
-                row.first_edge + row.edge_count > function->edges.count)
+                row.first_edge + row.edge_count > function->edges.count || row.first_access + row.access_count > function->accesses.count)
             {
-                return _fail(verifier, row.block, instruction, "its operands, results or edges are out of range");
+                return _fail(verifier, row.block, instruction, "its operands, results, accesses or edges are out of range");
+            }
+            for (uint32_t index = 0; index < row.access_count; index++)
+            {
+                if (same(_access_type(verifier, row, index), TYPE_NONE))
+                {
+                    return _fail(verifier, row.block, instruction, "an access is no slot, or its path leaves the slot's type");
+                }
             }
             for (uint32_t index = 0; index < row.operand_count; index++)
             {
@@ -331,8 +427,27 @@ namespace pyco_script
             uint32_t operand_count = 0;
             uint32_t result_count = 0;
             uint32_t edge_count = 0;
+            uint32_t access_count = 0;
             switch (info.form)
             {
+            case form_t::load:
+                result_count = 1;
+                access_count = 1;
+                break;
+            case form_t::store:
+                operand_count = 1;
+                access_count = 1;
+                break;
+            case form_t::copy:
+                access_count = 2;
+                break;
+            case form_t::copy_constant:
+                access_count = 1;
+                break;
+            case form_t::compare:
+                result_count = 1;
+                access_count = 2;
+                break;
             case form_t::unary:
             case form_t::conversion:
                 operand_count = 1;
@@ -359,6 +474,11 @@ namespace pyco_script
                 edge_count = 2;
                 break;
             case form_t::call:
+                operand_count = row.operand_count;
+                result_count = row.result_count;
+                edge_count = row.edge_count;
+                access_count = row.access_count;
+                break;
             case form_t::switch_branch:
             case form_t::return_values:
                 operand_count = row.operand_count;
@@ -366,9 +486,9 @@ namespace pyco_script
                 edge_count = row.edge_count;
                 break;
             }
-            if (row.operand_count != operand_count || row.result_count != result_count || row.edge_count != edge_count)
+            if (row.operand_count != operand_count || row.result_count != result_count || row.edge_count != edge_count || row.access_count != access_count)
             {
-                return _fail(verifier, block, instruction, "it has another number of operands, results or edges than its form");
+                return _fail(verifier, block, instruction, "it has another number of operands, results, accesses or edges than its form");
             }
             type_t result = row.result_count > 0 ? function->values.data[row.first_result].type : TYPE_NONE;
             switch (info.form)
@@ -408,25 +528,53 @@ namespace pyco_script
                 {
                     return _fail(verifier, block, instruction, "its callee is no function");
                 }
+                // Each scalar parameter an operand and each struct one an access, in order; then each scalar result and
+                // write-back a result, and each struct result an access after the parameters' (005/01 R3).
                 const signature_t &signature = verifier->program->functions.data[row.immediate].signature;
                 const type_t *types = verifier->program->types.data + signature.first_type;
-                if (row.operand_count != signature.parameter_count || row.result_count != signature.result_count)
+                uint32_t structures = 0;
+                for (uint32_t index = 0; index < signature.parameter_count + signature.result_count - signature.write_back_count; index++)
+                {
+                    structures += is_structure(types[index]) ? 1 : 0;
+                }
+                uint32_t parameters = 0;
+                for (uint32_t index = 0; index < signature.parameter_count; index++)
+                {
+                    parameters += is_structure(types[index]) ? 0 : 1;
+                }
+                if (row.operand_count != parameters || row.access_count != structures || row.result_count + structures != signature.parameter_count + signature.result_count - parameters)
                 {
                     return _fail(verifier, block, instruction, "it passes or takes another number of values than its callee's signature");
                 }
-                for (uint32_t index = 0; index < row.operand_count; index++)
+                uint32_t operand = 0;
+                uint32_t value = 0;
+                uint32_t access = 0;
+                for (uint32_t index = 0; index < signature.parameter_count + signature.result_count; index++)
                 {
-                    if (!same(_type(function, operands[index]), types[index]))
+                    bool parameter = index < signature.parameter_count;
+                    bool structure = is_structure(types[index]) && index < signature.result_count - signature.write_back_count + signature.parameter_count;
+                    if (structure)
                     {
-                        return _fail(verifier, block, instruction, "an argument is not of its parameter's type");
+                        if (access >= row.access_count || !same(_access_type(verifier, row, access++), types[index]))
+                        {
+                            return _fail(verifier, block, instruction, "a struct argument or result is not its callee's struct");
+                        }
                     }
-                }
-                for (uint32_t index = 0; index < row.result_count; index++)
-                {
-                    if (!same(function->values.data[row.first_result + index].type, types[signature.parameter_count + index]))
+                    else if (parameter)
+                    {
+                        if (operand >= row.operand_count || !same(_type(function, operands[operand++]), types[index]))
+                        {
+                            return _fail(verifier, block, instruction, "an argument is not of its parameter's type");
+                        }
+                    }
+                    else if (value >= row.result_count || !same(function->values.data[row.first_result + value++].type, types[index]))
                     {
                         return _fail(verifier, block, instruction, "a result is not of the callee's result type");
                     }
+                }
+                if (operand != row.operand_count || value != row.result_count || access != row.access_count)
+                {
+                    return _fail(verifier, block, instruction, "it passes or takes another number of values than its callee's signature");
                 }
                 return true;
             }
@@ -471,18 +619,24 @@ namespace pyco_script
             }
             case form_t::return_values:
             {
+                // A value for each scalar result and write-back; a struct result is its slot, written before.
                 const signature_t &signature = function->signature;
                 const type_t *types = verifier->program->types.data + signature.first_type + signature.parameter_count;
-                if (row.operand_count != signature.result_count || row.result_count != 0 || row.edge_count != 0)
+                uint32_t operand = 0;
+                for (uint32_t index = 0; index < signature.result_count; index++)
                 {
-                    return _fail(verifier, block, instruction, "a return takes a value for each of the function's results, its write-backs included");
-                }
-                for (uint32_t index = 0; index < row.operand_count; index++)
-                {
-                    if (!same(_type(function, operands[index]), types[index]))
+                    if (is_structure(types[index]) && index < signature.result_count - signature.write_back_count)
+                    {
+                        continue;
+                    }
+                    if (operand >= row.operand_count || !same(_type(function, operands[operand++]), types[index]))
                     {
                         return _fail(verifier, block, instruction, "a returned value is not of its result's type");
                     }
+                }
+                if (operand != row.operand_count || row.result_count != 0 || row.edge_count != 0)
+                {
+                    return _fail(verifier, block, instruction, "a return takes a value for each of the function's scalar results, its write-backs included");
                 }
                 return true;
             }
@@ -494,6 +648,31 @@ namespace pyco_script
                 return true;
             case form_t::step:
             case form_t::jump:
+                return true;
+            case form_t::load:
+                if (!is_scalar(_access_type(verifier, row, 0)) || !same(_access_type(verifier, row, 0), result))
+                {
+                    return _fail(verifier, block, instruction, "a load reads no scalar of its result's type");
+                }
+                return true;
+            case form_t::store:
+                if (!is_scalar(_access_type(verifier, row, 0)) || !same(_access_type(verifier, row, 0), _type(function, operands[0])))
+                {
+                    return _fail(verifier, block, instruction, "a store writes no scalar of its operand's type");
+                }
+                return true;
+            case form_t::copy:
+            case form_t::compare:
+                if (!is_structure(_access_type(verifier, row, 0)) || !same(_access_type(verifier, row, 0), _access_type(verifier, row, 1)) || (info.form == form_t::compare && !same(result, TYPE_BOOL)))
+                {
+                    return _fail(verifier, block, instruction, "its accesses are not of one struct type, or a comparison's result is no bool");
+                }
+                return true;
+            case form_t::copy_constant:
+                if (row.immediate >= verifier->program->constants.count || !same(verifier->program->constants.data[row.immediate].type, _access_type(verifier, row, 0)))
+                {
+                    return _fail(verifier, block, instruction, "it copies no constant of its access's type");
+                }
                 return true;
             }
             return true;
@@ -1025,7 +1204,7 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(_fail(&verifier, NO_BLOCK, UINT32_MAX, "it was not built"));
                 return verified_t::violated;
             }
-            bool kept = _check_values(&verifier) && _check_blocks(&verifier);
+            bool kept = _check_values(&verifier) && _check_blocks(&verifier) && _check_slots(&verifier);
             for (uint32_t instruction = 0; instruction < checked->instructions.count && kept; instruction++)
             {
                 kept = _check_ranges(&verifier, instruction) && _check_types(&verifier, instruction);

@@ -23,8 +23,10 @@ namespace pyco_script
     {
         // ---- types --------------------------------------------------------------------------------------------------
 
-        // The IR's own types (R1): in M3, the 11 scalar types, with their signedness, since a trap depends on it. None
-        // of the checker's untyped kinds reaches the IR. M4 adds aggregates and addresses as types of their own.
+        // The IR's own types (R1): the 11 scalar types at fixed handles, with their signedness, since a trap depends on
+        // it, and from TYPE_COUNT on a program's structs, each its index in the program's `structures` past them
+        // (005/01 R3). None of the checker's untyped kinds reaches the IR. A struct is never an SSA value: it lives in
+        // a slot (below), which only the slot operations read and write.
         struct type_t
         {
             uint32_t _value;
@@ -50,13 +52,14 @@ namespace pyco_script
         constexpr uint32_t TYPE_COUNT = 12;
 
         bool is_scalar(type_t type);     // bool or a number
+        bool is_structure(type_t type);  // a program's struct
         bool is_integer(type_t type);    // int8 to uint64
         bool is_signed(type_t type);     // the signed integers
         bool is_float(type_t type);      // float32 and float64
         uint32_t bit_width(type_t type); // a scalar's bits; bool's 8
         // A scalar type as core's evaluator reads its bits.
         core::scalar_kind_t scalar_kind(type_t type);
-        core::string_view_t type_name(type_t type); // as the dump writes it: "int32"
+        core::string_view_t type_name(type_t type); // a scalar's as the dump writes it: "int32"
         // The IR's type of a scalar type of the checker's; TYPE_NONE for any other.
         type_t type_of(semantic::type_t type);
 
@@ -104,7 +107,8 @@ namespace pyco_script
 #undef PYCO_SCRIPT_OPERATION
         };
 
-        // What an instruction of an operation holds: its value operands, its results, and a terminator's edges.
+        // What an instruction of an operation holds: its value operands, its results, its slot accesses (R3), and a
+        // terminator's edges.
         enum class form_t : uint32_t
         {
             unary,         // one operand, one result of its type
@@ -119,8 +123,13 @@ namespace pyco_script
             branch,        // a bool; an edge for true, then one for false
             switch_branch, // a selector, then a constant for each edge but the last; the edge of the first equal
                            // constant, or else the last
-            return_values, // one value for each of the function's results, write-backs included
+            return_values, // one value for each of the function's scalar results, write-backs included
             trap,          // nothing; the immediate is its trap_t
+            load,          // one access to a scalar; one result of its type
+            store,         // one access to a scalar, and one operand of its type
+            copy,          // two accesses of one struct type: the destination, then the source
+            copy_constant, // one access to a struct; the immediate is the program's constant of its type
+            compare,       // two accesses of one struct type; a bool
         };
 
         // What an operation's value operands may be.
@@ -149,7 +158,7 @@ namespace pyco_script
         uint32_t opcode_count();
         bool is_terminator(opcode_t opcode);
         // Whether an instruction of it has an effect beyond its results, so DCE keeps it whether or not they are used
-        // (R7): every operation that may trap, `step` and `call`.
+        // (R7): every operation that may trap, `step` and `call`, and every write of a slot (005/01 R3: kept until M6).
         bool has_effect(opcode_t opcode);
         // Whether a conversion operation converts `from` to `to`, by 03's tables.
         bool converts(opcode_t opcode, type_t from, type_t to);
@@ -207,9 +216,9 @@ namespace pyco_script
         };
 
         // An instruction: its value operands from `first_operand` on in the function's operands, its results, the
-        // values from `first_result` on, and a terminator's edges from `first_edge` on. Its range is where a trap it
-        // raises is reported (R3): an operator's token, a conversion's, a built-in's or a call's postfix, an `assert`
-        // call, or a loop's keyword for its `step`.
+        // values from `first_result` on, its slot accesses from `first_access` on, and a terminator's edges from
+        // `first_edge` on. Its range is where a trap it raises is reported (R3): an operator's token, a conversion's, a
+        // built-in's or a call's postfix, an `assert` call, or a loop's keyword for its `step`.
         struct instruction_t
         {
             opcode_t opcode;
@@ -220,8 +229,39 @@ namespace pyco_script
             uint32_t result_count;
             uint32_t first_edge;
             uint32_t edge_count;
-            uint32_t immediate; // a call's callee, a trap's trap_t; 0 otherwise
+            uint32_t immediate; // a call's callee, a trap's trap_t, a copied constant's index; 0 otherwise
             source::range_t range;
+            uint32_t first_access;
+            uint32_t access_count;
+        };
+
+        // A slot of a function (005/01 R3): a struct's place, never an SSA value, so nothing can hold, store, return
+        // or join an address. A local or a temporary is the function's own; a parameter or a result is the caller's
+        // slot the call names, for the call's duration, a parameter's by its place among the function's parameters
+        // and a result's among its results.
+        enum class slot_kind_t : uint32_t
+        {
+            none = 0,
+            local,
+            temporary,
+            parameter,
+            result,
+        };
+
+        struct slot_t
+        {
+            slot_kind_t kind;
+            type_t type; // a struct
+            uint32_t index;
+        };
+
+        // A slot operand of an instruction: a slot, and a path of field indices into it (R3), from `first_index` on
+        // in the function's `path`. An empty path is the whole slot.
+        struct access_t
+        {
+            uint32_t slot;
+            uint32_t first_index;
+            uint32_t index_count;
         };
 
         enum class region_kind_t : uint32_t
@@ -268,9 +308,10 @@ namespace pyco_script
         }
 
         // A function's signature in its program's `types`: its parameters' types, then its results', its declared
-        // results first and then a write-back for each `&mutable` parameter, in parameter order (R4: `&mutable` is
-        // copy-in and copy-out). `&` parameters are by value. Its parameters' modes are in the program's `modes`, which
-        // codegen gives the bytecode (plans/003 09 R14).
+        // results first and then a write-back for each scalar `&mutable` parameter, in parameter order (R4: `&mutable`
+        // is copy-in and copy-out for a scalar). `&` parameters are by value. A struct parameter of any mode, and a
+        // struct result, is a slot of the callee's, the caller's slot it names (005/01 R3, R5), and no write-back.
+        // Its parameters' modes are in the program's `modes`, which codegen gives the bytecode (plans/003 09 R14).
         struct signature_t
         {
             uint32_t first_type;
@@ -302,6 +343,9 @@ namespace pyco_script
             core::array_t<edge_t> edges;
             core::array_t<value_t> arguments;
             core::array_t<region_t> regions; // [0] is the function's
+            core::array_t<slot_t> slots;     // [0] is none
+            core::array_t<access_t> accesses;
+            core::array_t<uint32_t> path;
             core::hash_map_t<constant_key_t, uint32_t> _constants;
         };
 
@@ -311,6 +355,26 @@ namespace pyco_script
         void _empty_body(function_t *function, const allocator_t *allocator, uint64_t map_seed);
         void _destroy_body(function_t *function);
 
+        // A program's struct (005/01 R3): its definition's symbol, for its name and its module's, and its fields'
+        // types from `first_field` on in the program's `fields`, each with the number of scalars before it in
+        // `field_leaves`, so a struct is `leaves` scalars in field order however it nests: how the interpreter holds
+        // it, by field index, never the runtime's bytes.
+        struct structure_t
+        {
+            semantic::symbol_t symbol;
+            uint32_t first_field;
+            uint32_t field_count;
+            uint32_t leaves;
+        };
+
+        // A struct constant a `copy_constant` reads: its type, and its scalars in field order from `first_leaf` on in
+        // the program's `leaves`, as their bits.
+        struct structure_constant_t
+        {
+            type_t type;
+            uint32_t first_leaf;
+        };
+
         // A program: every function of every module, in symbol id order, each called by its index here (R1). A
         // function is built by build_function alone, so a compile-time call can build its callee on demand (V15), and a
         // call needs only its callee's signature.
@@ -318,12 +382,19 @@ namespace pyco_script
         {
             const allocator_t *allocator; // 0 = the heap
             core::array_t<function_t> functions;
-            core::array_t<type_t> types;                     // the signatures'
-            core::array_t<semantic::parameter_mode_t> modes; // the signatures' parameters', one each
-            core::array_t<char> module_paths;                // every module's dotted path but the root's, once each
-            core::hash_map_t<uint32_t, uint32_t> _by_symbol; // a function symbol's id to its index
-            int32_t entry;                                   // the model's entry's index, or -1
-            uint64_t map_seed;                               // every map built into it, as `declare` was given (V13)
+            core::array_t<structure_t> structures;              // TYPE_COUNT + index is its type
+            core::array_t<type_t> fields;                       // the structs' fields' types
+            core::array_t<uint32_t> field_leaves;               // the scalars before each field in its struct
+            core::array_t<structure_constant_t> constants;      // the struct constants the functions copy
+            core::array_t<uint64_t> leaves;                     // their scalars
+            core::hash_map_t<uint32_t, uint32_t> _by_structure; // a checker's struct type to its type here
+            core::hash_map_t<uint32_t, uint32_t> _by_constant;  // a checker's struct value to its constant here
+            core::array_t<type_t> types;                        // the signatures'
+            core::array_t<semantic::parameter_mode_t> modes;    // the signatures' parameters', one each
+            core::array_t<char> module_paths;                   // every module's dotted path but the root's, once each
+            core::hash_map_t<uint32_t, uint32_t> _by_symbol;    // a function symbol's id to its index
+            int32_t entry;                                      // the model's entry's index, or -1
+            uint64_t map_seed;                                  // every map built into it, as `declare` was given (V13)
         };
 
         // ---- building (builder.cpp) ---------------------------------------------------------------------------------
@@ -355,6 +426,16 @@ namespace pyco_script
         void destroy(program_t *program);
         // The index of a function symbol's function; false when it has none.
         bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index);
+        // The IR's type of a checker's type in a declared program: a scalar's or a struct's; TYPE_NONE for any other.
+        type_t type_in(const program_t *program, semantic::type_t type);
+        // A struct type's row, and the type of its field at `index`.
+        const structure_t &structure(const program_t *program, type_t type);
+        type_t field_type(const program_t *program, type_t type, uint32_t index);
+        // The scalars a type is: 1 for a scalar, a struct's leaves.
+        uint32_t leaf_count(const program_t *program, type_t type);
+        // The type an access reaches through its path, and the scalars before it in its slot; TYPE_NONE for a path that
+        // leaves its type, which the verifier reports.
+        type_t access_type(const program_t *program, const function_t *function, const access_t &access, uint32_t *leaf);
 
         // ---- verifying (ir_verifier.cpp) ----------------------------------------------------------------------------
 
@@ -406,15 +487,20 @@ namespace pyco_script
         // What a target can run (R8, V4), each a bit of the set it declares. M3's are read from the operation table's
         // trap kinds, the IR's types, the call graph and the regions' recorded exits, so no list of their own can
         // disagree with what the IR holds.
-        constexpr uint32_t CAPABILITY_INT64 = 1u << 0;     // 64-bit integers: an int64 or a uint64 value
-        constexpr uint32_t CAPABILITY_FLOAT64 = 1u << 1;   // a float64 value
-        constexpr uint32_t CAPABILITY_TRAPS = 1u << 2;     // an operation that may trap with 03's or 04's kinds
-        constexpr uint32_t CAPABILITY_COUNTS = 1u << 3;    // V14's counts: a step, and a call's budget, depth and room
-        constexpr uint32_t CAPABILITY_RECURSION = 1u << 4; // a call in a cycle of the call graph
-        constexpr uint32_t CAPABILITY_EXITS = 1u << 5;     // an exit R2's merge-block model has no form for
-        constexpr uint32_t CAPABILITY_COUNT = 6;
-        // Bytecode, the one target M3 builds, declares every capability.
-        constexpr uint32_t CAPABILITIES_BYTECODE = (1u << CAPABILITY_COUNT) - 1;
+        constexpr uint32_t CAPABILITY_INT64 = 1u << 0;      // 64-bit integers: an int64 or a uint64 value
+        constexpr uint32_t CAPABILITY_FLOAT64 = 1u << 1;    // a float64 value
+        constexpr uint32_t CAPABILITY_TRAPS = 1u << 2;      // an operation that may trap with 03's or 04's kinds
+        constexpr uint32_t CAPABILITY_COUNTS = 1u << 3;     // V14's counts: a step, and a call's budget, depth and room
+        constexpr uint32_t CAPABILITY_RECURSION = 1u << 4;  // a call in a cycle of the call graph
+        constexpr uint32_t CAPABILITY_EXITS = 1u << 5;      // an exit R2's merge-block model has no form for
+        constexpr uint32_t CAPABILITY_STRUCTURES = 1u << 6; // a struct: a slot, or a type of the signature (005/01 R3)
+        constexpr uint32_t CAPABILITY_COUNT = 7;
+        // Bytecode, the one target built, declares every capability but structs, which stage 01's second half brings:
+        // until then a program with a struct runs on the IR's interpreter alone, and a host's compile of one ends
+        // `unsupported`, naming `structs` (005/01 R16).
+        constexpr uint32_t CAPABILITIES_BYTECODE = ((1u << CAPABILITY_COUNT) - 1) & ~CAPABILITY_STRUCTURES;
+        // The feature of the checker's a capability a target lacks stands for: structs' for structs, none for M3's.
+        semantic::feature_t capability_feature(uint32_t capability);
 
         core::string_view_t capability_name(uint32_t capability); // one CAPABILITY_* bit, as a message names it: "float64"
 

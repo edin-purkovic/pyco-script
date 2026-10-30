@@ -1074,7 +1074,7 @@ void the_oracle_reports_each_fault(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _judged(context, &wrong, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e0202));
     generator::destroy(&wrong);
     generator::program_t beyond = {};
-    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("color :: enum {\n    red\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
     PYCO_SCRIPT_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
     generator::destroy(&beyond);
 }

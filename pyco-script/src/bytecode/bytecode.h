@@ -350,6 +350,24 @@ namespace pyco_script
 
         void registers_of(const instruction_t &instruction, registers_t *registers);
 
+        // ---- layouts (layout.cpp) ----------------------------------------------------------------------------------
+
+        // A value's size and alignment in bytes, as the host's C++ lays out the same struct (06 "Layout", 005/01 R6): a
+        // scalar's are its width's, a bool's one byte; a struct's fields go in declaration order, each at the next
+        // multiple of its alignment, and its size is rounded up to its largest alignment, a struct of no fields one
+        // byte as C++'s. The one layout routine of the runtime's, which the loader and the compiler both use. A size is
+        // counted in 64 bits and saturates at UINT64_MAX, so a struct nested past every limit is a size too large,
+        // never a wrap.
+        struct layout_t
+        {
+            uint64_t size;
+            uint32_t alignment;
+        };
+
+        layout_t scalar_layout(type_t type);
+        // The struct of `fields`' layouts, in order: each one's offset into `offsets`, when it is not null.
+        layout_t lay_out(core::view_t<const layout_t> fields, uint64_t *offsets);
+
         // ---- programs (bytecode_program.cpp) ------------------------------------------------------------------------
 
         // The sections of a program's block, in their order: the functions' records, the signatures' types, the

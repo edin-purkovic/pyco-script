@@ -245,13 +245,28 @@ void calls_follow_their_signatures(test::context_t *context)
                                                                                                                                    "W0203 main.pyco:15 `update`\n"
                                                                                                                                    "W0203 main.pyco:19 `look`\n"
                                                                                                                                    "W0203 main.pyco:23 `f`\n"),
-        _one("in a call inside the call", MODES "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\nf :: function() {\n    count := 5\n    update(&mutable count, bump(&mutable count))\n}\n", "W0203 main.pyco:1 `reset`\n"
-                                                                                                                                                                                                                               "W0203 main.pyco:5 `swap`\n"
-                                                                                                                                                                                                                               "W0203 main.pyco:11 `peek`\n"
-                                                                                                                                                                                                                               "W0203 main.pyco:15 `update`\n"
-                                                                                                                                                                                                                               "W0203 main.pyco:19 `look`\n"
-                                                                                                                                                                                                                               "W0203 main.pyco:23 `bump`\n"
-                                                                                                                                                                                                                               "W0203 main.pyco:28 `f`\n"),
+        // AQ60's (B): a later argument may not change, through a call inside it, a path an earlier argument passes by
+        // reference (05 and 11 "Exclusivity"); it may read it, and an earlier argument may change it first.
+        _one("in a call inside a later argument", MODES "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\nf :: function() {\n    count := 5\n    update(&mutable count, bump(&mutable count))\n}\n",
+             "E0511 main.pyco:30 `count`\n  label main.pyco:30 `count` passed by reference here, earlier in the call\n"),
+        _one("in a call inside a later argument to a `&` parameter", MODES "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\nf :: function() int {\n    count := 5\n    return look(count, bump(&mutable count))\n}\n",
+             "E0511 main.pyco:30 `count`\n  label main.pyco:30 `count` passed by reference here, earlier in the call\n"),
+        _one("in a call deeper inside a later argument", MODES "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\ntwice :: function(value int) int {\n    return value * 2\n}\n\nf :: function() {\n    count := 5\n    update(&mutable count, twice(twice(bump(&mutable count))))\n}\n",
+             "E0511 main.pyco:34 `count`\n  label main.pyco:34 `count` passed by reference here, earlier in the call\n"),
+        _one("read by a later argument", MODES "f :: function() {\n    count := 5\n    update(&mutable count, count + 1)\n}\n", "W0203 main.pyco:1 `reset`\n"
+                                                                                                                                "W0203 main.pyco:5 `swap`\n"
+                                                                                                                                "W0203 main.pyco:11 `peek`\n"
+                                                                                                                                "W0203 main.pyco:15 `update`\n"
+                                                                                                                                "W0203 main.pyco:19 `look`\n"
+                                                                                                                                "W0203 main.pyco:23 `f`\n"),
+        _one("changed by an earlier argument", MODES "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\ng :: function() int {\n    count := 5\n    return look(bump(&mutable count), count)\n}\n",
+             "W0203 main.pyco:1 `reset`\n"
+             "W0203 main.pyco:5 `swap`\n"
+             "W0203 main.pyco:11 `peek`\n"
+             "W0203 main.pyco:15 `update`\n"
+             "W0203 main.pyco:19 `look`\n"
+             "W0203 main.pyco:23 `bump`\n"
+             "W0203 main.pyco:28 `g`\n"),
         _one("recursion", "fibonacci :: function(n int) int {\n    if n < 2 {\n        return n\n    }\n    return fibonacci(n - 1) + fibonacci(n - 2)\n}\n\n"
                           "is_even :: function(n int) bool {\n    return if n == 0 then true else is_odd(n - 1)\n}\n\nis_odd :: function(n int) bool {\n    return if n == 0 then false else is_even(n - 1)\n}\n",
              "W0203 main.pyco:1 `fibonacci`\n"
@@ -339,15 +354,16 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    if value := find() {\n        return value\n    }\n    return 0\n}\n", "optionals", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() {\n    step := square\n}\n", "function_values", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int](2)\n}\n", "generics", ""},
-        {"f :: function() {\n    point :: struct { x int }\n    spot := point\n}\n", "structs", "E0212 main.pyco:2 `point`\n"},
-        {"f :: function() int {\n    count := 1\n    return count.size\n}\n", "structs", ""},
-        {"f :: function() int {\n    count := 1\n    return count.size(missing)\n}\n", "methods", "E0202 main.pyco:3 `missing`\n"},
+        {"f :: function() {\n    color :: enum { red }\n    spot := color\n}\n", "enums", "E0212 main.pyco:2 `color`\n"},
+        {"f :: function() int {\n    count := 1\n    return count?.size\n}\n", "optionals", ""},
+        {"point :: struct { x int }\n\nf :: function() int {\n    spot := point{}\n    return spot.size(missing)\n}\n", "methods", "E0202 main.pyco:5 `missing`\n"},
         {"f :: function() int {\n    count := 1\n    return count[missing]\n}\n", "arrays", "E0202 main.pyco:3 `missing`\n"},
         // A type's form where a value goes is 06's E0607, M4's, and goes by its form's feature as where a type goes
         // (on 003-05-1's AK2), wherever the value stands.
         {"f :: function() {\n    items := []int\n}\n", "arrays", ""},
         {"f :: function() {\n    items := [3]int\n}\n", "arrays", ""},
-        {"f :: function() {\n    table := [int: float]\n}\n", "maps", ""},
+        // A map literal of type names: its parts' own errors are found (05 R9), each a type where a value goes (06).
+        {"f :: function() {\n    table := [int: float]\n}\n", "maps", "E0607 main.pyco:2 `int`\nE0607 main.pyco:2 `float`\n"},
         {"f :: function() {\n    nothing := ?int\n}\n", "optionals", ""},
         {"f :: function() {\n    step := function(int) int\n}\n", "function_values", ""},
         {"f :: function() {\n    total := uint64(1) + []int\n}\n", "arrays", ""},
@@ -763,7 +779,7 @@ void renames_reach_every_use(test::context_t *context)
 void scalar_default_values_are_constants(test::context_t *context)
 {
     // `T{}` of a scalar type is its default value, `0`, `0.0` or `false`, a constant expression (06, 05's F3), so
-    // E0205's fix `x := T{}` compiles in M3; with a field value it is a struct literal, M4's.
+    // E0205's fix `x := T{}` compiles in M3; with a value it is a literal of a type with no fields (E0606).
     const program_file_t files[] = {{"main.pyco", "ZERO :: int8{}\n\nmain :: function() int {\n    count := int{}\n    NOTHING :: float64{}\n    READY :: bool{}\n    if READY {\n        return 1\n    }\n    return count + int(NOTHING) + int(ZERO)\n}\n"}};
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
@@ -772,12 +788,12 @@ void scalar_default_values_are_constants(test::context_t *context)
     destroy_program(&compiled);
     const program_case_t PROGRAMS[] = {
         _one("E0205's fix, applied", "main :: function() int {\n    count := int{}\n    return count\n}\n", ""),
-        _one("a field value", "main :: function() int {\n    count := int{1}\n    return 1\n}\n", ""),
+        _one("a field value", "main :: function() int {\n    count := int{1}\n    return 1\n}\n", "E0606 main.pyco:2 `1`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
     const program_file_t field[] = {{"main.pyco", PROGRAMS[1].files[0].text}};
     compile_program(context->allocator, context->allocator, field, 1, "main", &compiled);
-    PYCO_SCRIPT_CHECK(context, compiled.model.status == semantic::status_t::unsupported && same_text(semantic::feature_name(compiled.model.feature), "structs"));
+    PYCO_SCRIPT_CHECK(context, compiled.model.status == semantic::status_t::failed);
     destroy_program(&compiled);
 }
 

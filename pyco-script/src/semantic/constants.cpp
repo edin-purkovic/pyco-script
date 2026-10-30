@@ -8,6 +8,10 @@
 // in path and source order, which is its lowest symbol id, with a label on each other member. A constant that names
 // itself is a component with a cycle too. Every member is erroneous, so its uses are quiet (V3), and each is still
 // checked, so the rest of its expression is.
+//
+// **A struct's fields' defaults are members of the same walk** (06, 005/01 R2): a literal, and `T{}`, depend on the
+// default of each field they leave out, a field without a default on its struct type's fields, and a default on what
+// its expression names, so a cycle through defaults and constants, or defaults alone, is one E0210 like any other.
 
 #include "checker.h"
 
@@ -25,9 +29,67 @@ namespace pyco_script
 
         static void _depend(_checker_t *checker, symbol_t symbol)
         {
-            if (symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::constant && !core::push(&checker->dependencies, symbol))
+            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            if ((kind == symbol_kind_t::constant || kind == symbol_kind_t::field) && !core::push(&checker->dependencies, symbol))
             {
                 _refused(checker);
+            }
+        }
+
+        // Every field of `structure`, as the dependencies of its default value.
+        static void _depend_on_fields(_checker_t *checker, symbol_t structure)
+        {
+            uint32_t count = _row(checker, structure).field_count;
+            for (uint32_t field = structure._value + 1; field <= structure._value + count; field++)
+            {
+                _depend(checker, {field});
+            }
+        }
+
+        // The struct a literal's type names, by a name or a qualified name; 0 for any other.
+        static symbol_t _literal_structure(_checker_t *checker, const _context_t &context, uint32_t type_node)
+        {
+            symbol_t symbol = {0};
+            symbol_t module = {0};
+            if (_kind(context, type_node) == syntax::node_kind_t::name)
+            {
+                symbol = _meaning(checker, _lookup(checker, context, _name(context, type_node)));
+            }
+            else if (_kind(context, type_node) == syntax::node_kind_t::postfix && syntax::child_count(context.tree, type_node) == 2 && _is_qualified(checker, context, type_node, &module))
+            {
+                symbol = _export(checker, context, type_node, module, false);
+            }
+            return symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::structure ? symbol : symbol_t{0};
+        }
+
+        // A literal of a struct depends on the default of each field it leaves out (06).
+        static void _gather_literal(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            symbol_t structure = _literal_structure(checker, context, syntax::child(context.tree, node, 0));
+            if (structure._value == 0)
+            {
+                return;
+            }
+            uint32_t count = _row(checker, structure).field_count;
+            uint32_t values = syntax::child_count(context.tree, node);
+            for (uint32_t field = structure._value + 1; field <= structure._value + count; field++)
+            {
+                bool named = false;
+                for (uint32_t index = 1; index < values && !named; index++)
+                {
+                    uint32_t value = syntax::child(context.tree, node, index);
+                    syntax::node_kind_t kind = _kind(context, value);
+                    // `.name = value`, whose name is its second token, or E0606's `name = value`, its first.
+                    if (kind == syntax::node_kind_t::field_value || kind == syntax::node_kind_t::undotted_field_value)
+                    {
+                        uint32_t token = _node(context, value).first_token + (kind == syntax::node_kind_t::field_value ? 1 : 0);
+                        named = core::at(&context.tree->tokens.tokens, token).payload == _row(checker, {field}).name._value;
+                    }
+                }
+                if (!named)
+                {
+                    _depend(checker, {field});
+                }
             }
         }
 
@@ -47,6 +109,10 @@ namespace pyco_script
             {
                 _depend(checker, _export(checker, context, node, module, false));
             }
+            if (kind == syntax::node_kind_t::struct_literal)
+            {
+                _gather_literal(checker, context, node);
+            }
             uint32_t count = syntax::child_count(context.tree, node);
             for (uint32_t index = 0; index < count; index++)
             {
@@ -65,7 +131,25 @@ namespace pyco_script
             const symbol_row_t &row = _row(checker, constant);
             _context_t context = _context(checker, row.file);
             uint32_t first = checker->dependencies.count;
-            _gather(checker, context, _value_node(context, row.node));
+            if (row.kind == symbol_kind_t::field)
+            {
+                // Its default's names, or its type's default: a struct's every field. A field of a struct in error
+                // (E0603) depends on nothing, so no cycle runs through it (Q-R2): its default is quiet.
+                bool quiet = (row.flags & SYMBOL_ERRONEOUS) != 0;
+                uint32_t value = quiet ? 0 : _default_node(checker, constant);
+                if (value != 0)
+                {
+                    _gather(checker, context, value);
+                }
+                else if (!quiet && is_structure(&checker->model->types, row.type))
+                {
+                    _depend_on_fields(checker, _structure_of(checker, row.type));
+                }
+            }
+            else
+            {
+                _gather(checker, context, _value_node(context, row.node));
+            }
             _declared_t &gathered = core::at(&checker->declared, constant._value);
             gathered.first_dependency = first;
             gathered.dependency_count = checker->dependencies.count - first;
@@ -126,10 +210,99 @@ namespace pyco_script
             return operand;
         }
 
+        value_t _default_value(_checker_t *checker, type_t type)
+        {
+            if (is_scalar(type))
+            {
+                return _typed_value(checker, type, 0);
+            }
+            if (!is_structure(&checker->model->types, type))
+            {
+                return {0};
+            }
+            symbol_t structure = _structure_of(checker, type);
+            const symbol_row_t &row = _row(checker, structure);
+            if (row.flags & SYMBOL_ERRONEOUS)
+            {
+                return {0};
+            }
+            if (row.value._value != 0)
+            {
+                return row.value; // made once, by the first use of it
+            }
+            core::array_t<value_t> fields = {.allocator = checker->allocator};
+            bool kept = core::resize(&fields, row.field_count);
+            for (uint32_t index = 0; index < fields.count && kept; index++)
+            {
+                const symbol_row_t &field = _row(checker, {structure._value + 1 + index});
+                fields.data[index] = (field.flags & SYMBOL_ERRONEOUS) ? value_t{0} : field.value;
+                if (fields.data[index]._value == 0)
+                {
+                    core::destroy(&fields);
+                    return {0};
+                }
+            }
+            value_t value = kept ? _structure_value(checker, type, {.data = fields.data, .count = fields.count}) : value_t{0};
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            core::destroy(&fields);
+            _row(checker, structure).value = value;
+            return value;
+        }
+
+        // A field's default (06): a constant expression of the field's type (E0316 for another type, E0209 for one that
+        // is not constant), or its type's default without one. Checked where the struct is, as its use.
+        static void _check_default(_checker_t *checker, symbol_t field)
+        {
+            const symbol_row_t row = _row(checker, field);
+            if (row.flags & SYMBOL_ERRONEOUS)
+            {
+                return; // its struct's E0603, its own E0601, or its type in error, or a cycle's: quiet
+            }
+            uint32_t node = _default_node(checker, field);
+            value_t value = {0};
+            if (node == 0)
+            {
+                value = _default_value(checker, row.type);
+            }
+            else
+            {
+                _context_t context = _context(checker, row.file);
+                context.requires_constant = true;
+                symbol_t owner = checker->owner;
+                checker->owner = row.target;
+                _operand_t operand = _expression(checker, context, node, row.type);
+                checker->owner = owner;
+                _adapted_t adapted = same(operand.type, TYPE_ERROR) ? _adapted_t::failed : _adapt(checker, context, node, _range(context, node), &operand, row.type);
+                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, row.type)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, node));
+                }
+                else if (adapted == _adapted_t::adapted && operand.value._value == 0)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, node));
+                }
+                else if (adapted == _adapted_t::adapted)
+                {
+                    value = operand.value;
+                }
+            }
+            symbol_row_t &resolved = _row(checker, field);
+            resolved.value = value;
+            resolved.flags |= value._value == 0 ? SYMBOL_ERRONEOUS : 0u;
+        }
+
         // Checks one constant's expression, every constant it names already resolved or erroneous, and every use in it
         // the constant's, even when a body's use started its resolution.
         static void _check_constant(_checker_t *checker, symbol_t constant)
         {
+            if (_row(checker, constant).kind == symbol_kind_t::field)
+            {
+                _check_default(checker, constant);
+                return;
+            }
             const symbol_row_t row = _row(checker, constant);
             _context_t context = _context(checker, row.file);
             context.requires_constant = true;
@@ -187,7 +360,15 @@ namespace pyco_script
             {
                 const symbol_row_t &head = _row(checker, component.data[0]);
                 source::range_t range = _range(_context(checker, head.file), head.name_node);
-                diagnostics::report(checker->diagnostics, code_t::e0210, range, _text(checker, range));
+                // A field is written with its struct, `b_type.x` (06).
+                core::string_builder_t *named = _scratch(checker);
+                bool written = head.kind != symbol_kind_t::field ||
+                               (core::append(named, core::text_of(checker->interner, _row(checker, head.target).name)) && core::append(named, core::text(".")) && core::append(named, _text(checker, range)));
+                if (!written)
+                {
+                    _refused(checker);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0210, range, head.kind == symbol_kind_t::field ? core::view(named) : _text(checker, range));
                 for (uint32_t index = 1; index < members; index++)
                 {
                     const symbol_row_t &other = _row(checker, component.data[index]);

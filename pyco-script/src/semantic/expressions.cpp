@@ -252,8 +252,13 @@ namespace pyco_script
                 _unsupported(checker, feature_t::function_values, context.file, range);
                 return ERROR_OPERAND;
             case symbol_kind_t::built_in_type:
-                // A type where a value goes is E0607, whose fix writes the default value `T{}` (06): M4's.
-                _unsupported(checker, feature_t::structs, context.file, range);
+            case symbol_kind_t::structure:
+                // A type where a value goes is E0607, whose fix writes the default value `T{}` (06).
+                diagnostics::report(checker->diagnostics, code_t::e0607, range);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("the type's default value"));
+                diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{}"));
+                return ERROR_OPERAND;
+            case symbol_kind_t::field: // in a namespace of its own, which only a selector or a literal reaches
                 return ERROR_OPERAND;
             case symbol_kind_t::unsupported_built_in:
                 _unsupported(checker, row.feature, context.file, range);
@@ -547,6 +552,12 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             type_t type = left.operand.type;
+            if (!is_numeric(type))
+            {
+                // A struct's value has no arithmetic (06): only `==` and `!=`.
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
             if (bitwise && !is_integer(type))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
@@ -764,6 +775,39 @@ namespace pyco_script
             return accumulated;
         }
 
+        // Whether two struct values are equal (11 "Equality"): field by field in declaration order, each float as IEEE
+        // compares it, so a NaN in a field makes the two unequal. Nested structs are walked on a stack of their own
+        // (K3), whatever their depth.
+        static bool _equal_values(_checker_t *checker, value_t first, value_t second)
+        {
+            const model_t *model = checker->model;
+            core::array_t<value_t> pending = {.allocator = checker->allocator};
+            bool kept = core::push(&pending, first) && core::push(&pending, second);
+            bool equal = true;
+            while (kept && equal && pending.count > 0)
+            {
+                value_t right = pending.data[--pending.count];
+                value_t left = pending.data[--pending.count];
+                const constant_t &constant = model->constants.data[left._value];
+                if (!is_structure(&model->types, constant.type))
+                {
+                    equal = _fold_comparison(constant.type, _operator_t::equal, constant.bits, model->constants.data[right._value].bits);
+                    continue;
+                }
+                uint32_t fields = _row(checker, _structure_of(checker, constant.type)).field_count;
+                for (uint32_t index = 0; index < fields && kept; index++)
+                {
+                    kept = core::push(&pending, member(model, left, index)) && core::push(&pending, member(model, right, index));
+                }
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            core::destroy(&pending);
+            return equal;
+        }
+
         // A comparison gives a `bool` of two values of one type (03 "Comparisons"); two untyped constants compare
         // exactly as integers, and with a float on either side, both in the default type, `float` (C3).
         PYCO_SCRIPT_NOINLINE static _operand_t _compared(_checker_t *checker, const _context_t &context, uint32_t node, _operator_t operation, _side_t left, _side_t right)
@@ -839,7 +883,8 @@ namespace pyco_script
             }
             type_t type = left.operand.type;
             bool equality = operation == _operator_t::equal || operation == _operator_t::not_equal;
-            if (!is_scalar(type) || (same(type, TYPE_BOOL) && !equality))
+            bool structure = is_structure(&checker->model->types, type);
+            if ((!is_scalar(type) && !structure) || ((same(type, TYPE_BOOL) || structure) && !equality))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
@@ -848,7 +893,8 @@ namespace pyco_script
             {
                 return {.type = TYPE_BOOL, .value = {0}};
             }
-            bool result = _fold_comparison(type, operation, _constant(checker, left.operand.value).bits, _constant(checker, right.operand.value).bits);
+            bool result = structure ? _equal_values(checker, left.operand.value, right.operand.value) == (operation == _operator_t::equal)
+                                    : _fold_comparison(type, operation, _constant(checker, left.operand.value).bits, _constant(checker, right.operand.value).bits);
             return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, result ? 1 : 0)};
         }
 
@@ -1090,7 +1136,7 @@ namespace pyco_script
                 {
                     _module_used(checker, context, node);
                 }
-                else if (row.kind == symbol_kind_t::built_in_type)
+                else if (row.kind == symbol_kind_t::built_in_type || row.kind == symbol_kind_t::structure)
                 {
                     type = row.type;
                 }
@@ -1139,8 +1185,13 @@ namespace pyco_script
                     }
                     _record_symbol(context, syntax::child(context.tree, node, 1), reached);
                     _record_resolution(context, syntax::child(context.tree, node, 1), resolution_t::export_name);
+                    _use(checker, reached);
                     const symbol_row_t &exported = _row(checker, reached);
-                    if (exported.kind == symbol_kind_t::unsupported_definition)
+                    if (exported.kind == symbol_kind_t::structure && !(exported.flags & SYMBOL_ERRONEOUS))
+                    {
+                        type = exported.type;
+                    }
+                    else if (exported.kind == symbol_kind_t::unsupported_definition)
                     {
                         _unsupported(checker, exported.feature, context.file, range);
                     }
@@ -1259,6 +1310,150 @@ namespace pyco_script
             return true;
         }
 
+        // E0606's machine fix: `.name` for the field the value is meant for, written before it.
+        static void _name_the_field(_checker_t *checker, core::string_view_t field, source::location_t at, bool dotted)
+        {
+            core::string_builder_t *written = _scratch(checker);
+            bool built = core::append(written, core::text(".")) && (dotted || (core::append(written, field) && core::append(written, core::text(" = "))));
+            if (!built)
+            {
+                _refused(checker);
+            }
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("name the field"));
+            diagnostics::edit(checker->diagnostics, {.start = at, .end = at}, core::view(written));
+        }
+
+        // One value of a struct literal (06 "Struct literals"): the field it names, E0604 when the struct has none,
+        // E0605 when an earlier value named it, E0606 for one written without `.name =`; then its value, checked with
+        // the field's type, E0316 for another. The field is recorded at the value's node, and its value, when constant,
+        // is `*folded`; 0 when it names none.
+        PYCO_SCRIPT_NOINLINE static symbol_t _field_value(_checker_t *checker, const _context_t &context, type_t type, uint32_t part, uint32_t position, core::array_t<bool> *given, value_t *folded)
+        {
+            symbol_t structure = _structure_of(checker, type);
+            const symbol_row_t &row = _row(checker, structure);
+            syntax::node_kind_t kind = _kind(context, part);
+            const syntax::node_t &written = _node(context, part);
+            symbol_t field = {0};
+            if (kind == syntax::node_kind_t::unnamed_field_value)
+            {
+                // A value with no name: the field in its place, when the struct has one there.
+                source::range_t range = _range(context, part);
+                diagnostics::report(checker->diagnostics, code_t::e0606, range);
+                field = position < row.field_count ? symbol_t{structure._value + 1 + position} : symbol_t{0};
+                if (field._value != 0)
+                {
+                    _name_the_field(checker, core::text_of(checker->interner, _row(checker, field).name), range.start, false);
+                }
+            }
+            else
+            {
+                uint32_t token = written.first_token + (kind == syntax::node_kind_t::field_value ? 1 : 0);
+                core::name_t name = {core::at(&context.tree->tokens.tokens, token).payload};
+                source::range_t named = _span(_token_range(context, written.first_token), _token_range(context, token));
+                field = _field(checker, structure, name);
+                if (kind == syntax::node_kind_t::undotted_field_value)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0606, _range(context, part));
+                    _name_the_field(checker, {}, named.start, true);
+                }
+                else if (field._value == 0)
+                {
+                    _no_member(checker, context.file, type, core::text_of(checker->interner, name), _token_range(context, token));
+                }
+                else if (core::at(given, field._value - structure._value - 1))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0605, named, core::text_of(checker->interner, name));
+                    field = {0};
+                }
+            }
+            uint32_t value_node = syntax::child(context.tree, part, 0);
+            type_t wanted = field._value != 0 ? _row(checker, field).type : TYPE_NONE;
+            _operand_t value = _expression(checker, context, value_node, wanted);
+            if (field._value == 0 || same(value.type, TYPE_ERROR) || same(wanted, TYPE_ERROR))
+            {
+                return {0};
+            }
+            _record_symbol(context, part, field);
+            _use(checker, field);
+            core::at(given, field._value - structure._value - 1) = true;
+            _adapted_t adapted = _adapt(checker, context, value_node, _range(context, value_node), &value, wanted);
+            if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(value.type, wanted)))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, value_node));
+                return {0};
+            }
+            *folded = value.value;
+            return adapted == _adapted_t::adapted ? field : symbol_t{0};
+        }
+
+        // `point { .x = 1 }` and `point{}` (06): each value its field's, every field it leaves out at its default, and
+        // constant when every value is. A literal of a struct in error, or with a value in error, is the error.
+        PYCO_SCRIPT_NOINLINE static _operand_t _struct_literal(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t type_node = syntax::child(context.tree, node, 0);
+            type_t type = _resolve_type(checker, context, type_node);
+            uint32_t count = syntax::child_count(context.tree, node);
+            if (!is_structure(&checker->model->types, type))
+            {
+                // A scalar type's literal with values, `int { .x = 1 }`: a type with no fields, so a named value is
+                // E0604 and a value without a name E0606, with no field to name.
+                for (uint32_t index = 1; index < count && !same(type, TYPE_ERROR); index++)
+                {
+                    uint32_t part = syntax::child(context.tree, node, index);
+                    const syntax::node_t &written = _node(context, part);
+                    syntax::node_kind_t kind = _kind(context, part);
+                    uint32_t token = written.first_token + (kind == syntax::node_kind_t::field_value ? 1 : 0);
+                    if (kind == syntax::node_kind_t::unnamed_field_value)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0606, _range(context, part));
+                    }
+                    else
+                    {
+                        _no_member(checker, context.file, type, _text(checker, _token_range(context, token)), _token_range(context, token));
+                    }
+                    _expression(checker, context, syntax::child(context.tree, part, 0), TYPE_NONE);
+                }
+                return ERROR_OPERAND;
+            }
+            symbol_t structure = _structure_of(checker, type);
+            uint32_t fields = _row(checker, structure).field_count;
+            core::array_t<bool> given = {.allocator = checker->allocator};
+            core::array_t<value_t> values = {.allocator = checker->allocator};
+            bool failed = !core::resize(&given, fields) || !core::resize(&values, fields);
+            if (failed)
+            {
+                _refused(checker);
+            }
+            for (uint32_t index = 1; index < count && !checker->refused; index++)
+            {
+                uint32_t part = syntax::child(context.tree, node, index);
+                value_t folded = {0};
+                symbol_t field = _field_value(checker, context, type, part, index - 1, &given, &folded);
+                if (field._value == 0)
+                {
+                    failed = true;
+                    continue;
+                }
+                core::at(&values, field._value - structure._value - 1) = folded;
+            }
+            // Every field left out takes its default, which the constants' walk resolved; one in error is quiet.
+            bool constant = !failed;
+            for (uint32_t index = 0; index < fields && !failed; index++)
+            {
+                const symbol_row_t &field = _row(checker, {structure._value + 1 + index});
+                if (!core::at(&given, index))
+                {
+                    failed = (field.flags & SYMBOL_ERRONEOUS) || field.value._value == 0;
+                    core::at(&values, index) = field.value;
+                }
+                constant = constant && core::at(&values, index)._value != 0;
+            }
+            _operand_t result = failed ? ERROR_OPERAND : _operand_t{.type = type, .value = constant ? _structure_value(checker, type, {.data = values.data, .count = values.count}) : value_t{0}};
+            core::destroy(&given);
+            core::destroy(&values);
+            return result;
+        }
+
         // Every form that does not recurse: the leaves, `_`, and the constructs beyond M3's subset, each ended
         // `unsupported` with its feature (R5) and its parts checked.
         PYCO_SCRIPT_NOINLINE static _operand_t _other_expression(_checker_t *checker, const _context_t &context, uint32_t node)
@@ -1292,8 +1487,8 @@ namespace pyco_script
                 break;
             case syntax::node_kind_t::struct_literal:
             {
-                // `T { ... }` goes by its type (06): a scalar's default value is M3's, an array's, a map's or an
-                // optional's is theirs, and anything else a struct's.
+                // `T { ... }` goes by its type (06): a scalar's default value, a struct's literal, and an array's, a
+                // map's or an optional's theirs.
                 _operand_t value = ERROR_OPERAND;
                 if (_scalar_default(checker, context, node, &value))
                 {
@@ -1301,9 +1496,12 @@ namespace pyco_script
                 }
                 syntax::node_kind_t type = _kind(context, syntax::child(context.tree, node, 0));
                 bool array = type == syntax::node_kind_t::array_type || type == syntax::node_kind_t::fixed_array_type;
-                feature_t feature = array ? feature_t::arrays : (type == syntax::node_kind_t::map_type ? feature_t::maps : (type == syntax::node_kind_t::optional_type ? feature_t::optionals : feature_t::structs));
-                _unsupported(checker, feature, context.file, range);
-                break;
+                if (array || type == syntax::node_kind_t::map_type || type == syntax::node_kind_t::optional_type)
+                {
+                    _unsupported(checker, array ? feature_t::arrays : (type == syntax::node_kind_t::map_type ? feature_t::maps : feature_t::optionals), context.file, range);
+                    break;
+                }
+                return _struct_literal(checker, context, node);
             }
             case syntax::node_kind_t::inline_function:
                 _unsupported(checker, feature_t::function_values, context.file, range);

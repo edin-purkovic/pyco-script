@@ -65,7 +65,9 @@ main :: function() (string, string, int, int) {
   logs only on an error path can still feed a constant. The functions on the way can always be called at run time.
 - **A constant that needs itself through a function**, as in `LIMIT :: twice()` where `twice` reads `LIMIT`, is E0210,
   reported at the first constant of the cycle, taking the module's files in path order and each file in source order,
-  with a label on each other definition in it.
+  with a label on each other definition in it. A field's default is a member of such a cycle as a constant is, and a
+  cycle of defaults alone is one too ([06](06-structs-and-methods.md#struct-definitions)): its first member in program
+  order, a constant or a field, is where it is reported.
 
 ```pyco
 squares :: function(count int) []int {

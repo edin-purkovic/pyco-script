@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # tools/verification/reversions.py: the reversion table (CLAUDE.md, "Test time goes only where it can tell something"
-# and its amendments). Every row of rows/ (rows_004_01.py and the chain it reads) takes one rule out of the tree's
+# and its amendments). Every row of rows/ (rows_005_01_1.py and the chain it reads) takes one rule out of the tree's
 # code, builds in a scratch tree, and runs what must catch it; a row is caught or it is a finding.
 #
 # Usage, from anywhere: python3 -I tools/verification/reversions.py <source tree> <scratch directory> [option...]
@@ -395,7 +395,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_004_01.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_01_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its

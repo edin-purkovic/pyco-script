@@ -65,6 +65,16 @@ void warnings_follow_02_04_05_17(pyco_script::test::context_t *context);
 void renames_reach_every_use(pyco_script::test::context_t *context);
 void scalar_default_values_are_constants(pyco_script::test::context_t *context);
 void an_operator_after_a_dropped_prefix_is_read_as_written(pyco_script::test::context_t *context);
+// struct_tests.cpp: structs (plans/005-data 01): definitions and containment, literals and fields, writes through
+// fields, defaults and constants together, field paths in exclusivity, the public face of exported structs.
+void struct_definitions_are_checked(pyco_script::test::context_t *context);
+void struct_literals_and_fields_are_checked(pyco_script::test::context_t *context);
+void fields_are_written_to_any_depth(pyco_script::test::context_t *context);
+void defaults_and_constants_resolve_together(pyco_script::test::context_t *context);
+void exclusivity_holds_for_field_paths(pyco_script::test::context_t *context);
+void fields_are_written_not_read(pyco_script::test::context_t *context);
+void public_faces_hold_exported_structs(pyco_script::test::context_t *context);
+void struct_limits_are_reported(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);
@@ -81,3 +91,5 @@ void signatures_on_one_line_scale_linearly(pyco_script::test::context_t *context
 void imports_on_one_line_scale_linearly(pyco_script::test::context_t *context);
 void a_rename_of_many_uses_scales_linearly(pyco_script::test::context_t *context);
 void rendering_scales_linearly(pyco_script::test::context_t *context);
+void struct_fields_scale_linearly(pyco_script::test::context_t *context);
+void struct_chains_scale_linearly(pyco_script::test::context_t *context);

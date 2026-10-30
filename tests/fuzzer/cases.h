@@ -31,6 +31,7 @@ void a_corpus_file_reads_back(pyco_script::test::context_t *context);
 void a_failure_signature_names_one_failure(pyco_script::test::context_t *context);
 void a_sleeping_input_is_not_ended(pyco_script::test::context_t *context);
 void a_quick_input_is_never_ended(pyco_script::test::context_t *context);
+void an_input_begun_between_the_watchs_reads_is_not_ended(pyco_script::test::context_t *context);
 void a_spinning_input_under_its_bound_is_not_ended(pyco_script::test::context_t *context);
 void a_failing_input_is_reduced(pyco_script::test::context_t *context);
 void the_planted_keyword_is_reached_with_the_dictionary(pyco_script::test::context_t *context);

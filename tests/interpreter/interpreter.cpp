@@ -1,6 +1,10 @@
 // interpreter/interpreter.cpp - the IR interpreter (interpreter.h). Each frame holds a slot per value of its function,
 // a constant's read from the function itself; an edge's arguments move to its target's parameters in parallel; and a
 // call pushes a frame on the interpreter's own stack, so no recursion of the program's reaches C's.
+//
+// A struct's slot (005/01 R3) is its scalars in field order, by field index, never the runtime's bytes: a frame's own
+// slots in the machine's `leaves` above its caller's, and a parameter's or a result's bound to the place in its
+// caller's leaves the call names, which never moves, since leaves are indices. A frame's leaves go when it returns.
 
 #include "interpreter.h"
 
@@ -15,6 +19,8 @@ namespace pyco_script
             uint32_t block;
             uint32_t instruction; // the next one to run
             uint32_t call;        // the caller's call instruction its results go to; unused for the entry
+            uint32_t bindings;    // its function's slots' first leaves, from here on in `bindings`
+            uint32_t leaves;      // its own slots' leaves, from here on in `leaves`
         };
 
         struct _machine_t
@@ -23,7 +29,54 @@ namespace pyco_script
             core::array_t<_frame_t> frames;
             core::array_t<uint64_t> values;
             core::array_t<uint64_t> moved; // an edge's arguments, read before any parameter is written
+            core::array_t<uint32_t> bindings;
+            core::array_t<uint64_t> leaves;
+            core::array_t<ir::type_t> types; // a comparison's scalars' types, scratch
         };
+
+        // The leaf an instruction's access at `index` reaches.
+        static uint32_t _leaf(const _machine_t *machine, const _frame_t &frame, const ir::instruction_t &row, uint32_t index)
+        {
+            const ir::function_t &function = machine->program->functions.data[frame.function];
+            const ir::access_t &access = function.accesses.data[row.first_access + index];
+            uint32_t leaf = 0;
+            ir::access_type(machine->program, &function, access, &leaf);
+            return machine->bindings.data[frame.bindings + access.slot] + leaf;
+        }
+
+        static ir::type_t _access_type(const _machine_t *machine, const _frame_t &frame, const ir::instruction_t &row, uint32_t index)
+        {
+            const ir::function_t &function = machine->program->functions.data[frame.function];
+            uint32_t leaf = 0;
+            return ir::access_type(machine->program, &function, function.accesses.data[row.first_access + index], &leaf);
+        }
+
+        // A struct's scalars' types, in field order, on a stack of the struct and its next field (K3).
+        static bool _leaf_types(const ir::program_t *program, ir::type_t type, core::array_t<ir::type_t> *types)
+        {
+            struct open_t
+            {
+                ir::type_t type;
+                uint32_t next;
+            };
+            core::array_t<open_t> open = {.allocator = types->allocator};
+            core::clear(types);
+            bool kept = core::push(&open, {.type = type, .next = 0});
+            while (kept && open.count > 0)
+            {
+                open_t &top = open.data[open.count - 1];
+                const ir::structure_t &row = ir::structure(program, top.type);
+                if (top.next == row.field_count)
+                {
+                    open.count--;
+                    continue;
+                }
+                ir::type_t field = program->fields.data[row.first_field + top.next++];
+                kept = ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0}) : core::push(types, field);
+            }
+            core::destroy(&open);
+            return kept;
+        }
 
         static uint64_t _read(const _machine_t *machine, const _frame_t &frame, ir::value_t value)
         {
@@ -37,21 +90,56 @@ namespace pyco_script
             return machine->program->functions.data[frame.function].values.data[value._value].type;
         }
 
-        // A frame for `function`, its entry's parameters given `arguments`.
-        static bool _enter(_machine_t *machine, uint32_t function, const uint64_t *arguments, uint32_t count, uint32_t call)
+        // A frame for `function`, its entry's parameters given `arguments`, its own slots' leaves zero, and its
+        // parameters' and results' slots bound to `places`' leaves, the struct parameters' in order, then the results'.
+        static bool _enter(_machine_t *machine, uint32_t function, const uint64_t *arguments, uint32_t count, uint32_t call, const uint32_t *places, uint32_t parameters)
         {
-            const ir::function_t &callee = machine->program->functions.data[function];
+            const ir::program_t *program = machine->program;
+            const ir::function_t &callee = program->functions.data[function];
             uint32_t base = machine->values.count;
-            if (!core::resize(&machine->values, base + callee.values.count))
+            uint32_t bindings = machine->bindings.count;
+            uint32_t leaves = machine->leaves.count;
+            if (!core::resize(&machine->values, base + callee.values.count) || !core::resize(&machine->bindings, bindings + callee.slots.count))
             {
                 return false;
+            }
+            for (uint32_t slot = 1; slot < callee.slots.count; slot++)
+            {
+                const ir::slot_t &row = callee.slots.data[slot];
+                if (row.kind == ir::slot_kind_t::parameter || row.kind == ir::slot_kind_t::result)
+                {
+                    machine->bindings.data[bindings + slot] = places[row.kind == ir::slot_kind_t::parameter ? row.index : parameters + row.index];
+                    continue;
+                }
+                machine->bindings.data[bindings + slot] = machine->leaves.count;
+                if (!core::resize(&machine->leaves, machine->leaves.count + ir::leaf_count(program, row.type)))
+                {
+                    return false;
+                }
             }
             const ir::block_t &entry = callee.blocks.data[0];
             for (uint32_t index = 0; index < count && index < entry.parameter_count; index++)
             {
                 machine->values.data[base + entry.first_parameter + index] = arguments[index];
             }
-            return core::push(&machine->frames, _frame_t{.function = function, .base = base, .block = 0, .instruction = entry.first_instruction, .call = call});
+            return core::push(&machine->frames, _frame_t{.function = function, .base = base, .block = 0, .instruction = entry.first_instruction, .call = call, .bindings = bindings, .leaves = leaves});
+        }
+
+        // The struct parameters and results of a function's signature.
+        static void _structures(const ir::program_t *program, uint32_t function, uint32_t *parameters, uint32_t *results)
+        {
+            const ir::signature_t &signature = program->functions.data[function].signature;
+            const ir::type_t *types = program->types.data + signature.first_type;
+            *parameters = 0;
+            *results = 0;
+            for (uint32_t index = 0; index < signature.parameter_count; index++)
+            {
+                *parameters += ir::is_structure(types[index]) ? 1 : 0;
+            }
+            for (uint32_t index = 0; index < signature.result_count - signature.write_back_count; index++)
+            {
+                *results += ir::is_structure(types[signature.parameter_count + index]) ? 1 : 0;
+            }
         }
 
         // Takes the edge: its arguments read first, then written to its target's parameters, so a swap moves right.
@@ -120,9 +208,30 @@ namespace pyco_script
             outcome->types = {.allocator = allocator};
             outcome->steps = 0;
             outcome->deepest = 0;
-            _machine_t machine = {.program = program, .frames = {.allocator = allocator}, .values = {.allocator = allocator}, .moved = {.allocator = allocator}};
+            _machine_t machine = {.program = program,
+                                  .frames = {.allocator = allocator},
+                                  .values = {.allocator = allocator},
+                                  .moved = {.allocator = allocator},
+                                  .bindings = {.allocator = allocator},
+                                  .leaves = {.allocator = allocator},
+                                  .types = {.allocator = allocator}};
             ran_t ran = ran_t::ran;
             const ir::function_t &entry = program->functions.data[function];
+            // The entry's struct parameters and results are the host's: leaves of their own, below every frame's, a
+            // parameter's zero (its type's zero), a result's read when the entry returns.
+            core::array_t<uint32_t> places = {.allocator = allocator};
+            uint32_t structure_parameters = 0;
+            uint32_t structure_results = 0;
+            _structures(program, function, &structure_parameters, &structure_results);
+            const ir::type_t *signature_types = program->types.data + entry.signature.first_type;
+            for (uint32_t index = 0; index < entry.signature.parameter_count + entry.signature.result_count && ran == ran_t::ran; index++)
+            {
+                if (ir::is_structure(signature_types[index]) && index < entry.signature.parameter_count + entry.signature.result_count - entry.signature.write_back_count)
+                {
+                    bool kept = core::push(&places, machine.leaves.count) && core::resize(&machine.leaves, machine.leaves.count + ir::leaf_count(program, signature_types[index]));
+                    ran = kept ? ran : ran_t::refused;
+                }
+            }
             // The host's call of the entry counts one level, then one step (R5).
             if (!entry.built)
             {
@@ -136,7 +245,7 @@ namespace pyco_script
             {
                 _trapped(outcome, ir::trap_t::budget_exhausted, entry.name, function);
             }
-            else if (!_enter(&machine, function, arguments.data, arguments.count, 0))
+            else if (ran == ran_t::ran && !_enter(&machine, function, arguments.data, arguments.count, 0, places.data, structure_parameters))
             {
                 ran = ran_t::refused;
             }
@@ -181,18 +290,27 @@ namespace pyco_script
                     {
                         ran = core::push(&machine.moved, _read(&machine, *frame, operands[index])) ? ran : ran_t::refused;
                     }
-                    // The arguments are copied out, since entering may move the value stack.
+                    // The arguments and the places are copied out, since entering may move the stacks.
                     core::array_t<uint64_t> passed = {.allocator = allocator};
-                    bool copied = ran == ran_t::ran && core::resize(&passed, machine.moved.count);
+                    core::array_t<uint32_t> named = {.allocator = allocator};
+                    bool copied = ran == ran_t::ran && core::resize(&passed, machine.moved.count) && core::resize(&named, row.access_count);
                     for (uint32_t index = 0; copied && index < machine.moved.count; index++)
                     {
                         passed.data[index] = machine.moved.data[index];
                     }
-                    if (!copied || !_enter(&machine, row.immediate, passed.data, passed.count, at))
+                    for (uint32_t index = 0; copied && index < row.access_count; index++)
+                    {
+                        named.data[index] = _leaf(&machine, *frame, row, index);
+                    }
+                    uint32_t parameters = 0;
+                    uint32_t results = 0;
+                    _structures(program, row.immediate, &parameters, &results);
+                    if (!copied || !_enter(&machine, row.immediate, passed.data, passed.count, at, named.data, parameters))
                     {
                         ran = ran_t::refused;
                     }
                     core::destroy(&passed);
+                    core::destroy(&named);
                     outcome->deepest = machine.frames.count > outcome->deepest ? machine.frames.count : outcome->deepest;
                     break;
                 }
@@ -223,11 +341,29 @@ namespace pyco_script
                     }
                     machine.frames.count--;
                     machine.values.count = returning.base;
+                    machine.bindings.count = returning.bindings;
+                    machine.leaves.count = returning.leaves;
                     if (machine.frames.count == 0)
                     {
-                        for (uint32_t index = 0; index < row.operand_count && ran == ran_t::ran; index++)
+                        // Each declared result in order, a struct's scalars from its place, then the write-backs.
+                        uint32_t scalar = 0;
+                        uint32_t structure = 0;
+                        for (uint32_t index = 0; index < entry.signature.result_count && ran == ran_t::ran; index++)
                         {
-                            bool kept = core::push(&outcome->results, machine.moved.data[index]) && core::push(&outcome->types, _type(&machine, returning, operands[index]));
+                            ir::type_t type = signature_types[entry.signature.parameter_count + index];
+                            bool kept = core::push(&outcome->types, type);
+                            if (ir::is_structure(type) && index < entry.signature.result_count - entry.signature.write_back_count)
+                            {
+                                uint32_t first = places.data[structure_parameters + structure++];
+                                for (uint32_t leaf = 0; leaf < ir::leaf_count(program, type) && kept; leaf++)
+                                {
+                                    kept = core::push(&outcome->results, machine.leaves.data[first + leaf]);
+                                }
+                            }
+                            else
+                            {
+                                kept = kept && scalar < machine.moved.count && core::push(&outcome->results, machine.moved.data[scalar++]);
+                            }
                             ran = kept ? ran : ran_t::refused;
                         }
                         break;
@@ -243,6 +379,50 @@ namespace pyco_script
                 case ir::form_t::trap:
                     _trapped(outcome, static_cast<ir::trap_t>(row.immediate), row.range, frame->function);
                     break;
+                case ir::form_t::load:
+                    machine.values.data[frame->base + row.first_result] = machine.leaves.data[_leaf(&machine, *frame, row, 0)];
+                    break;
+                case ir::form_t::store:
+                    machine.leaves.data[_leaf(&machine, *frame, row, 0)] = _read(&machine, *frame, operands[0]);
+                    break;
+                case ir::form_t::copy:
+                {
+                    uint32_t to = _leaf(&machine, *frame, row, 0);
+                    uint32_t from = _leaf(&machine, *frame, row, 1);
+                    uint32_t count = ir::leaf_count(program, _access_type(&machine, *frame, row, 0));
+                    memmove(machine.leaves.data + to, machine.leaves.data + from, sizeof(uint64_t) * count);
+                    break;
+                }
+                case ir::form_t::copy_constant:
+                {
+                    const ir::structure_constant_t &constant = program->constants.data[row.immediate];
+                    uint32_t to = _leaf(&machine, *frame, row, 0);
+                    uint32_t count = ir::leaf_count(program, constant.type);
+                    memmove(machine.leaves.data + to, program->leaves.data + constant.first_leaf, sizeof(uint64_t) * count);
+                    break;
+                }
+                case ir::form_t::compare:
+                {
+                    // Field by field in declaration order, each scalar by core's `equal`, so a float is IEEE's.
+                    uint32_t left = _leaf(&machine, *frame, row, 0);
+                    uint32_t right = _leaf(&machine, *frame, row, 1);
+                    if (!_leaf_types(program, _access_type(&machine, *frame, row, 0), &machine.types))
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
+                    bool equal = true;
+                    for (uint32_t leaf = 0; leaf < machine.types.count && equal; leaf++)
+                    {
+                        uint64_t bits[2] = {machine.leaves.data[left + leaf], machine.leaves.data[right + leaf]};
+                        uint64_t result = 0;
+                        core::scalar_kind_t kind = ir::scalar_kind(machine.types.data[leaf]);
+                        PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, kind, kind, {.data = bits, .count = 2}, &result)); // equality never traps
+                        equal = result != 0;
+                    }
+                    machine.values.data[frame->base + row.first_result] = (equal == (row.opcode == ir::opcode_t::equal_structures)) ? 1 : 0;
+                    break;
+                }
                 default:
                 {
                     uint64_t result = 0;
@@ -260,6 +440,10 @@ namespace pyco_script
             core::destroy(&machine.frames);
             core::destroy(&machine.values);
             core::destroy(&machine.moved);
+            core::destroy(&machine.bindings);
+            core::destroy(&machine.leaves);
+            core::destroy(&machine.types);
+            core::destroy(&places);
             return ran;
         }
 

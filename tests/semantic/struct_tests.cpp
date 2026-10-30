@@ -1,0 +1,261 @@
+// tests/semantic/struct_tests.cpp - structs in the checker (plans/005-data 01, R1, R2, R11, R12, S1, S4): definitions
+// and their containment, nominal types, literals and fields, defaults and constants resolved together, field paths in
+// exclusivity, writes through fields, the public face of exported structs, and a struct's limits. The examples of 06,
+// 11 and 17 are the spec suite's; these hold what no example shows, each diagnostic at its place.
+
+#include "cases.h"
+#include "programs.h"
+
+#include <stdio.h>
+
+using namespace pyco_script;
+
+static program_case_t _one(const char *name, const char *text, const char *listing)
+{
+    return {.name = name, .files = {{"main.pyco", text}}, .count = 1, .listing = listing};
+}
+
+void struct_definitions_are_checked(test::context_t *context)
+{
+    // E0601 at the later field, labelled at the first; E0603 once per cycle of containment by value (R1), at the first
+    // field in program order on it, its type, labelled at each other struct's, every struct of it then in error so its
+    // uses are quiet, and a struct that only holds one of the cycle's no part of it; a struct's type is its definition
+    // (nominal), so two of the same fields are two types (E0301); an unknown field type E0315.
+    const program_case_t PROGRAMS[] = {
+        _one("a field twice", "point :: struct { x int, y int, x float }\n\nmain :: function() int {\n    return 0\n}\n", "E0601 main.pyco:1 `x`\n  label main.pyco:1 `x` declared here first\n"),
+        _one("itself", "node :: struct { value int, next node }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `node`\n"),
+        _one("two in a cycle", "first :: struct { a int, b second }\nsecond :: struct { c first }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0603 main.pyco:1 `second`\n  label main.pyco:2 `first` in the cycle\n"),
+        _one("three in a cycle, entered from its last",
+             "outside :: struct { held third }\nfirst :: struct { b second }\nsecond :: struct { c third }\nthird :: struct { d first }\n\nmain :: function() int {\n    spot := outside{}\n    return 0\n}\n",
+             "E0603 main.pyco:2 `second`\n  label main.pyco:3 `third` in the cycle\n  label main.pyco:4 `first` in the cycle\n"),
+        _one("two of the same fields", "first :: struct { x int }\nsecond :: struct { x int }\n\nmain :: function() bool {\n    a := first{}\n    b := second{}\n    return a == b\n}\n",
+             "E0301 main.pyco:7 `a == b`\n  label main.pyco:7 `a` this is `first`\n  label main.pyco:7 `b` this is `second`\n"),
+        _one("an unknown field type", "point :: struct { x vector }\n\nmain :: function() int {\n    return 0\n}\n", "E0315 main.pyco:1 `vector`\n"),
+        _one("a field misnamed", "point :: struct { firstX int }\n\nmain :: function() int {\n    return point{}.firstX\n}\n", "E0207 main.pyco:1 `firstX`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // A struct defined in a body is E0212 alone, its fields no one's: M4a has structs, so nothing is `unsupported`.
+    const program_file_t files[] = {{"main.pyco", "main :: function() int {\n    spot :: struct { x int }\n    return 0\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E0212 main.pyco:2 `spot`\n", "a struct in a body") && compiled.model.status == semantic::status_t::failed);
+    destroy_program(&compiled);
+}
+
+void struct_literals_and_fields_are_checked(test::context_t *context)
+{
+    // A literal's values (06): E0604 with the nearest field, the first of equally near ones, E0605, E0606 with the
+    // name it needs, E0316 for a value of another type; E0607 for a type where a value goes, a struct's or a scalar's;
+    // a field read E0604 on a struct that has none, and on a scalar; a struct has `==` and `!=` and no other operator
+    // (E0302).
+    const program_case_t PROGRAMS[] = {
+        _one("a field it does not have", "point :: struct { width int, height int }\n\nmain :: function() int {\n    return point { .wdth = 1 }.width\n}\n",
+             "E0604 main.pyco:4 `wdth`\n  note the nearest field is `width`\n"),
+        _one("a field read it does not have", "point :: struct { width int, height int }\n\nmain :: function() int {\n    return point{}.heigth\n}\n",
+             "E0604 main.pyco:4 `heigth`\n  note the nearest field is `height`\n"),
+        _one("the first of the nearest", "point :: struct { ab int, ac int }\n\nmain :: function() int {\n    return point { .ad = 1 }.ab\n}\n", "E0604 main.pyco:4 `ad`\n  note the nearest field is `ab`\n"),
+        _one("a scalar's field", "main :: function() int {\n    count := 1\n    return count.size\n}\n", "E0604 main.pyco:3 `size`\n"),
+        _one("a field twice", "point :: struct { x int, y int }\n\nmain :: function() int {\n    return point { .x = 1, .y = 2, .x = 3 }.y\n}\n", "E0605 main.pyco:4 `.x`\n"),
+        _one("values with no names", "point :: struct { x int, y int }\n\nmain :: function() int {\n    return point { 1, 2, 3 }.y\n}\n",
+             "E0606 main.pyco:4 `1`\nE0606 main.pyco:4 `2`\nE0606 main.pyco:4 `3`\n"),
+        _one("a value of another type", "point :: struct { x int, y int }\n\nmain :: function() int {\n    return point { .x = 1.5 }.y\n}\n", "E0305 main.pyco:4 `1.5`\n"),
+        _one("a struct of another type", "inner :: struct { x int }\nouter :: struct { held inner }\nother :: struct { x int }\n\nmain :: function() int {\n    return outer { .held = other{} }.held.x\n}\n",
+             "E0316 main.pyco:6 `other{}`\n"),
+        _one("a struct's name as a value", "point :: struct { x int }\n\nmain :: function() int {\n    spot := point\n    return 0\n}\n", "E0607 main.pyco:4 `point`\n"),
+        _one("a scalar type's name as a value", "LIMIT :: int + 1\n\nmain :: function() int {\n    return 0\n}\n", "E0607 main.pyco:1 `int`\n"),
+        _one("arithmetic", "point :: struct { x int }\n\nmain :: function() int {\n    total := point{} + point{}\n    return 0\n}\n", "E0302 main.pyco:4 `point{} + point{}`\n"),
+        _one("ordering", "point :: struct { x int }\n\nmain :: function() bool {\n    return point{} < point{}\n}\n", "E0302 main.pyco:4 `point{} < point{}`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // E0606's fixes, each the field's name before its value.
+    const program_file_t files[] = {{"main.pyco", "point :: struct { x int, y int }\n\nmain :: function() int {\n    return point { 1, y = 2 }.y\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_CHECK(context, fixed_text(&compiled, 0, &out) && same_text(core::view(&out), "machine `name the field`\npoint :: struct { x int, y int }\n\nmain :: function() int {\n    return point { .x = 1, y = 2 }.y\n}\n"));
+    core::clear(&out.bytes);
+    PYCO_SCRIPT_CHECK(context, fixed_text(&compiled, 1, &out) && same_text(core::view(&out), "machine `name the field`\npoint :: struct { x int, y int }\n\nmain :: function() int {\n    return point { 1, .y = 2 }.y\n}\n"));
+    core::destroy(&out.bytes);
+    destroy_program(&compiled);
+}
+
+void fields_are_written_to_any_depth(test::context_t *context)
+{
+    // A field of a variable, or of a field of one, to any depth (06 "Fields"); its variable's own error otherwise:
+    // E0204 for a constant's, E0507 and E0512 for a parameter's, E0413 for a call's result.
+    const program_case_t PROGRAMS[] = {
+        _one("to any depth", "inner :: struct { x int }\nouter :: struct { held inner }\n\nmain :: function() int {\n    spot := outer{}\n    spot.held.x = 3\n    spot.held.x += 1\n    spot.held.x++\n    return spot.held.x\n}\n", ""),
+        _one("a constant's", "point :: struct { x int }\n\nORIGIN :: point{}\n\nmain :: function() int {\n    ORIGIN.x = 1\n    return 0\n}\n", "E0204 main.pyco:6 `ORIGIN`\n"),
+        _one("a by-value parameter's", "point :: struct { x int }\n\nmove :: function(spot point) {\n    spot.x = 1\n}\n\nmain :: function() int {\n    move(point{})\n    return 0\n}\n",
+             "E0507 main.pyco:4 `spot`\n  note a by-value parameter is the caller's value, copied: make it `&mutable` for the caller's variable to change, or copy it into a local\n"),
+        _one("a `&` parameter's", "point :: struct { x int }\n\nmove :: function(&spot point) {\n    spot.x = 1\n}\n\nmain :: function() int {\n    move(point{})\n    return 0\n}\n",
+             "E0512 main.pyco:4 `spot`\n  note a `&` parameter only reads the caller's value: make it `&mutable` for the caller's variable to change\n"),
+        _one("a `&mutable` parameter's", "point :: struct { x int }\n\nmove :: function(&mutable spot point) {\n    spot.x = 1\n}\n\nmain :: function() int {\n    spot := point{}\n    move(&mutable spot)\n    return spot.x\n}\n", ""),
+        _one("a call's", "point :: struct { x int }\n\nmake :: function() point {\n    return point{}\n}\n\nmain :: function() int {\n    make().x = 1\n    return 0\n}\n", "E0413 main.pyco:8 `make().x`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void defaults_and_constants_resolve_together(test::context_t *context)
+{
+    // R2 as Q-R2 rules it: a field's default is a node of the constants' walk, so a cycle through defaults and
+    // constants, or defaults alone, is E0210 at its first member in program order, a field written with its struct,
+    // labelled at the others; a default of a struct in error by E0603 is quiet. A literal of constant values is a
+    // constant, and a field of a constant folds.
+    const program_case_t PROGRAMS[] = {
+        _one("through a constant", "point :: struct { x int = LIMIT }\n\nLIMIT :: point{}.x + 1\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0210 main.pyco:1 `x`\n  label main.pyco:3 `LIMIT` in the cycle\n"),
+        _one("defaults alone", "a :: struct { b b_type = b_type{} }\nb_type :: struct { x int = a{}.b.x }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0210 main.pyco:1 `b`\n  label main.pyco:2 `x` in the cycle\n"),
+        _one("its own default", "point :: struct { x int = point{}.x }\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `x`\n"),
+        _one("a struct that holds itself", "a :: struct { b b_type = b_type{} }\nb_type :: struct { a a = a{} }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0603 main.pyco:1 `b_type`\n  label main.pyco:2 `a` in the cycle\n"),
+        _one("a default not constant", "point :: struct { x int = count }\n\nmain :: function() int {\n    count := 1\n    return point{}.x + count\n}\n", "E0202 main.pyco:1 `count`\n"),
+        // A literal depends only on the defaults it leaves out: one that names every field reads no default, so a
+        // default may hold a literal of its own struct (AQ64's C).
+        _one("its own struct's literal, every field named", "pair :: struct { a int = pair { .a = 5, .b = 0 }.a + 1, b int }\n\nmain :: function() int {\n    return pair{}.a\n}\n", ""),
+        _one("a default of another type", "point :: struct { x int = 1.5 }\n\nmain :: function() int {\n    return 0\n}\n", "E0305 main.pyco:1 `1.5`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    const program_file_t files[] = {{"main.pyco", "inner :: struct { x int = 2, y float }\nouter :: struct { held inner, z int = 7 }\n\nORIGIN :: outer { .z = 1 }\nHELD :: ORIGIN.held.x\nSAME :: ORIGIN == outer { .z = 1 }\nOTHER :: ORIGIN != outer{}\n\nmain :: function() int {\n    return HELD\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "W0203 main.pyco:6 `SAME`\nW0203 main.pyco:7 `OTHER`\n", "constants") && compiled.model.status == semantic::status_t::compiled);
+    PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "ORIGIN", "outer { inner { 2, 0.0 }, 1 }") && value_is(context, &compiled, "HELD", "2"));
+    PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "SAME", "true") && value_is(context, &compiled, "OTHER", "true"));
+    destroy_program(&compiled);
+    // E0210's message writes a field with its struct: `b_type.x` (Q-R2).
+    const program_file_t cycle[] = {{"main.pyco", "a :: struct { b b_type = b_type{} }\nb_type :: struct { x int = a{}.b.x }\n\nmain :: function() int {\n    return 0\n}\n"}};
+    compile_program(context->allocator, context->allocator, cycle, 1, "main", &compiled);
+    PYCO_SCRIPT_CHECK(context, diagnostics::count(&compiled.diagnostics) == 1 && same_text(diagnostics::diagnostic(&compiled.diagnostics, 0).message, "`a.b` depends on itself"));
+    destroy_program(&compiled);
+}
+
+void exclusivity_holds_for_field_paths(test::context_t *context)
+{
+    // S1 (11 "Exclusivity"): two fields of one variable do not overlap, a variable overlaps each of its fields, and a
+    // later argument may not change a field an earlier one passes by reference (AQ60's (B)).
+#define PATHS                                                                                                                      \
+    "inner :: struct { x int, y int }\nouter :: struct { held inner, z int }\n\n"                                                  \
+    "swap :: function(&mutable first int, &mutable second int) {\n    held := first\n    first = second\n    second = held\n}\n\n" \
+    "move :: function(&mutable target outer, &amount int) {\n    target.z += amount\n}\n\n"                                        \
+    "bump :: function(&mutable value int) int {\n    value += 1\n    return value\n}\n\n"
+    const program_case_t PROGRAMS[] = {
+        _one("two fields", PATHS "main :: function() int {\n    spot := outer{}\n    swap(&mutable spot.held.x, &mutable spot.held.y)\n    swap(&mutable spot.held.x, &mutable spot.z)\n    return spot.z\n}\n",
+             "W0203 main.pyco:10 `move`\nW0203 main.pyco:14 `bump`\n"),
+        _one("a field and its struct", PATHS "main :: function() int {\n    spot := outer{}\n    swap(&mutable spot.held.x, &mutable spot.held.x)\n    return spot.z\n}\n",
+             "E0511 main.pyco:21 `spot.held.x`\n  label main.pyco:21 `spot.held.x` passed here too\n"),
+        _one("a variable and its field", PATHS "main :: function() int {\n    spot := outer{}\n    move(&mutable spot, spot.held.x)\n    return spot.z\n}\n",
+             "E0511 main.pyco:21 `spot.held.x`\n  label main.pyco:21 `spot` passed here too\n"),
+        _one("read by a later argument by value", PATHS "add :: function(&mutable target int, amount int) {\n    target += amount\n}\n\nmain :: function() int {\n    spot := outer{}\n    add(&mutable spot.z, spot.z + 1)\n    return spot.z\n}\n",
+             "W0203 main.pyco:4 `swap`\nW0203 main.pyco:10 `move`\nW0203 main.pyco:14 `bump`\n"),
+        _one("changed by a later argument", PATHS "add :: function(&mutable target int, amount int) {\n    target += amount\n}\n\nmain :: function() int {\n    spot := outer{}\n    add(&mutable spot.z, bump(&mutable spot.z))\n    return spot.z\n}\n",
+             "E0511 main.pyco:25 `spot.z`\n  label main.pyco:25 `spot.z` passed by reference here, earlier in the call\n"),
+        _one("its struct changed by a later argument", PATHS "add :: function(&mutable target int, amount int) {\n    target += amount\n}\n\nmain :: function() int {\n    spot := outer{}\n    move(&mutable spot, bump(&mutable spot.z))\n    return spot.z\n}\n",
+             "E0511 main.pyco:25 `spot.z`\n  label main.pyco:25 `spot` passed by reference here, earlier in the call\n"),
+        // (B) allows a later argument to read a path by `&`: only a write of it is refused (AQ64's A), of a variable
+        // and of a field.
+        _one("read by `&` in a later argument",
+             "add :: function(&mutable target int, amount int) {\n    target += amount\n}\n\nlook :: function(&value int) int {\n    return value\n}\n\nmain :: function() int {\n    count := 1\n    add(&mutable count, look(count))\n    return count\n}\n", ""),
+        _one("a field read by `&` in a later argument",
+             "point :: struct { x int }\n\nadd :: function(&mutable target int, amount int) {\n    target += amount\n}\n\nlook :: function(&value int) int {\n    return value\n}\n\n"
+             "main :: function() int {\n    spot := point{}\n    add(&mutable spot.x, look(spot.x))\n    return spot.x\n}\n",
+             ""),
+    };
+#undef PATHS
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void fields_are_written_not_read(test::context_t *context)
+{
+    // S4: a field's write is its variable's write and no read, so a local only written through its fields is W0202;
+    // one read through them is used. A private struct nothing uses is W0203 (R11).
+    const program_case_t PROGRAMS[] = {
+        _one("written only", "point :: struct { x int }\n\nmain :: function() int {\n    spot := point{}\n    spot.x = 1\n    return 0\n}\n", "W0202 main.pyco:4 `spot`\n"),
+        _one("written and read", "point :: struct { x int }\n\nmain :: function() int {\n    spot := point{}\n    spot.x = 1\n    return spot.x\n}\n", ""),
+        _one("a private struct unused", "point :: struct { x int }\nused :: struct { y int }\n\nmain :: function() int {\n    return used{}.y\n}\n", "W0203 main.pyco:1 `point`\n"),
+        _one("an exported struct unused", "export point :: struct { x int }\n\nmain :: function() int {\n    return 0\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void public_faces_hold_exported_structs(test::context_t *context)
+{
+    // E1709 (17 "Export", R11) at each private struct of an exported definition's public face, with the machine fix
+    // that exports it: a function's parameters and results, whose calls are then quiet; a constant's type, at its
+    // name; a struct's fields.
+    const program_case_t PROGRAMS[] = {
+        {.name = "a function's",
+         .files = {{"main.pyco", "import shapes\n\nmain :: function() int {\n    return shapes.measure(1)\n}\n"}, {"shapes.pyco", "size :: struct { width int }\n\nexport measure :: function(of size) size {\n    return of\n}\n"}},
+         .count = 2,
+         .listing = "E1709 shapes.pyco:3 `size`\nE1709 shapes.pyco:3 `size`\n"},
+        {.name = "a constant's",
+         .files = {{"main.pyco", "import shapes\n\nmain :: function() int {\n    return shapes.ORIGIN.width\n}\n"}, {"shapes.pyco", "size :: struct { width int }\n\nexport ORIGIN :: size{}\n"}},
+         .count = 2,
+         .listing = "E1709 shapes.pyco:3 `ORIGIN`\n"},
+        {.name = "a struct's field",
+         .files = {{"main.pyco", "import shapes\n\nmain :: function() int {\n    return shapes.box{}.extent.width\n}\n"}, {"shapes.pyco", "size :: struct { width int }\n\nexport box :: struct { extent size }\n"}},
+         .count = 2,
+         .listing = "E1709 shapes.pyco:3 `size`\n"},
+        {.name = "an exported one",
+         .files = {{"main.pyco", "import shapes\n\nmain :: function() int {\n    return shapes.measure(shapes.size { .width = 2 })\n}\n"}, {"shapes.pyco", "export size :: struct { width int }\n\nexport measure :: function(of size) int {\n    return of.width\n}\n"}},
+         .count = 2,
+         .listing = ""},
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    const program_file_t files[] = {{"main.pyco", "import shapes\n\nmain :: function() int {\n    return shapes.box{}.extent.width\n}\n"}, {"shapes.pyco", "size :: struct { width int }\n\nexport box :: struct { extent size }\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 2, "main", &compiled);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    bool fixed = fixed_text(&compiled, 0, &out) && same_text(core::view(&out), "machine `export the type`\nexport size :: struct { width int }\n\nexport box :: struct { extent size }\n");
+    if (!fixed)
+    {
+        printf("E1709's fix:\n%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, fixed);
+    core::destroy(&out.bytes);
+    destroy_program(&compiled);
+}
+
+void struct_limits_are_reported(test::context_t *context)
+{
+    // R12: a struct of more than 65,535 fields is E9914 at its name, and one of 65,535 is none; a struct whose size
+    // reaches 2^31 bytes is E9915 at the first struct past it in containment order, its holders quiet. The size is
+    // counted in 64 bits, saturating, so structs that double it 40 times are one report, not a wrap.
+    for (uint32_t fields = 65535; fields <= 65536; fields++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = core::append(&text, core::text("wide :: struct {"));
+        for (uint32_t index = 0; index < fields && written; index++)
+        {
+            written = core::append(&text, core::text(" f")) && core::append_unsigned(&text, index) && core::append(&text, core::text(" int,"));
+        }
+        written = written && core::append(&text, core::text(" }\n\nmain :: function() int {\n    return wide{}.f0\n}\n")) && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_REQUIRE(context, written);
+        const program_file_t files[] = {{"main.pyco", text.bytes.data}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        const char *listing = fields > semantic::STRUCT_FIELDS_MAXIMUM ? "E9914 main.pyco:1 `wide`\n" : "";
+        PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, listing, fields > semantic::STRUCT_FIELDS_MAXIMUM ? "65536 fields" : "65535 fields"));
+        destroy_program(&compiled);
+        core::destroy(&text.bytes);
+    }
+    // s0 is 8 bytes and each s<n> twice the one before: s28 is 2^31 bytes, the first to reach the limit, and s27 the
+    // largest under it.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool written = core::append(&text, core::text("s0 :: struct { x int64 }\n"));
+    for (uint32_t level = 1; level <= 40 && written; level++)
+    {
+        written = core::append_byte(&text, 's') && core::append_unsigned(&text, level) && core::append(&text, core::text(" :: struct { a s")) && core::append_unsigned(&text, level - 1) && core::append(&text, core::text(", b s")) &&
+                  core::append_unsigned(&text, level - 1) && core::append(&text, core::text(" }\n"));
+    }
+    written = written && core::append(&text, core::text("\nmain :: function() int {\n    small := s27{}\n    return 0\n}\n")) && core::append_byte(&text, '\0');
+    PYCO_SCRIPT_REQUIRE(context, written);
+    const program_file_t files[] = {{"main.pyco", text.bytes.data}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E9915 main.pyco:29 `s28`\n", "doubling structs"));
+    destroy_program(&compiled);
+    core::destroy(&text.bytes);
+}

@@ -65,7 +65,9 @@ python3 -I $TOOLS/reversions.py $TREE $V/table "$@" > $V/table/main.out 2>&1
 edits=$(grep -cE ': EDIT DID NOT APPLY \([0-9]+ matches( in [^)]*)?\), so the row is not shown' $T)
 builds=$(grep -cE ': BUILD FAILED, so the row is not shown: ' $T)
 unrun=$(grep -cE '^[0-9-]+ [0-9:]+ ROW [A-Za-z0-9]+: NOT RUN ' $T)
-said=$(grep -E 'pass 1 ended|column ended|column carries|carried' $T | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')
+# The harness's own summary lines alone, by their whole form after the timestamp: a row's name can hold the same words
+# (AQ62: DV3's "not carried to its block's successors").
+said=$(grep -E "^[0-9-]+ [0-9:]+ (pass 1 ended: |carried: |carried, not run here: |the fuzz column (ended: |carries)|the generator's column (ended: |carries))" $T | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')
 say "the table: $said EDIT $edits BUILD $builds NOT RUN $unrun; $(tail -1 $T)"
 if grep -qE '^[0-9-]+ [0-9:]+ (the preflight failed, so the table does not start|the rows do not load|preflight: .*PREFLIGHT FAILED|(\[[a-z]+ [0-9]+\] )?THE (GENERATOR.S |FUZZ.S )?BASE DOES NOT PASS|(fuzz |generator )?worker [0-9]+.s base failed)' $T || ! tail -1 $T | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' || [ "$edits" != "0" ] || [ "$builds" != "0" ] || [ "$unrun" != "0" ]; then
     say "the table did not run clean, so the presets do not run"

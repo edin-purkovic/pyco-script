@@ -84,14 +84,39 @@ void diagnostics_read_back_as_structs_text_and_json(test::context_t *context)
 
 void an_unsupported_construct_is_named(test::context_t *context)
 {
-    // A construct beyond M3's subset, a struct, is neither an error nor a program: the compile names it.
+    // A construct beyond the checker's subset, an enum, is neither an error nor a program: the compile names it. So is
+    // a struct a function uses, which the checker has and bytecode does not until 005/01's second half (R16), at O0
+    // and optimized alike; a struct nothing uses compiles, as bytecode holds nothing of it.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
-    program_t *program = nullptr;
-    const api_file_t file = {"main.pyco", "point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n"};
-    const api_files_t files = {&file, 1};
-    compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
-    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::unsupported && program == nullptr && same_text(unsupported_feature(compiler), "structs"));
+    struct case_t
+    {
+        const char *text;
+        bool unoptimized;
+        const char *feature; // null: it compiles
+    };
+    const case_t CASES[] = {
+        {"color :: enum { red }\n\nmain :: function() int {\n    return 0\n}\n", false, "enums"},
+        {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", false, "structs"},
+        {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", true, "structs"},
+        {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n", false, nullptr},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)
+    {
+        program_t *program = nullptr;
+        const api_file_t file = {"main.pyco", CASES[index].text};
+        const api_files_t files = {&file, 1};
+        compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = CASES[index].unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
+        if (CASES[index].feature)
+        {
+            PYCO_SCRIPT_CHECK(context, compiled == compiled_t::unsupported && program == nullptr && same_text(unsupported_feature(compiler), CASES[index].feature) && fault(compiler).length == 0);
+        }
+        else
+        {
+            PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && program != nullptr);
+        }
+        destroy(program);
+    }
     destroy(compiler);
 }
 

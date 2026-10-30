@@ -164,6 +164,9 @@ namespace pyco_script
             case codegen::generated_t::faulted:
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" (codegen's structural check)")));
                 return compared_t::different;
+            case codegen::generated_t::lacking:
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("bytecode lacks a capability the program uses")));
+                return compared_t::different;
             }
             return compared_t::different;
         }

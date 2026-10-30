@@ -12,7 +12,9 @@
 # sharing is rerun alone before it is called a finding. Every process is run by fuzz_run.py (lldb, its own session, a
 # time limit, survivors killed by their whole command line, its own log); the long runs by coverage_long_runs.sh. The
 # builds are the repository's own: build/sanitize, build/release and build/fuzz, as the presets left them.
-# Usage: python3 -I tools/verification/long_fuzzes.py <scratch directory> [standing] [release] [long]
+# `limit:N` lowers the 10 to N, so N = 4 runs one target's four processes at a time, each with its full count
+# (004-01's long fuzzes, at the auditor's word, while other projects shared the machine).
+# Usage: python3 -I tools/verification/long_fuzzes.py <scratch directory> [standing] [release] [long] [limit:N]
 # Logs go to <scratch directory>/long (start.log, one per process); the watchdog's list of logs in flight is
 # <scratch directory>/runs_in_flight.txt.
 import os, re, subprocess, sys, threading, time
@@ -25,6 +27,7 @@ LOGS = os.path.join(S, "long")
 os.makedirs(LOGS, exist_ok=True)
 STANDING = [("spec", "checker_survives_mutated_examples"), ("spec", "ir_survives_mutated_programs"), ("spec", "bytecode_survives_mutated_programs"), ("generator", "generated_programs_run_alike"), ("api", "api_operations_fuzzed")]
 RELEASE = STANDING + [("spec", "sources_fuzzed_by_coverage"), ("spec", "blocks_fuzzed_by_coverage")]
+LIMIT = next((int(argument[6:]) for argument in sys.argv[2:] if argument.startswith("limit:")), 10)
 start = open(os.path.join(LOGS, "start.log"), "a")
 lock = threading.Lock()
 
@@ -58,7 +61,7 @@ def flight(add=(), remove=()):
 gate = threading.Lock()
 
 def wait_for(room):
-    while running() > 10 - room:
+    while running() > LIMIT - room:
         time.sleep(10)
 
 def four(preset, suite, case, count, limit):
@@ -83,8 +86,8 @@ def four(preset, suite, case, count, limit):
     say(f"{preset} {case}: ended; {memory()}")
 
 def main():
-    which = sys.argv[2:] or ["standing", "release", "long"]
-    say(f"RUN BEGINS: the long fuzzes ({', '.join(which)}), sharing within 10 processes; this log; crash reports before: {reports()}; {memory()}")
+    which = [argument for argument in sys.argv[2:] if not argument.startswith("limit:")] or ["standing", "release", "long"]
+    say(f"RUN BEGINS: the long fuzzes ({', '.join(which)}), sharing within {LIMIT} processes; this log; crash reports before: {reports()}; {memory()}")
     threads = []
     if "standing" in which:
         threads += [threading.Thread(target=four, args=("sanitize", suite, case, 125000, 3600)) for suite, case in STANDING]

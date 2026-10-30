@@ -3,16 +3,17 @@
 //
 // **SSA by structured construction.** Pyco Script has no `goto`, so every join is known when it is built, and only a
 // variable written inside a construct can differ where the construct joins. Before a function is built, one walk of its
-// tree (the pre-walk) records each construct's written slots: each loop's, `if`'s, ternary's, `&&` or `||` chain's, and
-// each block's that holds a `defer`. A slot is a local, a parameter or a loop variable, numbered in declaration order,
-// or one of the pseudo-slots a defer chain carries: the selector, which says where the chain goes, and the values a
-// `return` has in flight.
+// tree (the pre-walk) records each construct's written variables: each loop's, `if`'s, ternary's, `&&` or `||` chain's,
+// and each block's that holds a `defer`. A variable is a local, a parameter or a loop variable, numbered in declaration
+// order, or one of the pseudo-variables a defer chain carries: the selector, which says where the chain goes, and the
+// values a `return` has in flight.
 //
-// While building, each slot's current value is one array entry, so a read is one lookup. A join is a block several
-// edges reach: each edge records its construct's written slots' values when it is made, and when the join is built it
-// takes a parameter for each slot whose edges disagree, and the agreed value for the rest. A loop's header takes a
-// parameter for each slot the loop writes, since its back edges come after its body. A branch's other target is a join
-// of one edge, which restores the values the branch saw. So the construction costs the source plus the IR it makes.
+// While building, each variable's current value is one array entry, so a read is one lookup. A join is a block several
+// edges reach: each edge records its construct's written variables' values when it is made, and when the join is built
+// it takes a parameter for each variable whose edges disagree, and the agreed value for the rest. A loop's header takes
+// a parameter for each variable the loop writes, since its back edges come after its body. A branch's other target is a
+// join of one edge, which restores the values the branch saw. So the construction costs the source plus the IR it
+// makes.
 //
 // **`defer`.** Each deferred block is built once, as a cleanup chain (R4). An exit after the j-th `defer` of a block
 // sets the selector and enters the j-th cleanup; each cleanup runs its deferred block and enters the one before it; the
@@ -35,12 +36,82 @@ namespace pyco_script
 
         // ---- declaring ----------------------------------------------------------------------------------------------
 
+        // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, its fields'
+        // types, and its scalars, each struct's after those of the structs it holds: a walk on an explicit stack (K3),
+        // which ends since no struct holds itself (E0603) in a program that compiled.
+        static bool _declare_structures(const semantic::model_t *model, program_t *ir)
+        {
+            bool kept = true;
+            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && kept; symbol++)
+            {
+                const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+                if (row.kind == semantic::symbol_kind_t::structure)
+                {
+                    uint32_t index = ir->structures.count;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = row.field_count, .leaves = 0}) && core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
+                }
+            }
+            for (uint32_t index = 0; index < ir->structures.count && kept; index++)
+            {
+                structure_t &row = ir->structures.data[index];
+                row.first_field = ir->fields.count;
+                for (uint32_t field = 0; field < row.field_count && kept; field++)
+                {
+                    kept = core::push(&ir->fields, type_in(ir, semantic::symbol(model, {row.symbol._value + 1 + field}).type)) && core::push(&ir->field_leaves, 0u);
+                }
+            }
+            core::array_t<uint32_t> pending = {.allocator = ir->allocator};
+            core::array_t<bool> counted = {.allocator = ir->allocator};
+            kept = kept && core::resize(&counted, ir->structures.count);
+            for (uint32_t start = 0; start < ir->structures.count && kept; start++)
+            {
+                kept = counted.data[start] || core::push(&pending, start);
+                while (kept && pending.count > 0)
+                {
+                    uint32_t current = pending.data[pending.count - 1];
+                    structure_t &row = ir->structures.data[current];
+                    uint32_t leaves = 0;
+                    uint32_t waiting = UINT32_MAX;
+                    for (uint32_t field = 0; field < row.field_count && waiting == UINT32_MAX; field++)
+                    {
+                        type_t type = ir->fields.data[row.first_field + field];
+                        uint32_t held = is_structure(type) ? type._value - TYPE_COUNT : UINT32_MAX;
+                        waiting = held != UINT32_MAX && !counted.data[held] ? held : UINT32_MAX;
+                        ir->field_leaves.data[row.first_field + field] = leaves;
+                        leaves += held == UINT32_MAX ? 1 : ir->structures.data[held].leaves;
+                    }
+                    if (waiting != UINT32_MAX)
+                    {
+                        kept = core::push(&pending, waiting);
+                        continue;
+                    }
+                    row.leaves = leaves;
+                    counted.data[current] = true;
+                    pending.count--;
+                }
+            }
+            core::destroy(&counted);
+            core::destroy(&pending);
+            return kept;
+        }
+
         bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
         {
             PYCO_SCRIPT_UNUSED(registry); // a function's place is its tree's, which names its file
             ir->entry = -1;
             ir->map_seed = options.map_seed;
             ir->_by_symbol.seed = ir->_by_symbol._capacity == 0 ? options.map_seed : ir->_by_symbol.seed;
+            ir->structures.allocator = ir->allocator;
+            ir->fields.allocator = ir->allocator;
+            ir->field_leaves.allocator = ir->allocator;
+            ir->constants.allocator = ir->allocator;
+            ir->leaves.allocator = ir->allocator;
+            ir->_by_structure = {.allocator = ir->allocator, .seed = options.map_seed};
+            ir->_by_constant = {.allocator = ir->allocator, .seed = options.map_seed};
+            if (!_declare_structures(model, ir))
+            {
+                return false;
+            }
             const semantic::type_table_t *types = &model->types;
             // Each file's module, and each module's path but the root's in `module_paths`, once: the root is the
             // program's first module (the resolver's order), whose functions a host can call (20).
@@ -90,7 +161,7 @@ namespace pyco_script
                 bool kept = true;
                 for (uint32_t index = 0; index < parameters && kept; index++)
                 {
-                    kept = core::push(&ir->types, type_of(semantic::parameter_type(types, signature, index))) && core::push(&ir->modes, semantic::parameter_mode(types, signature, index));
+                    kept = core::push(&ir->types, type_in(ir, semantic::parameter_type(types, signature, index))) && core::push(&ir->modes, semantic::parameter_mode(types, signature, index));
                 }
                 // The declared results: one type, or a `results` type of none or several.
                 semantic::type_t result = semantic::result_type(types, signature);
@@ -100,21 +171,23 @@ namespace pyco_script
                     declared = semantic::result_count(types, result);
                     for (uint32_t index = 0; index < declared && kept; index++)
                     {
-                        kept = core::push(&ir->types, type_of(semantic::result_at(types, result, index)));
+                        kept = core::push(&ir->types, type_in(ir, semantic::result_at(types, result, index)));
                     }
                 }
                 else
                 {
                     declared = 1;
-                    kept = kept && core::push(&ir->types, type_of(result));
+                    kept = kept && core::push(&ir->types, type_in(ir, result));
                 }
-                // Then a write-back for each `&mutable` parameter, in parameter order.
+                // Then a write-back for each scalar `&mutable` parameter, in parameter order: a struct's is the
+                // caller's slot itself (005/01 R5).
                 uint32_t write_backs = 0;
                 for (uint32_t index = 0; index < parameters && kept; index++)
                 {
-                    if (semantic::parameter_mode(types, signature, index) == semantic::parameter_mode_t::mutable_reference)
+                    type_t type = type_in(ir, semantic::parameter_type(types, signature, index));
+                    if (semantic::parameter_mode(types, signature, index) == semantic::parameter_mode_t::mutable_reference && !is_structure(type))
                     {
-                        kept = core::push(&ir->types, type_of(semantic::parameter_type(types, signature, index)));
+                        kept = core::push(&ir->types, type);
                         write_backs++;
                     }
                 }
@@ -135,7 +208,7 @@ namespace pyco_script
 
         // ---- the builder's state ------------------------------------------------------------------------------------
 
-        // A run of slots in the builder's `written_slots`.
+        // A run of variables in the builder's `written_variables`.
         struct _range_t
         {
             uint32_t first;
@@ -143,11 +216,11 @@ namespace pyco_script
         };
 
         // The selector of a defer chain, and then the values a `return` takes through one.
-        constexpr uint32_t _SELECTOR_SLOT = 0;
-        constexpr uint32_t _FIRST_RETURN_SLOT = 1;
+        constexpr uint32_t _SELECTOR_VARIABLE = 0;
+        constexpr uint32_t _FIRST_RETURN_VARIABLE = 1;
         constexpr uint32_t _NO_PENDING = UINT32_MAX;
         constexpr uint32_t _NO_JOIN = UINT32_MAX;
-        constexpr uint32_t _NO_SLOT = UINT32_MAX;
+        constexpr uint32_t _NO_VARIABLE = UINT32_MAX;
 
         // Where a defer chain's selector sends it: the block's own continuation, the return, or a loop's `break` or
         // `continue`, by the loop's place among those open.
@@ -164,13 +237,13 @@ namespace pyco_script
             return 3 + 2 * loop;
         }
 
-        // A block several edges may reach. It takes `extras` values of `extra_type` from each edge before its slots':
-        // a `&&` chain's or a ternary's value.
+        // A block several edges may reach. It takes `extras` values of `extra_type` from each edge before its
+        // variables': a `&&` chain's or a ternary's value.
         struct _join_t
         {
             uint32_t block;  // NO_BLOCK until an edge reaches it
             uint32_t region; // the region it is built in
-            _range_t slots;
+            _range_t variables;
             uint32_t extras;
             type_t extra_type;
             uint32_t flags; // BLOCK_* for its block
@@ -191,8 +264,8 @@ namespace pyco_script
             uint32_t region;
             uint32_t merge;         // a join
             uint32_t continue_join; // a `for`'s continue target, a join; _NO_JOIN for a `while`
-            uint32_t header;        // a `while`'s header, its continue target, a block of the header's slots
-            _range_t header_slots;
+            uint32_t header;        // a `while`'s header, its continue target, a block of the header's variables
+            _range_t header_variables;
         };
 
         // A block being built, and its `defer`s.
@@ -224,14 +297,27 @@ namespace pyco_script
         {
             uint32_t node;
             uint32_t first; // its writes in `collected`
-            uint32_t first_slot;
+            uint32_t first_variable;
             uint32_t depth;
             bool block;
         };
 
+        // A call's declared results, or one value: its scalars' values consecutive from `first`, and its structs'
+        // temporaries consecutive from `first_slot` (005/01 R5), each result's kind by its type in the signature.
         struct _values_t
         {
             value_t first; // consecutive values from it
+            uint32_t count;
+            uint32_t first_slot;
+            const type_t *types; // the declared results' types, or null for one scalar value
+        };
+
+        // A struct's place while it is built (005/01 R3): a slot, and its path's field indices from `first` on in the
+        // builder's `path`.
+        struct _place_t
+        {
+            uint32_t slot;
+            uint32_t first;
             uint32_t count;
         };
 
@@ -248,22 +334,21 @@ namespace pyco_script
             bool limited; // E9908: the function's IR passed its limit
             uint64_t limit;
             // What E9908 counts: every operand, every argument of an edge to a loop header, and every value an edge to
-            // a join records for the slots its construct writes, which is the IR as R4 constructs it, before a join
+            // a join records for the variables its construct writes, which is the IR as R4 constructs it, before a join
             // takes the values its edges agree on. So the builder's work, too, is bounded by the source's size.
             uint64_t counted;
             uint32_t current; // the block being built, NO_BLOCK where no code can run
             uint32_t region;
             uint32_t declared_results;
-            uint32_t first_parameter_slot;
-            uint32_t parameter_count;
-            // Slots: by symbol, each one's type, the depth of the block that declares it, and its current value.
-            core::hash_map_t<uint32_t, uint32_t> slots;
-            core::array_t<type_t> slot_types;
-            core::array_t<uint32_t> slot_depths;
+            uint32_t scalar_results; // the declared results a return carries as values: the scalars
+            // Variables: by symbol, each one's type, the depth of the block that declares it, and its current value.
+            core::hash_map_t<uint32_t, uint32_t> variables;
+            core::array_t<type_t> variable_types;
+            core::array_t<uint32_t> variable_depths;
             core::array_t<value_t> values;
-            // The pre-walk's: each construct's written slots, by its node.
+            // The pre-walk's: each construct's written variables, by its node.
             core::hash_map_t<uint32_t, _range_t> written;
-            core::array_t<uint32_t> written_slots;
+            core::array_t<uint32_t> written_variables;
             core::array_t<uint32_t> collected;
             core::array_t<_open_t> open;
             core::array_t<_walk_block_t> walk_blocks;
@@ -277,11 +362,21 @@ namespace pyco_script
             core::array_t<_defer_t> defers;
             core::array_t<uint8_t> marks;
             core::array_t<value_t> scratch;      // a call's or a return's operands, used as a stack
-            core::array_t<uint32_t> write_backs; // a call's `&mutable` arguments' slots, used as a stack
+            core::array_t<uint32_t> write_backs; // a call's `&mutable` arguments' variables, used as a stack
             core::array_t<value_t> positions;    // a join's values while it is built
-            _range_t return_slots;               // the return join's: the return values, then `&mutable` parameters
+            _range_t return_variables;           // the return join's: the scalar return values, then `&mutable` parameters
             uint32_t return_join;
             value_t extra; // the extra value of the join last built
+            // Structs (005/01 R3): each struct local's and parameter's slot by its symbol, each declared result's slot
+            // (0 for a scalar's), each parameter's variable (_NO_VARIABLE for a struct's), and the places being built's
+            // paths, used as a stack.
+            core::hash_map_t<uint32_t, uint32_t> structure_slots;
+            core::array_t<uint32_t> result_slots;
+            core::array_t<uint32_t> parameter_variables;
+            core::array_t<uint32_t> path;
+            core::array_t<_place_t> places;            // a call's or a statement's struct places, used as a stack
+            core::array_t<_place_t> write_back_places; // a call's `&mutable` fields' places, beside `write_backs`
+            core::array_t<type_t> call_types;          // a call's results' types, used as a stack
         };
 
         static bool _stopped(const _builder_t *builder)
@@ -348,13 +443,20 @@ namespace pyco_script
         // A node's IR type: its use type, after any adaptation (05 R7).
         static type_t _type(const _builder_t *builder, uint32_t node)
         {
-            return type_of(semantic::type_of(builder->model, builder->file, node));
+            return type_in(builder->ir, semantic::type_of(builder->model, builder->file, node));
         }
 
-        static uint32_t _slot(const _builder_t *builder, semantic::symbol_t symbol)
+        // A struct local's or parameter's slot, or 0.
+        static uint32_t _structure_slot(const _builder_t *builder, semantic::symbol_t symbol)
         {
-            const uint32_t *found = core::find(&builder->slots, symbol._value);
-            return found ? *found : _NO_SLOT;
+            const uint32_t *found = core::find(&builder->structure_slots, symbol._value);
+            return found ? *found : 0;
+        }
+
+        static uint32_t _variable(const _builder_t *builder, semantic::symbol_t symbol)
+        {
+            const uint32_t *found = core::find(&builder->variables, symbol._value);
+            return found ? *found : _NO_VARIABLE;
         }
 
         static _range_t _written(const _builder_t *builder, uint32_t node)
@@ -365,40 +467,58 @@ namespace pyco_script
 
         // ---- the pre-walk -------------------------------------------------------------------------------------------
 
-        // A new slot, or _NO_SLOT once the builder has stopped, when its arrays may not hold it.
-        static uint32_t _declare_slot(_builder_t *builder, semantic::symbol_t symbol, type_t type, uint32_t depth)
+        // A new slot of the function (005/01 R3), or 0 once the builder has stopped.
+        static uint32_t _new_slot(_builder_t *builder, slot_kind_t kind, type_t type, uint32_t index)
         {
-            uint32_t slot = builder->slot_types.count;
-            _push(builder, &builder->slot_types, type);
-            _push(builder, &builder->slot_depths, depth);
-            _push(builder, &builder->values, value_t{0});
-            if (symbol._value != 0 && !core::insert(&builder->slots, symbol._value, slot))
+            uint32_t slot = builder->function->slots.count;
+            _push(builder, &builder->function->slots, slot_t{.kind = kind, .type = type, .index = index});
+            return _stopped(builder) ? 0 : slot;
+        }
+
+        // A struct local's slot, by its symbol: no variable, since a struct never enters SSA.
+        static void _declare_structure(_builder_t *builder, semantic::symbol_t symbol, type_t type, slot_kind_t kind, uint32_t index)
+        {
+            uint32_t slot = _new_slot(builder, kind, type, index);
+            if (slot != 0 && !core::insert(&builder->structure_slots, symbol._value, slot))
             {
                 _refused(builder);
             }
-            return _stopped(builder) ? _NO_SLOT : slot;
         }
 
-        static void _write(_builder_t *builder, uint32_t slot)
+        // A new variable, or _NO_VARIABLE once the builder has stopped, when its arrays may not hold it.
+        static uint32_t _declare_variable(_builder_t *builder, semantic::symbol_t symbol, type_t type, uint32_t depth)
         {
-            if (slot != _NO_SLOT)
+            uint32_t variable = builder->variable_types.count;
+            _push(builder, &builder->variable_types, type);
+            _push(builder, &builder->variable_depths, depth);
+            _push(builder, &builder->values, value_t{0});
+            if (symbol._value != 0 && !core::insert(&builder->variables, symbol._value, variable))
             {
-                _push(builder, &builder->collected, slot);
+                _refused(builder);
+            }
+            return _stopped(builder) ? _NO_VARIABLE : variable;
+        }
+
+        static void _write(_builder_t *builder, uint32_t variable)
+        {
+            if (variable != _NO_VARIABLE)
+            {
+                _push(builder, &builder->collected, variable);
             }
         }
 
         static void _walk_open(_builder_t *builder, uint32_t node, bool block, uint32_t depth)
         {
-            _push(builder, &builder->open, _open_t{.node = node, .first = builder->collected.count, .first_slot = builder->slot_types.count, .depth = depth, .block = block});
+            _push(builder, &builder->open, _open_t{.node = node, .first = builder->collected.count, .first_variable = builder->variable_types.count, .depth = depth, .block = block});
         }
 
-        static bool _slot_less(const uint32_t &first, const uint32_t &second, void *user_data)
+        static bool _variable_less(const uint32_t &first, const uint32_t &second, void *user_data)
         {
             PYCO_SCRIPT_UNUSED(user_data);
             return first < second;
         }
 
-        // Closes the innermost construct. Kept, its written slots are what its writes name, once each, but those it
+        // Closes the innermost construct. Kept, its written variables are what its writes name, once each, but those it
         // declares itself: a block holding a `defer` keeps its own locals, which its chain's deferred blocks read, and
         // drops its nested blocks'. The parent's writes then include what it kept.
         static void _walk_close(_builder_t *builder, bool kept)
@@ -414,26 +534,26 @@ namespace pyco_script
                 return;
             }
             core::view_t<uint32_t> writes = {.data = builder->collected.data + open.first, .count = builder->collected.count - open.first};
-            if (!core::stable_sort(writes, _slot_less, nullptr, builder->allocator))
+            if (!core::stable_sort(writes, _variable_less, nullptr, builder->allocator))
             {
                 _refused(builder);
                 return;
             }
-            _range_t range = {.first = builder->written_slots.count, .count = 0};
+            _range_t range = {.first = builder->written_variables.count, .count = 0};
             for (uint32_t index = 0; index < writes.count; index++)
             {
-                uint32_t slot = writes.data[index];
-                bool repeated = index > 0 && writes.data[index - 1] == slot;
-                bool own = slot >= open.first_slot && !(open.block && core::at(&builder->slot_depths, slot) <= open.depth);
+                uint32_t variable = writes.data[index];
+                bool repeated = index > 0 && writes.data[index - 1] == variable;
+                bool own = variable >= open.first_variable && !(open.block && core::at(&builder->variable_depths, variable) <= open.depth);
                 if (!repeated && !own)
                 {
-                    _push(builder, &builder->written_slots, slot);
+                    _push(builder, &builder->written_variables, variable);
                     range.count++;
                 }
             }
             if (_stopped(builder))
             {
-                return; // a push refused: the range counts slots `written_slots` may not hold
+                return; // a push refused: the range counts variables `written_variables` may not hold
             }
             if (!core::insert(&builder->written, open.node, range))
             {
@@ -442,7 +562,7 @@ namespace pyco_script
             builder->collected.count = open.first;
             for (uint32_t index = 0; index < range.count; index++)
             {
-                _push(builder, &builder->collected, core::at(&builder->written_slots, range.first + index));
+                _push(builder, &builder->collected, core::at(&builder->written_variables, range.first + index));
             }
         }
 
@@ -501,7 +621,7 @@ namespace pyco_script
             node_kind_t kind = _kind(builder, node);
             if (kind == node_kind_t::mutable_argument)
             {
-                _write(builder, _slot(builder, _symbol(builder, _child(builder, node, 0))));
+                _write(builder, _variable(builder, _symbol(builder, _child(builder, node, 0))));
                 return;
             }
             bool construct = kind == node_kind_t::ternary || kind == node_kind_t::logic_and || kind == node_kind_t::logic_or;
@@ -524,7 +644,7 @@ namespace pyco_script
         {
             if (_kind(builder, target) == node_kind_t::name)
             {
-                _write(builder, _slot(builder, _symbol(builder, target)));
+                _write(builder, _variable(builder, _symbol(builder, target)));
             }
         }
 
@@ -542,8 +662,13 @@ namespace pyco_script
                     if (_kind(builder, binding) == node_kind_t::name)
                     {
                         semantic::symbol_t symbol = _symbol(builder, binding);
-                        type_t type = type_of(semantic::symbol(builder->model, symbol).type);
-                        _write(builder, _declare_slot(builder, symbol, type, depth));
+                        type_t type = type_in(builder->ir, semantic::symbol(builder->model, symbol).type);
+                        if (is_structure(type))
+                        {
+                            _declare_structure(builder, symbol, type, slot_kind_t::local, 0);
+                            continue;
+                        }
+                        _write(builder, _declare_variable(builder, symbol, type, depth));
                     }
                 }
                 break;
@@ -616,7 +741,7 @@ namespace pyco_script
                 // The variable is the body's, new for each iteration.
                 uint32_t name = _child(builder, bindings, 0);
                 semantic::symbol_t variable = _symbol(builder, name);
-                _declare_slot(builder, variable, _type(builder, range), depth + 1);
+                _declare_variable(builder, variable, _type(builder, range), depth + 1);
                 _push(builder, &builder->walk_loops, node);
                 _walk_block(builder, _child(builder, node, count - 1), depth + 1);
                 builder->walk_loops.count--;
@@ -627,7 +752,7 @@ namespace pyco_script
             case node_kind_t::continue_statement:
                 if (_walk_passes_chain(builder, _walk_jump_target(builder, node)))
                 {
-                    _write(builder, _SELECTOR_SLOT);
+                    _write(builder, _SELECTOR_VARIABLE);
                 }
                 break;
             case node_kind_t::return_statement:
@@ -637,10 +762,10 @@ namespace pyco_script
                 }
                 if (_walk_passes_chain(builder, UINT32_MAX))
                 {
-                    _write(builder, _SELECTOR_SLOT);
-                    for (uint32_t index = 0; index < builder->declared_results; index++)
+                    _write(builder, _SELECTOR_VARIABLE);
+                    for (uint32_t index = 0; index < builder->scalar_results; index++)
                     {
-                        _write(builder, _FIRST_RETURN_SLOT + index);
+                        _write(builder, _FIRST_RETURN_VARIABLE + index);
                     }
                 }
                 break;
@@ -674,7 +799,7 @@ namespace pyco_script
             bool defers = core::at(&builder->walk_blocks, builder->walk_blocks.count - 1).defers > 0;
             if (defers)
             {
-                _write(builder, _SELECTOR_SLOT); // its end, falling through its chain
+                _write(builder, _SELECTOR_VARIABLE); // its end, falling through its chain
             }
             _walk_close(builder, defers);
             builder->walk_blocks.count--;
@@ -752,9 +877,11 @@ namespace pyco_script
             return _new_value(builder, {.kind = value_kind_t::parameter, .type = type, .owner = block, .index = index, .bits = 0});
         }
 
-        // An instruction at the end of the current block, with its operands and results. UINT32_MAX when the builder
-        // has stopped or no code can run here.
-        static uint32_t _emit(_builder_t *builder, opcode_t opcode, const value_t *operands, uint32_t operand_count, const type_t *result_types, uint32_t result_count, uint32_t immediate, source::range_t range)
+        // An instruction at the end of the current block, with its operands, results and slot accesses, each place's
+        // path copied into the function's (E9908 counts its indices as operands, 005/01 R3). UINT32_MAX when the
+        // builder has stopped or no code can run here.
+        static uint32_t _emit_places(_builder_t *builder, opcode_t opcode, const value_t *operands, uint32_t operand_count, const type_t *result_types, uint32_t result_count, uint32_t immediate, source::range_t range,
+                                     const _place_t *places, uint32_t place_count)
         {
             if (_stopped(builder) || builder->current == NO_BLOCK)
             {
@@ -773,10 +900,23 @@ namespace pyco_script
                 .edge_count = 0,
                 .immediate = immediate,
                 .range = range,
+                .first_access = function->accesses.count,
+                .access_count = place_count,
             };
             for (uint32_t index = 0; index < operand_count; index++)
             {
                 _push(builder, &function->operands, operands[index]);
+            }
+            uint32_t indices = 0;
+            for (uint32_t index = 0; index < place_count; index++)
+            {
+                const _place_t &place = places[index];
+                _push(builder, &function->accesses, access_t{.slot = place.slot, .first_index = function->path.count, .index_count = place.count});
+                for (uint32_t at = 0; at < place.count; at++)
+                {
+                    _push(builder, &function->path, core::at(&builder->path, place.first + at));
+                }
+                indices += place.count;
             }
             for (uint32_t index = 0; index < result_count; index++)
             {
@@ -793,8 +933,13 @@ namespace pyco_script
                 return UINT32_MAX;
             }
             core::at(&function->blocks, builder->current).instruction_count++;
-            _limit(builder, operand_count);
+            _limit(builder, operand_count + indices);
             return instruction;
+        }
+
+        static uint32_t _emit(_builder_t *builder, opcode_t opcode, const value_t *operands, uint32_t operand_count, const type_t *result_types, uint32_t result_count, uint32_t immediate, source::range_t range)
+        {
+            return _emit_places(builder, opcode, operands, operand_count, result_types, result_count, immediate, range, nullptr, 0);
         }
 
         static value_t _operation(_builder_t *builder, opcode_t opcode, const value_t *operands, uint32_t count, type_t type, source::range_t range)
@@ -838,10 +983,10 @@ namespace pyco_script
         // ---- joins --------------------------------------------------------------------------------------------------
 
         // A new join, or _NO_JOIN when its push was refused.
-        static uint32_t _join(_builder_t *builder, uint32_t region, _range_t slots, uint32_t extras, type_t extra_type, uint32_t flags)
+        static uint32_t _join(_builder_t *builder, uint32_t region, _range_t variables, uint32_t extras, type_t extra_type, uint32_t flags)
         {
             uint32_t join = builder->joins.count;
-            if (!core::push(&builder->joins, _join_t{.block = NO_BLOCK, .region = region, .slots = slots, .extras = extras, .extra_type = extra_type, .flags = flags, .first_pending = _NO_PENDING}))
+            if (!core::push(&builder->joins, _join_t{.block = NO_BLOCK, .region = region, .variables = variables, .extras = extras, .extra_type = extra_type, .flags = flags, .first_pending = _NO_PENDING}))
             {
                 _refused(builder);
                 return _NO_JOIN;
@@ -849,12 +994,12 @@ namespace pyco_script
             return join;
         }
 
-        // A slot's value where an edge leaves: a slot that holds none yet, such as a local declared after a `defer`
-        // that an earlier exit's chain passes, holds its type's zero, which nothing reads.
-        static value_t _slot_value(_builder_t *builder, uint32_t slot)
+        // A variable's value where an edge leaves: a variable that holds none yet, such as a local declared after a
+        // `defer` that an earlier exit's chain passes, holds its type's zero, which nothing reads.
+        static value_t _variable_value(_builder_t *builder, uint32_t variable)
         {
-            value_t value = core::at(&builder->values, slot);
-            return value._value != 0 ? value : _constant(builder, core::at(&builder->slot_types, slot), 0);
+            value_t value = core::at(&builder->values, variable);
+            return value._value != 0 ? value : _constant(builder, core::at(&builder->variable_types, variable), 0);
         }
 
         static void _edge_to_block(_builder_t *builder, uint32_t edge, uint32_t block, const value_t *arguments, uint32_t count)
@@ -875,17 +1020,17 @@ namespace pyco_script
             _limit(builder, count);
         }
 
-        // An edge to a loop header of `slots`, passing their current values.
-        static void _edge_to_header(_builder_t *builder, uint32_t edge, uint32_t block, value_t first, _range_t slots)
+        // An edge to a loop header of `variables`, passing their current values.
+        static void _edge_to_header(_builder_t *builder, uint32_t edge, uint32_t block, value_t first, _range_t variables)
         {
             uint32_t base = builder->scratch.count;
             if (first._value != 0)
             {
                 _push(builder, &builder->scratch, first);
             }
-            for (uint32_t index = 0; index < slots.count; index++)
+            for (uint32_t index = 0; index < variables.count; index++)
             {
-                _push(builder, &builder->scratch, _slot_value(builder, core::at(&builder->written_slots, slots.first + index)));
+                _push(builder, &builder->scratch, _variable_value(builder, core::at(&builder->written_variables, variables.first + index)));
             }
             if (!_stopped(builder))
             {
@@ -913,9 +1058,9 @@ namespace pyco_script
             {
                 _push(builder, &builder->snapshots, extra);
             }
-            for (uint32_t index = 0; index < joined.slots.count; index++)
+            for (uint32_t index = 0; index < joined.variables.count; index++)
             {
-                _push(builder, &builder->snapshots, _slot_value(builder, core::at(&builder->written_slots, joined.slots.first + index)));
+                _push(builder, &builder->snapshots, _variable_value(builder, core::at(&builder->written_variables, joined.variables.first + index)));
             }
             _limit(builder, builder->snapshots.count - first);
             uint32_t pending = builder->pending.count;
@@ -940,7 +1085,7 @@ namespace pyco_script
                 builder->current = NO_BLOCK;
                 return false;
             }
-            uint32_t positions = row.extras + row.slots.count;
+            uint32_t positions = row.extras + row.variables.count;
             builder->positions.count = 0;
             for (uint32_t position = 0; position < positions && !_stopped(builder); position++)
             {
@@ -954,7 +1099,7 @@ namespace pyco_script
                 }
                 if (agreed._value == 0)
                 {
-                    type_t type = position < row.extras ? row.extra_type : core::at(&builder->slot_types, core::at(&builder->written_slots, row.slots.first + position - row.extras));
+                    type_t type = position < row.extras ? row.extra_type : core::at(&builder->variable_types, core::at(&builder->written_variables, row.variables.first + position - row.extras));
                     agreed = _parameter(builder, row.block, type);
                     // A parameter is marked by its kind, so the edges below pass it their own values.
                 }
@@ -983,9 +1128,9 @@ namespace pyco_script
                 }
                 pending = edge.next;
             }
-            for (uint32_t index = 0; index < row.slots.count; index++)
+            for (uint32_t index = 0; index < row.variables.count; index++)
             {
-                core::at(&builder->values, core::at(&builder->written_slots, row.slots.first + index)) = core::at(&builder->positions, row.extras + index);
+                core::at(&builder->values, core::at(&builder->written_variables, row.variables.first + index)) = core::at(&builder->positions, row.extras + index);
             }
             builder->extra = row.extras ? core::at(&builder->positions, 0) : value_t{0};
             _start(builder, row.block);
@@ -1118,7 +1263,7 @@ namespace pyco_script
         // An exit through `scope`'s chain: the selector set, then a jump into its last cleanup.
         static void _enter_chain(_builder_t *builder, uint32_t scope, uint32_t code, source::range_t range)
         {
-            core::at(&builder->values, _SELECTOR_SLOT) = _constant(builder, TYPE_UINT32, code);
+            core::at(&builder->values, _SELECTOR_VARIABLE) = _constant(builder, TYPE_UINT32, code);
             uint32_t from = builder->region;
             uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, range);
             _into_chain(builder, edge, scope, code, from);
@@ -1128,7 +1273,7 @@ namespace pyco_script
         {
             if (builder->return_join == _NO_JOIN)
             {
-                builder->return_join = _join(builder, 0, builder->return_slots, 0, TYPE_NONE, 0);
+                builder->return_join = _join(builder, 0, builder->return_variables, 0, TYPE_NONE, 0);
             }
             return builder->return_join;
         }
@@ -1149,7 +1294,7 @@ namespace pyco_script
             }
             else
             {
-                _edge_to_header(builder, edge, row.header, value_t{0}, row.header_slots);
+                _edge_to_header(builder, edge, row.header, value_t{0}, row.header_variables);
             }
             if (kind != 0)
             {
@@ -1205,7 +1350,7 @@ namespace pyco_script
             }
             // The selector, then a case for each edge but the last, which takes every other code.
             uint32_t base = builder->scratch.count;
-            _push(builder, &builder->scratch, _slot_value(builder, _SELECTOR_SLOT));
+            _push(builder, &builder->scratch, _variable_value(builder, _SELECTOR_VARIABLE));
             for (uint32_t code = 0; code < codes && builder->scratch.count - base < edges; code++)
             {
                 if (core::at(&builder->marks, row.first_mark + code))
@@ -1273,6 +1418,270 @@ namespace pyco_script
                 return {0}; // an untyped value where a typed one is used: the verifier names the operand it lacks
             }
             return _constant(builder, type, constant.bits);
+        }
+
+        // ---- structs (005/01 R3) ------------------------------------------------------------------------------------
+
+        static _values_t _postfix_until(_builder_t *builder, uint32_t node, uint32_t end);
+        static _place_t _place(_builder_t *builder, uint32_t node);
+        static void _branch(_builder_t *builder, value_t condition, uint32_t otherwise, bool otherwise_on_true, value_t extra, source::range_t range);
+
+        static _place_t _no_place(const _builder_t *builder)
+        {
+            return {.slot = 0, .first = builder->path.count, .count = 0};
+        }
+
+        // A model's struct value as the program's constant, once for each value: its scalars in field order, on a
+        // stack of the value and its next field (K3), whatever the nesting's depth.
+        static uint32_t _structure_constant(_builder_t *builder, semantic::value_t value)
+        {
+            program_t *ir = builder->ir;
+            if (const uint32_t *found = core::find(&ir->_by_constant, value._value))
+            {
+                return *found;
+            }
+            const semantic::model_t *model = builder->model;
+            uint32_t index = ir->constants.count;
+            _push(builder, &ir->constants, structure_constant_t{.type = type_in(ir, semantic::constant(model, value).type), .first_leaf = ir->leaves.count});
+            struct open_t
+            {
+                semantic::value_t value;
+                uint32_t next;
+            };
+            core::array_t<open_t> open = {.allocator = builder->allocator};
+            _push(builder, &open, open_t{.value = value, .next = 0});
+            while (open.count > 0 && !_stopped(builder))
+            {
+                open_t &top = open.data[open.count - 1];
+                const semantic::constant_t &held = semantic::constant(model, top.value);
+                uint32_t fields = semantic::symbol(model, {semantic::structure_symbol(&model->types, held.type)}).field_count;
+                if (top.next == fields)
+                {
+                    open.count--;
+                    continue;
+                }
+                semantic::value_t field = semantic::member(model, top.value, top.next++);
+                const semantic::constant_t &member = semantic::constant(model, field);
+                if (semantic::is_structure(&model->types, member.type))
+                {
+                    _push(builder, &open, open_t{.value = field, .next = 0});
+                }
+                else
+                {
+                    _push(builder, &ir->leaves, member.bits);
+                }
+            }
+            core::destroy(&open);
+            if (!_stopped(builder) && !core::insert(&ir->_by_constant, value._value, index))
+            {
+                _refused(builder);
+            }
+            return index;
+        }
+
+        // A struct's default value, `T{}`, as the program's constant: the model keeps it on the struct's symbol.
+        static uint32_t _default_constant(_builder_t *builder, type_t type)
+        {
+            return _structure_constant(builder, semantic::symbol(builder->model, structure(builder->ir, type).symbol).value);
+        }
+
+        // A place's path grown by a field's index, on the top of the builder's paths.
+        static _place_t _field_of(_builder_t *builder, _place_t place, uint32_t index)
+        {
+            if (place.first + place.count != builder->path.count)
+            {
+                uint32_t first = builder->path.count;
+                for (uint32_t at = 0; at < place.count; at++)
+                {
+                    _push(builder, &builder->path, core::at(&builder->path, place.first + at));
+                }
+                place.first = first;
+            }
+            _push(builder, &builder->path, index);
+            place.count++;
+            return place;
+        }
+
+        static _place_t _temporary(_builder_t *builder, type_t type)
+        {
+            return {.slot = _new_slot(builder, slot_kind_t::temporary, type, 0), .first = builder->path.count, .count = 0};
+        }
+
+        static void _copy(_builder_t *builder, _place_t destination, _place_t source, source::range_t range)
+        {
+            const _place_t places[2] = {destination, source};
+            _emit_places(builder, opcode_t::copy, nullptr, 0, nullptr, 0, 0, range, places, 2);
+        }
+
+        static void _store(_builder_t *builder, _place_t place, value_t value, source::range_t range)
+        {
+            _emit_places(builder, opcode_t::store, &value, 1, nullptr, 0, 0, range, &place, 1);
+        }
+
+        static value_t _load(_builder_t *builder, _place_t place, type_t type, source::range_t range)
+        {
+            uint32_t instruction = _emit_places(builder, opcode_t::load, nullptr, 0, &type, 1, 0, range, &place, 1);
+            return instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+        }
+
+        // A struct constant of the program's in a new temporary.
+        static _place_t _constant_place(_builder_t *builder, type_t type, uint32_t constant, source::range_t range)
+        {
+            _place_t place = _temporary(builder, type);
+            _emit_places(builder, opcode_t::copy_constant, nullptr, 0, nullptr, 0, constant, range, &place, 1);
+            return place;
+        }
+
+        // A place's value kept from what is evaluated after it: a temporary's whole slot as it is, any other place
+        // copied into one of its own (005/01 R5: a later operand may change a variable's).
+        static _place_t _kept(_builder_t *builder, _place_t place, type_t type, source::range_t range)
+        {
+            if (place.slot == 0 || (place.count == 0 && core::at(&builder->function->slots, place.slot).kind == slot_kind_t::temporary))
+            {
+                return place;
+            }
+            _place_t copy = _temporary(builder, type);
+            _copy(builder, copy, place, range);
+            return copy;
+        }
+
+        // `point { .x = 1 }` (06): its type's default value in a temporary, then each value it gives, in the order
+        // written, into its field (R7).
+        PYCO_SCRIPT_NOINLINE static _place_t _literal(_builder_t *builder, uint32_t node, type_t type)
+        {
+            source::range_t range = _range(builder, node);
+            _place_t place = _constant_place(builder, type, _default_constant(builder, type), range);
+            for (uint32_t index = 1; index < _count(builder, node) && !_stopped(builder); index++)
+            {
+                uint32_t part = _child(builder, node, index);
+                semantic::symbol_t field = _symbol(builder, part);
+                uint32_t value = _child(builder, part, 0);
+                type_t written = field_type(builder->ir, type, semantic::field_index(builder->model, field));
+                if (is_structure(written))
+                {
+                    _place_t source = _place(builder, value);
+                    _copy(builder, _field_of(builder, {.slot = place.slot, .first = builder->path.count, .count = 0}, semantic::field_index(builder->model, field)), source, _range(builder, part));
+                }
+                else
+                {
+                    value_t given = _value(builder, value);
+                    _store(builder, _field_of(builder, {.slot = place.slot, .first = builder->path.count, .count = 0}, semantic::field_index(builder->model, field)), given, _range(builder, part));
+                }
+            }
+            return place;
+        }
+
+        // The suffix a postfix's trailing field reads start at: its count when it ends in none.
+        static uint32_t _fields_from(const _builder_t *builder, uint32_t node)
+        {
+            uint32_t from = _count(builder, node);
+            while (from > 1 && _kind(builder, _child(builder, node, from - 1)) == node_kind_t::selector)
+            {
+                semantic::symbol_t symbol = _symbol(builder, _child(builder, node, from - 1));
+                if (symbol._value == 0 || semantic::symbol(builder->model, symbol).kind != semantic::symbol_kind_t::field)
+                {
+                    break;
+                }
+                from--;
+            }
+            return from;
+        }
+
+        // A postfix whose suffixes from `from` on read fields (06): the place before them, a struct variable's, a
+        // literal's or a call's result, then each field's index.
+        PYCO_SCRIPT_NOINLINE static _place_t _fields_place(_builder_t *builder, uint32_t node, uint32_t from)
+        {
+            _place_t place = _no_place(builder);
+            if (from == 1)
+            {
+                place = _place(builder, _child(builder, node, 0));
+            }
+            else
+            {
+                _values_t results = _postfix_until(builder, node, from);
+                place = {.slot = results.first_slot, .first = builder->path.count, .count = 0};
+            }
+            for (uint32_t index = from; index < _count(builder, node) && place.slot != 0; index++)
+            {
+                place = _field_of(builder, place, semantic::field_index(builder->model, _symbol(builder, _child(builder, node, index))));
+            }
+            return place;
+        }
+
+        // A struct `if c then a else b` (04): a temporary each arm is copied into.
+        PYCO_SCRIPT_NOINLINE static _place_t _ternary_place(_builder_t *builder, uint32_t node, type_t type)
+        {
+            uint32_t count = _count(builder, node);
+            source::range_t range = _range(builder, node);
+            _place_t result = _temporary(builder, type);
+            _range_t variables = _written(builder, node);
+            uint32_t merge = _join(builder, builder->region, variables, 0, TYPE_NONE, 0);
+            uint32_t selection = UINT32_MAX;
+            for (uint32_t index = 0; index + 1 < count && !_stopped(builder); index += 2)
+            {
+                value_t condition = _value(builder, _child(builder, node, index));
+                if (selection == UINT32_MAX)
+                {
+                    selection = _open_region(builder, region_kind_t::selection, builder->current);
+                }
+                uint32_t otherwise = _join(builder, selection, variables, 0, TYPE_NONE, 0);
+                _branch(builder, condition, otherwise, false, value_t{0}, range);
+                _copy(builder, result, _place(builder, _child(builder, node, index + 1)), range);
+                uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, range);
+                _edge_to_join(builder, edge, merge, value_t{0});
+                _start_join(builder, otherwise);
+            }
+            _copy(builder, result, _place(builder, _child(builder, node, count - 1)), range);
+            uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, range);
+            _edge_to_join(builder, edge, merge, value_t{0});
+            if (selection != UINT32_MAX)
+            {
+                _close_region(builder, selection, NO_BLOCK);
+            }
+            if (_start_join(builder, merge) && selection != UINT32_MAX)
+            {
+                core::at(&builder->function->regions, selection).merge = builder->current;
+            }
+            return result;
+        }
+
+        // Where a struct-typed expression's value is: a variable's own place, read in place, or a temporary that holds
+        // it. A folded one is its constant, copied.
+        static _place_t _place(_builder_t *builder, uint32_t node)
+        {
+            if (_stopped(builder) || builder->current == NO_BLOCK)
+            {
+                return _no_place(builder);
+            }
+            type_t type = _type(builder, node);
+            semantic::value_t folded = semantic::value_of(builder->model, builder->file, node);
+            if (folded._value != 0)
+            {
+                return _constant_place(builder, type, _structure_constant(builder, folded), _range(builder, node));
+            }
+            switch (_kind(builder, node))
+            {
+            case node_kind_t::parenthesized:
+                return _place(builder, _child(builder, node, 0));
+            case node_kind_t::name:
+                return {.slot = _structure_slot(builder, _symbol(builder, node)), .first = builder->path.count, .count = 0};
+            case node_kind_t::struct_literal:
+                return _literal(builder, node, type);
+            case node_kind_t::ternary:
+                return _ternary_place(builder, node, type);
+            case node_kind_t::postfix:
+            {
+                uint32_t from = _fields_from(builder, node);
+                if (from < _count(builder, node))
+                {
+                    return _fields_place(builder, node, from);
+                }
+                _values_t results = _postfix_until(builder, node, _count(builder, node));
+                return {.slot = results.first_slot, .first = builder->path.count, .count = 0};
+            }
+            default:
+                return _no_place(builder); // nothing a compiled program holds: the verifier names the slot it lacks
+            }
         }
 
         static opcode_t _arithmetic_opcode(token_kind_t written, type_t type)
@@ -1384,9 +1793,27 @@ namespace pyco_script
             return _binary_operation(builder, _arithmetic_opcode(_token(builder, written), TYPE_INT32), value, count, _type(builder, node), _token_range(builder, written));
         }
 
+        // `a == b` of two structs (11 "Equality"): the left kept from the right's evaluation, then compared field by
+        // field.
+        PYCO_SCRIPT_NOINLINE static value_t _structures_compared(_builder_t *builder, uint32_t node, type_t type)
+        {
+            uint32_t written = syntax::operator_token(builder->tree, node, 1);
+            source::range_t range = _token_range(builder, written);
+            _place_t places[2] = {_kept(builder, _place(builder, _child(builder, node, 0)), type, range), _no_place(builder)};
+            places[1] = _place(builder, _child(builder, node, 1));
+            opcode_t opcode = _token(builder, written) == token_kind_t::bang_equal ? opcode_t::not_equal_structures : opcode_t::equal_structures;
+            uint32_t instruction = _emit_places(builder, opcode, nullptr, 0, &TYPE_BOOL, 1, 0, range, places, 2);
+            return instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+        }
+
         PYCO_SCRIPT_NOINLINE static value_t _comparison(_builder_t *builder, uint32_t node)
         {
             uint32_t first = _child(builder, node, 0);
+            type_t compared = _type(builder, first);
+            if (is_structure(compared))
+            {
+                return _structures_compared(builder, node, compared);
+            }
             value_t left = _value(builder, first);
             value_t right = _value(builder, _child(builder, node, 1));
             uint32_t written = syntax::operator_token(builder->tree, node, 1);
@@ -1473,8 +1900,8 @@ namespace pyco_script
         {
             uint32_t count = _count(builder, node);
             source::range_t range = _range(builder, node);
-            _range_t slots = _written(builder, node);
-            uint32_t merge = _join(builder, builder->region, slots, 1, _type(builder, node), 0);
+            _range_t variables = _written(builder, node);
+            uint32_t merge = _join(builder, builder->region, variables, 1, _type(builder, node), 0);
             uint32_t selection = UINT32_MAX;
             uint32_t index = 0;
             for (; index + 1 < count && !_stopped(builder); index += 2)
@@ -1484,7 +1911,7 @@ namespace pyco_script
                 {
                     selection = _open_region(builder, region_kind_t::selection, builder->current);
                 }
-                uint32_t otherwise = _join(builder, selection, slots, 0, TYPE_NONE, 0);
+                uint32_t otherwise = _join(builder, selection, variables, 0, TYPE_NONE, 0);
                 _branch(builder, condition, otherwise, false, value_t{0}, range);
                 value_t arm = _value(builder, _child(builder, node, index + 1));
                 uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, range);
@@ -1618,28 +2045,59 @@ namespace pyco_script
             return _operation(builder, _built_in_opcode(built_in, type), operands, count < 3 ? count : 3, type, _range(builder, node));
         }
 
-        // A call of a script function (05): each argument left to right, a `&mutable` one its variable's value, then
-        // the call, then each write-back assigned to its variable (R4). Its declared results, consecutive values.
-        PYCO_SCRIPT_NOINLINE static _values_t _call(_builder_t *builder, uint32_t node, uint32_t callee, uint32_t arguments)
+        // A call of a script function (05): each argument left to right, then the call, then each write-back assigned
+        // to its variable or stored into its field (R4). A scalar `&mutable` argument is its variable's value, or its
+        // field's, read; a struct argument is a place (005/01 R5): the caller's own for `&` and `&mutable`, a
+        // temporary copy for one by value; and each struct result goes to a temporary of its own, the call's places
+        // the struct parameters' in order, then the results'. Its declared results: the scalars' values consecutive,
+        // and the structs' temporaries.
+        PYCO_SCRIPT_NOINLINE static _values_t _call(_builder_t *builder, source::range_t range, uint32_t callee, uint32_t arguments)
         {
             uint32_t index = 0;
             if (!function_of(builder->ir, _symbol(builder, callee), &index))
             {
-                return {{0}, 0};
+                return {{0}, 0, 0, nullptr};
             }
             const signature_t signature = core::at(&builder->ir->functions, index).signature;
+            const type_t *types = builder->ir->types.data + signature.first_type;
+            const semantic::parameter_mode_t *modes = builder->ir->modes.data + signature.first_mode;
             uint32_t base = builder->scratch.count;
-            uint32_t slots = builder->write_backs.count;
+            uint32_t variables = builder->write_backs.count;
+            uint32_t places = builder->places.count;
+            uint32_t typed = builder->call_types.count;
             uint32_t count = _count(builder, arguments);
-            for (uint32_t argument = 0; argument < count && !_stopped(builder); argument++)
+            for (uint32_t argument = 0; argument < count && argument < signature.parameter_count && !_stopped(builder); argument++)
             {
                 uint32_t written = _child(builder, arguments, argument);
+                if (is_structure(types[argument]))
+                {
+                    _place_t place = _place(builder, _argument_node(builder, written));
+                    if (modes[argument] == semantic::parameter_mode_t::value)
+                    {
+                        _place_t copy = _temporary(builder, types[argument]);
+                        _copy(builder, copy, place, _range(builder, written));
+                        place = copy;
+                    }
+                    _push(builder, &builder->places, place);
+                    continue;
+                }
                 value_t value = {0};
                 if (_kind(builder, written) == node_kind_t::mutable_argument)
                 {
-                    uint32_t slot = _slot(builder, _symbol(builder, _child(builder, written, 0)));
-                    value = slot == _NO_SLOT ? value_t{0} : _slot_value(builder, slot);
-                    _push(builder, &builder->write_backs, slot);
+                    uint32_t inner = _child(builder, written, 0);
+                    uint32_t variable = _variable(builder, _symbol(builder, inner));
+                    _place_t field = _no_place(builder);
+                    if (_kind(builder, inner) == node_kind_t::postfix)
+                    {
+                        field = _place(builder, inner);
+                        value = _load(builder, field, types[argument], _range(builder, inner));
+                    }
+                    else
+                    {
+                        value = variable == _NO_VARIABLE ? value_t{0} : _variable_value(builder, variable);
+                    }
+                    _push(builder, &builder->write_backs, variable);
+                    _push(builder, &builder->write_back_places, field);
                 }
                 else
                 {
@@ -1647,88 +2105,141 @@ namespace pyco_script
                 }
                 _push(builder, &builder->scratch, value);
             }
-            if (_stopped(builder))
+            // The results: the scalars' types, then the write-backs', and a temporary for each struct's.
+            uint32_t declared = signature.result_count - signature.write_back_count;
+            uint32_t scalars = 0;
+            uint32_t first_slot = builder->function->slots.count;
+            for (uint32_t result = 0; result < signature.result_count && !_stopped(builder); result++)
             {
-                builder->scratch.count = base;
-                builder->write_backs.count = slots;
-                return {{0}, 0};
+                type_t type = types[signature.parameter_count + result];
+                if (result < declared && is_structure(type))
+                {
+                    _push(builder, &builder->places, _temporary(builder, type));
+                    continue;
+                }
+                _push(builder, &builder->call_types, type);
+                scalars += result < declared ? 1 : 0;
             }
-            const type_t *results = builder->ir->types.data + signature.first_type + signature.parameter_count;
-            uint32_t instruction = _emit(builder, opcode_t::call, builder->scratch.data + base, builder->scratch.count - base, results, signature.result_count, index, _range(builder, node));
+            uint32_t instruction = UINT32_MAX;
+            if (!_stopped(builder))
+            {
+                instruction = _emit_places(builder, opcode_t::call, builder->scratch.data + base, builder->scratch.count - base, builder->call_types.data + typed, builder->call_types.count - typed, index, range,
+                                           builder->places.data + places, builder->places.count - places);
+            }
             builder->scratch.count = base;
+            builder->places.count = places;
+            builder->call_types.count = typed;
             if (instruction == UINT32_MAX)
             {
-                builder->write_backs.count = slots;
-                return {{0}, 0};
+                builder->write_backs.count = variables;
+                builder->write_back_places.count = variables;
+                return {{0}, 0, 0, nullptr};
             }
             uint32_t first = core::at(&builder->function->instructions, instruction).first_result;
-            uint32_t declared = signature.result_count - signature.write_back_count;
-            for (uint32_t write_back = 0; slots + write_back < builder->write_backs.count; write_back++)
+            for (uint32_t write_back = 0; variables + write_back < builder->write_backs.count; write_back++)
             {
-                uint32_t slot = core::at(&builder->write_backs, slots + write_back);
-                if (slot != _NO_SLOT)
+                uint32_t variable = core::at(&builder->write_backs, variables + write_back);
+                _place_t field = core::at(&builder->write_back_places, variables + write_back);
+                value_t written = {first + scalars + write_back};
+                if (field.slot != 0)
                 {
-                    core::at(&builder->values, slot) = {first + declared + write_back};
+                    _store(builder, field, written, range);
+                }
+                else if (variable != _NO_VARIABLE)
+                {
+                    core::at(&builder->values, variable) = written;
                 }
             }
-            builder->write_backs.count = slots;
-            return {{first}, declared};
+            builder->write_backs.count = variables;
+            builder->write_back_places.count = variables;
+            return {{first}, declared, first_slot, types + signature.parameter_count};
         }
 
-        // A postfix's values: a call's declared results, or one value.
-        PYCO_SCRIPT_NOINLINE static _values_t _postfix(_builder_t *builder, uint32_t node)
+        // A postfix's values, its suffixes before `end` read: a call's declared results, or one value. A call's range
+        // reaches its arguments' end, so a field read after it is no part of it.
+        PYCO_SCRIPT_NOINLINE static _values_t _postfix_until(_builder_t *builder, uint32_t node, uint32_t end)
         {
-            uint32_t count = _count(builder, node);
             uint32_t callee = _child(builder, node, 0);
             uint32_t next = 1;
-            if (count > 2 && semantic::resolution_of(builder->model, builder->file, _child(builder, node, 1)) == semantic::resolution_t::export_name)
+            if (end > 2 && semantic::resolution_of(builder->model, builder->file, _child(builder, node, 1)) == semantic::resolution_t::export_name)
             {
                 callee = _child(builder, node, 1); // `shapes.area(...)`: the selector stands for the function
                 next = 2;
             }
-            if (next < count && semantic::resolution_of(builder->model, builder->file, _child(builder, node, next)) == semantic::resolution_t::type_argument)
+            if (next < end && semantic::resolution_of(builder->model, builder->file, _child(builder, node, next)) == semantic::resolution_t::type_argument)
             {
                 next++; // a deliberate conversion's type argument, which its use type gives
             }
-            if (next >= count)
+            if (next >= end)
             {
-                return {{0}, 0};
+                return {{0}, 0, 0, nullptr};
             }
             uint32_t suffix = _child(builder, node, next);
             switch (semantic::resolution_of(builder->model, builder->file, suffix))
             {
             case semantic::resolution_t::conversion:
-                return {_conversion(builder, node, suffix), 1};
+                return {_conversion(builder, node, suffix), 1, 0, nullptr};
             case semantic::resolution_t::call:
-                return _call(builder, node, callee, suffix);
+            {
+                source::range_t range = _range(builder, node);
+                range.end = _range(builder, suffix).end;
+                return _call(builder, range, callee, suffix);
+            }
             case semantic::resolution_t::built_in_call:
             {
                 semantic::built_in_t built_in = semantic::symbol(builder->model, _symbol(builder, callee)).built_in;
                 if (built_in == semantic::built_in_t::assertion)
                 {
                     _assertion(builder, node, suffix);
-                    return {{0}, 0};
+                    return {{0}, 0, 0, nullptr};
                 }
-                return {_built_in(builder, node, built_in, suffix), 1};
+                return {_built_in(builder, node, built_in, suffix), 1, 0, nullptr};
             }
             default:
-                return {{0}, 0}; // nothing a compiled program holds: the verifier names the operand it lacks
+                return {{0}, 0, 0, nullptr}; // nothing a compiled program holds: the verifier names the operand it lacks
             }
         }
 
-        // A postfix's values, or a folded one's constant.
+        // A postfix's values, or a folded one's constant. A struct's value is evaluated for what it does.
         static _values_t _values(_builder_t *builder, uint32_t node)
         {
             semantic::value_t value = semantic::value_of(builder->model, builder->file, node);
             if (value._value != 0)
             {
-                return {_model_constant(builder, value), 1};
+                return {_model_constant(builder, value), 1, 0, nullptr};
             }
-            if (_kind(builder, node) == node_kind_t::postfix)
+            if (_kind(builder, node) == node_kind_t::postfix && _fields_from(builder, node) == _count(builder, node))
             {
-                return _postfix(builder, node);
+                return _postfix_until(builder, node, _count(builder, node));
             }
-            return {_value(builder, node), 1};
+            if (is_structure(_type(builder, node)))
+            {
+                PYCO_SCRIPT_UNUSED(_place(builder, node));
+                return {{0}, 0, 0, nullptr};
+            }
+            return {_value(builder, node), 1, 0, nullptr};
+        }
+
+        // The struct result at `index` of a call's declared results, as its place.
+        static _place_t _result_place(const _builder_t *builder, const _values_t &values, uint32_t index)
+        {
+            uint32_t structs = 0;
+            for (uint32_t result = 0; result < index; result++)
+            {
+                structs += is_structure(values.types[result]) ? 1 : 0;
+            }
+            return {.slot = values.first_slot + structs, .first = builder->path.count, .count = 0};
+        }
+
+        // The scalar result at `index` of a call's declared results, as its value.
+        static value_t _result_value(const _values_t &values, uint32_t index)
+        {
+            uint32_t scalars = 0;
+            for (uint32_t result = 0; values.types && result < index; result++)
+            {
+                scalars += is_structure(values.types[result]) ? 0 : 1;
+            }
+            return {values.first._value + (values.types ? scalars : index)};
         }
 
         static value_t _value(_builder_t *builder, uint32_t node)
@@ -1748,8 +2259,8 @@ namespace pyco_script
                 return _value(builder, _child(builder, node, 0));
             case node_kind_t::name:
             {
-                uint32_t slot = _slot(builder, _symbol(builder, node));
-                return slot == _NO_SLOT ? value_t{0} : core::at(&builder->values, slot);
+                uint32_t variable = _variable(builder, _symbol(builder, node));
+                return variable == _NO_VARIABLE ? value_t{0} : core::at(&builder->values, variable);
             }
             case node_kind_t::unary:
                 return _unary(builder, node);
@@ -1770,8 +2281,14 @@ namespace pyco_script
                 return _ternary(builder, node);
             case node_kind_t::postfix:
             {
-                _values_t values = _postfix(builder, node);
-                return values.count == 1 ? values.first : value_t{0};
+                uint32_t from = _fields_from(builder, node);
+                if (from < _count(builder, node))
+                {
+                    // A scalar field of a struct (06): read from its place.
+                    return _load(builder, _fields_place(builder, node, from), _type(builder, node), _range(builder, node));
+                }
+                _values_t values = _postfix_until(builder, node, _count(builder, node));
+                return values.count == 1 ? _result_value(values, 0) : value_t{0};
             }
             default:
                 return {0}; // nothing a compiled program holds: the verifier names the operand it lacks
@@ -1780,17 +2297,61 @@ namespace pyco_script
 
         // ---- statements ---------------------------------------------------------------------------------------------
 
-        static void _assign(_builder_t *builder, uint32_t target, value_t value)
+        // A target's write of a value: a scalar variable's, a struct's slot copied into, a field of one stored or
+        // copied into (06), or `_`, which drops it. A struct's value is a place; a scalar's a value.
+        static void _assign(_builder_t *builder, uint32_t target, value_t value, _place_t place)
         {
-            if (_kind(builder, target) != node_kind_t::name)
+            source::range_t range = _range(builder, target);
+            switch (_kind(builder, target))
             {
+            case node_kind_t::name:
+            {
+                semantic::symbol_t symbol = _symbol(builder, target);
+                uint32_t slot = _structure_slot(builder, symbol);
+                if (slot != 0)
+                {
+                    _copy(builder, {.slot = slot, .first = builder->path.count, .count = 0}, place, range);
+                    return;
+                }
+                uint32_t variable = _variable(builder, symbol);
+                if (variable != _NO_VARIABLE)
+                {
+                    core::at(&builder->values, variable) = value;
+                }
+                return;
+            }
+            case node_kind_t::postfix:
+            {
+                _place_t field = _place(builder, target);
+                if (is_structure(_type(builder, target)))
+                {
+                    _copy(builder, field, place, range);
+                }
+                else
+                {
+                    _store(builder, field, value, range);
+                }
+                return;
+            }
+            default:
                 return; // `_`, which drops it
             }
-            uint32_t slot = _slot(builder, _symbol(builder, target));
-            if (slot != _NO_SLOT)
+        }
+
+        // One value of several, for its target: a struct's kept from the values after it (005/01 R5), a scalar's as
+        // it is.
+        static void _push_value(_builder_t *builder, uint32_t node, bool several)
+        {
+            type_t type = _type(builder, node);
+            if (is_structure(type))
             {
-                core::at(&builder->values, slot) = value;
+                _place_t place = _place(builder, node);
+                _push(builder, &builder->places, several ? _kept(builder, place, type, _range(builder, node)) : place);
+                _push(builder, &builder->scratch, value_t{0});
+                return;
             }
+            _push(builder, &builder->scratch, _value(builder, node));
+            _push(builder, &builder->places, _no_place(builder));
         }
 
         // `a, b := x, y` and `a = x` (02, 04): every value left to right, then each name in order, so `a, b = b, a`
@@ -1804,7 +2365,8 @@ namespace pyco_script
                 _values_t results = _values(builder, _child(builder, expressions, 0));
                 for (uint32_t index = 0; index < targets && index < results.count; index++)
                 {
-                    _assign(builder, _child(builder, names, index), {results.first._value + index});
+                    bool structure = results.types && is_structure(results.types[index]);
+                    _assign(builder, _child(builder, names, index), structure ? value_t{0} : _result_value(results, index), structure ? _result_place(builder, results, index) : _no_place(builder));
                 }
                 return;
             }
@@ -1814,46 +2376,69 @@ namespace pyco_script
                 return;
             }
             uint32_t base = builder->scratch.count;
+            uint32_t places = builder->places.count;
             for (uint32_t index = 0; index < count && !_stopped(builder); index++)
             {
-                _push(builder, &builder->scratch, _value(builder, _child(builder, expressions, index)));
+                _push_value(builder, _child(builder, expressions, index), count > 1);
             }
             for (uint32_t index = 0; index < targets && index < count && !_stopped(builder); index++)
             {
-                _assign(builder, _child(builder, names, index), core::at(&builder->scratch, base + index));
+                _assign(builder, _child(builder, names, index), core::at(&builder->scratch, base + index), core::at(&builder->places, places + index));
             }
             builder->scratch.count = base;
+            builder->places.count = places;
         }
 
-        // `target op= value` (04): the target read, the value, the operation at the operator's token, then the write.
+        // `target op= value` (04): the target read, the value, the operation at the operator's token, then the write;
+        // a field's through its place (06), read once.
         PYCO_SCRIPT_NOINLINE static void _compound_assignment(_builder_t *builder, uint32_t node)
         {
             uint32_t target = _child(builder, node, 0);
-            uint32_t slot = _slot(builder, _symbol(builder, target));
-            if (slot == _NO_SLOT)
+            uint32_t written = syntax::operator_token(builder->tree, node, 1);
+            if (_kind(builder, target) == node_kind_t::postfix)
+            {
+                type_t type = _type(builder, target);
+                _place_t field = _place(builder, target);
+                value_t left = _load(builder, field, type, _range(builder, target));
+                value_t right = _value(builder, _child(builder, node, 1));
+                _store(builder, field, _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), left, right, type, _token_range(builder, written)), _range(builder, target));
+                return;
+            }
+            uint32_t variable = _variable(builder, _symbol(builder, target));
+            if (variable == _NO_VARIABLE)
             {
                 return;
             }
-            value_t left = core::at(&builder->values, slot);
+            value_t left = core::at(&builder->values, variable);
             value_t right = _value(builder, _child(builder, node, 1));
-            uint32_t written = syntax::operator_token(builder->tree, node, 1);
-            type_t type = core::at(&builder->slot_types, slot);
-            core::at(&builder->values, slot) = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), left, right, type, _token_range(builder, written));
+            type_t type = core::at(&builder->variable_types, variable);
+            core::at(&builder->values, variable) = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), left, right, type, _token_range(builder, written));
         }
 
-        // `count++` and `count--` (04): `+= 1` and `-= 1`, at the `++` or `--`.
+        // `count++` and `count--` (04): `+= 1` and `-= 1`, at the `++` or `--`; a field's through its place.
         PYCO_SCRIPT_NOINLINE static void _increment(_builder_t *builder, uint32_t node)
         {
-            uint32_t slot = _slot(builder, _symbol(builder, _child(builder, node, 0)));
-            if (slot == _NO_SLOT)
+            uint32_t target = _child(builder, node, 0);
+            uint32_t written = _node(builder, node).last_token;
+            bool field = _kind(builder, target) == node_kind_t::postfix;
+            uint32_t variable = field ? _NO_VARIABLE : _variable(builder, _symbol(builder, target));
+            if (!field && variable == _NO_VARIABLE)
             {
                 return;
             }
-            type_t type = core::at(&builder->slot_types, slot);
-            uint32_t written = _node(builder, node).last_token;
+            type_t type = field ? _type(builder, target) : core::at(&builder->variable_types, variable);
             uint64_t one = same(type, TYPE_FLOAT32) ? core::bits_of(1.0f) : (same(type, TYPE_FLOAT64) ? core::bits_of(1.0) : 1);
-            value_t value = core::at(&builder->values, slot);
-            core::at(&builder->values, slot) = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), value, _constant(builder, type, one), type, _token_range(builder, written));
+            _place_t place = field ? _place(builder, target) : _no_place(builder);
+            value_t value = field ? _load(builder, place, type, _range(builder, target)) : core::at(&builder->values, variable);
+            value_t next = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), value, _constant(builder, type, one), type, _token_range(builder, written));
+            if (field)
+            {
+                _store(builder, place, next, _range(builder, target));
+            }
+            else
+            {
+                core::at(&builder->values, variable) = next;
+            }
         }
 
         // `if`, its `else if`s and its `else` (04): each condition, a branch to its block and to the next part, which
@@ -1861,8 +2446,8 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static void _if(_builder_t *builder, uint32_t node)
         {
             uint32_t count = _count(builder, node);
-            _range_t slots = _written(builder, node);
-            uint32_t merge = _join(builder, builder->region, slots, 0, TYPE_NONE, 0);
+            _range_t variables = _written(builder, node);
+            uint32_t merge = _join(builder, builder->region, variables, 0, TYPE_NONE, 0);
             uint32_t selection = UINT32_MAX;
             for (uint32_t index = 0; index < count && !_stopped(builder) && builder->current != NO_BLOCK;)
             {
@@ -1880,7 +2465,7 @@ namespace pyco_script
                     selection = _open_region(builder, region_kind_t::selection, builder->current);
                 }
                 bool last = index + 2 >= count;
-                uint32_t otherwise = last ? merge : _join(builder, selection, slots, 0, TYPE_NONE, 0);
+                uint32_t otherwise = last ? merge : _join(builder, selection, variables, 0, TYPE_NONE, 0);
                 _branch(builder, condition, otherwise, false, value_t{0}, _range(builder, part));
                 uint32_t block = _child(builder, node, index + 1);
                 _block(builder, block);
@@ -1915,8 +2500,8 @@ namespace pyco_script
             _push(builder, &builder->loops, loop);
         }
 
-        // `[label:] while [condition] { }` (04): a header taking every slot the loop writes, its condition there and a
-        // branch to the body or the merge, and the body's entry starting with the iteration's step (R5). With no
+        // `[label:] while [condition] { }` (04): a header taking every variable the loop writes, its condition there
+        // and a branch to the body or the merge, and the body's entry starting with the iteration's step (R5). With no
         // condition, or the model's `true` for it, the loop is endless (R4) and its header is its body's entry.
         PYCO_SCRIPT_NOINLINE static void _while(_builder_t *builder, uint32_t node)
         {
@@ -1925,19 +2510,19 @@ namespace pyco_script
             uint32_t condition = first + 1 < count ? _child(builder, node, first) : 0;
             semantic::value_t folded = condition != 0 ? semantic::value_of(builder->model, builder->file, condition) : semantic::value_t{0};
             bool endless = condition == 0 || (folded._value != 0 && semantic::constant(builder->model, folded).bits == 1);
-            _range_t slots = _written(builder, node);
+            _range_t variables = _written(builder, node);
             uint32_t parent = builder->region;
             uint32_t loop = _open_region(builder, region_kind_t::loop, NO_BLOCK);
             uint32_t header = _new_block(builder, loop, 0);
             uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, _keyword(builder, node));
-            _edge_to_header(builder, edge, header, value_t{0}, slots);
+            _edge_to_header(builder, edge, header, value_t{0}, variables);
             _start(builder, header);
-            for (uint32_t index = 0; index < slots.count && !_stopped(builder); index++)
+            for (uint32_t index = 0; index < variables.count && !_stopped(builder); index++)
             {
-                uint32_t slot = core::at(&builder->written_slots, slots.first + index);
-                core::at(&builder->values, slot) = _parameter(builder, header, core::at(&builder->slot_types, slot));
+                uint32_t variable = core::at(&builder->written_variables, variables.first + index);
+                core::at(&builder->values, variable) = _parameter(builder, header, core::at(&builder->variable_types, variable));
             }
-            uint32_t merge = _join(builder, parent, slots, 0, TYPE_NONE, 0);
+            uint32_t merge = _join(builder, parent, variables, 0, TYPE_NONE, 0);
             uint32_t body = header;
             if (!endless)
             {
@@ -1960,10 +2545,10 @@ namespace pyco_script
             }
             _emit(builder, opcode_t::step, nullptr, 0, nullptr, 0, 0, _keyword(builder, node));
             uint32_t loops = builder->loops.count;
-            _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = _NO_JOIN, .header = header, .header_slots = slots});
+            _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = _NO_JOIN, .header = header, .header_variables = variables});
             _block(builder, _child(builder, node, count - 1));
             uint32_t back = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, _keyword(builder, node));
-            _edge_to_header(builder, back, header, value_t{0}, slots);
+            _edge_to_header(builder, back, header, value_t{0}, variables);
             builder->loops.count = loops; // its own, which a refused push never added
             _close_region(builder, loop, NO_BLOCK);
             if (_start_join(builder, merge))
@@ -1973,7 +2558,7 @@ namespace pyco_script
         }
 
         // `[label:] for name in first ..< last { }` (04): the bounds once each, a guard, then the body's entry, which
-        // is the loop's header, with the variable and every slot the body writes. The continue target advances with
+        // is the loop's header, with the variable and every variable the body writes. The continue target advances with
         // `wrapping_add` where `i < last` holds, so no value past the end is computed (R4): `..<` loops while the next
         // is below `last`, and `..=` leaves when `i` is `last`.
         PYCO_SCRIPT_NOINLINE static void _for(_builder_t *builder, uint32_t node)
@@ -1988,27 +2573,27 @@ namespace pyco_script
             value_t last = _value(builder, _child(builder, range, 1));
             source::range_t keyword = _keyword(builder, node);
             value_t guard = _binary_operation(builder, inclusive ? opcode_t::less_equal : opcode_t::less, first, last, TYPE_BOOL, _range(builder, range));
-            _range_t slots = _written(builder, node);
-            uint32_t variable = _slot(builder, _symbol(builder, _child(builder, bindings, 0)));
-            uint32_t merge = _join(builder, builder->region, slots, 0, TYPE_NONE, 0);
+            _range_t variables = _written(builder, node);
+            uint32_t counter = _variable(builder, _symbol(builder, _child(builder, bindings, 0)));
+            uint32_t merge = _join(builder, builder->region, variables, 0, TYPE_NONE, 0);
             uint32_t loop = _open_region(builder, region_kind_t::loop, NO_BLOCK);
             uint32_t header = _new_block(builder, loop, 0);
             uint32_t branch = _terminate(builder, opcode_t::branch, &guard, 1, 2, 0, _range(builder, range));
             if (branch != UINT32_MAX)
             {
-                _edge_to_header(builder, branch, header, first, slots);
+                _edge_to_header(builder, branch, header, first, variables);
                 _edge_to_join(builder, branch + 1, merge, value_t{0});
             }
             _start(builder, header);
             value_t current = _stopped(builder) ? value_t{0} : _parameter(builder, header, type); // a refused header is not read
-            if (variable != _NO_SLOT)
+            if (counter != _NO_VARIABLE)
             {
-                core::at(&builder->values, variable) = current;
+                core::at(&builder->values, counter) = current;
             }
-            for (uint32_t slot = 0; slot < slots.count && !_stopped(builder); slot++)
+            for (uint32_t variable = 0; variable < variables.count && !_stopped(builder); variable++)
             {
-                uint32_t written = core::at(&builder->written_slots, slots.first + slot);
-                core::at(&builder->values, written) = _parameter(builder, header, core::at(&builder->slot_types, written));
+                uint32_t written = core::at(&builder->written_variables, variables.first + variable);
+                core::at(&builder->values, written) = _parameter(builder, header, core::at(&builder->variable_types, written));
             }
             if (!_stopped(builder))
             {
@@ -2017,9 +2602,9 @@ namespace pyco_script
                 row.body = header;
             }
             _emit(builder, opcode_t::step, nullptr, 0, nullptr, 0, 0, keyword);
-            uint32_t advance = _join(builder, loop, slots, 0, TYPE_NONE, 0);
+            uint32_t advance = _join(builder, loop, variables, 0, TYPE_NONE, 0);
             uint32_t loops = builder->loops.count;
-            _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = advance, .header = NO_BLOCK, .header_slots = slots});
+            _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = advance, .header = NO_BLOCK, .header_variables = variables});
             _block(builder, _child(builder, node, count - 1));
             uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, keyword);
             _edge_to_join(builder, edge, advance, value_t{0});
@@ -2032,7 +2617,7 @@ namespace pyco_script
                 uint32_t back = _terminate(builder, opcode_t::branch, &tested, 1, 2, 0, keyword);
                 if (back != UINT32_MAX)
                 {
-                    _edge_to_header(builder, inclusive ? back + 1 : back, header, next, slots);
+                    _edge_to_header(builder, inclusive ? back + 1 : back, header, next, variables);
                     _edge_to_join(builder, inclusive ? back : back + 1, merge, value_t{0});
                 }
             }
@@ -2071,41 +2656,60 @@ namespace pyco_script
         }
 
         // `return` (05): its values, a forwarded call's results included, then through each chain to the function's
-        // return, or straight out with every `&mutable` parameter's write-back.
+        // return, or straight out with every `&mutable` parameter's write-back. A struct result is copied into its
+        // slot as its value is made, which only the caller's own temporary is (005/01 R5), so no later value or
+        // deferred block can see it; a scalar's value is carried.
         PYCO_SCRIPT_NOINLINE static void _return(_builder_t *builder, uint32_t node)
         {
             uint32_t count = _count(builder, node);
             uint32_t base = builder->scratch.count;
+            source::range_t range = _range(builder, node);
             if (count == 1 && builder->declared_results > 1)
             {
                 _values_t results = _values(builder, _child(builder, node, 0));
-                for (uint32_t index = 0; index < results.count; index++)
+                for (uint32_t index = 0; index < results.count && results.types; index++)
                 {
-                    _push(builder, &builder->scratch, value_t{results.first._value + index});
+                    uint32_t slot = core::at(&builder->result_slots, index);
+                    if (slot != 0)
+                    {
+                        _copy(builder, {.slot = slot, .first = builder->path.count, .count = 0}, _result_place(builder, results, index), range);
+                    }
+                    else
+                    {
+                        _push(builder, &builder->scratch, _result_value(results, index));
+                    }
                 }
             }
             else
             {
                 for (uint32_t index = 0; index < count && !_stopped(builder); index++)
                 {
-                    _push(builder, &builder->scratch, _value(builder, _child(builder, node, index)));
+                    uint32_t value = _child(builder, node, index);
+                    uint32_t slot = index < builder->result_slots.count ? core::at(&builder->result_slots, index) : 0;
+                    if (slot != 0)
+                    {
+                        _copy(builder, {.slot = slot, .first = builder->path.count, .count = 0}, _place(builder, value), _range(builder, value));
+                    }
+                    else
+                    {
+                        _push(builder, &builder->scratch, _value(builder, value));
+                    }
                 }
             }
             uint32_t scope = _chain_scope(builder, builder->scopes.count, UINT32_MAX);
-            source::range_t range = _range(builder, node);
             if (scope != UINT32_MAX)
             {
-                for (uint32_t index = 0; index < builder->declared_results && base + index < builder->scratch.count; index++)
+                for (uint32_t index = 0; index < builder->scalar_results && base + index < builder->scratch.count; index++)
                 {
-                    core::at(&builder->values, _FIRST_RETURN_SLOT + index) = core::at(&builder->scratch, base + index);
+                    core::at(&builder->values, _FIRST_RETURN_VARIABLE + index) = core::at(&builder->scratch, base + index);
                 }
                 builder->scratch.count = base;
                 _enter_chain(builder, scope, _CODE_RETURN, range);
                 return;
             }
-            for (uint32_t index = 0; index < builder->return_slots.count - builder->declared_results; index++)
+            for (uint32_t index = 0; index < builder->return_variables.count - builder->scalar_results; index++)
             {
-                _push(builder, &builder->scratch, _slot_value(builder, core::at(&builder->written_slots, builder->return_slots.first + builder->declared_results + index)));
+                _push(builder, &builder->scratch, _variable_value(builder, core::at(&builder->written_variables, builder->return_variables.first + builder->scalar_results + index)));
             }
             uint32_t region = builder->region;
             if (!_stopped(builder))
@@ -2144,7 +2748,17 @@ namespace pyco_script
             }
         }
 
+        static void _statement_of(_builder_t *builder, uint32_t node);
+
+        // A statement, its places' paths let go once it is built: no place outlives its statement.
         PYCO_SCRIPT_NOINLINE static void _statement(_builder_t *builder, uint32_t node)
+        {
+            uint32_t paths = builder->path.count;
+            _statement_of(builder, node);
+            builder->path.count = paths;
+        }
+
+        static void _statement_of(_builder_t *builder, uint32_t node)
         {
             switch (_kind(builder, node))
             {
@@ -2228,12 +2842,12 @@ namespace pyco_script
 
         static void _destroy(_builder_t *builder)
         {
-            core::destroy(&builder->slots);
-            core::destroy(&builder->slot_types);
-            core::destroy(&builder->slot_depths);
+            core::destroy(&builder->variables);
+            core::destroy(&builder->variable_types);
+            core::destroy(&builder->variable_depths);
             core::destroy(&builder->values);
             core::destroy(&builder->written);
-            core::destroy(&builder->written_slots);
+            core::destroy(&builder->written_variables);
             core::destroy(&builder->collected);
             core::destroy(&builder->open);
             core::destroy(&builder->walk_blocks);
@@ -2248,6 +2862,13 @@ namespace pyco_script
             core::destroy(&builder->scratch);
             core::destroy(&builder->write_backs);
             core::destroy(&builder->positions);
+            core::destroy(&builder->structure_slots);
+            core::destroy(&builder->result_slots);
+            core::destroy(&builder->parameter_variables);
+            core::destroy(&builder->path);
+            core::destroy(&builder->places);
+            core::destroy(&builder->write_back_places);
+            core::destroy(&builder->call_types);
         }
 
         static void _clear(function_t *function)
@@ -2259,49 +2880,69 @@ namespace pyco_script
             core::destroy(&function->edges);
             core::destroy(&function->arguments);
             core::destroy(&function->regions);
+            core::destroy(&function->slots);
+            core::destroy(&function->accesses);
+            core::destroy(&function->path);
             core::destroy(&function->_constants);
         }
 
-        // The function's slots before its pre-walk: the selector, the return values, then its parameters, which start
-        // as the entry's parameters.
+        // The function's variables before its pre-walk: the selector, the scalar return values, then its scalar
+        // parameters, which start as the entry's parameters. A struct result or parameter is a slot instead (005/01
+        // R3), numbered by its place among the struct results or parameters, which is its place among a call's.
         static void _parameters(_builder_t *builder, uint32_t parameters)
         {
             const function_t *function = builder->function;
             const type_t *types = builder->ir->types.data + function->signature.first_type;
-            _declare_slot(builder, {0}, TYPE_UINT32, 0);
+            _declare_variable(builder, {0}, TYPE_UINT32, 0);
+            uint32_t structures = 0;
             for (uint32_t index = 0; index < builder->declared_results; index++)
             {
-                _declare_slot(builder, {0}, types[function->signature.parameter_count + index], 0);
+                type_t type = types[function->signature.parameter_count + index];
+                if (is_structure(type))
+                {
+                    _push(builder, &builder->result_slots, _new_slot(builder, slot_kind_t::result, type, structures++));
+                    continue;
+                }
+                _push(builder, &builder->result_slots, 0u);
+                _declare_variable(builder, {0}, type, 0);
+                builder->scalar_results++;
             }
-            builder->first_parameter_slot = builder->slot_types.count;
-            builder->parameter_count = function->signature.parameter_count;
-            // The return join's slots: the return values, then each `&mutable` parameter, whose write-back it is.
-            builder->return_slots.first = builder->written_slots.count;
-            for (uint32_t index = 0; index < builder->declared_results; index++)
+            // The return join's variables: the scalar return values, then each scalar `&mutable` parameter, whose
+            // write-back it is.
+            builder->return_variables.first = builder->written_variables.count;
+            for (uint32_t index = 0; index < builder->scalar_results; index++)
             {
-                _push(builder, &builder->written_slots, _FIRST_RETURN_SLOT + index);
+                _push(builder, &builder->written_variables, _FIRST_RETURN_VARIABLE + index);
             }
             const semantic::type_table_t *table = &builder->model->types;
             semantic::type_t signature = semantic::symbol(builder->model, function->symbol).type;
+            structures = 0;
             for (uint32_t index = 0; index < function->signature.parameter_count && !_stopped(builder); index++)
             {
                 semantic::symbol_t symbol = _symbol(builder, _child(builder, parameters, index));
-                uint32_t slot = _declare_slot(builder, symbol, types[index], 0);
-                if (slot != _NO_SLOT && semantic::parameter_mode(table, signature, index) == semantic::parameter_mode_t::mutable_reference)
+                if (is_structure(types[index]))
                 {
-                    _push(builder, &builder->written_slots, slot);
+                    _declare_structure(builder, symbol, types[index], slot_kind_t::parameter, structures++);
+                    _push(builder, &builder->parameter_variables, _NO_VARIABLE);
+                    continue;
+                }
+                uint32_t variable = _declare_variable(builder, symbol, types[index], 0);
+                _push(builder, &builder->parameter_variables, variable);
+                if (variable != _NO_VARIABLE && semantic::parameter_mode(table, signature, index) == semantic::parameter_mode_t::mutable_reference)
+                {
+                    _push(builder, &builder->written_variables, variable);
                 }
             }
-            builder->return_slots.count = builder->written_slots.count - builder->return_slots.first;
+            builder->return_variables.count = builder->written_variables.count - builder->return_variables.first;
         }
 
-        // A return of the return join's slots: the return values, then each `&mutable` parameter's write-back.
-        static void _return_slots(_builder_t *builder, source::range_t range)
+        // A return of the return join's variables: the return values, then each `&mutable` parameter's write-back.
+        static void _return_variables(_builder_t *builder, source::range_t range)
         {
             uint32_t base = builder->scratch.count;
-            for (uint32_t index = 0; index < builder->return_slots.count; index++)
+            for (uint32_t index = 0; index < builder->return_variables.count; index++)
             {
-                _push(builder, &builder->scratch, _slot_value(builder, core::at(&builder->written_slots, builder->return_slots.first + index)));
+                _push(builder, &builder->scratch, _variable_value(builder, core::at(&builder->written_variables, builder->return_variables.first + index)));
             }
             if (!_stopped(builder))
             {
@@ -2326,9 +2967,13 @@ namespace pyco_script
             }
             uint32_t entry = _new_block(builder, 0, 0);
             _start(builder, entry);
-            for (uint32_t parameter = 0; parameter < builder->parameter_count && !_stopped(builder); parameter++)
+            for (uint32_t parameter = 0; parameter < builder->parameter_variables.count && !_stopped(builder); parameter++)
             {
-                core::at(&builder->values, builder->first_parameter_slot + parameter) = _parameter(builder, entry, core::at(&builder->slot_types, builder->first_parameter_slot + parameter));
+                uint32_t variable = core::at(&builder->parameter_variables, parameter);
+                if (variable != _NO_VARIABLE)
+                {
+                    core::at(&builder->values, variable) = _parameter(builder, entry, core::at(&builder->variable_types, variable));
+                }
             }
             if (_stopped(builder))
             {
@@ -2344,11 +2989,11 @@ namespace pyco_script
             // reachable end there is left without a terminator, which the verifier reports as an internal error.
             if (builder->current != NO_BLOCK && builder->declared_results == 0)
             {
-                _return_slots(builder, end);
+                _return_variables(builder, end);
             }
             if (builder->return_join != _NO_JOIN && _start_join(builder, builder->return_join))
             {
-                _return_slots(builder, end);
+                _return_variables(builder, end);
             }
         }
 
@@ -2378,14 +3023,13 @@ namespace pyco_script
                 .current = NO_BLOCK,
                 .region = 0,
                 .declared_results = function->signature.result_count - function->signature.write_back_count,
-                .first_parameter_slot = 0,
-                .parameter_count = 0,
-                .slots = {.allocator = allocator, .seed = ir->map_seed},
-                .slot_types = {.allocator = allocator},
-                .slot_depths = {.allocator = allocator},
+                .scalar_results = 0,
+                .variables = {.allocator = allocator, .seed = ir->map_seed},
+                .variable_types = {.allocator = allocator},
+                .variable_depths = {.allocator = allocator},
                 .values = {.allocator = allocator},
                 .written = {.allocator = allocator, .seed = ir->map_seed},
-                .written_slots = {.allocator = allocator},
+                .written_variables = {.allocator = allocator},
                 .collected = {.allocator = allocator},
                 .open = {.allocator = allocator},
                 .walk_blocks = {.allocator = allocator},
@@ -2400,17 +3044,26 @@ namespace pyco_script
                 .scratch = {.allocator = allocator},
                 .write_backs = {.allocator = allocator},
                 .positions = {.allocator = allocator},
-                .return_slots = {0, 0},
+                .return_variables = {0, 0},
                 .return_join = _NO_JOIN,
                 .extra = {0},
+                .structure_slots = {.allocator = allocator, .seed = ir->map_seed},
+                .result_slots = {.allocator = allocator},
+                .parameter_variables = {.allocator = allocator},
+                .path = {.allocator = allocator},
+                .places = {.allocator = allocator},
+                .write_back_places = {.allocator = allocator},
+                .call_types = {.allocator = allocator},
             };
             uint32_t count = syntax::child_count(tree, row.node);
             uint32_t block = syntax::child(tree, row.node, count - 1);
             uint32_t parameters = syntax::child(tree, row.node, 1);
             source::range_t extent = {.start = function->name.start, .end = syntax::range(tree, block).end};
             builder.limit = FUNCTION_OPERANDS_BASE + static_cast<uint64_t>(FUNCTION_OPERANDS_PER_BYTE) * (extent.end._value - extent.start._value);
-            // The first value is none, the entry is block 0, and the function's region is region 0.
+            // The first value is none, the first slot is none, the entry is block 0, and the function's region is
+            // region 0.
             _new_value(&builder, {.kind = value_kind_t::none, .type = TYPE_NONE, .owner = 0, .index = 0, .bits = 0});
+            _push(&builder, &function->slots, slot_t{.kind = slot_kind_t::none, .type = TYPE_NONE, .index = 0});
             _push(&builder, &function->regions, region_t{.kind = region_kind_t::function, .parent = 0, .header = 0, .merge = NO_BLOCK, .body = NO_BLOCK, .continue_target = NO_BLOCK, .exits = 0});
             _build_phases(&builder, parameters, block);
             bool refused = builder.refused;

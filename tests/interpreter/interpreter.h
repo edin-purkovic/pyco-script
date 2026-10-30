@@ -25,7 +25,8 @@ namespace pyco_script
             uint64_t step_budget;
         };
 
-        // How an entry ended: its results' bits, the write-backs included, or the trap it raised and where.
+        // How an entry ended: its results' bits, the write-backs included, or the trap it raised and where. A struct
+        // result is its scalars in field order, consecutive among the bits, beside its one type (005/01 R3).
         struct outcome_t
         {
             const allocator_t *allocator; // 0 = the heap
@@ -45,7 +46,8 @@ namespace pyco_script
             unbuilt, // a function it reached was not built, which no compiled program has
         };
 
-        // Runs the function at `function` of `program` with `arguments`' bits, one per parameter.
+        // Runs the function at `function` of `program` with `arguments`' bits, one per scalar parameter; a struct
+        // parameter of the entry starts as its type's zero.
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome);
         void destroy(outcome_t *outcome);
         // Whether two runs of one program ended alike, as V5 compares O0's and the optimized: the same trap at the same

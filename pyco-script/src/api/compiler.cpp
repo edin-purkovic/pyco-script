@@ -128,6 +128,16 @@ namespace pyco_script
             held = ir::verify(&compiler->ir, function, &compiler->fault);
             held = held == ir::verified_t::held && !options.unoptimized ? ir::optimize(&compiler->ir, function, &compiler->fault) : held;
         }
+        // What bytecode can't run yet ends the compile `unsupported`, by the checker's feature its capability stands
+        // for: a struct's, until 005/01's second half (R16), which a function's slots show however the passes left it.
+        // It is never a fault.
+        ir::capabilities_t used = {};
+        if (clean && held == ir::verified_t::held && !ir::check_capabilities(&compiler->ir, ir::CAPABILITIES_BYTECODE, &used))
+        {
+            compiler->refused = true;
+        }
+        semantic::feature_t lacking = ir::capability_feature(used.lacking);
+        clean = clean && lacking == semantic::feature_t::none;
         bytecode::verified_program_t verified = {};
         codegen::generated_t generated = codegen::generated_t::generated;
         if (clean && held == ir::verified_t::held)
@@ -146,9 +156,9 @@ namespace pyco_script
         {
             compiled = compiled_t::faulted;
         }
-        else if (compiler->model.status == semantic::status_t::unsupported)
+        else if (compiler->model.status == semantic::status_t::unsupported || lacking != semantic::feature_t::none)
         {
-            compiler->unsupported = semantic::feature_name(compiler->model.feature);
+            compiler->unsupported = semantic::feature_name(lacking != semantic::feature_t::none ? lacking : compiler->model.feature);
             compiled = compiled_t::unsupported;
         }
         else if (diagnostics::has_errors(&compiler->diagnostics))

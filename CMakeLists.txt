@@ -100,6 +100,7 @@ pyco_script_add_module(diagnostics
     pyco-script/src/diagnostics/render_text.cpp)
 pyco_script_add_module(bytecode
     pyco-script/src/bytecode/opcodes.cpp
+    pyco-script/src/bytecode/layout.cpp
     pyco-script/src/bytecode/bytecode_program.cpp
     pyco-script/src/bytecode/disassembler.cpp
     pyco-script/src/bytecode/bytecode_verifier.cpp)

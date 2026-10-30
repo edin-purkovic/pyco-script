@@ -604,46 +604,129 @@ namespace pyco_script
             return true;
         }
 
-        // The variable an argument names, when it can be written: a local, or a `&mutable` parameter of the caller.
-        static symbol_t _writable(_checker_t *checker, const _context_t &context, uint32_t node)
+        // The variable a path starts at (11 "Exclusivity"): a name, or a name and the field selectors after it,
+        // `player.position.x`; 0 for any other argument, which is a value of its own and overlaps nothing.
+        static symbol_t _path_variable(_checker_t *checker, const _context_t &context, uint32_t node)
         {
-            if (_kind(context, node) != syntax::node_kind_t::name)
+            uint32_t name = node;
+            if (_kind(context, node) == syntax::node_kind_t::postfix)
+            {
+                uint32_t count = syntax::child_count(context.tree, node);
+                for (uint32_t index = 1; index < count; index++)
+                {
+                    uint32_t suffix = syntax::child(context.tree, node, index);
+                    bool plain = _kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot;
+                    if (!plain)
+                    {
+                        return {0};
+                    }
+                }
+                name = syntax::child(context.tree, node, 0);
+            }
+            if (_kind(context, name) != syntax::node_kind_t::name)
             {
                 return {0};
             }
-            symbol_t symbol = _lookup(checker, context, _name(context, node));
-            if (symbol._value == 0)
-            {
-                return {0};
-            }
-            const symbol_row_t &row = _row(checker, symbol);
-            bool writable = row.kind == symbol_kind_t::local || (row.kind == symbol_kind_t::parameter && row.mode == parameter_mode_t::mutable_reference);
-            return writable ? symbol : symbol_t{0};
+            symbol_t symbol = _lookup(checker, context, _name(context, name));
+            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable ? symbol : symbol_t{0};
         }
 
-        // E0511: a variable passed as `&mutable` and, in the same call, as another `&mutable` argument or to a `&`
-        // parameter, at the later of the two, labelled at the other. Passing it by value as well is allowed. The call's
-        // earlier references are one map entry, kept by the call's serial, so a nested call's are its own.
-        static bool _exclusive(_checker_t *checker, const _context_t &context, uint32_t serial, symbol_t variable, bool mutable_reference, uint32_t node)
+        // Whether a path's variable can be written through it: a local, or a `&mutable` parameter of the caller.
+        static bool _writable(_checker_t *checker, symbol_t variable)
         {
-            uint64_t key = (static_cast<uint64_t>(serial) << 32) | variable._value;
-            const _referenced_t *earlier = core::find(&checker->referenced, key);
-            uint32_t other = earlier ? (mutable_reference ? earlier->first : earlier->first_mutable) : 0;
-            if (other != 0)
+            const symbol_row_t &row = _row(checker, variable);
+            return row.kind == symbol_kind_t::local || (row.kind == symbol_kind_t::parameter && row.mode == parameter_mode_t::mutable_reference);
+        }
+
+        // A checked path's held form (11): its variable, then the field each selector after it records, as indices.
+        static _held_t _held(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t variable, uint32_t serial, bool mutable_reference)
+        {
+            _held_t path = {.variable = variable, .first_field = checker->held_fields.count, .field_count = 0, .node = node, .serial = serial, .mutable_reference = mutable_reference, .previous = 0};
+            uint32_t count = _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, node) : 0;
+            for (uint32_t index = 1; index < count; index++)
             {
-                diagnostics::report(checker->diagnostics, code_t::e0511, _range(context, node));
-                diagnostics::label(checker->diagnostics, _range(context, other), core::text("passed here too"));
+                symbol_t field = core::at(&context.side->symbols, syntax::child(context.tree, node, index));
+                if (!core::push(&checker->held_fields, field._value != 0 ? field_index(checker->model, field) : UINT32_MAX))
+                {
+                    _refused(checker);
+                }
+                path.field_count++;
+            }
+            return path;
+        }
+
+        // Whether two held paths of one variable overlap: one is a prefix of the other (11 "Exclusivity").
+        static bool _overlaps(const _checker_t *checker, const _held_t &first, const _held_t &second)
+        {
+            uint32_t shorter = first.field_count < second.field_count ? first.field_count : second.field_count;
+            for (uint32_t index = 0; index < shorter; index++)
+            {
+                if (core::at(&checker->held_fields, first.first_field + index) != core::at(&checker->held_fields, second.first_field + index))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // E0511 (05 and 11 "Exclusivity", AQ60), for an argument of call `serial` passing `path` by reference: a
+        // `&mutable` one may overlap no path held by its own call or by a call around it, whose earlier argument it
+        // would change under the callee; a `&` one no `&mutable` path of its own call. A by-value argument holds
+        // nothing and is never compared. Reported at the later argument, labelled at the earliest overlap; the path is
+        // held when it passes.
+        static bool _exclusive(_checker_t *checker, const _context_t &context, uint32_t serial, _held_t path)
+        {
+            const uint32_t *last = core::find(&checker->held_last, path.variable._value);
+            const _held_t *clash = nullptr;
+            for (uint32_t at = last ? *last : 0; at != 0;)
+            {
+                const _held_t &earlier = core::at(&checker->held, at - 1);
+                bool compared = path.mutable_reference || (earlier.serial == serial && earlier.mutable_reference);
+                clash = compared && _overlaps(checker, path, earlier) ? &earlier : clash;
+                at = earlier.previous;
+            }
+            if (clash)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0511, _range(context, path.node));
+                diagnostics::label(checker->diagnostics, _range(context, clash->node), clash->serial == serial ? core::text("passed here too") : core::text("passed by reference here, earlier in the call"));
+                checker->held_fields.count = path.first_field;
                 return false;
             }
-            if (!earlier && !core::insert(&checker->referenced, key, {.first = node, .first_mutable = mutable_reference ? node : 0u}))
+            path.previous = last ? *last : 0;
+            if (!core::push(&checker->held, path) || !core::insert(&checker->held_last, path.variable._value, checker->held.count))
             {
                 _refused(checker);
             }
             return true;
         }
 
-        // A `&mutable` argument: `&mutable variable` (E0508 without the marker, E0522 for a bare `&`), the variable a
-        // local or a `&mutable` parameter of the caller (E0510 for anything else), of the parameter's type exactly.
+        // A call's held paths, from `first` on, let go once its arguments are checked: each variable's chain back to
+        // what it held before.
+        static void _release(_checker_t *checker, uint32_t first, uint32_t first_field)
+        {
+            for (uint32_t at = checker->held.count; at > first; at--)
+            {
+                const _held_t &path = core::at(&checker->held, at - 1);
+                if (path.previous != 0)
+                {
+                    if (!core::insert(&checker->held_last, path.variable._value, path.previous))
+                    {
+                        _refused(checker);
+                    }
+                }
+                else
+                {
+                    core::remove(&checker->held_last, path.variable._value);
+                }
+            }
+            checker->held.count = first;
+            checker->held_fields.count = first_field;
+        }
+
+        // A `&mutable` argument: `&mutable variable`, or a field of one, a path (E0508 without the marker, E0522 for a
+        // bare `&`), the variable a local or a `&mutable` parameter of the caller (E0510 for anything else), of the
+        // parameter's type exactly.
         PYCO_SCRIPT_NOINLINE static bool _mutable_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument, uint32_t serial)
         {
             syntax::node_kind_t kind = _kind(context, argument);
@@ -653,8 +736,8 @@ namespace pyco_script
                 _undefined(checker, context, inner);
                 return false;
             }
-            symbol_t variable = _writable(checker, context, inner);
-            if (variable._value == 0)
+            symbol_t variable = _path_variable(checker, context, inner);
+            if (variable._value == 0 || !_writable(checker, variable))
             {
                 _operand_t operand = _expression(checker, context, inner, TYPE_NONE);
                 if (!same(operand.type, TYPE_ERROR))
@@ -677,19 +760,28 @@ namespace pyco_script
                 diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("mark it"));
                 diagnostics::edit(checker->diagnostics, {.start = written.start, .end = written.start}, core::text("&mutable "));
             }
-            _symbol_operand(checker, context, inner, variable);
-            const symbol_row_t &row = _row(checker, variable);
-            if (same(row.type, TYPE_ERROR) || same(type, TYPE_ERROR))
+            type_t passed = TYPE_ERROR;
+            if (_kind(context, inner) == syntax::node_kind_t::name)
+            {
+                _symbol_operand(checker, context, inner, variable);
+                const symbol_row_t &row = _row(checker, variable);
+                passed = (row.flags & SYMBOL_ERRONEOUS) ? TYPE_ERROR : row.type;
+            }
+            else
+            {
+                passed = _expression(checker, context, inner, TYPE_NONE).type;
+            }
+            if (same(passed, TYPE_ERROR) || same(type, TYPE_ERROR))
             {
                 return false;
             }
-            if (!same(row.type, type))
+            if (!same(passed, type))
             {
                 _wrong_argument(checker, function, index, type, _range(context, inner));
                 return false;
             }
-            _record(context, inner, row.type, {0});
-            return _exclusive(checker, context, serial, variable, true, inner);
+            _record(context, inner, passed, {0});
+            return _exclusive(checker, context, serial, _held(checker, context, inner, variable, serial, true));
         }
 
         // A call of a script function (05 "Calls", D15): its arguments' count (E0505, labelled at the definition), each
@@ -723,6 +815,8 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             uint32_t serial = ++checker->calls;
+            uint32_t first_held = checker->held.count;
+            uint32_t first_field = checker->held_fields.count;
             bool failed = false;
             for (uint32_t index = 0; index < count; index++)
             {
@@ -735,20 +829,14 @@ namespace pyco_script
                     continue;
                 }
                 bool passed = mode == parameter_mode_t::mutable_reference ? _mutable_argument(checker, context, function, index, type, argument, serial) : _value_argument(checker, context, function, index, type, argument);
-                symbol_t variable = mode == parameter_mode_t::reference && passed ? _writable(checker, context, argument) : symbol_t{0};
-                if (variable._value == 0 && mode == parameter_mode_t::reference && passed && _kind(context, argument) == syntax::node_kind_t::name)
-                {
-                    // A by-value or `&` parameter of the caller, or a loop variable: read-only, but still one variable.
-                    symbol_t named = _lookup(checker, context, _name(context, argument));
-                    symbol_kind_t named_kind = named._value != 0 ? _row(checker, named).kind : symbol_kind_t::none;
-                    variable = named_kind == symbol_kind_t::parameter || named_kind == symbol_kind_t::loop_variable ? named : symbol_t{0};
-                }
+                symbol_t variable = mode == parameter_mode_t::reference && passed ? _path_variable(checker, context, argument) : symbol_t{0};
                 if (variable._value != 0)
                 {
-                    passed = _exclusive(checker, context, serial, variable, false, argument);
+                    passed = _exclusive(checker, context, serial, _held(checker, context, argument, variable, serial, false));
                 }
                 failed = failed || !passed;
             }
+            _release(checker, first_held, first_field);
             if (failed)
             {
                 return ERROR_OPERAND;
@@ -892,8 +980,32 @@ namespace pyco_script
             }
         }
 
-        // What follows a value, from suffix `next` on: a scalar has no fields, methods or elements, and is not a
-        // function.
+        // A field of a value (06 "Fields"): of a struct, by its name, and constant when the value is; E0604 for a name
+        // the type does not have, a scalar's every name. The field is recorded at the selector, which names it.
+        PYCO_SCRIPT_NOINLINE static _operand_t _field_read(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value)
+        {
+            uint32_t token = _node(context, suffix).last_token;
+            core::name_t name = {core::at(&context.tree->tokens.tokens, token).payload};
+            symbol_t field = is_structure(&checker->model->types, value.type) ? _field(checker, _structure_of(checker, value.type), name) : symbol_t{0};
+            if (field._value == 0)
+            {
+                _no_member(checker, context.file, value.type, core::text_of(checker->interner, name), _token_range(context, token));
+                return ERROR_OPERAND;
+            }
+            _record_symbol(context, suffix, field);
+            _use(checker, field);
+            const symbol_row_t &row = _row(checker, field);
+            if (row.flags & SYMBOL_ERRONEOUS)
+            {
+                return ERROR_OPERAND;
+            }
+            value_t folded = value.value._value != 0 ? member(checker->model, value.value, field_index(checker->model, field)) : value_t{0};
+            _record(context, suffix, row.type, folded);
+            return {.type = row.type, .value = folded};
+        }
+
+        // What follows a value, from suffix `next` on: a struct's fields, and nothing else of a scalar's, which has no
+        // fields, methods or elements and is not a function.
         PYCO_SCRIPT_NOINLINE static _operand_t _value_suffixes(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t next, _operand_t value)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -907,12 +1019,21 @@ namespace pyco_script
                     return ERROR_OPERAND;
                 case syntax::node_kind_t::selector:
                 {
-                    // A field, or a method when it is called (06), on a value only M4 has.
+                    // A field (06), or a method when it is called, stage 02's; `?.` is 08's.
                     bool optional = syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::question_dot;
                     bool called = index + 1 < count && _kind(context, syntax::child(context.tree, node, index + 1)) == syntax::node_kind_t::arguments;
-                    _unsupported(checker, optional ? feature_t::optionals : (called ? feature_t::methods : feature_t::structs), context.file, _range(context, suffix));
-                    _suffix_parts(checker, context, node, index + 1);
-                    return ERROR_OPERAND;
+                    if (optional || (called && is_structure(&checker->model->types, value.type)))
+                    {
+                        _unsupported(checker, optional ? feature_t::optionals : feature_t::methods, context.file, _range(context, suffix));
+                        _suffix_parts(checker, context, node, index + 1);
+                        return ERROR_OPERAND;
+                    }
+                    value = _field_read(checker, context, suffix, value);
+                    if (same(value.type, TYPE_ERROR))
+                    {
+                        _suffix_parts(checker, context, node, index + 1);
+                    }
+                    break;
                 }
                 case syntax::node_kind_t::bracket:
                     _unsupported(checker, feature_t::arrays, context.file, _range(context, suffix));

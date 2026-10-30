@@ -36,6 +36,27 @@ namespace pyco_script
             return _add_value(checker, {.type = type, .bits = bits}, {});
         }
 
+        value_t _structure_value(_checker_t *checker, type_t type, core::view_t<const value_t> fields)
+        {
+            model_t *model = checker->model;
+            uint32_t first = model->members.count;
+            for (uint32_t index = 0; index < fields.count; index++)
+            {
+                if (!core::push(&model->members, fields.data[index]))
+                {
+                    model->members.count = first;
+                    _refused(checker);
+                    return {0};
+                }
+            }
+            value_t value = _add_value(checker, {.type = type, .bits = first}, {});
+            if (value._value == 0)
+            {
+                model->members.count = first;
+            }
+            return value;
+        }
+
         value_t _integer_value(_checker_t *checker, const core::exact_integer_t &integer)
         {
             return _add_value(checker, {.type = TYPE_UNTYPED_INTEGER, .integer = integer}, {});
@@ -183,6 +204,7 @@ namespace pyco_script
             case type_kind_t::untyped_float:
             case type_kind_t::signature:
             case type_kind_t::results:
+            case type_kind_t::structure:
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "folding is of scalar types");

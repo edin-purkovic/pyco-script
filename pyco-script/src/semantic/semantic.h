@@ -34,9 +34,9 @@ namespace pyco_script
         // Every feature but `none`, in the list's order.
         uint32_t feature_count();
         feature_t feature_at(uint32_t index);
-        core::string_view_t feature_name(feature_t feature); // "structs"
-        uint32_t feature_chapter(feature_t feature);         // docs/language's chapter
-        uint32_t feature_milestone(feature_t feature);       // the roadmap's milestone that builds it
+        core::string_view_t feature_name(feature_t feature);      // "structs"
+        uint32_t feature_chapter(feature_t feature);              // docs/language's chapter
+        core::string_view_t feature_milestone(feature_t feature); // the roadmap's milestone that builds it: "M4a"
         // The feature a name such as "structs" names; false when none does.
         bool feature_from_name(core::string_view_t name, feature_t *feature);
 
@@ -73,6 +73,7 @@ namespace pyco_script
             untyped_float,   // an untyped float constant
             signature,       // a function's: each parameter's type and mode, then the result
             results,         // several results, or none at all: the type of a call that has no single value (E0514)
+            structure,       // a struct (06): its one operand is its definition's symbol, so two structs are two types
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -103,7 +104,9 @@ namespace pyco_script
 
         // A type: its kind, and its operands from `first` on in the table's `operands`. A signature's operands are each
         // parameter's type and mode in turn, then its result: one type, or a `results` type for none or several. A
-        // `results` type's operands are its types. M4 adds kinds, interned by their operands, not a redesign.
+        // `results` type's operands are its types. A struct's one operand is its definition's symbol, which makes it
+        // nominal (005/01 R1): its fields are the model's, after its symbol. M4 adds kinds, interned by their operands,
+        // not a redesign.
         struct type_row_t
         {
             type_kind_t kind;
@@ -119,6 +122,7 @@ namespace pyco_script
             core::array_t<uint32_t> operands;
             core::hash_map_t<uint64_t, uint32_t> _by_hash; // a row's structural hash to the last row with it
             core::array_t<uint32_t> _same_hash;            // each row's previous row with its hash, 0 for none
+            core::array_t<core::string_view_t> names;      // a struct's name, by its row, as a diagnostic writes it
         };
 
         // Puts the built-in types at their handles. False when the allocator refuses.
@@ -127,6 +131,9 @@ namespace pyco_script
         [[nodiscard]] bool intern_signature(type_table_t *table, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, type_t result, type_t *signature);
         // The type of `types` as several results; 0 types is a call that returns nothing.
         [[nodiscard]] bool intern_results(type_table_t *table, core::view_t<const type_t> types, type_t *results);
+        // The struct `symbol` defines, named `name` (the interner's), interned: one type for each definition.
+        [[nodiscard]] bool intern_structure(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *structure);
+        uint32_t structure_symbol(const type_table_t *table, type_t structure); // the symbol a struct type's definition has
 
         type_kind_t kind_of(const type_table_t *table, type_t type);
         uint32_t parameter_count(const type_table_t *table, type_t signature);
@@ -166,7 +173,9 @@ namespace pyco_script
             parameter,              // a function's parameter
             module_declaration,     // a `:=` at the module level (E0213), declared so its uses are quiet (02)
             unreadable_definition,  // a definition the parser could not read, `NAME :: ...`, declared so its uses are quiet
-            unsupported_definition, // a struct, enum, interface, alias or distinct type: M4's, its uses quiet
+            unsupported_definition, // an enum, interface, alias, distinct type or generic struct: M4's, its uses quiet
+            structure,              // a struct (06): `type` its type, `field_count` its fields, the symbols after it
+            field,                  // a struct's field: `type` its type, `value` its default, `target` its struct
             built_in_type,          // the universe's scalar types
             built_in_function,      // the universe's functions, `built_in` says which
             unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported
@@ -202,6 +211,10 @@ namespace pyco_script
             assertion, // `assert` (04)
         };
 
+        // A struct's limits (005/01 R12): its fields (E9914), and its size, below 2^31 bytes as 06 lays it out (E9915).
+        constexpr uint32_t STRUCT_FIELDS_MAXIMUM = 65535;
+        constexpr uint64_t STRUCT_BYTES_MAXIMUM = (1ull << 31) - 1;
+
         constexpr uint32_t SYMBOL_EXPORTED = 1u << 0;  // written after `export` (17)
         constexpr uint32_t SYMBOL_ERRONEOUS = 1u << 1; // in error: its type is the error type, and its uses are quiet
         constexpr uint32_t SYMBOL_TYPE = 1u << 2;      // it names a type, supported or not, so `name :: it` is an alias
@@ -221,26 +234,28 @@ namespace pyco_script
             uint32_t node;      // the declaring node: a definition, a parameter, a module-level declaration
             uint32_t name_node; // its name's node, where diagnostics point
             type_t type;
-            value_t value;          // a constant's
+            value_t value;          // a constant's; a field's default; a struct's default value, `T{}`
             built_in_t built_in;    // a built-in function's
             feature_t feature;      // what an unsupported symbol is, or the module an unsupported import names
             uint32_t flags;         // SYMBOL_*
             parameter_mode_t mode;  // a parameter's, as its function's signature has it
             uint32_t uses;          // how many names read it, so far: as a value, a callee, or a `&mutable` argument
             uint32_t writes;        // how many targets of `=`, `op=`, `++` and `--` name it, which are not uses (05)
-            symbol_t target;        // an imported name's: the definition it names; 0 when its import is in error
+            symbol_t target;        // an imported name's: the definition it names, 0 when its import is in error; a field's: its struct
             uint32_t target_module; // a module name's: the program's module it reaches
+            uint32_t field_count;   // a struct's: its fields, whose symbols follow its own in declaration order
         };
 
         // ---- constants ----------------------------------------------------------------------------------------------
 
         // A folded value (03 "Constant expressions"). A typed value is a scalar type's bits; an untyped integer is
         // exact (V11); an untyped float is held in each float type, since it is computed in each type it is used at
-        // (02, 04 C4).
+        // (02, 04 C4). A struct's value is held by field (005/01 R2): `bits` is the first of its fields' values in the
+        // model's `members`, one for each field in declaration order, a struct field's a struct value of its own.
         struct constant_t
         {
             type_t type;                   // a scalar type, TYPE_UNTYPED_INTEGER or TYPE_UNTYPED_FLOAT
-            uint64_t bits;                 // a typed value: an integer's two's complement sign-extended, a float's bits, a bool's 0 or 1
+            uint64_t bits;                 // a typed value: an integer's two's complement sign-extended, a float's bits, a bool's 0 or 1; a struct's first member
             core::exact_integer_t integer; // an untyped integer
             float32_t as_float32;          // an untyped float, in each float type
             float64_t as_float64;
@@ -395,6 +410,7 @@ namespace pyco_script
             core::array_t<symbol_row_t> symbols; // [0] is none; the universe's come first
             uint32_t first_declared;             // the first symbol a program declares
             core::array_t<constant_t> constants; // [0] is none
+            core::array_t<value_t> members;      // the struct values' fields, a run for each
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;
             symbol_t entry;    // the required entry point (20 "Entry points"), 0 when none was asked, found, or can run
@@ -428,6 +444,11 @@ namespace pyco_script
         value_t prefix_of(const model_t *model, uint32_t file, uint32_t node);
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol);
         const constant_t &constant(const model_t *model, value_t value);
+        // A struct value's field at `index`, a value of its own.
+        value_t member(const model_t *model, value_t value, uint32_t index);
+        // Whether a type is a struct's, and a symbol's field index in its struct.
+        bool is_structure(const type_table_t *table, type_t type);
+        uint32_t field_index(const model_t *model, symbol_t field);
 
         // ---- the dump (semantic_dump.cpp) ---------------------------------------------------------------------------
 

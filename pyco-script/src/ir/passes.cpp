@@ -602,7 +602,25 @@ namespace pyco_script
                             .edge_count = 0,
                             .immediate = folded ? 0 : kept.immediate,
                             .range = kept.range,
+                            .first_access = made->accesses.count,
+                            .access_count = folded ? 0 : kept.access_count,
                         };
+                        // Its slot accesses, each with its path: slots are the function's, kept whole (005/01 R3).
+                        for (uint32_t index = 0; index < emitted.access_count; index++)
+                        {
+                            const access_t &access = old->accesses.data[kept.first_access + index];
+                            if (!core::push(&made->accesses, access_t{.slot = access.slot, .first_index = made->path.count, .index_count = access.index_count}))
+                            {
+                                return false;
+                            }
+                            for (uint32_t at = 0; at < access.index_count; at++)
+                            {
+                                if (!core::push(&made->path, old->path.data[access.first_index + at]))
+                                {
+                                    return false;
+                                }
+                            }
+                        }
                         if (!folded && !_new_values(rebuild, old->operands.data + kept.first_operand, kept.operand_count, false))
                         {
                             return false;
@@ -683,6 +701,10 @@ namespace pyco_script
             for (uint32_t region = 0; region < function->regions.count && kept; region++)
             {
                 rebuild.region.data[region] = rewrite->into.data[region] == region ? regions++ : rebuild.region.data[rewrite->into.data[region]];
+            }
+            for (uint32_t slot = 0; slot < function->slots.count && kept; slot++)
+            {
+                kept = core::push(&rebuild.made.slots, function->slots.data[slot]);
             }
             kept = kept && _resolve(&rebuild) && _order(&rebuild) && _number(&rebuild) && _emit(&rebuild);
             if (kept)

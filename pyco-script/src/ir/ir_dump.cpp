@@ -7,8 +7,10 @@
 //         %4 bool = less %3, int32 10 @6:11
 //         branch %4, b2, b3(%3)
 //
-// A value is `%n`, and a constant is its type and its value as 03's text form writes it. Each instruction that may
-// trap, and each call, ends with its range's start. The format is stable: tests compare it byte for byte.
+// A value is `%n`, and a constant is its type and its value as 03's text form writes it. A struct's type is its name,
+// a function's slots are listed after its regions, and a slot access is `s<n>` and its path's field indices,
+// `s2.0.1` (005/01 R3). Each instruction that may trap, and each call, ends with its range's start. The format is
+// stable: tests compare it byte for byte.
 
 #include "ir.h"
 
@@ -44,6 +46,16 @@ namespace pyco_script
             }
             source::position_t position = source::position(dump->registry, range.start);
             return _append(dump, "@") && _number(dump, position.line) && _append(dump, ":") && _number(dump, position.column);
+        }
+
+        // A type's name: a scalar's, or a struct's as its definition names it.
+        static bool _type(const _dump_t *dump, type_t type)
+        {
+            if (is_structure(type) && type._value - TYPE_COUNT < dump->program->structures.count)
+            {
+                return core::append(dump->out, core::text_of(dump->interner, semantic::symbol(dump->model, structure(dump->program, type).symbol).name));
+            }
+            return core::append(dump->out, type_name(type));
         }
 
         static bool _constant(const _dump_t *dump, type_t type, uint64_t bits)
@@ -101,9 +113,32 @@ namespace pyco_script
             bool written = _append(dump, "(");
             for (uint32_t index = 0; index < count && written; index++)
             {
-                written = (index == 0 || _append(dump, ", ")) && core::append(dump->out, type_name(types[index]));
+                written = (index == 0 || _append(dump, ", ")) && _type(dump, types[index]);
             }
             return written && _append(dump, ")");
+        }
+
+        // An instruction's access at `index`: `s<n>` and its path.
+        static bool _access(const _dump_t *dump, const instruction_t &row, uint32_t index)
+        {
+            const function_t *function = dump->function;
+            const access_t &access = function->accesses.data[row.first_access + index];
+            bool written = _append(dump, "s") && _number(dump, access.slot);
+            for (uint32_t at = 0; at < access.index_count && written; at++)
+            {
+                written = _append(dump, ".") && _number(dump, function->path.data[access.first_index + at]);
+            }
+            return written;
+        }
+
+        static bool _accesses(const _dump_t *dump, const instruction_t &row, uint32_t first)
+        {
+            bool written = true;
+            for (uint32_t index = first; index < row.access_count && written; index++)
+            {
+                written = (index == first || _append(dump, ", ")) && _access(dump, row, index);
+            }
+            return written;
         }
 
         static bool _block_name(const _dump_t *dump, uint32_t block)
@@ -139,7 +174,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < row.result_count && written; index++)
             {
                 value_t result = {row.first_result + index};
-                written = (index == 0 || _append(dump, ", ")) && _value(dump, result) && _append(dump, " ") && core::append(dump->out, type_name(function->values.data[result._value].type));
+                written = (index == 0 || _append(dump, ", ")) && _value(dump, result) && _append(dump, " ") && _type(dump, function->values.data[result._value].type);
             }
             if (written && row.result_count > 0)
             {
@@ -149,7 +184,19 @@ namespace pyco_script
             switch (info.form)
             {
             case form_t::call:
-                written = written && _append(dump, " ") && _function_name(dump, row.immediate) && _append(dump, "(") && _values(dump, operands, row.operand_count) && _append(dump, ")");
+                written = written && _append(dump, " ") && _function_name(dump, row.immediate) && _append(dump, "(") && _values(dump, operands, row.operand_count);
+                written = written && (row.access_count == 0 || (_append(dump, "; ") && _accesses(dump, row, 0))) && _append(dump, ")");
+                break;
+            case form_t::load:
+            case form_t::copy:
+            case form_t::compare:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0);
+                break;
+            case form_t::store:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]);
+                break;
+            case form_t::copy_constant:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", constant ") && _number(dump, row.immediate);
                 break;
             case form_t::jump:
                 written = written && _append(dump, " ") && _edge(dump, row.first_edge);
@@ -221,7 +268,7 @@ namespace pyco_script
                 for (uint32_t index = 0; index < row.parameter_count && written; index++)
                 {
                     value_t parameter = {row.first_parameter + index};
-                    written = (index == 0 || _append(dump, ", ")) && _value(dump, parameter) && _append(dump, " ") && core::append(dump->out, type_name(function->values.data[parameter._value].type));
+                    written = (index == 0 || _append(dump, ", ")) && _value(dump, parameter) && _append(dump, " ") && _type(dump, function->values.data[parameter._value].type);
                 }
                 written = written && _append(dump, ")");
             }
@@ -261,6 +308,13 @@ namespace pyco_script
             for (uint32_t region = 0; region < function->regions.count && written; region++)
             {
                 written = _region(&dump, region);
+            }
+            static const char *const SLOT_KINDS[] = {"none", "local", "temporary", "parameter", "result"};
+            for (uint32_t slot = 1; slot < function->slots.count && written; slot++)
+            {
+                const slot_t &row = function->slots.data[slot];
+                written = _append(&dump, "  slot s") && _number(&dump, slot) && _append(&dump, " ") && _append(&dump, SLOT_KINDS[static_cast<uint32_t>(row.kind)]) && _append(&dump, " ") && _type(&dump, row.type);
+                written = written && (!(row.kind == slot_kind_t::parameter || row.kind == slot_kind_t::result) || (_append(&dump, " ") && _number(&dump, row.index))) && _append(&dump, "\n");
             }
             for (uint32_t block = 0; block < function->blocks.count && written; block++)
             {

@@ -32,6 +32,7 @@ static void _destroy(semantic::type_table_t *table)
     core::destroy(&table->operands);
     core::destroy(&table->_by_hash);
     core::destroy(&table->_same_hash);
+    core::destroy(&table->names);
 }
 
 static void built_in_types_have_fixed_handles(test::context_t *context)
@@ -105,21 +106,24 @@ static void composite_types_are_interned_once(test::context_t *context)
 
 static void features_follow_the_roadmap(test::context_t *context)
 {
-    // Each feature named once, with its chapter and the roadmap's milestone (04 R5): M4 for data, vectors, type
-    // definitions, compile-time calls and the `math` and `strings` modules, M5 for the host and annotations, M7 for
-    // coroutines. Nothing of M3's is listed, since M3 supports it.
+    // Each feature named once, with its chapter and the roadmap's milestone by its name there (04 R5, 005's N18): M4a
+    // for the data (06-11, 15, 16, 21, 22), M4b for function values, interfaces, generics and compile-time calls (12,
+    // 13, 14, 18), M5 for the host and annotations (19, 20), M7 for coroutines (23). Nothing a supported milestone
+    // built is listed, since the checker supports it.
     uint32_t count = semantic::feature_count();
     PYCO_SCRIPT_CHECK(context, count >= 18);
     for (uint32_t index = 0; index < count; index++)
     {
         semantic::feature_t feature = semantic::feature_at(index);
         semantic::feature_t found = semantic::feature_t::none;
-        uint32_t milestone = semantic::feature_milestone(feature);
+        core::string_view_t milestone = semantic::feature_milestone(feature);
         uint32_t chapter = semantic::feature_chapter(feature);
         PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(semantic::feature_name(feature), &found) && found == feature);
-        PYCO_SCRIPT_CHECK(context, chapter >= 6 && chapter <= 23 && (milestone == 4 || milestone == 5 || milestone == 7));
+        PYCO_SCRIPT_CHECK(context, chapter >= 6 && chapter <= 23);
+        bool abstraction = chapter == 12 || chapter == 13 || chapter == 14 || chapter == 18;
         bool host = chapter == 19 || chapter == 20;
-        PYCO_SCRIPT_CHECK(context, milestone == (chapter == 23 ? 7u : (host ? 5u : 4u)));
+        const char *expected = chapter == 23 ? "M7" : (host ? "M5" : (abstraction ? "M4b" : "M4a"));
+        PYCO_SCRIPT_CHECK(context, core::equal(milestone, core::text(expected)));
         for (uint32_t other = 0; other < index; other++)
         {
             PYCO_SCRIPT_CHECK(context, !core::equal(semantic::feature_name(feature), semantic::feature_name(semantic::feature_at(other))));
@@ -127,11 +131,16 @@ static void features_follow_the_roadmap(test::context_t *context)
     }
     semantic::feature_t feature = semantic::feature_t::none;
     PYCO_SCRIPT_CHECK(context, !semantic::feature_from_name(core::text("modules"), &feature)); // M3's since 003/04 R6
-    PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text("host_modules"), &feature) && semantic::feature_milestone(feature) == 5);
-    const char *const placed[] = {"vectors", "type_definitions", "compile_time_calls", "math_module", "strings_module"};
-    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(placed); index++)
+    PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text("host_modules"), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M5")));
+    const char *const data[] = {"structs", "vectors", "type_definitions", "math_module", "strings_module"};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(data); index++)
     {
-        PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text(placed[index]), &feature) && semantic::feature_milestone(feature) == 4);
+        PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text(data[index]), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M4a")));
+    }
+    const char *const abstraction[] = {"function_values", "interfaces", "generics", "compile_time_calls"};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(abstraction); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text(abstraction[index]), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M4b")));
     }
 }
 
@@ -184,6 +193,8 @@ static const test::case_t CASES[] = {
     {"imports_on_one_line_scale_linearly", imports_on_one_line_scale_linearly, true},
     {"a_rename_of_many_uses_scales_linearly", a_rename_of_many_uses_scales_linearly, true},
     {"rendering_scales_linearly", rendering_scales_linearly, true},
+    {"struct_fields_scale_linearly", struct_fields_scale_linearly, true},
+    {"struct_chains_scale_linearly", struct_chains_scale_linearly, true},
     {"renames_reach_other_modules", renames_reach_other_modules},
     {"long_import_chains_resolve_on_their_own_stack", long_import_chains_resolve_on_their_own_stack},
     {"resolver_refusal_is_reported", resolver_refusal_is_reported},
@@ -202,6 +213,14 @@ static const test::case_t CASES[] = {
     {"warnings_follow_02_04_05_17", warnings_follow_02_04_05_17},
     {"renames_reach_every_use", renames_reach_every_use},
     {"scalar_default_values_are_constants", scalar_default_values_are_constants},
+    {"struct_definitions_are_checked", struct_definitions_are_checked},
+    {"struct_literals_and_fields_are_checked", struct_literals_and_fields_are_checked},
+    {"fields_are_written_to_any_depth", fields_are_written_to_any_depth},
+    {"defaults_and_constants_resolve_together", defaults_and_constants_resolve_together},
+    {"exclusivity_holds_for_field_paths", exclusivity_holds_for_field_paths},
+    {"fields_are_written_not_read", fields_are_written_not_read},
+    {"public_faces_hold_exported_structs", public_faces_hold_exported_structs},
+    {"struct_limits_are_reported", struct_limits_are_reported},
 };
 
 int main(int argument_count, char **arguments)

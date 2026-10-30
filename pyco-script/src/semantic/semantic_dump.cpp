@@ -57,7 +57,60 @@ namespace pyco_script
             return written;
         }
 
+        static bool _append_scalar(core::string_builder_t *out, const model_t *model, value_t value);
+
+        // A struct's value, `point { 0, 2 }`, its fields in declaration order by their values alone, a struct field's
+        // in braces of its own: on a stack of the value and the next field (K3), whatever the nesting's depth.
+        static bool _append_structure(core::string_builder_t *out, const model_t *model, value_t value)
+        {
+            struct open_t
+            {
+                value_t value;
+                uint32_t next;
+            };
+            core::array_t<open_t> open = {.allocator = model->allocator};
+            bool written = core::push(&open, {.value = value, .next = 0});
+            while (written && open.count > 0)
+            {
+                open_t &top = open.data[open.count - 1];
+                const constant_t &shown = constant(model, top.value);
+                uint32_t fields = symbol(model, {structure_symbol(&model->types, shown.type)}).field_count;
+                if (top.next == 0)
+                {
+                    written = append_type_name(out, &model->types, shown.type) && core::append(out, core::text(" {"));
+                }
+                if (written && top.next == fields)
+                {
+                    written = core::append(out, fields == 0 ? core::text("}") : core::text(" }"));
+                    open.count--;
+                    continue;
+                }
+                value_t field = member(model, top.value, top.next);
+                written = written && core::append(out, top.next == 0 ? core::text(" ") : core::text(", "));
+                top.next++;
+                if (written && is_structure(&model->types, constant(model, field).type))
+                {
+                    written = core::push(&open, {.value = field, .next = 0});
+                }
+                else
+                {
+                    written = written && _append_scalar(out, model, field);
+                }
+            }
+            core::destroy(&open);
+            return written;
+        }
+
         bool append_constant(core::string_builder_t *out, const model_t *model, value_t value)
+        {
+            if (is_structure(&model->types, constant(model, value).type))
+            {
+                return _append_structure(out, model, value);
+            }
+            return _append_scalar(out, model, value);
+        }
+
+        static bool _append_scalar(core::string_builder_t *out, const model_t *model, value_t value)
         {
             const constant_t &shown = constant(model, value);
             type_t type = shown.type;
@@ -106,6 +159,10 @@ namespace pyco_script
                 return core::text("unreadable_definition");
             case symbol_kind_t::unsupported_definition:
                 return core::text("unsupported_definition");
+            case symbol_kind_t::structure:
+                return core::text("structure");
+            case symbol_kind_t::field:
+                return core::text("field");
             case symbol_kind_t::built_in_type:
                 return core::text("built_in_type");
             case symbol_kind_t::built_in_function:
@@ -204,9 +261,13 @@ namespace pyco_script
                 {
                     written = core::append(out, core::text(" -> module ")) && core::append(out, core::at(&program->modules, row.target_module).path);
                 }
-                if (written && row.kind == symbol_kind_t::imported_name && row.target._value != 0)
+                if (written && (row.kind == symbol_kind_t::imported_name || row.kind == symbol_kind_t::field) && row.target._value != 0)
                 {
                     written = core::append(out, core::text(" -> #")) && core::append_unsigned(out, row.target._value);
+                }
+                if (written && row.kind == symbol_kind_t::structure)
+                {
+                    written = core::append(out, core::text(" fields ")) && core::append_unsigned(out, row.field_count);
                 }
                 if (written && row.type._value != 0)
                 {

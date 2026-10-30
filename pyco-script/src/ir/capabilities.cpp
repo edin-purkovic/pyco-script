@@ -8,7 +8,9 @@
 // - recursion from the call graph's strongly connected components, by Tarjan's algorithm with an explicit stack: a call
 //   to its own function, or to one in its function's component;
 // - the exits R2's merge-block model has no form for from the regions that record them, so an exit a pass removed
-//   still counts, as the source wrote it.
+//   still counts, as the source wrote it;
+// - structs from a struct type in the signature or an instruction's slot access (005/01 R3), at the instruction's
+//   range: a slot no instruction reaches holds nothing a target must run.
 //
 // The first use the target lacks is the first in function order: a function's signature, then its instructions in
 // order, then its regions.
@@ -19,7 +21,12 @@ namespace pyco_script
 {
     namespace ir
     {
-        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits"};
+        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs"};
+
+        semantic::feature_t capability_feature(uint32_t capability)
+        {
+            return capability == CAPABILITY_STRUCTURES ? semantic::feature_t::structs : semantic::feature_t::none;
+        }
 
         core::string_view_t capability_name(uint32_t capability)
         {
@@ -210,6 +217,10 @@ namespace pyco_script
 
         static uint32_t _type_capabilities(type_t type)
         {
+            if (is_structure(type))
+            {
+                return CAPABILITY_STRUCTURES;
+            }
             if (same(type, TYPE_INT64) || same(type, TYPE_UINT64))
             {
                 return CAPABILITY_INT64;
@@ -252,6 +263,7 @@ namespace pyco_script
                     const edge_t &passed = row.edges.data[edge];
                     capabilities |= _values_capabilities(row, row.arguments.data + passed.first_argument, passed.argument_count);
                 }
+                capabilities |= held.access_count > 0 ? CAPABILITY_STRUCTURES : 0;
                 capabilities |= (info.traps & _TRAPS) != 0 ? CAPABILITY_TRAPS : 0;
                 capabilities |= (info.traps & _COUNTS) != 0 ? CAPABILITY_COUNTS : 0;
                 if (_calls(held, program->functions.count))

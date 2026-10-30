@@ -637,7 +637,7 @@ struct _unsupported_t
 
 // Each construct beyond M3's subset at the module level, ended with its feature at its place (R5).
 static const _unsupported_t UNSUPPORTED[] = {
-    {"point :: struct { x int }", "structs", "point :: struct { x int }"},
+    {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
     {"color :: enum { red }", "enums", "color :: enum { red }"},
     {"shape :: interface { area :: function() int }", "interfaces", "shape :: interface { area :: function() int }"},
     {"meters :: distinct float", "type_definitions", "meters :: distinct float"},
@@ -661,9 +661,7 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"X :: helper()\nhelper :: function() int {\n    return 1\n}", "compile_time_calls", "helper()"},
     {"X :: helper\nhelper :: function() int {\n    return 1\n}", "function_values", "helper"},
     {"X :: min", "function_values", "min"},
-    {"X :: int + 1", "structs", "int"},
     {"X :: bit_cast(1.0)", "generics", "bit_cast(1.0)"},
-    {"LIMIT :: 3\nX :: LIMIT.y", "structs", ".y"},
     {"LIMIT :: 3\nX :: LIMIT[0]", "arrays", "[0]"},
     {"X :: this", "methods", "this"},
 };
@@ -704,16 +702,16 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets the struct before any constant's expression is checked, but the string stands first.
-        {"X :: \"a\"\npoint :: struct { x int }", "strings", ""},
-        {"point :: struct { x int }\nmax_health :: 100", "structs", "E0206 2 `max_health`\n"},
+        // Collection meets the enum before any constant's expression is checked, but the string stands first.
+        {"X :: \"a\"\ncolor :: enum { red }", "strings", ""},
+        {"color :: enum { red }\nmax_health :: 100", "enums", "E0206 2 `max_health`\n"},
         {"X :: \"a\"\nY :: X + 1\nZ :: int8(100) * int8(2)", "strings", "E0308 3 `int8(100) * int8(2)`\n"},
         // A use of an unsupported definition is quiet.
-        {"point :: struct { x int }\narea :: function(at point) {\n}\nORIGIN :: point { .x = 1 }", "structs", ""},
+        {"color :: enum { red }\narea :: function(at color) {\n}\nORIGIN :: color.red", "enums", ""},
         // A definition's name is checked by what it defines, supported or not.
-        {"Point :: struct { x int }", "structs", "E0207 1 `Point`\n"},
+        {"Color :: enum { red }", "enums", "E0207 1 `Color`\n"},
         // `NAME :: type` is an alias (02), named as a type is.
-        {"point :: struct { x int }\nORIGIN :: point", "structs", "E0207 2 `ORIGIN`\n"},
+        {"color :: enum { red }\nORIGIN :: color", "enums", "E0207 2 `ORIGIN`\n"},
         // An alias of an alias is followed to the type, once, and each is named as a type.
         {"a :: b\nb :: int", "type_definitions", ""},
         {"A :: B\nB :: int", "type_definitions", "E0207 1 `A`\nE0207 2 `B`\n"},

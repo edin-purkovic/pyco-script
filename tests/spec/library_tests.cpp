@@ -415,8 +415,10 @@ static bool _bytecode_alike(test::context_t *context, const source::registry_t *
 // left unbuilt; then optimized in place, the verifier after each pass, and run again under that budget, which must end
 // alike after as many steps and at the same depth (V5), using no capability the built IR does not (R8). As built and
 // as optimized, it is generated into bytecode and run there alike (07 R11, _bytecode_alike), the two naming their
-// functions alike (AQ10). False with `what` saying why.
-static bool _built_and_run(test::context_t *context, const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, const core::interner_t *interner, ir::program_t *built, const char **what)
+// functions alike (AQ10). A program with a struct, which bytecode holds from 005/01's second half (R16), is carried
+// through the IR alone (`*interpreted`): no bytecode is made of it. False with `what` saying why.
+static bool _built_and_run(test::context_t *context, const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, const core::interner_t *interner, ir::program_t *built, const char **what,
+                           bool *interpreted)
 {
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
     bool sound = true;
@@ -435,14 +437,15 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "built IR that did not dump";
     }
-    // R8: bytecode lacks nothing a program uses, checked on the IR as built.
+    // R8: bytecode lacks nothing a program uses, checked on the IR as built, but a struct's (005/01 R16).
     ir::capabilities_t built_uses = {};
     ir::capabilities_t optimized_uses = {};
-    if (sound && (!ir::check_capabilities(built, ir::CAPABILITIES_BYTECODE, &built_uses) || built_uses.lacking != 0))
+    if (sound && (!ir::check_capabilities(built, ir::CAPABILITIES_BYTECODE, &built_uses) || (built_uses.lacking != 0 && built_uses.lacking != ir::CAPABILITY_STRUCTURES)))
     {
         sound = false;
         *what = "built IR whose capabilities bytecode lacks";
     }
+    *interpreted = built_uses.lacking == ir::CAPABILITY_STRUCTURES;
     const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
     bool runs = sound && built->entry >= 0 && built->functions.data[built->entry].built;
     interpreter::outcome_t unoptimized = {.allocator = context->allocator};
@@ -454,7 +457,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     }
     bytecode::verified_program_t built_bytecode = {};
     bytecode::verified_program_t optimized_bytecode = {};
-    sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &built_bytecode, what);
+    sound = sound && (*interpreted || _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &built_bytecode, what));
     // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5).
     core::clear(&out.bytes);
     bool optimizing = sound;
@@ -479,7 +482,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "optimized IR that ran unlike the built IR";
     }
-    sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &optimized_bytecode, what);
+    sound = sound && (*interpreted || _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &optimized_bytecode, what));
     core::clear(&out.bytes);
     // A program not generated at both levels (a function left unbuilt, a limit met, a refusal) has no two to compare.
     if (sound && bytecode::program(&built_bytecode)->block != nullptr && bytecode::program(&optimized_bytecode)->block != nullptr && !differential::named_alike(bytecode::program(&built_bytecode), bytecode::program(&optimized_bytecode), &out))
@@ -659,8 +662,8 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
 // gives from `root` resolved and checked whole, `main` required, as the suite compiles every example. It must end in a
 // model that dumps (`*sound`), with no crash, no hang and no assert, and whose errors are accounted for
 // (spec::errors_accounted_for, `*accounted`). One that compiles (`*compiled`) is carried through the IR and bytecode
-// (_built_and_run). `*what` says why it failed.
-static void _check_one(test::context_t *context, semantic::resolver_source_t source, core::string_view_t root, bool *sound, bool *accounted, bool *compiled, const char **what)
+// (_built_and_run), through the IR alone when it holds a struct (`*interpreted`). `*what` says why it failed.
+static void _check_one(test::context_t *context, semantic::resolver_source_t source, core::string_view_t root, bool *sound, bool *accounted, bool *compiled, const char **what, bool *interpreted)
 {
     source::registry_t registry = {.allocator = context->allocator};
     core::interner_t interner = {.allocator = context->allocator};
@@ -674,7 +677,8 @@ static void _check_one(test::context_t *context, semantic::resolver_source_t sou
     *sound = *sound && (!*compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
     *what = !*sound ? "failed" : "left an error unreported";
     *accounted = !*sound || spec::errors_accounted_for(&model);
-    *sound = *sound && (!*compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, what));
+    *interpreted = false;
+    *sound = *sound && (!*compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, what, interpreted));
     ir::destroy(&built_ir);
     core::destroy(&out);
     semantic::destroy(&model);
@@ -703,6 +707,7 @@ void checker_survives_mutated_examples(test::context_t *context)
     bool sound = true;
     bool accounted = true;
     uint32_t carried = 0;     // compiled, and carried through the IR and bytecode
+    uint32_t interpreted = 0; // of those, carried through the IR alone: a struct's (005/01 R16)
     uint32_t endings[2] = {}; // R7's refusals: the compile refused, no compiler
     for (uint32_t step = 0; step < count && sound && accounted; step++)
     {
@@ -717,12 +722,14 @@ void checker_survives_mutated_examples(test::context_t *context)
         semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
         const char *what = "failed";
         bool compiled = false;
+        bool alone = false;
         sound = built;
         if (built)
         {
-            _check_one(context, source, specification.files.data[example.first_file].path, &sound, &accounted, &compiled, &what);
+            _check_one(context, source, specification.files.data[example.first_file].path, &sound, &accounted, &compiled, &what, &alone);
         }
         carried += compiled ? 1 : 0;
+        interpreted += compiled && alone ? 1 : 0;
         if (sound && !_refused_once(context->allocator, &files, test::next(&random), endings))
         {
             sound = false;
@@ -733,7 +740,7 @@ void checker_survives_mutated_examples(test::context_t *context)
             printf("the checker %s on %.*s, mutated to:\n%.*s\n", what, static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(mutated.count), mutated.data);
         }
     }
-    printf("pyco-script-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR and bytecode\n", count, carried);
+    printf("pyco-script-spec-tests: the checker's fuzz: %u mutated examples, %u of them compiled and carried through the IR and bytecode, %u of those through the IR alone (structs)\n", count, carried, interpreted);
     printf("pyco-script-spec-tests: the checker's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
     PYCO_SCRIPT_CHECK(context, sound && accounted);
     core::destroy(&mutated);
@@ -880,6 +887,7 @@ void ir_survives_mutated_programs(test::context_t *context)
     core::array_t<char> mutated = {.allocator = context->allocator};
     bool sound = true;
     uint32_t carried = 0;
+    uint32_t interpreted = 0; // of those, carried through the IR alone: a struct's (005/01 R16)
     uint32_t endings[2] = {}; // R7's refusals: the compile refused, no compiler
     for (uint32_t step = 0; step < count && sound; step++)
     {
@@ -899,8 +907,10 @@ void ir_survives_mutated_programs(test::context_t *context)
         bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
         sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry);
         const char *what = "failed";
-        sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, &what));
+        bool alone = false;
+        sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, &what, &alone));
         carried += compiled ? 1 : 0;
+        interpreted += compiled && alone ? 1 : 0;
         if (sound && !_refused_once(context->allocator, &files, test::next(&random), endings))
         {
             sound = false;
@@ -917,7 +927,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         core::destroy(&interner);
         source::destroy(&registry);
     }
-    printf("pyco-script-spec-tests: the IR's fuzz: %u mutated programs, %u of them compiled and carried through the IR and bytecode\n", count, carried);
+    printf("pyco-script-spec-tests: the IR's fuzz: %u mutated programs, %u of them compiled and carried through the IR and bytecode, %u of those through the IR alone (structs)\n", count, carried, interpreted);
     printf("pyco-script-spec-tests: the IR's fuzz's refusals, one each (plans/003 10 R7): the compile refused %u, no compiler %u\n", endings[0], endings[1]);
     PYCO_SCRIPT_CHECK(context, sound && carried > 0);
     core::destroy(&mutated);
@@ -975,8 +985,9 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
     bool sound = false;
     bool accounted = false;
     bool compiled = false;
+    bool interpreted = false;
     const char *what = "failed";
-    _check_one(context, source, core::text("main.pyco"), &sound, &accounted, &compiled, &what);
+    _check_one(context, source, core::text("main.pyco"), &sound, &accounted, &compiled, &what, &interpreted);
     if (sound && accounted)
     {
         pyco_script::compiled_t unoptimized = _compiled_by_the_api(file.text, true);

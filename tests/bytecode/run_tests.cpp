@@ -1,7 +1,7 @@
 // bytecode/run_tests.cpp - pyco-script-bytecode-tests: the bytecode (plans/003 07, 08): the opcode table against core's
 // evaluator and the IR's, the encoding, the program and its builder, the disassembler's goldens, the test-only
-// evaluator on hand-built programs, and the verifier. Each case's table row is here; the cases themselves are in the
-// files cases.h names.
+// evaluator on hand-built programs, the verifier, and the layout routine (005/01 R6). Each case's table row is here;
+// the cases themselves are in the files cases.h names.
 
 #include "cases.h"
 
@@ -33,6 +33,7 @@ static const test::case_t CASES[] = {
     {"a_refusal_anywhere_in_the_verifier_ends_clean", a_refusal_anywhere_in_the_verifier_ends_clean},
     {"the_verifiers_scratch_is_within_its_bound", the_verifiers_scratch_is_within_its_bound},
     {"verifying_scales_linearly_in_the_frame", verifying_scales_linearly_in_the_frame, true},
+    {"layouts_are_cpps", layouts_are_cpps},
 };
 
 int main(int argument_count, char **arguments)

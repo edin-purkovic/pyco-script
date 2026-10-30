@@ -27,6 +27,9 @@ namespace pyco_script
             faulted, // the compiler's own fault: a function not built, the structural check found a violation, or
                      // the bytecode verifier rejected the program (plans/003 08 R6), its text in `message`; a caller
                      // makes it an internal error, never a diagnostic
+            lacking, // the program uses a capability bytecode does not declare (ir::CAPABILITIES_BYTECODE): a
+                     // struct's, until 005/01's second half (R16). Nothing is generated, and nothing is wrong: the
+                     // API ends the compile `unsupported`, and a test runs the program on the IR's interpreter alone
         };
 
         struct options_t

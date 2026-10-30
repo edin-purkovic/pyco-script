@@ -72,6 +72,11 @@ same storage**, or the function would see one thing under two names, one of them
 - **The rule.** A `&mutable` argument may not overlap any other argument of the call that is passed by reference, `&`
   or `&mutable` (E0511, [05](05-functions.md#parameters)). A mutable method's receiver counts as a `&mutable`
   argument. A by-value argument may overlap, because its value is copied before the call runs.
+- **Later arguments.** An argument passed by reference is the caller's path itself when the function runs, so a later
+  argument of the same call may not change a path that overlaps it: a `&mutable` argument, or a mutable method's
+  receiver, of a call anywhere inside the later argument is E0511 at that write, labelled at the earlier reference. A
+  later argument that only reads the path is allowed, and so is a write in an argument before the reference, which is
+  done before the reference is taken.
 - **Reference loops.** A `for &item` or `for &mutable item` loop holds its collection exclusively while it runs: any
   other use of a path that overlaps it, inside the body, is an error (E1101), reads included. That is what lets `item`
   be the element itself ([09](09-arrays-and-maps.md#iteration)).
@@ -85,6 +90,39 @@ main :: function() int {
     totals := [1, 2]
     add_into(&mutable totals[0], totals[1])   # expect error E0511 at "totals[1]"
     return totals[0]
+}
+```
+
+Two fields of one variable are two paths that do not overlap, and a variable overlaps each of its fields:
+
+```pyco
+point :: struct { x int, y int }
+
+swap :: function(&mutable first int, &mutable second int) {
+    held := first
+    first = second
+    second = held
+}
+
+main :: function() (int, int) {
+    spot := point { .x = 1, .y = 2 }
+    swap(&mutable spot.x, &mutable spot.y)
+    return spot.x, spot.y
+}
+# expect: 2, 1
+```
+
+```pyco
+point :: struct { x int, y int }
+
+move :: function(&mutable target point, &amount int) {
+    target.x += amount
+}
+
+main :: function() int {
+    spot := point{}
+    move(&mutable spot, spot.x)   # expect error E0511 at "spot.x"
+    return spot.x
 }
 ```
 

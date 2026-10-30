@@ -259,7 +259,8 @@ module level or in a function body, where it is visible like a local from its de
 - **Order.** Module-level constants may refer to constants defined later. A constant that depends on itself, directly
   or through others, is an error (E0210), reported once at the first definition of the cycle, taking the module's
   files in path order ([17](17-modules.md#modules-and-files)) and each file in source order, with a label on each
-  other definition in it.
+  other definition in it. A struct's field defaults take part as constants do
+  ([06](06-structs-and-methods.md#struct-definitions)).
 - **Fixed.** Assigning to a constant is an error (E0204).
 
 Functions and types are defined only at the module level; one defined in a function body is an error (E0212).

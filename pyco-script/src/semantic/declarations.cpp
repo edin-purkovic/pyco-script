@@ -10,6 +10,8 @@
 
 #include "checker.h"
 
+#include "../bytecode/bytecode.h"
+
 namespace pyco_script
 {
     namespace semantic
@@ -478,7 +480,7 @@ namespace pyco_script
         {
             symbol_row_t &row = _row(checker, symbol);
             row.uses++;
-            bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function;
+            bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure;
             if (definition && !core::push(&checker->definition_uses, {.from = checker->owner, .to = symbol}))
             {
                 _refused(checker);
@@ -532,6 +534,163 @@ namespace pyco_script
             return index;
         }
 
+        static uint64_t _field_key(symbol_t structure, core::name_t name)
+        {
+            return (static_cast<uint64_t>(structure._value) << 32) | name._value;
+        }
+
+        symbol_t _field(const _checker_t *checker, symbol_t structure, core::name_t name)
+        {
+            const symbol_t *found = core::find(&checker->fields, _field_key(structure, name));
+            return found ? *found : symbol_t{0};
+        }
+
+        symbol_t _structure_of(const _checker_t *checker, type_t type)
+        {
+            return {structure_symbol(&checker->model->types, type)};
+        }
+
+        bool _has_methods(const _checker_t *checker, symbol_t structure)
+        {
+            const symbol_row_t &row = core::at(&checker->model->symbols, structure._value);
+            return core::find(&checker->method_types, (static_cast<uint64_t>(row.module) << 32) | row.name._value) != nullptr;
+        }
+
+        uint32_t _default_node(const _checker_t *checker, symbol_t field)
+        {
+            const symbol_row_t &row = core::at(&checker->model->symbols, field._value);
+            const syntax::tree_t *tree = core::at(&checker->program->files, row.file);
+            uint32_t count = syntax::child_count(tree, row.node);
+            // Its annotations, its name and its type, then its default.
+            uint32_t name = 0;
+            while (name < count && syntax::kind(core::at(&tree->nodes, syntax::child(tree, row.node, name))) == syntax::node_kind_t::annotation)
+            {
+                name++;
+            }
+            return name + 2 < count ? syntax::child(tree, row.node, name + 2) : 0;
+        }
+
+        // The edits that make one string another, the cheaper of two rows kept, for E0604's nearest field.
+        static uint32_t _distance(core::string_view_t first, core::string_view_t second, uint32_t *row, uint32_t *previous)
+        {
+            for (uint32_t at = 0; at <= second.length; at++)
+            {
+                previous[at] = at;
+            }
+            for (uint32_t index = 1; index <= first.length; index++)
+            {
+                row[0] = index;
+                for (uint32_t at = 1; at <= second.length; at++)
+                {
+                    uint32_t replaced = previous[at - 1] + (first.data[index - 1] == second.data[at - 1] ? 0 : 1);
+                    uint32_t removed = previous[at] + 1;
+                    uint32_t inserted = row[at - 1] + 1;
+                    uint32_t best = replaced < removed ? replaced : removed;
+                    row[at] = best < inserted ? best : inserted;
+                }
+                for (uint32_t at = 0; at <= second.length; at++)
+                {
+                    previous[at] = row[at];
+                }
+            }
+            return previous[second.length];
+        }
+
+        void _no_member(_checker_t *checker, uint32_t file, type_t type, core::string_view_t name, source::range_t range)
+        {
+            if (is_structure(&checker->model->types, type) && _has_methods(checker, _structure_of(checker, type)))
+            {
+                // It may name a method, which stage 02 brings: no member's error before then.
+                _unsupported(checker, feature_t::methods, file, range);
+                return;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0604, range, name);
+            if (!is_structure(&checker->model->types, type))
+            {
+                return;
+            }
+            // The nearest field by edit distance, the first of the nearest in declaration order: a walk made only when
+            // the error is reported (005/01 R1), each comparison of two names' lengths.
+            symbol_t structure = _structure_of(checker, type);
+            const symbol_row_t &row = _row(checker, structure);
+            core::array_t<uint32_t> rows = {.allocator = checker->allocator};
+            symbol_t nearest = {0};
+            uint32_t least = UINT32_MAX;
+            for (uint32_t index = 0; index < row.field_count; index++)
+            {
+                symbol_t field = {structure._value + 1 + index};
+                core::string_view_t written = core::text_of(checker->interner, _row(checker, field).name);
+                if (!core::resize(&rows, (written.length + 1) * 2))
+                {
+                    _refused(checker);
+                    break;
+                }
+                uint32_t distance = _distance(name, written, rows.data, rows.data + written.length + 1);
+                if (distance < least)
+                {
+                    least = distance;
+                    nearest = field;
+                }
+            }
+            core::destroy(&rows);
+            if (nearest._value == 0)
+            {
+                return;
+            }
+            core::string_builder_t *note = _scratch(checker);
+            if (!core::append(note, core::text("the nearest field is `")) || !core::append(note, core::text_of(checker->interner, _row(checker, nearest).name)) || !core::append(note, core::text("`")))
+            {
+                _refused(checker);
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+        }
+
+        // A struct's fields (06), each a symbol of its own right after the struct's, in declaration order: its name's
+        // case, two of one name E0601, and its type and default left for _check_structures and the constants' walk.
+        static void _collect_fields(_checker_t *checker, const _context_t &context, symbol_t structure, uint32_t first)
+        {
+            uint32_t count = syntax::child_count(context.tree, _row(checker, structure).node);
+            uint32_t fields = 0;
+            for (uint32_t index = first; index < count && !checker->refused; index++)
+            {
+                uint32_t node = syntax::child(context.tree, _row(checker, structure).node, index);
+                if (_kind(context, node) != syntax::node_kind_t::struct_field)
+                {
+                    continue;
+                }
+                uint32_t name_node = syntax::child(context.tree, node, _past_annotations(checker, context, node));
+                core::name_t name = _name(context, name_node);
+                _check_name(checker, context, name_node, false);
+                symbol_t field = _add_symbol(checker, {.kind = symbol_kind_t::field, .name = name, .module = context.module, .file = context.file, .node = node, .name_node = name_node, .type = TYPE_ERROR, .target = structure});
+                if (field._value == 0)
+                {
+                    return;
+                }
+                PYCO_SCRIPT_ASSERT(field._value == structure._value + 1 + fields, "a struct's fields follow it");
+                fields++;
+                _record_symbol(context, name_node, field);
+                symbol_t earlier = _field(checker, structure, name);
+                if (earlier._value != 0)
+                {
+                    source::range_t range = _range(context, name_node);
+                    diagnostics::report(checker->diagnostics, code_t::e0601, range, _text(checker, range));
+                    diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier).name_node), core::text("declared here first"));
+                    _row(checker, field).flags |= SYMBOL_ERRONEOUS;
+                }
+                else if (!core::insert(&checker->fields, _field_key(structure, name), field))
+                {
+                    _refused(checker);
+                }
+            }
+            _row(checker, structure).field_count = fields;
+            if (fields > STRUCT_FIELDS_MAXIMUM)
+            {
+                const symbol_row_t &row = _row(checker, structure);
+                diagnostics::report(checker->diagnostics, code_t::e9914, _range(context, row.name_node));
+                _row(checker, structure).flags |= SYMBOL_ERRONEOUS;
+            }
+        }
+
         static void _collect_definition(_checker_t *checker, const _context_t &context, uint32_t item)
         {
             uint32_t name_index = _past_annotations(checker, context, item);
@@ -540,6 +699,7 @@ namespace pyco_script
             row.flags = (_node(context, item).flags & syntax::NODE_EXPORTED) ? SYMBOL_EXPORTED : 0;
             bool named_now = true; // a `NAME :: right` is named once it is classified, below
             bool constant_case = false;
+            uint32_t count = syntax::child_count(context.tree, item);
             switch (_kind(context, item))
             {
             case syntax::node_kind_t::definition:
@@ -554,7 +714,15 @@ namespace pyco_script
                 row.kind = symbol_kind_t::function;
                 break;
             case syntax::node_kind_t::struct_definition:
-                row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::structs, .flags = row.flags | SYMBOL_TYPE};
+                if (name_index + 1 < count && _kind(context, syntax::child(context.tree, item, name_index + 1)) == syntax::node_kind_t::type_parameters)
+                {
+                    // A generic struct is 14's.
+                    row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::generics, .flags = row.flags | SYMBOL_TYPE};
+                    break;
+                }
+                row.kind = symbol_kind_t::structure;
+                row.type = TYPE_ERROR; // until it is interned, below
+                row.flags |= SYMBOL_TYPE;
                 break;
             case syntax::node_kind_t::enum_definition:
                 row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::enums, .flags = row.flags | SYMBOL_TYPE};
@@ -586,6 +754,17 @@ namespace pyco_script
             if (_free_in_module(checker, context, name_node))
             {
                 _bind(checker, context, symbol);
+            }
+            if (row.kind == symbol_kind_t::structure)
+            {
+                type_t type = TYPE_ERROR;
+                if (!intern_structure(&checker->model->types, symbol._value, core::text_of(checker->interner, row.name), &type))
+                {
+                    _refused(checker);
+                    return;
+                }
+                _row(checker, symbol).type = type;
+                _collect_fields(checker, context, symbol, name_index + 1);
             }
         }
 
@@ -745,9 +924,18 @@ namespace pyco_script
                     _collect_definition(checker, context, item);
                     break;
                 case syntax::node_kind_t::method_definition:
+                {
                     // A method is reached through its type, never by its name alone (02), so it declares nothing here.
+                    // Its type's name is kept, so a selector naming no field of that type is no E0604 until stage 02.
                     _unsupported(checker, feature_t::methods, context.file, _range(context, item));
+                    uint32_t type_name = syntax::child(context.tree, item, _past_annotations(checker, context, item));
+                    uint64_t key = (static_cast<uint64_t>(context.module) << 32) | _name(context, type_name)._value;
+                    if (_kind(context, type_name) == syntax::node_kind_t::name && !core::insert(&checker->method_types, key, true))
+                    {
+                        _refused(checker);
+                    }
                     break;
+                }
                 case syntax::node_kind_t::import:
                     // Its names are bound once every module's scope is complete, by _collect_imports; a module beyond
                     // M3 ends the compilation here, in source order.
@@ -1397,6 +1585,252 @@ namespace pyco_script
             }
         }
 
+        // ---- structs ------------------------------------------------------------------------------------------------
+
+        // A field's type node: past its annotations and its name.
+        static uint32_t _field_type_node(_checker_t *checker, const _context_t &context, uint32_t field)
+        {
+            return syntax::child(context.tree, field, _past_annotations(checker, context, field) + 1);
+        }
+
+        // Each struct's fields typed (06), the struct the owner of what a field's type names, for W0203. A field of a
+        // type in error is in error itself, so its uses are quiet.
+        static void _field_types(_checker_t *checker, uint32_t collected)
+        {
+            for (uint32_t index = checker->model->first_declared; index < collected && !checker->refused; index++)
+            {
+                if (core::at(&checker->model->symbols, index).kind != symbol_kind_t::structure)
+                {
+                    continue;
+                }
+                const symbol_row_t structure = core::at(&checker->model->symbols, index);
+                _context_t context = _context(checker, structure.file);
+                checker->owner = {index};
+                for (uint32_t field = index + 1; field <= index + structure.field_count; field++)
+                {
+                    type_t type = _resolve_type(checker, context, _field_type_node(checker, context, _row(checker, {field}).node));
+                    symbol_row_t &row = _row(checker, {field});
+                    row.type = type;
+                    row.flags |= same(type, TYPE_ERROR) ? SYMBOL_ERRONEOUS : 0u;
+                }
+                checker->owner = {0};
+            }
+        }
+
+        // The struct a field holds by value, or 0 (06: `[]T` and `[K: V]` hold theirs elsewhere; `?T` and `[N]T` join
+        // in stages 04 and 06).
+        static symbol_t _held_struct(_checker_t *checker, symbol_t field)
+        {
+            const symbol_row_t &row = _row(checker, field);
+            return !(row.flags & SYMBOL_ERRONEOUS) && is_structure(&checker->model->types, row.type) ? _structure_of(checker, row.type) : symbol_t{0};
+        }
+
+        // A struct's layout from its fields' (R12), each a scalar's or an earlier struct's; false when a field is in
+        // error or holds a struct that has none, so a struct around an error is not reported again.
+        static bool _layout(_checker_t *checker, symbol_t structure, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
+        {
+            const symbol_row_t &row = _row(checker, structure);
+            core::clear(fields);
+            for (uint32_t field = structure._value + 1; field <= structure._value + row.field_count; field++)
+            {
+                const symbol_row_t &member = _row(checker, {field});
+                if (member.flags & SYMBOL_ERRONEOUS)
+                {
+                    return false;
+                }
+                bytecode::layout_t layout = {.size = 0, .alignment = 0};
+                if (is_structure(&checker->model->types, member.type))
+                {
+                    layout = core::at(layouts, _structure_of(checker, member.type)._value);
+                }
+                else
+                {
+                    layout = bytecode::scalar_layout(static_cast<bytecode::type_t>(member.type._value - TYPE_BOOL._value));
+                }
+                if (layout.alignment == 0)
+                {
+                    return false;
+                }
+                if (!core::push(fields, layout))
+                {
+                    _refused(checker);
+                    return false;
+                }
+            }
+            core::at(layouts, structure._value) = bytecode::lay_out({.data = fields->data, .count = fields->count}, nullptr);
+            return true;
+        }
+
+        // A finished component of containment by value: E0603 once when it holds a cycle (R1), at its first field in
+        // program order that is on it, labelled at each other struct's first such field, each member then in error with
+        // its fields; else its one struct laid out, and E9915 when it reaches the limit (R12).
+        static void _finish_structures(_checker_t *checker, core::view_t<symbol_t> component, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
+        {
+            bool cycle = component.count > 1;
+            symbol_t first = {UINT32_MAX};
+            for (uint32_t member = 0; member < component.count; member++)
+            {
+                const symbol_row_t &row = _row(checker, component.data[member]);
+                for (uint32_t field = component.data[member]._value + 1; field <= component.data[member]._value + row.field_count; field++)
+                {
+                    symbol_t held = _held_struct(checker, {field});
+                    bool inside = false;
+                    for (uint32_t other = 0; other < component.count && held._value != 0; other++)
+                    {
+                        inside = inside || component.data[other]._value == held._value;
+                    }
+                    cycle = cycle || (inside && held._value == component.data[member]._value);
+                    first = inside && field < first._value ? symbol_t{field} : first;
+                }
+            }
+            if (!cycle)
+            {
+                symbol_t structure = component.data[0];
+                if (_layout(checker, structure, layouts, fields) && core::at(layouts, structure._value).size > STRUCT_BYTES_MAXIMUM)
+                {
+                    const symbol_row_t &row = _row(checker, structure);
+                    diagnostics::report(checker->diagnostics, code_t::e9915, _range(_context(checker, row.file), row.name_node));
+                    core::at(layouts, structure._value).alignment = 0;
+                }
+                return;
+            }
+            const symbol_row_t &reported = _row(checker, first);
+            _context_t context = _context(checker, reported.file);
+            const symbol_row_t &owner = _row(checker, reported.target);
+            diagnostics::report(checker->diagnostics, code_t::e0603, _range(context, _field_type_node(checker, context, reported.node)), core::text_of(checker->interner, owner.name));
+            for (uint32_t member = 0; member < component.count; member++)
+            {
+                symbol_t structure = component.data[member];
+                const symbol_row_t &row = _row(checker, structure);
+                for (uint32_t field = structure._value + 1; field <= structure._value + row.field_count && structure._value != reported.target._value; field++)
+                {
+                    symbol_t held = _held_struct(checker, {field});
+                    bool inside = false;
+                    for (uint32_t other = 0; other < component.count && held._value != 0; other++)
+                    {
+                        inside = inside || component.data[other]._value == held._value;
+                    }
+                    if (inside)
+                    {
+                        const symbol_row_t &labelled = _row(checker, {field});
+                        _context_t at = _context(checker, labelled.file);
+                        diagnostics::label(checker->diagnostics, _range(at, _field_type_node(checker, at, labelled.node)), core::text("in the cycle"));
+                        break;
+                    }
+                }
+            }
+            for (uint32_t member = 0; member < component.count; member++)
+            {
+                symbol_t structure = component.data[member];
+                uint32_t count = _row(checker, structure).field_count;
+                for (uint32_t field = structure._value; field <= structure._value + count; field++)
+                {
+                    _row(checker, {field}).flags |= SYMBOL_ERRONEOUS;
+                }
+            }
+        }
+
+        static bool _symbol_less(const symbol_t &first, const symbol_t &second, void *user_data)
+        {
+            PYCO_SCRIPT_UNUSED(user_data); // ids alone order symbols
+            return first._value < second._value;
+        }
+
+        // A struct of Tarjan's walk over containment by value, and the next of its fields to follow.
+        struct _containment_frame_t
+        {
+            symbol_t structure;
+            uint32_t next;
+        };
+
+        // E0603 and E9915 (06, 005/01 R1 and R12): Tarjan's algorithm over the structs, a struct reaching each struct
+        // a field holds by value, on explicit stacks (K3), so it is linear in the fields however deep the nesting. A
+        // component is finished after every one it reaches, so each struct is laid out after the structs it holds.
+        static void _check_containment(_checker_t *checker, uint32_t collected)
+        {
+            core::array_t<uint32_t> order = {.allocator = checker->allocator}; // Tarjan's index, from 1
+            core::array_t<uint32_t> low = {.allocator = checker->allocator};
+            core::array_t<bool> stacked = {.allocator = checker->allocator};
+            core::array_t<symbol_t> stack = {.allocator = checker->allocator};
+            core::array_t<_containment_frame_t> frames = {.allocator = checker->allocator};
+            core::array_t<bytecode::layout_t> layouts = {.allocator = checker->allocator};
+            core::array_t<bytecode::layout_t> fields = {.allocator = checker->allocator};
+            bool kept = core::resize(&order, collected) && core::resize(&low, collected) && core::resize(&stacked, collected) && core::resize(&layouts, collected);
+            uint32_t visits = 0;
+            for (uint32_t start = checker->model->first_declared; start < collected && kept && !checker->refused; start++)
+            {
+                if (core::at(&checker->model->symbols, start).kind != symbol_kind_t::structure || order.data[start] != 0)
+                {
+                    continue;
+                }
+                order.data[start] = low.data[start] = ++visits;
+                stacked.data[start] = true;
+                kept = core::push(&stack, {start}) && core::push(&frames, {.structure = {start}, .next = 0});
+                while (frames.count > 0 && kept)
+                {
+                    _containment_frame_t &frame = frames.data[frames.count - 1];
+                    uint32_t current = frame.structure._value;
+                    if (frame.next < _row(checker, frame.structure).field_count)
+                    {
+                        symbol_t held = _held_struct(checker, {current + 1 + frame.next});
+                        frame.next++;
+                        if (held._value == 0)
+                        {
+                            continue;
+                        }
+                        if (order.data[held._value] == 0)
+                        {
+                            order.data[held._value] = low.data[held._value] = ++visits;
+                            stacked.data[held._value] = true;
+                            kept = core::push(&stack, held) && core::push(&frames, {.structure = held, .next = 0});
+                        }
+                        else if (stacked.data[held._value])
+                        {
+                            low.data[current] = order.data[held._value] < low.data[current] ? order.data[held._value] : low.data[current];
+                        }
+                        continue;
+                    }
+                    frames.count--;
+                    if (low.data[current] == order.data[current])
+                    {
+                        uint32_t base = stack.count;
+                        while (base > 0 && stack.data[base - 1]._value != current)
+                        {
+                            base--;
+                        }
+                        base--;
+                        core::view_t<symbol_t> component = {.data = stack.data + base, .count = stack.count - base};
+                        for (uint32_t member = 0; member < component.count; member++)
+                        {
+                            stacked.data[component.data[member]._value] = false;
+                        }
+                        kept = component.count < 2 || core::stable_sort(component, _symbol_less, nullptr, checker->allocator);
+                        if (kept)
+                        {
+                            _finish_structures(checker, component, &layouts, &fields);
+                        }
+                        stack.count = base;
+                    }
+                    if (frames.count > 0)
+                    {
+                        uint32_t parent = frames.data[frames.count - 1].structure._value;
+                        low.data[parent] = low.data[current] < low.data[parent] ? low.data[current] : low.data[parent];
+                    }
+                }
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            core::destroy(&order);
+            core::destroy(&low);
+            core::destroy(&stacked);
+            core::destroy(&stack);
+            core::destroy(&frames);
+            core::destroy(&layouts);
+            core::destroy(&fields);
+        }
+
         // ---- signatures ---------------------------------------------------------------------------------------------
 
         // A parameter's name against what is visible where it is declared: the file's imports, the module, the universe
@@ -1516,6 +1950,81 @@ namespace pyco_script
             _row(checker, function).type = signature;
         }
 
+        // ---- public faces -------------------------------------------------------------------------------------------
+
+        // E1709 (17 "Export") at a type node of an exported definition's public face when it names a struct its module
+        // does not export, with the machine fix that exports it. True when it did. Stage 01's types are scalars and
+        // structs; the stages after it walk into `?T`, `[]T` and the rest.
+        static bool _public_type(_checker_t *checker, const _context_t &context, uint32_t node, type_t type)
+        {
+            if (!is_structure(&checker->model->types, type))
+            {
+                return false;
+            }
+            const symbol_row_t &row = _row(checker, _structure_of(checker, type));
+            if (row.flags & SYMBOL_EXPORTED)
+            {
+                return false;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e1709, _range(context, node));
+            _context_t defined = _context(checker, row.file);
+            source::location_t start = _range(defined, row.node).start;
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("export the type"));
+            diagnostics::edit(checker->diagnostics, {.start = start, .end = start}, core::text("export "));
+            return true;
+        }
+
+        // An exported definition's public face (17): a function's parameters and results, whose calls are then quiet,
+        // as its signature is in error; a constant's type, at its name; a struct's fields' types.
+        static void _check_public_faces(_checker_t *checker, uint32_t collected)
+        {
+            for (uint32_t index = checker->model->first_declared; index < collected && !checker->refused; index++)
+            {
+                const symbol_row_t row = core::at(&checker->model->symbols, index);
+                if (!(row.flags & SYMBOL_EXPORTED) || (row.flags & SYMBOL_ERRONEOUS))
+                {
+                    continue;
+                }
+                _context_t context = _context(checker, row.file);
+                if (row.kind == symbol_kind_t::function && !same(row.type, TYPE_ERROR))
+                {
+                    uint32_t at = _past_annotations(checker, context, row.node) + 1;
+                    uint32_t parameters = syntax::child(context.tree, row.node, at);
+                    bool private_face = false;
+                    for (uint32_t parameter = 0; parameter < syntax::child_count(context.tree, parameters); parameter++)
+                    {
+                        uint32_t node = syntax::child(context.tree, parameters, parameter);
+                        uint32_t parts = syntax::child_count(context.tree, node);
+                        uint32_t type_node = parts > 0 ? syntax::child(context.tree, node, parts - 1) : 0;
+                        private_face = (type_node != 0 && _public_type(checker, context, type_node, core::at(&context.side->types, type_node))) || private_face;
+                    }
+                    uint32_t results = syntax::child(context.tree, row.node, at + 1);
+                    uint32_t count = _kind(context, results) == syntax::node_kind_t::results ? syntax::child_count(context.tree, results) : 0;
+                    for (uint32_t result = 0; result < count; result++)
+                    {
+                        uint32_t type_node = syntax::child(context.tree, results, result);
+                        private_face = _public_type(checker, context, type_node, core::at(&context.side->types, type_node)) || private_face;
+                    }
+                    if (private_face)
+                    {
+                        _row(checker, {index}).flags |= SYMBOL_ERRONEOUS;
+                    }
+                }
+                else if (row.kind == symbol_kind_t::constant)
+                {
+                    PYCO_SCRIPT_UNUSED(_public_type(checker, context, row.name_node, row.type));
+                }
+                else if (row.kind == symbol_kind_t::structure)
+                {
+                    for (uint32_t field = index + 1; field <= index + row.field_count; field++)
+                    {
+                        const symbol_row_t &member = _row(checker, {field});
+                        PYCO_SCRIPT_UNUSED(_public_type(checker, context, _field_type_node(checker, context, member.node), member.type));
+                    }
+                }
+            }
+        }
+
         // ---- module-level statements --------------------------------------------------------------------------------
 
         // E0213 at what a statement declares, or at the statement. A `name := value` whose value is a constant
@@ -1602,6 +2111,12 @@ namespace pyco_script
                     _classify(checker, {index}, &symbols);
                 }
             }
+            // The structs' fields' types, then containment by value and sizes (06), which signatures and constants use.
+            _field_types(checker, collected);
+            if (!checker->refused)
+            {
+                _check_containment(checker, collected);
+            }
             // Signatures, then constants in dependency order, then the module level's statements.
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
@@ -1618,12 +2133,27 @@ namespace pyco_script
                 return;
             }
             _check_entry(checker);
+            // Constants and fields' defaults, in one dependency walk (06, 005/01 R2).
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
-                if (core::at(&model->symbols, index).kind == symbol_kind_t::constant)
+                symbol_kind_t kind = core::at(&model->symbols, index).kind;
+                if (kind == symbol_kind_t::constant || kind == symbol_kind_t::field)
                 {
                     _resolve_constant(checker, {index});
                 }
+            }
+            // Each struct's default value, which a literal starts from and the IR copies (005/01 R7).
+            for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
+            {
+                const symbol_row_t &row = core::at(&model->symbols, index);
+                if (row.kind == symbol_kind_t::structure && !(row.flags & SYMBOL_ERRONEOUS))
+                {
+                    PYCO_SCRIPT_UNUSED(_default_value(checker, row.type));
+                }
+            }
+            if (!checker->refused)
+            {
+                _check_public_faces(checker, collected);
             }
             for (uint32_t file = 0; file < program->files.count && !checker->refused; file++)
             {
@@ -1663,6 +2193,7 @@ namespace pyco_script
             model->types.allocator = model->allocator;
             model->symbols.allocator = model->allocator;
             model->constants.allocator = model->allocator;
+            model->members.allocator = model->allocator;
             model->files.allocator = model->allocator;
             // The model's maps take the check's seed while they are empty (V13, plans/003 10 R8).
             uint64_t seed = checker->options->map_seed;
@@ -1737,7 +2268,11 @@ namespace pyco_script
             core::destroy(&checker->body.indexed);
             core::destroy(&checker->body.declarations);
             core::destroy(&checker->misplaced);
-            core::destroy(&checker->referenced);
+            core::destroy(&checker->held);
+            core::destroy(&checker->held_fields);
+            core::destroy(&checker->held_last);
+            core::destroy(&checker->fields);
+            core::destroy(&checker->method_types);
             core::destroy(&checker->parameter_names);
             core::destroy(&checker->definition_uses);
             core::destroy(&checker->unreachable);
@@ -1791,7 +2326,11 @@ namespace pyco_script
                 .sibling_names = {.allocator = allocator, .seed = options.map_seed},
                 .parameter_names = {.allocator = allocator, .seed = options.map_seed},
                 .calls = 0,
-                .referenced = {.allocator = allocator, .seed = options.map_seed},
+                .held = {.allocator = allocator},
+                .held_fields = {.allocator = allocator},
+                .held_last = {.allocator = allocator, .seed = options.map_seed},
+                .fields = {.allocator = allocator, .seed = options.map_seed},
+                .method_types = {.allocator = allocator, .seed = options.map_seed},
             };
             if (!_start(&checker))
             {

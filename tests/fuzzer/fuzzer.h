@@ -140,6 +140,14 @@ namespace pyco_script
         uint64_t corpus_digest(core::view_t<const seed_t> entries);
         [[nodiscard]] bool read_corpus(const char *path, core::array_t<uint8_t> *bytes, core::array_t<uint32_t> *sizes);
 
+        // For the self tests alone (AQ61): with it on, the watch, between its read of the input thread's clock and its
+        // decision, waits for that clock to pass its read and then for two more inputs to begin, so an input begins
+        // between the two every time, the order an old watch wrapped on. Off unless a self test sets it; the long runs
+        // and the coverage targets never do. The watch thread alone reads it, so the input thread's path is
+        // unchanged. Turning it either way clears the count of races arranged, each one whose waits all completed.
+        void race_the_watch(bool on);
+        uint32_t races_arranged();
+
         // ---- reduction in processes of their own (reduction.cpp) ---------------------------------------------------
 
         // A failure's signature, read from a replay's output line by line, so a reduction keeps only candidates that

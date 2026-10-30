@@ -126,6 +126,54 @@ bool dumps_as(test::context_t *context, const built_program_t *built, const char
     return same;
 }
 
+// A scalar's bits as 03 writes them.
+static bool _scalar(core::string_builder_t *out, uint64_t bits, ir::type_t type)
+{
+    if (ir::same(type, ir::TYPE_BOOL))
+    {
+        return core::append(out, core::text(bits ? "true" : "false"));
+    }
+    if (ir::is_float(type))
+    {
+        return ir::same(type, ir::TYPE_FLOAT32) ? core::append_float(out, core::float32_of(static_cast<uint32_t>(bits))) : core::append_float(out, core::float64_of(bits));
+    }
+    return ir::is_signed(type) ? core::append_integer(out, static_cast<int64_t>(bits)) : core::append_unsigned(out, bits);
+}
+
+// A struct's scalars from `*leaf` on, as `point { 1, 2 }`, a field of a struct in braces of its own (the suite's own
+// form, by position; the runner writes 10's), on a stack of the struct and its next field.
+static bool _structure(const built_program_t *built, core::string_builder_t *out, ir::type_t type, const interpreter::outcome_t *outcome, uint32_t *leaf)
+{
+    struct open_t
+    {
+        ir::type_t type;
+        uint32_t next;
+    };
+    core::array_t<open_t> open = {.allocator = outcome->allocator};
+    bool written = core::push(&open, {.type = type, .next = 0});
+    while (written && open.count > 0)
+    {
+        open_t &top = open.data[open.count - 1];
+        const ir::structure_t &row = ir::structure(&built->ir, top.type);
+        if (top.next == 0)
+        {
+            written = core::append(out, core::text_of(&built->interner, semantic::symbol(&built->model, row.symbol).name)) && core::append(out, core::text(" {"));
+        }
+        if (written && top.next == row.field_count)
+        {
+            written = core::append(out, row.field_count == 0 ? core::text("}") : core::text(" }"));
+            open.count--;
+            continue;
+        }
+        ir::type_t field = built->ir.fields.data[row.first_field + top.next];
+        written = written && core::append(out, top.next == 0 ? core::text(" ") : core::text(", "));
+        top.next++;
+        written = written && (ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0}) : (*leaf < outcome->results.count && _scalar(out, outcome->results.data[(*leaf)++], field)));
+    }
+    core::destroy(&open);
+    return written;
+}
+
 // What a run of `main` did, as `returned 1, 2` or `trapped with integer_overflow at 4:12`.
 static bool _describe(const built_program_t *built, interpreter::ran_t ran, const interpreter::outcome_t *outcome, core::string_builder_t *out)
 {
@@ -133,23 +181,12 @@ static bool _describe(const built_program_t *built, interpreter::ran_t ran, cons
     if (written && outcome->trap == ir::trap_t::none)
     {
         written = core::append(out, core::text("returned"));
-        for (uint32_t index = 0; index < outcome->results.count && written; index++)
+        uint32_t leaf = 0;
+        for (uint32_t index = 0; index < outcome->types.count && written; index++)
         {
-            uint64_t bits = outcome->results.data[index];
             ir::type_t type = outcome->types.data[index];
             written = core::append(out, core::text(index == 0 ? " " : ", "));
-            if (ir::same(type, ir::TYPE_BOOL))
-            {
-                written = written && core::append(out, core::text(bits ? "true" : "false"));
-            }
-            else if (ir::is_float(type))
-            {
-                written = written && (ir::same(type, ir::TYPE_FLOAT32) ? core::append_float(out, core::float32_of(static_cast<uint32_t>(bits))) : core::append_float(out, core::float64_of(bits)));
-            }
-            else
-            {
-                written = written && (ir::is_signed(type) ? core::append_integer(out, static_cast<int64_t>(bits)) : core::append_unsigned(out, bits));
-            }
+            written = written && (ir::is_structure(type) ? _structure(built, out, type, outcome, &leaf) : (leaf < outcome->results.count && _scalar(out, outcome->results.data[leaf++], type)));
         }
     }
     else if (written)
@@ -217,10 +254,11 @@ bool optimizes_alike(test::context_t *context, built_program_t *built, const int
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("not built: ")) && core::append(difference, core::view(&built->violation)));
         return false;
     }
-    // Capabilities are checked on the IR as built, and the passes only remove what a program uses (R8).
+    // Capabilities are checked on the IR as built, and the passes only remove what a program uses (R8); bytecode lacks
+    // only a struct's, until 005/01's second half (R16).
     ir::capabilities_t built_uses = {};
     ir::capabilities_t optimized_uses = {};
-    if (!ir::check_capabilities(&built->ir, ir::CAPABILITIES_BYTECODE, &built_uses) || built_uses.lacking != 0)
+    if (!ir::check_capabilities(&built->ir, ir::CAPABILITIES_BYTECODE, &built_uses) || (built_uses.lacking != 0 && built_uses.lacking != ir::CAPABILITY_STRUCTURES))
     {
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("bytecode lacks a capability the program uses, or the check refused")));
         return false;

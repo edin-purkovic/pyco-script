@@ -73,3 +73,6 @@ void each_rule_rejects_what_breaks_it_alone(pyco_script::test::context_t *contex
 void a_refusal_anywhere_in_the_verifier_ends_clean(pyco_script::test::context_t *context);
 void the_verifiers_scratch_is_within_its_bound(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_the_frame(pyco_script::test::context_t *context);
+
+// layout_tests.cpp: the layout routine against C++'s sizeof, alignof and offsetof.
+void layouts_are_cpps(pyco_script::test::context_t *context);

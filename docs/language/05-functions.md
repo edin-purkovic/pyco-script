@@ -203,13 +203,17 @@ A parameter is passed in one of three ways, and the way is part of the signature
   - A bare `&` before an argument, C's and Rust's way of passing a reference, is an error (E0522) at any parameter.
     Its fix writes `&mutable` for a `&mutable` parameter and removes the `&` for any other.
   - A marker on an argument whose parameter is not `&mutable` is an error (E0509); a `&` parameter takes no marker.
-  - The argument must be a variable that can be assigned: a local, or a `&mutable` parameter of the calling function
-    (E0510 for anything else, such as a literal, an expression, a constant, a by-value or `&` parameter, or a loop
-    variable).
+  - The argument must be a variable that can be assigned, or a field of one: a local or a `&mutable` parameter of the
+    calling function, or a path into one ([11](11-values-and-references.md#exclusivity)) (E0510 for anything else,
+    such as a literal, an expression, a constant, a by-value or `&` parameter, or a loop variable).
 - **Exclusivity.** A variable passed as `&mutable` may not also be passed, in the same call, as another `&mutable`
   argument or to a `&` parameter (E0511): the function would see one variable under two names, one of them changing
   under the other. Passing it by value as well is allowed, because that value is copied, in order, before the call
-  runs. Stage 02 extends the rule to fields and elements.
+  runs. **Nor may a later argument of the call change what an earlier one passed by reference**: an argument passed
+  `&` or `&mutable` is the caller's variable itself when the function runs, so a `&mutable` argument of a call inside a
+  later argument, `f(&mutable count, bump(&mutable count))`, is E0511 too, at that write. A later argument that only
+  reads the variable, and a write in an argument before the reference, `f(bump(&mutable count), &mutable count)`, are
+  allowed. [11](11-values-and-references.md#exclusivity) gives the rule for fields and elements, which it calls paths.
 - **Unused parameters.** A parameter the function never reads is a warning (W0501). A `&mutable` parameter that is
   only assigned counts as used, and a name starting with `_` is exempt, for parameters a signature requires but a body
   does not need.
@@ -315,6 +319,47 @@ main :: function() int {
     swap(&mutable count, &mutable count)   # expect error E0511 at "count" (2)
     return count
 }
+```
+
+A later argument may read what an earlier one passes by reference, and an earlier argument may change it, but a later
+one may not change it:
+
+```pyco
+bump :: function(&mutable value int) int {
+    value += 1
+    return value
+}
+
+add_into :: function(&mutable total int, amount int) int {
+    total += amount
+    return total
+}
+
+main :: function() (int, int, int) {
+    count := 1
+    first := add_into(&mutable count, count + 10)
+    second := add_into(&mutable count, bump(&mutable count))   # expect error E0511 at "count" (2)
+    return first, second, count
+}
+```
+
+```pyco
+bump :: function(&mutable value int) int {
+    value += 1
+    return value
+}
+
+add_into :: function(amount int, &mutable total int) int {
+    total += amount
+    return total
+}
+
+main :: function() (int, int) {
+    count := 1
+    second := add_into(bump(&mutable count), &mutable count)
+    return second, count
+}
+# expect: 4, 4
 ```
 
 ```pyco

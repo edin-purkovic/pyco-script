@@ -14,11 +14,11 @@ namespace pyco_script
         {
             const char *name;
             uint32_t chapter;
-            uint32_t milestone;
+            const char *milestone;
         };
 
         static const _feature_row_t FEATURES[] = {
-            {"none", 0, 0},
+            {"none", 0, ""},
 #define PYCO_SCRIPT_FEATURE(name, chapter, milestone) {#name, chapter, milestone},
 #include "features.inc"
 #undef PYCO_SCRIPT_FEATURE
@@ -45,9 +45,9 @@ namespace pyco_script
             return FEATURES[static_cast<uint32_t>(feature)].chapter;
         }
 
-        uint32_t feature_milestone(feature_t feature)
+        core::string_view_t feature_milestone(feature_t feature)
         {
-            return FEATURES[static_cast<uint32_t>(feature)].milestone;
+            return core::text(FEATURES[static_cast<uint32_t>(feature)].milestone);
         }
 
         bool feature_from_name(core::string_view_t name, feature_t *feature)
@@ -141,14 +141,28 @@ namespace pyco_script
             return core::at(&model->constants, value._value);
         }
 
+        value_t member(const model_t *model, value_t value, uint32_t index)
+        {
+            return core::at(&model->members, static_cast<uint32_t>(constant(model, value).bits) + index);
+        }
+
+        uint32_t field_index(const model_t *model, symbol_t field)
+        {
+            const symbol_row_t &row = symbol(model, field);
+            PYCO_SCRIPT_ASSERT(row.kind == symbol_kind_t::field, "a field");
+            return field._value - row.target._value - 1;
+        }
+
         void destroy(model_t *model)
         {
             core::destroy(&model->types.rows);
             core::destroy(&model->types.operands);
             core::destroy(&model->types._by_hash);
             core::destroy(&model->types._same_hash);
+            core::destroy(&model->types.names);
             core::destroy(&model->symbols);
             core::destroy(&model->constants);
+            core::destroy(&model->members);
             for (uint32_t file = 0; file < model->files.count; file++)
             {
                 file_model_t &side = core::at(&model->files, file);

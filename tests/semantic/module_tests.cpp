@@ -380,7 +380,7 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
         {{{"main.pyco", "import math { sqrt }\n\nX :: sqrt\n"}}, 1, "math_module"},
         {{{"main.pyco", "import strings\n"}}, 1, "strings_module"},
         {{{"main.pyco", "import test\n\npoint :: struct { x int }\n"}}, 1, "host_modules"},
-        {{{"main.pyco", "import shapes\n\npoint :: struct { x int }\n"}, {"shapes.pyco", "import math\n"}}, 2, "structs"},
+        {{{"main.pyco", "import shapes\n\ncolor :: enum { red }\n"}, {"shapes.pyco", "import math\n"}}, 2, "enums"},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)

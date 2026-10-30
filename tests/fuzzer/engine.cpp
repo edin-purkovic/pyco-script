@@ -216,6 +216,38 @@ namespace pyco_script
                 test::thread_t thread;
             };
 
+            // The self tests' seam (AQ61): off unless race_the_watch() sets it, read by the watch thread alone.
+            uint32_t _racing = 0;
+            uint32_t _races = 0; // races arranged since it was set, each with every wait completed
+
+            // Between the watch's read of the input thread's clock, `now`, and its decision: the clock waited past
+            // `now`, then two more inputs begun. The second read its start after the first stored its `runs`, which
+            // was after the watch saw the clock past `now`, so any start an input thread stores is later than `now`:
+            // the order that once wrapped the watch's difference, made every time. A wait gives up after 1 s, or when
+            // the watch is stopped, and then no race is counted.
+            void _arrange_race(_watch_t *watch, uint64_t now)
+            {
+                uint64_t deadline = test::wall_nanoseconds() + 1000000000ull;
+                while (test::thread_nanoseconds(watch->input) <= now)
+                {
+                    if (core::load_relaxed(&watch->stop) != 0 || test::wall_nanoseconds() > deadline)
+                    {
+                        return;
+                    }
+                    test::sleep_microseconds(100);
+                }
+                uint32_t runs = core::load_relaxed(&watch->runs);
+                while (core::load_relaxed(&watch->runs) - runs < 2)
+                {
+                    if (core::load_relaxed(&watch->stop) != 0 || test::wall_nanoseconds() > deadline)
+                    {
+                        return;
+                    }
+                    test::sleep_microseconds(100);
+                }
+                core::store_relaxed(&_races, core::load_relaxed(&_races) + 1);
+            }
+
             void _watch(void *argument)
             {
                 _watch_t *watch = static_cast<_watch_t *>(argument);
@@ -235,6 +267,10 @@ namespace pyco_script
                     if (now == 0)
                     {
                         continue;
+                    }
+                    if (core::load_relaxed(&_racing) != 0)
+                    {
+                        _arrange_race(watch, now);
                     }
                     if (!timing || runs != watched || now < started)
                     {
@@ -670,6 +706,17 @@ namespace pyco_script
                 return true;
             }
         } // namespace
+
+        void race_the_watch(bool on)
+        {
+            core::store_relaxed(&_races, 0u);
+            core::store_relaxed(&_racing, on ? 1u : 0u);
+        }
+
+        uint32_t races_arranged()
+        {
+            return core::load_relaxed(&_races);
+        }
 
         bool merge(const allocator_t *allocator, target_t target, void *user_data, core::view_t<const seed_t> entries, core::array_t<uint32_t> *kept, uint32_t *reached)
         {

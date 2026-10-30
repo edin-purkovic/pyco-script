@@ -78,6 +78,16 @@ PYCO_SCRIPT_OPERATION(bit_cast, "bit_cast", conversion, numeric, 0, bit_cast)
 PYCO_SCRIPT_OPERATION(step, "step", step, none, TRAP_BUDGET_EXHAUSTED, none)
 PYCO_SCRIPT_OPERATION(call, "call", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
 
+// A struct's slots (005/01 R3): read and written by field paths, never by an address, and evaluated by no evaluator.
+// A write is an effect, kept until M6's passes learn memory; a read is not. `equal_structures` compares field by field
+// in declaration order, each float as IEEE compares it (11 "Equality").
+PYCO_SCRIPT_OPERATION(load, "load", load, none, 0, none)
+PYCO_SCRIPT_OPERATION(store, "store", store, scalars, 0, none)
+PYCO_SCRIPT_OPERATION(copy, "copy", copy, none, 0, none)
+PYCO_SCRIPT_OPERATION(copy_constant, "copy_constant", copy_constant, none, 0, none)
+PYCO_SCRIPT_OPERATION(equal_structures, "equal_structures", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(not_equal_structures, "not_equal_structures", compare, none, 0, none)
+
 // Terminators, each a block's last instruction.
 PYCO_SCRIPT_OPERATION(jump, "jump", jump, none, 0, none)
 PYCO_SCRIPT_OPERATION(branch, "branch", branch, bools, 0, none)

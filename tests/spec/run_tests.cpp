@@ -115,7 +115,7 @@ static bool _append_outcome(core::string_builder_t *out, const spec::compiled_t 
     const interpreter::outcome_t &outcome = compiled->outcome;
     if (outcome.trap == ir::trap_t::none)
     {
-        return core::append(out, core::text("returned ")) && spec::append_results(out, &outcome);
+        return core::append(out, core::text("returned ")) && spec::append_results(out, compiled, &outcome);
     }
     source::position_t position = source::position(&compiled->registry, outcome.range.start);
     return core::append(out, core::text("trapped with ")) && core::append(out, ir::trap_name(outcome.trap)) && core::append(out, core::text(" at ")) &&
@@ -201,7 +201,8 @@ static void _fail_listing(test::context_t *context, const spec::specification_t 
 
 static void every_example_agrees_with_its_tags(test::context_t *context)
 {
-    // V16's accounting, amended by R3: each example passes, is pending, fails or is listed, and the counts are printed.
+    // V16's accounting, amended by R3: each example passes, is pending, fails or is listed, and the counts are printed;
+    // none is pending for the checker (AQ63).
     spec::specification_t specification = {};
     spec::manifest_t manifest = {};
     PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && _read_manifest(context, &specification, &manifest));
@@ -228,6 +229,13 @@ static void every_example_agrees_with_its_tags(test::context_t *context)
         if (spec::fails(verdict) && (judgement.comparison.mismatches.count == 0 || verdict == spec::verdict_t::unaccounted))
         {
             _fail_listing(context, &specification, example, verdict, judgement.compiled.unsupported, judgement.entry);
+        }
+        // Nothing waits for the checker: a code it reports is within the reach from the stage that reports it (AQ63),
+        // so an example tagged with one is compared, never left pending.
+        if (verdict == spec::verdict_t::pending && judgement.comparison.waits_for == spec::phase_t::checker)
+        {
+            const spec::fence_t &fence = specification.fences.data[specification.examples.data[example].fence];
+            fail_at(context, specification.documents.data[fence.document].path, fence.line, core::text("the example waits for the checker: a code it expects is beyond the reach (expectations.cpp's tables)"));
         }
         spec::destroy(&judgement);
     }

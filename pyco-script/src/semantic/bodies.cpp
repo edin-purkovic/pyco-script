@@ -434,8 +434,7 @@ namespace pyco_script
                 _unsupported(checker, feature_t::methods, context.file, _range(context, node));
                 return;
             case syntax::node_kind_t::struct_definition:
-                feature = feature_t::structs;
-                break;
+                break; // E0212 alone: its fields are no one's
             case syntax::node_kind_t::enum_definition:
                 feature = feature_t::enums;
                 break;
@@ -446,7 +445,10 @@ namespace pyco_script
                 feature = feature_t::type_definitions; // an alias, or a distinct type
                 break;
             }
-            _unsupported(checker, feature, context.file, _range(context, node));
+            if (feature != feature_t::none)
+            {
+                _unsupported(checker, feature, context.file, _range(context, node));
+            }
             symbol_row_t row = _local_row(context, symbol_kind_t::local_constant, node, name_node, ERROR_OPERAND);
             row.flags |= SYMBOL_TYPE; // named as a type is
             _declare(checker, context, name_node, row, 0);
@@ -546,6 +548,58 @@ namespace pyco_script
             }
         }
 
+        // Whether a postfix is a name and the plain field selectors after it, `player.position.x`, which 06 lets an
+        // assignment write.
+        static bool _field_path(const _context_t &context, uint32_t node)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            if (_kind(context, syntax::child(context.tree, node, 0)) != syntax::node_kind_t::name)
+            {
+                return false;
+            }
+            for (uint32_t index = 1; index < count; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                if (_kind(context, suffix) != syntax::node_kind_t::selector || syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) != syntax::token_kind_t::dot)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // A field of a variable, or of a field of one, to any depth (06 "Fields"): its type, read as an expression,
+        // when its variable can be written, which is then written, never used (S4); the variable's own error
+        // otherwise, as `_named_target` gives it: E0204 for a constant's, E0507 and E0512 for a parameter's.
+        PYCO_SCRIPT_NOINLINE static type_t _field_target(_checker_t *checker, const _context_t &context, uint32_t target)
+        {
+            uint32_t name = syntax::child(context.tree, target, 0);
+            symbol_t found = _lookup(checker, context, _name(context, name));
+            symbol_t symbol = _meaning(checker, found);
+            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            bool writable = kind == symbol_kind_t::local || (kind == symbol_kind_t::parameter && _row(checker, symbol).mode == parameter_mode_t::mutable_reference);
+            if (!writable)
+            {
+                // The variable's own error, as its name alone would be written, which `_named_target` reports for every
+                // kind but these two, and only when its type is known: one in error (a host's type, M5's) is quiet. The
+                // fields after it are still checked, as a read.
+                bool known = symbol._value != 0 && !same(_row(checker, symbol).type, TYPE_ERROR);
+                if (known || symbol._value == 0)
+                {
+                    PYCO_SCRIPT_UNUSED(_named_target(checker, context, name, 0));
+                }
+                _results_or_value(checker, context, target, TYPE_NONE);
+                return TYPE_ERROR;
+            }
+            uint32_t uses = _row(checker, symbol).uses;
+            _operand_t operand = _results_or_value(checker, context, target, TYPE_NONE);
+            // A write alone, never a use (05 R5): the read the expression counted is taken back.
+            symbol_row_t &row = _row(checker, symbol);
+            row.uses = uses;
+            row.writes++;
+            return operand.type;
+        }
+
         PYCO_SCRIPT_NOINLINE static type_t _target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment)
         {
             switch (_kind(context, target))
@@ -560,9 +614,9 @@ namespace pyco_script
                 break;
             }
             symbol_t module = {0};
-            if (_kind(context, target) == syntax::node_kind_t::postfix && syntax::child_count(context.tree, target) == 2 && _is_qualified(checker, context, target, &module))
+            if (_kind(context, target) == syntax::node_kind_t::postfix && _is_qualified(checker, context, target, &module))
             {
-                // `shapes.LIMIT = 1`: an export, which no assignment reaches.
+                // `shapes.LIMIT = 1`, or a field of one, `shapes.ORIGIN.x = 1`: an export, which no assignment reaches.
                 _use(checker, module);
                 _record_symbol(context, syntax::child(context.tree, target, 0), module);
                 symbol_t reached = _export(checker, context, target, module, true);
@@ -582,8 +636,12 @@ namespace pyco_script
                 }
                 return TYPE_ERROR;
             }
-            // A call, a parenthesized expression, a field or an element (M4's), anything else: checked as an
-            // expression, then not a variable.
+            if (_kind(context, target) == syntax::node_kind_t::postfix && _field_path(context, target))
+            {
+                return _field_target(checker, context, target);
+            }
+            // A call, a parenthesized expression, an element (M4's), anything else: checked as an expression, then not
+            // a variable.
             _operand_t operand = _results_or_value(checker, context, target, TYPE_NONE);
             if (!same(operand.type, TYPE_ERROR))
             {

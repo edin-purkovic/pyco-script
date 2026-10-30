@@ -11,6 +11,11 @@ void the_dump_shows_branches_and_loops(pyco_script::test::context_t *context);
 void the_dump_shows_a_defer_chain(pyco_script::test::context_t *context);
 void the_dump_shows_asserts_and_endless_loops(pyco_script::test::context_t *context);
 
+// ir/structure_tests.cpp: structs' slots as a golden dump, structs run as values, and the verifier's slot rules.
+void the_dump_shows_slots_and_their_operations(pyco_script::test::context_t *context);
+void structs_run_as_values(pyco_script::test::context_t *context);
+void the_verifier_holds_slots_and_accesses(pyco_script::test::context_t *context);
+
 // ir/interpreter_tests.cpp: the builder's IR run, the host's limits, and two runs compared.
 void the_interpreter_runs_what_the_builder_makes(pyco_script::test::context_t *context);
 void the_limits_count_as_the_source_writes(pyco_script::test::context_t *context);

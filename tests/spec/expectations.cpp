@@ -78,7 +78,9 @@ namespace pyco_script
         }
 
         // The codes the checker reports where every place they arise is checked (plans/003 04 K1): at 05's end, every
-        // code of chapters 02-05 and 17 that M3 reports, its warnings included, 20's two and E9902 (05 R7).
+        // code of chapters 02-05 and 17 that M3 reports, its warnings included, 20's two and E9902 (05 R7); from
+        // 005/01-1, 06's codes for structs, E1709 for a private struct in a public face, and the limits E9914 and E9915
+        // (AQ63).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -109,6 +111,15 @@ namespace pyco_script
             case code_t::e2006:
             case code_t::e2007:
             case code_t::e9902:
+            case code_t::e0601:
+            case code_t::e0603:
+            case code_t::e0604:
+            case code_t::e0605:
+            case code_t::e0606:
+            case code_t::e0607:
+            case code_t::e1709:
+            case code_t::e9914:
+            case code_t::e9915:
                 return true;
             default:
                 return false;
@@ -236,7 +247,7 @@ namespace pyco_script
             {
                 return false;
             }
-            if (built.lacking != 0)
+            if (built.lacking != 0 && !compiled->interpreted)
             {
                 return core::append(&compiled->internal, core::text("bytecode lacks a capability the program uses: ")) && core::append(&compiled->internal, ir::capability_name(built.lacking));
             }
@@ -270,7 +281,7 @@ namespace pyco_script
             bool kept = interpreter::same(&compiled->outcome, &compiled->optimized, &difference) ||
                         (core::append(&compiled->internal, core::text("the optimized run differs from O0's: ")) && core::append(&compiled->internal, core::view(&difference)));
             core::destroy(&difference.bytes);
-            if (!kept || compiled->internal.bytes.count > 0)
+            if (!kept || compiled->internal.bytes.count > 0 || compiled->interpreted)
             {
                 return kept;
             }
@@ -340,6 +351,17 @@ namespace pyco_script
                 return core::append(&compiled->internal, core::text("the run reached a function that was not built"));
             }
             compiled->ran = true;
+            // A program bytecode can't run yet, a struct's (005/01 R16), is judged by the interpreter alone.
+            ir::capabilities_t used = {};
+            if (!ir::check_capabilities(&compiled->ir, ir::CAPABILITIES_BYTECODE, &used))
+            {
+                return false;
+            }
+            compiled->interpreted = used.lacking == ir::CAPABILITY_STRUCTURES;
+            if (compiled->interpreted)
+            {
+                return _run_optimized(compiled);
+            }
             if (!_run_bytecode(compiled, &compiled->outcome, "the program's bytecode at O0: ", &compiled->bytecode) || (compiled->internal.bytes.count == 0 && !_run_vm(compiled)))
             {
                 return false;
@@ -360,6 +382,7 @@ namespace pyco_script
             compiled->unsupported = {};
             compiled->ir = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .modes = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
             compiled->ran = false;
+            compiled->interpreted = false;
             compiled->outcome = {.allocator = allocator};
             compiled->vm_results = {.allocator = allocator};
             compiled->vm_trap = bytecode::trap_t::none;
@@ -456,42 +479,98 @@ namespace pyco_script
             return clean;
         }
 
-        bool append_results(core::string_builder_t *out, const interpreter::outcome_t *outcome)
+        bool append_results(core::string_builder_t *out, const compiled_t *compiled, const interpreter::outcome_t *outcome)
         {
-            return append_results(out, core::view(&outcome->results), core::view(&outcome->types));
+            return append_results(out, compiled, core::view(&outcome->results), core::view(&outcome->types));
         }
 
-        bool append_results(core::string_builder_t *out, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types)
+        // A scalar's bits in 03's text form.
+        static bool _append_scalar(core::string_builder_t *out, uint64_t bits, ir::type_t type)
+        {
+            if (ir::same(type, ir::TYPE_BOOL))
+            {
+                return core::append(out, core::text(bits ? "true" : "false"));
+            }
+            if (ir::same(type, ir::TYPE_FLOAT32))
+            {
+                return core::append_float(out, core::float32_of(static_cast<uint32_t>(bits)));
+            }
+            if (ir::same(type, ir::TYPE_FLOAT64))
+            {
+                return core::append_float(out, core::float64_of(bits));
+            }
+            if (ir::is_signed(type))
+            {
+                return core::append_integer(out, static_cast<int64_t>(bits));
+            }
+            return core::append_unsigned(out, bits);
+        }
+
+        // A struct type's name as 10 writes it: its module's path first when the module is not the root.
+        static bool _append_structure_name(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type)
+        {
+            const semantic::symbol_row_t &row = semantic::symbol(&compiled->model, ir::structure(&compiled->ir, type).symbol);
+            bool written = row.module == 0 || (core::append(out, compiled->program.modules.data[row.module].path) && core::append(out, core::text(".")));
+            return written && core::append(out, core::text_of(&compiled->interner, row.name));
+        }
+
+        // A struct's scalars from `*leaf` on in 10's form, `point { .x = 1, .y = 2 }`, a field of a struct its own:
+        // on a stack of the struct and its next field, whatever the nesting's depth.
+        static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, uint32_t *leaf)
+        {
+            struct open_t
+            {
+                ir::type_t type;
+                uint32_t next;
+            };
+            core::array_t<open_t> open = {.allocator = compiled->allocator};
+            bool written = core::push(&open, {.type = type, .next = 0});
+            while (written && open.count > 0)
+            {
+                open_t &top = open.data[open.count - 1];
+                const ir::structure_t &row = ir::structure(&compiled->ir, top.type);
+                if (top.next == 0)
+                {
+                    written = _append_structure_name(out, compiled, top.type) && core::append(out, core::text(" {"));
+                }
+                if (written && top.next == row.field_count)
+                {
+                    written = core::append(out, row.field_count == 0 ? core::text("}") : core::text(" }"));
+                    open.count--;
+                    continue;
+                }
+                const semantic::symbol_row_t &field = semantic::symbol(&compiled->model, {row.symbol._value + 1 + top.next});
+                ir::type_t held = compiled->ir.fields.data[row.first_field + top.next];
+                written = written && core::append(out, top.next == 0 ? core::text(" .") : core::text(", .")) && core::append(out, core::text_of(&compiled->interner, field.name)) && core::append(out, core::text(" = "));
+                top.next++;
+                if (written && ir::is_structure(held))
+                {
+                    written = core::push(&open, {.type = held, .next = 0});
+                }
+                else if (written)
+                {
+                    written = *leaf < results.count && _append_scalar(out, results.data[(*leaf)++], held);
+                }
+            }
+            core::destroy(&open);
+            return written;
+        }
+
+        bool append_results(core::string_builder_t *out, const compiled_t *compiled, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types)
         {
             bool written = true;
-            for (uint32_t index = 0; index < results.count && written; index++)
+            uint32_t leaf = 0;
+            for (uint32_t index = 0; index < types.count && written; index++)
             {
-                uint64_t bits = results.data[index];
                 ir::type_t type = types.data[index];
                 written = index == 0 || core::append(out, core::text(", "));
-                if (!written)
+                if (written && ir::is_structure(type))
                 {
-                    break;
+                    written = _append_structure(out, compiled, type, results, &leaf);
                 }
-                if (ir::same(type, ir::TYPE_BOOL))
+                else if (written)
                 {
-                    written = core::append(out, core::text(bits ? "true" : "false"));
-                }
-                else if (ir::same(type, ir::TYPE_FLOAT32))
-                {
-                    written = core::append_float(out, core::float32_of(static_cast<uint32_t>(bits)));
-                }
-                else if (ir::same(type, ir::TYPE_FLOAT64))
-                {
-                    written = core::append_float(out, core::float64_of(bits));
-                }
-                else if (ir::is_signed(type))
-                {
-                    written = core::append_integer(out, static_cast<int64_t>(bits));
-                }
-                else
-                {
-                    written = core::append_unsigned(out, bits);
+                    written = leaf < results.count && _append_scalar(out, results.data[leaf++], type);
                 }
             }
             return written;
@@ -596,29 +675,32 @@ namespace pyco_script
             return line;
         }
 
-        // Whether the VM's run meets a value or trap tag.
+        // Whether the judged run meets a value or trap tag: the VM's, or an interpreted program's interpreter's.
         static bool _meets(const specification_t *specification, const compiled_t *compiled, const tag_t &expected, bool *met)
         {
+            bool trapped = compiled->interpreted ? compiled->outcome.trap != ir::trap_t::none : compiled->vm_trap != bytecode::trap_t::none;
             if (expected.kind == tag_kind_t::value)
             {
-                if (compiled->vm_trap != bytecode::trap_t::none)
+                if (trapped)
                 {
                     *met = false;
                     return true;
                 }
                 core::string_builder_t written = {.bytes = {.allocator = compiled->allocator}};
-                bool kept = append_results(&written, core::view(&compiled->vm_results), core::view(&compiled->outcome.types));
+                core::view_t<const uint64_t> results = compiled->interpreted ? core::view(&compiled->outcome.results) : core::view(&compiled->vm_results);
+                bool kept = append_results(&written, compiled, results, core::view(&compiled->outcome.types));
                 *met = kept && core::equal(core::view(&written), expected.text);
                 core::destroy(&written.bytes);
                 return kept;
             }
             // A trap of the tag's name at an operation on its line (README "Examples").
-            if (compiled->vm_trap == bytecode::trap_t::none || !core::equal(bytecode::trap_name(compiled->vm_trap), expected.text))
+            core::string_view_t name = compiled->interpreted ? ir::trap_name(compiled->outcome.trap) : bytecode::trap_name(compiled->vm_trap);
+            if (!trapped || !core::equal(name, expected.text))
             {
                 *met = false;
                 return true;
             }
-            source::position_t position = source::position(&compiled->registry, compiled->vm_range.start);
+            source::position_t position = source::position(&compiled->registry, compiled->interpreted ? compiled->outcome.range.start : compiled->vm_range.start);
             uint32_t file = position.file < compiled->example_files.count ? compiled->example_files.data[position.file] : UINT32_MAX;
             *met = file == expected.file && position.line == _line_in(specification->files.data[expected.file].text, expected.at);
             return true;

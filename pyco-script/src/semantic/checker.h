@@ -150,13 +150,19 @@ namespace pyco_script
             core::hash_map_t<uint64_t, _declaration_t> declarations;
         };
 
-        // How one call passes one variable by reference, for E0511: two `&mutable` arguments, or one and a `&`
-        // parameter, may not name the same variable. Kept by the call's serial, so each argument asks a map, never the
-        // call's other arguments (003-05-2's AL2 sweep).
-        struct _referenced_t
+        // A path an argument of a call whose arguments are still being checked passes by reference, for E0511 (05 and
+        // 11 "Exclusivity", AQ60): its variable, then the fields after it. Held until its call's arguments are checked,
+        // so a later argument of the call, or of a call around it, is compared with it. A variable's held paths are a
+        // chain from the last, so an argument compares only paths of its own variable (003-05-2's AL2 sweep).
+        struct _held_t
         {
-            uint32_t first;         // the first argument node passing it by reference
-            uint32_t first_mutable; // the first passing it as `&mutable`, 0 for none
+            symbol_t variable;
+            uint32_t first_field; // in the checker's `held_fields`
+            uint32_t field_count;
+            uint32_t node;   // the argument, where a label names it
+            uint32_t serial; // its call's
+            bool mutable_reference;
+            uint32_t previous; // the variable's held path before it, plus 1; 0 for none
         };
 
         // A name a parameter of the function whose signature is being checked took, for E0201 between two of its
@@ -240,8 +246,12 @@ namespace pyco_script
             core::array_t<bool> siblings_read;                             // each sibling directory's, once its files are read
             core::hash_map_t<uint64_t, core::string_view_t> sibling_names; // a directory and a name to the first file defining it
             core::hash_map_t<core::name_t, _parameter_name_t> parameter_names;
-            uint32_t calls;                                       // the calls checked so far, each one's serial
-            core::hash_map_t<uint64_t, _referenced_t> referenced; // a call's serial and a variable it passes by reference
+            uint32_t calls;                                 // the calls checked so far, each one's serial
+            core::array_t<_held_t> held;                    // the open calls' paths passed by reference, in argument order
+            core::array_t<uint32_t> held_fields;            // their fields, each path's a run
+            core::hash_map_t<uint32_t, uint32_t> held_last; // a variable's last held path, plus 1
+            core::hash_map_t<uint64_t, symbol_t> fields;    // a struct's symbol and a field's name to the field (005/01 R1)
+            core::hash_map_t<uint64_t, bool> method_types;  // a module and a type's name that a method definition names
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -362,6 +372,16 @@ namespace pyco_script
         bool _denotes_type(_checker_t *checker, const _context_t &context, uint32_t right);
         // The type of a call that returns nothing: no results.
         type_t _no_results(_checker_t *checker);
+        // A struct's field of `name`, or 0: one lookup (005/01 R1).
+        symbol_t _field(const _checker_t *checker, symbol_t structure, core::name_t name);
+        // The struct a struct type's symbol is.
+        symbol_t _structure_of(const _checker_t *checker, type_t type);
+        // E0604 at `range` for `name`, which `type` does not have, with a note naming its nearest field, if any.
+        void _no_member(_checker_t *checker, uint32_t file, type_t type, core::string_view_t name, source::range_t range);
+        // Whether a struct has a method definition, stage 02's: a name it does not have as a field may be a method.
+        bool _has_methods(const _checker_t *checker, symbol_t structure);
+        // A field's default's node, or 0 when it has none.
+        uint32_t _default_node(const _checker_t *checker, symbol_t field);
 
         // ---- bodies.cpp ---------------------------------------------------------------------------------------------
 
@@ -394,6 +414,9 @@ namespace pyco_script
         _operand_t _constant_value(_checker_t *checker, const _context_t &context, uint32_t definition);
         // Gives every untyped float constant that nothing uses its default type, which stands in for a use (C4).
         void _finish_untyped_floats(_checker_t *checker);
+        // `T{}`'s value (06 "Default values"): a scalar's zero, and a struct's every field at its default, each field
+        // resolved already; 0 for a type in error, or one of whose fields is.
+        value_t _default_value(_checker_t *checker, type_t type);
 
         // ---- expressions.cpp ----------------------------------------------------------------------------------------
 
@@ -443,6 +466,8 @@ namespace pyco_script
         _operator_t _operator_of(syntax::token_kind_t kind);
 
         value_t _typed_value(_checker_t *checker, type_t type, uint64_t bits);
+        // A struct's value, its fields' values in declaration order, each typed already (06, 005/01 R2).
+        value_t _structure_value(_checker_t *checker, type_t type, core::view_t<const value_t> fields);
         value_t _integer_value(_checker_t *checker, const core::exact_integer_t &integer);
         value_t _float_value(_checker_t *checker, float32_t as_float32, float64_t as_float64, const _float_detail_t &detail);
         const constant_t &_constant(const _checker_t *checker, value_t value);

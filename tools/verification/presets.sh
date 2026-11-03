@@ -7,8 +7,8 @@
 # One preset at a time, alone (CLAUDE.md: they time things).
 # Usage: bash tools/verification/presets.sh <log directory> <title> [suite argument...], e.g. --case-seconds=0.
 # SUITES="api ..." runs those suites alone, without the stacks, and CTEST_REGEX limits ctest to its entries.
-# The log directory holds every log; build/<preset> is the repository's own. Crash reports are counted by our
-# binaries' exact names.
+# The log directory holds every log, the summary as presets.log; build/<preset> is the repository's own. Crash reports
+# are counted by our binaries' exact names.
 set -u
 mkdir -p "$1" || exit 1
 LOGS=$(cd "$1" && pwd); TITLE="$2"; shift 2; extra=("$@")
@@ -28,7 +28,8 @@ reap() {
     [ "$left" != "0" ] && pkill -9 -f "^$path" && echo "  $left process(es) of $path left behind, killed"
     return 0
 }
-exec > >(stamp) 2>&1
+# The summary, each line stamped, to stdout and to presets.log in the log directory, so its figures are in a file.
+exec > >(stamp | tee -a "$LOGS/presets.log") 2>&1
 echo "RUN BEGINS: the presets, $TITLE, this log; $(tail -1 "$LOGS/preflight.log"); suites given --case-times ${extra[*]:-}"
 echo "crash reports before: $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')"
 for preset in debug dev release sanitize debug-switch fuzz; do

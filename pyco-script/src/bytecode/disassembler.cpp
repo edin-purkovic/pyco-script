@@ -82,6 +82,44 @@ namespace pyco_script
             return true;
         }
 
+        // A memory row's place, `[frame + 8]` or `[r2 + 4]`, after its type when `typed`: `int32 [frame + 8]`, a type
+        // past them as a number, 255 too (AQ68: address_of is untyped by its row, never by a type byte).
+        static void _place(_disassembly_t *disassembly, bool typed, uint8_t type_byte, int32_t base, uint32_t offset)
+        {
+            type_t type = type_t::int64;
+            if (typed)
+            {
+                if (_type_of(type_byte, &type))
+                {
+                    _text(disassembly, type_name(type));
+                }
+                else
+                {
+                    _text(disassembly, core::text("type "));
+                    _unsigned(disassembly, type_byte);
+                }
+                _text(disassembly, core::text(" "));
+            }
+            _text(disassembly, core::text("["));
+            if (base < 0)
+            {
+                _text(disassembly, core::text("frame"));
+            }
+            else
+            {
+                _register(disassembly, static_cast<uint8_t>(base));
+            }
+            _text(disassembly, core::text(" + "));
+            _unsigned(disassembly, offset);
+            _text(disassembly, core::text("]"));
+        }
+
+        static void _record_of(_disassembly_t *disassembly, const instruction_t &instruction)
+        {
+            _text(disassembly, core::text(", record "));
+            _unsigned(disassembly, record_of(instruction));
+        }
+
         static void _operands(_disassembly_t *disassembly, uint32_t function_index, const function_t &shown, const instruction_t &instruction, uint32_t at, uint32_t words)
         {
             const opcode_info_t &info = opcode_info(instruction.opcode);
@@ -198,6 +236,67 @@ namespace pyco_script
                 _unsigned(disassembly, instruction.c);
                 _text(disassembly, core::text(" out"));
                 return;
+            case format_t::frame_load:
+            case format_t::through_load:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                if (info.format == format_t::frame_load)
+                {
+                    _place(disassembly, true, instruction.b, -1, instruction.word);
+                }
+                else
+                {
+                    _place(disassembly, true, instruction.c, instruction.b, instruction.word);
+                }
+                return;
+            case format_t::frame_store:
+            case format_t::through_store:
+                _text(disassembly, core::text(" "));
+                if (info.format == format_t::frame_store)
+                {
+                    _place(disassembly, true, instruction.b, -1, instruction.word);
+                }
+                else
+                {
+                    _place(disassembly, true, instruction.c, instruction.b, instruction.word);
+                }
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.a);
+                return;
+            case format_t::address_of:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _place(disassembly, false, 0, -1, instruction.word);
+                return;
+            case format_t::memory_copy:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _record_of(disassembly, instruction);
+                return;
+            case format_t::memory_zero:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _record_of(disassembly, instruction);
+                return;
+            case format_t::memory_constant:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", struct constant "));
+                _unsigned(disassembly, instruction.word);
+                return;
+            case format_t::memory_compare:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.c);
+                _record_of(disassembly, instruction);
+                return;
             case format_t::return_values:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
@@ -263,9 +362,9 @@ namespace pyco_script
                 }
                 uint8_t byte = static_cast<uint8_t>(types.data[index]);
                 type_t type = type_t::int64;
-                if (_type_of(byte, &type))
+                if (_type_of(byte, &type) || types.data[index] == type_t::address)
                 {
-                    _text(disassembly, type_name(type));
+                    _text(disassembly, type_name(types.data[index]));
                 }
                 else
                 {
@@ -296,8 +395,50 @@ namespace pyco_script
             }
             _text(disassembly, core::text(", frame "));
             _unsigned(disassembly, shown.frame_size);
+            if (shown.memory_size > 0)
+            {
+                _text(disassembly, core::text(", memory "));
+                _unsigned(disassembly, shown.memory_size);
+            }
             _position(disassembly, shown.name_range);
             _text(disassembly, core::text("\n"));
+            // Its slots (plans/005-data 01 R17): `slot 0: memory, record 1 at 16`, `slot 2: result 0, record 0`.
+            static const char *const KINDS[] = {"memory", "parameter", "result"};
+            for (uint32_t slot = 0; slot < shown.slots.count; slot++)
+            {
+                const slot_t &held = shown.slots.data[slot];
+                uint32_t kind = static_cast<uint32_t>(held.kind);
+                _text(disassembly, core::text("  slot "));
+                _unsigned(disassembly, slot);
+                _text(disassembly, core::text(": "));
+                if (kind >= SLOT_KIND_COUNT)
+                {
+                    // A kind past them as a number, its place named, since what a place means is its kind's (AQ68):
+                    // `slot 1: kind 7, record 0, place 8`.
+                    _text(disassembly, core::text("kind "));
+                    _unsigned(disassembly, kind);
+                    _text(disassembly, core::text(", record "));
+                    _unsigned(disassembly, held.record);
+                    _text(disassembly, core::text(", place "));
+                    _unsigned(disassembly, held.place);
+                    _text(disassembly, core::text("\n"));
+                    continue;
+                }
+                _text(disassembly, core::text(KINDS[kind]));
+                if (held.kind != slot_kind_t::memory)
+                {
+                    _text(disassembly, core::text(" "));
+                    _unsigned(disassembly, held.place);
+                }
+                _text(disassembly, core::text(", record "));
+                _unsigned(disassembly, held.record);
+                if (held.kind == slot_kind_t::memory)
+                {
+                    _text(disassembly, core::text(" at "));
+                    _unsigned(disassembly, held.place);
+                }
+                _text(disassembly, core::text("\n"));
+            }
             for (uint32_t constant = 0; constant < shown.constants.count; constant++)
             {
                 _text(disassembly, core::text("  constant "));
@@ -350,9 +491,58 @@ namespace pyco_script
             return true;
         }
 
+        // The records and the struct constants (plans/005-data 01 R17): `record 1: record 0, float64, bool`, and
+        // `struct constant 0: record 0, 01 00 00 00 02 00 00 00`.
+        static void _records(_disassembly_t *disassembly)
+        {
+            for (uint32_t index = 0; index < record_count(disassembly->program); index++)
+            {
+                core::view_t<const uint32_t> fields = record(disassembly->program, index).fields;
+                _text(disassembly, core::text("record "));
+                _unsigned(disassembly, index);
+                _text(disassembly, core::text(":"));
+                for (uint32_t field = 0; field < fields.count; field++)
+                {
+                    _text(disassembly, core::text(field == 0 ? " " : ", "));
+                    uint32_t type = fields.data[field];
+                    if (type < TYPE_COUNT)
+                    {
+                        _text(disassembly, type_name(static_cast<type_t>(type)));
+                    }
+                    else if (type >= RECORD_BASE)
+                    {
+                        _text(disassembly, core::text("record "));
+                        _unsigned(disassembly, type - RECORD_BASE);
+                    }
+                    else
+                    {
+                        _text(disassembly, core::text("type "));
+                        _unsigned(disassembly, type);
+                    }
+                }
+                _text(disassembly, core::text("\n"));
+            }
+            for (uint32_t index = 0; index < memory_constant_count(disassembly->program); index++)
+            {
+                memory_constant_t constant = memory_constant(disassembly->program, index);
+                _text(disassembly, core::text("struct constant "));
+                _unsigned(disassembly, index);
+                _text(disassembly, core::text(": record "));
+                _unsigned(disassembly, constant.record);
+                _text(disassembly, core::text(","));
+                for (uint32_t byte = 0; byte < constant.bytes.count; byte++)
+                {
+                    _text(disassembly, core::text(" "));
+                    disassembly->kept = disassembly->kept && core::append_unsigned(disassembly->out, constant.bytes.data[byte], {.base = 16, .width = 2, .zero_pad = true});
+                }
+                _text(disassembly, core::text("\n"));
+            }
+        }
+
         bool disassemble(const program_t *program, const source::registry_t *registry, core::string_builder_t *out)
         {
             _disassembly_t disassembly = {.program = program, .registry = registry, .out = out, .kept = true};
+            _records(&disassembly);
             bool decoded = true;
             for (uint32_t index = 0; index < function_count(program) && disassembly.kept && decoded; index++)
             {

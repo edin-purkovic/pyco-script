@@ -11,7 +11,7 @@
 
 // build_unverified() of the bytecode suite's, then verified into `program`, its scratch from the heap; false when an
 // allocator refused, a limit was passed, or the verifier rejected it, which is printed with its rule and place.
-bool verify_hand(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::verified_program_t *program);
+bool verify_hand(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::verified_program_t *program, const hand_memory_t *memory = nullptr);
 // `text`, its one file main.pyco with `main` required, built into the IR, optimized when asked, and generated into
 // `program`, with debug info when asked; false, printed, when any step did not hold. The caller destroys both.
 bool generate_text(pyco_script::test::context_t *context, const char *text, bool optimized, bool debug, built_program_t *built, pyco_script::bytecode::verified_program_t *program);
@@ -24,6 +24,13 @@ bool vm_runs_alike(pyco_script::test::context_t *context, const pyco_script::byt
 // row_tests.cpp: the VM's dispatch against the table, and every row of it held to the evaluator on samples.
 void the_vms_codes_are_the_tables(pyco_script::test::context_t *context);
 void every_row_runs_as_the_evaluator_runs_it(pyco_script::test::context_t *context);
+
+// memory_tests.cpp: the frames' memory, on the bytecode suite's struct program.
+void struct_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
+void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::context_t *context);
+void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
+void narrow_fields_load_as_the_evaluator_loads_them(pyco_script::test::context_t *context);
+void plain_records_compare_every_byte(pyco_script::test::context_t *context);
 // Each engine's worst cost of a step, `--step-costs` (row_tests.cpp, limit_tests.cpp): the most nanoseconds of this
 // thread's processor time, and what took it.
 struct step_cost_t

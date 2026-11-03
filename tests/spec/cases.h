@@ -78,6 +78,8 @@ void sources_fuzzed_by_coverage(pyco_script::test::context_t *context);
 // engine on it.
 void bytecode_survives_mutated_programs(pyco_script::test::context_t *context);
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size);
+// The verifier's verdict on a block's bytes, as fuzz_block verifies them (AQ73); false when the copy was refused.
+bool block_verdict(const uint8_t *data, size_t size, pyco_script::bytecode::verified_t *verified, pyco_script::bytecode::rule_t *rule);
 size_t mutate_block(void *user_data, pyco_script::test::random_t *random, uint8_t *data, size_t size, size_t capacity);
 
 // coverage_runs.cpp: the coverage-guided targets' long runs (plans/003 10 R21), by options the suite's main takes
@@ -105,5 +107,6 @@ bool coverage_option(const char *program, const char *argument);
 // file run through its target every time.
 void the_block_corpus_still_holds(pyco_script::test::context_t *context);
 void the_source_corpus_still_holds(pyco_script::test::context_t *context);
+void a_block_that_lost_its_verdict_fails(pyco_script::test::context_t *context);
 void run_coverage_target(pyco_script::test::context_t *context, const char *case_name, pyco_script::fuzzer::target_t target, pyco_script::fuzzer::options_t options, pyco_script::core::view_t<const pyco_script::fuzzer::seed_t> seeds);
 void blocks_fuzzed_by_coverage(pyco_script::test::context_t *context);

@@ -1608,12 +1608,14 @@ namespace pyco_script
             return place;
         }
 
-        // A struct `if c then a else b` (04): a temporary each arm is copied into.
+        // A struct `if c then a else b` (04): a temporary each arm is copied into, zeroed before the first condition,
+        // so a whole write of it dominates its read after the merge (005/01 R18).
         PYCO_SCRIPT_NOINLINE static _place_t _ternary_place(_builder_t *builder, uint32_t node, type_t type)
         {
             uint32_t count = _count(builder, node);
             source::range_t range = _range(builder, node);
             _place_t result = _temporary(builder, type);
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &result, 1);
             _range_t variables = _written(builder, node);
             uint32_t merge = _join(builder, builder->region, variables, 0, TYPE_NONE, 0);
             uint32_t selection = UINT32_MAX;

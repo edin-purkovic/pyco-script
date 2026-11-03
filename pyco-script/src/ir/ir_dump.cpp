@@ -189,6 +189,7 @@ namespace pyco_script
                 break;
             case form_t::load:
             case form_t::copy:
+            case form_t::zero:
             case form_t::compare:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0);
                 break;

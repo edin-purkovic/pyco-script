@@ -6,6 +6,8 @@
 #include "cases.h"
 #include "programs.h"
 
+#include <pyco-script/src/bytecode/bytecode.h> // RECORD_DEPTH_MAXIMUM, the checker's and the loader's (R21)
+
 #include <stdio.h>
 
 using namespace pyco_script;
@@ -258,4 +260,24 @@ void struct_limits_are_reported(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, "E9915 main.pyco:29 `s28`\n", "doubling structs"));
     destroy_program(&compiled);
     core::destroy(&text.bytes);
+    // R21: s0 holds an int and each s<n> the one before, so s<n> is n + 1 deep. A chain to s63 compiles, 64 deep; to
+    // s64 it is E9918 once, at s64, its holders quiet.
+    for (uint32_t last = bytecode::RECORD_DEPTH_MAXIMUM - 1; last <= bytecode::RECORD_DEPTH_MAXIMUM + 1; last++)
+    {
+        core::string_builder_t chain = {.bytes = {.allocator = context->allocator}};
+        bool chained = core::append(&chain, core::text("s0 :: struct { x int }\n"));
+        for (uint32_t level = 1; level <= last && chained; level++)
+        {
+            chained = core::append_byte(&chain, 's') && core::append_unsigned(&chain, level) && core::append(&chain, core::text(" :: struct { held s")) && core::append_unsigned(&chain, level - 1) && core::append(&chain, core::text(" }\n"));
+        }
+        chained = chained && core::append(&chain, core::text("\nmain :: function() int {\n    deep := s")) && core::append_unsigned(&chain, last) && core::append(&chain, core::text("{}\n    return if deep == deep then 0 else 1\n}\n")) && core::append_byte(&chain, '\0');
+        PYCO_SCRIPT_REQUIRE(context, chained);
+        const program_file_t chain_files[] = {{"main.pyco", chain.bytes.data}};
+        compiled_program_t nested = {};
+        compile_program(context->allocator, context->allocator, chain_files, 1, "main", &nested);
+        const char *listing = last < bytecode::RECORD_DEPTH_MAXIMUM ? "" : "E9918 main.pyco:65 `s64`\n";
+        PYCO_SCRIPT_CHECK(context, lists_as(context, &nested, listing, last < bytecode::RECORD_DEPTH_MAXIMUM ? "structs 64 deep" : "structs past 64 deep"));
+        destroy_program(&nested);
+        core::destroy(&chain.bytes);
+    }
 }

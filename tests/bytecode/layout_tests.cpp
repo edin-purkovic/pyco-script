@@ -216,3 +216,99 @@ void layouts_are_cpps(test::context_t *context)
     bytecode::layout_t huge = bytecode::lay_out({HUGE, 3}, offsets);
     PYCO_SCRIPT_CHECK(context, huge.size == UINT64_MAX && huge.alignment == 8 && offsets[0] == 0 && offsets[1] == UINT64_MAX && offsets[2] == UINT64_MAX);
 }
+
+void records_lay_out_as_cpp_and_lay_out_do(test::context_t *context)
+{
+    // R6's one routine: the structs above as a program's records, the loader's `lay_out_records` giving each record's
+    // layout and each field's offset as C++ does, and as `lay_out` does over the same fields' layouts, depth included.
+    using bytecode::type_t;
+    constexpr uint32_t R = bytecode::RECORD_BASE;
+    auto scalar = [](type_t type) { return static_cast<uint32_t>(type); };
+    const uint32_t EMPTY_FIRST[] = {R + 0, scalar(type_t::int64)};
+    const uint32_t EMPTY_BETWEEN[] = {scalar(type_t::int32), R + 0, scalar(type_t::int32)};
+    const uint32_t EMPTY_LAST[] = {scalar(type_t::int64), R + 0};
+    const uint32_t EMPTIES[] = {R + 0, R + 0};
+    const uint32_t BOOL_BETWEEN[] = {scalar(type_t::int64), scalar(type_t::boolean), scalar(type_t::int64)};
+    const uint32_t INT8_BETWEEN[] = {scalar(type_t::int64), scalar(type_t::int8), scalar(type_t::int64)};
+    const uint32_t FLOAT64_AFTER[] = {scalar(type_t::int32), scalar(type_t::float64)};
+    const uint32_t INNER[] = {scalar(type_t::int8), scalar(type_t::float64)};
+    const uint32_t RAISED[] = {scalar(type_t::int8), R + 8, scalar(type_t::int16)};
+    const uint32_t PADDED[] = {scalar(type_t::int64), scalar(type_t::int8)};
+    const uint32_t AFTER_PADDING[] = {R + 10, scalar(type_t::int8)};
+    const uint32_t DEEP[] = {R + 9, R + 0, scalar(type_t::float32)};
+    const uint32_t EVERY_SCALAR[] = {scalar(type_t::boolean), scalar(type_t::int16), scalar(type_t::uint8), scalar(type_t::uint32), scalar(type_t::float32), scalar(type_t::uint64),
+                                     scalar(type_t::int8),    scalar(type_t::uint16), scalar(type_t::int32), scalar(type_t::float64), scalar(type_t::int64)};
+    struct row_t
+    {
+        const char *name;
+        core::view_t<const uint32_t> fields;
+        size_t size;
+        size_t alignment;
+        size_t offsets[11];
+    };
+    const row_t ROWS[] = {
+        {"an empty struct", {nullptr, 0}, sizeof(_empty_t), alignof(_empty_t), {}},
+        {"an empty struct first", {EMPTY_FIRST, 2}, sizeof(_empty_first_t), alignof(_empty_first_t), {offsetof(_empty_first_t, empty), offsetof(_empty_first_t, value)}},
+        {"an empty struct between", {EMPTY_BETWEEN, 3}, sizeof(_empty_between_t), alignof(_empty_between_t), {offsetof(_empty_between_t, first), offsetof(_empty_between_t, empty), offsetof(_empty_between_t, second)}},
+        {"an empty struct last", {EMPTY_LAST, 2}, sizeof(_empty_last_t), alignof(_empty_last_t), {offsetof(_empty_last_t, value), offsetof(_empty_last_t, empty)}},
+        {"two empty structs", {EMPTIES, 2}, sizeof(_empties_t), alignof(_empties_t), {offsetof(_empties_t, first), offsetof(_empties_t, second)}},
+        {"a bool between int64s", {BOOL_BETWEEN, 3}, sizeof(_bool_between_t), alignof(_bool_between_t), {offsetof(_bool_between_t, first), offsetof(_bool_between_t, flag), offsetof(_bool_between_t, second)}},
+        {"an int8 between int64s", {INT8_BETWEEN, 3}, sizeof(_int8_between_t), alignof(_int8_between_t), {offsetof(_int8_between_t, first), offsetof(_int8_between_t, small), offsetof(_int8_between_t, second)}},
+        {"a float64 after an int32", {FLOAT64_AFTER, 2}, sizeof(_float64_after_t), alignof(_float64_after_t), {offsetof(_float64_after_t, first), offsetof(_float64_after_t, second)}},
+        {"the inner struct", {INNER, 2}, sizeof(_inner_t), alignof(_inner_t), {offsetof(_inner_t, small), offsetof(_inner_t, wide)}},
+        {"an alignment raised by a nested struct", {RAISED, 3}, sizeof(_raised_t), alignof(_raised_t), {offsetof(_raised_t, first), offsetof(_raised_t, inner), offsetof(_raised_t, last)}},
+        {"a struct with tail padding", {PADDED, 2}, sizeof(_padded_t), alignof(_padded_t), {offsetof(_padded_t, wide), offsetof(_padded_t, small)}},
+        {"a field after tail padding", {AFTER_PADDING, 2}, sizeof(_after_padding_t), alignof(_after_padding_t), {offsetof(_after_padding_t, padded), offsetof(_after_padding_t, small)}},
+        {"three levels", {DEEP, 3}, sizeof(_deep_t), alignof(_deep_t), {offsetof(_deep_t, raised), offsetof(_deep_t, empty), offsetof(_deep_t, last)}},
+        {"every scalar",
+         {EVERY_SCALAR, 11},
+         sizeof(_every_scalar_t),
+         alignof(_every_scalar_t),
+         {offsetof(_every_scalar_t, flag), offsetof(_every_scalar_t, a), offsetof(_every_scalar_t, b), offsetof(_every_scalar_t, c), offsetof(_every_scalar_t, d), offsetof(_every_scalar_t, e), offsetof(_every_scalar_t, f),
+          offsetof(_every_scalar_t, g), offsetof(_every_scalar_t, h), offsetof(_every_scalar_t, i), offsetof(_every_scalar_t, j)}},
+    };
+    constexpr uint32_t COUNT = PYCO_SCRIPT_COUNT_OF(ROWS);
+    hand_record_t records[COUNT] = {};
+    uint32_t fields = 0;
+    for (uint32_t index = 0; index < COUNT; index++)
+    {
+        records[index] = {ROWS[index].fields};
+        fields += ROWS[index].fields.count;
+    }
+    const hand_memory_t memory = {{records, COUNT}, {}};
+    const bytecode::instruction_t nothing[] = {{.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {nothing, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, &lone, 1, false, &program, &memory));
+    bytecode::layout_t layouts[COUNT] = {};
+    uint64_t offsets[64] = {};
+    PYCO_SCRIPT_REQUIRE(context, fields <= PYCO_SCRIPT_COUNT_OF(offsets));
+    bytecode::lay_out_records(&program, layouts, offsets);
+    uint32_t at = 0;
+    for (uint32_t index = 0; index < COUNT; index++)
+    {
+        const row_t &row = ROWS[index];
+        bytecode::layout_t field_layouts[11] = {};
+        for (uint32_t field = 0; field < row.fields.count; field++)
+        {
+            uint32_t type = row.fields.data[field];
+            field_layouts[field] = type < bytecode::TYPE_COUNT ? _scalar(static_cast<type_t>(type)) : layouts[type - R];
+        }
+        uint64_t expected[11] = {};
+        bytecode::layout_t laid = bytecode::lay_out({field_layouts, row.fields.count}, expected);
+        const bytecode::layout_t &loaded = layouts[index];
+        bool same = loaded.size == row.size && loaded.alignment == row.alignment && loaded.size == laid.size && loaded.alignment == laid.alignment && loaded.depth == laid.depth;
+        for (uint32_t field = 0; field < row.fields.count; field++)
+        {
+            same = same && offsets[at + field] == row.offsets[field] && offsets[at + field] == expected[field];
+        }
+        if (!same)
+        {
+            printf("%s: loaded size %llu, alignment %u, depth %u; lay_out's %llu, %u, %u; C++'s %zu, %zu\n", row.name, static_cast<unsigned long long>(loaded.size), loaded.alignment, loaded.depth, static_cast<unsigned long long>(laid.size),
+                   laid.alignment, laid.depth, row.size, row.alignment);
+        }
+        PYCO_SCRIPT_CHECK(context, same);
+        at += row.fields.count;
+    }
+    bytecode::destroy(&program);
+}

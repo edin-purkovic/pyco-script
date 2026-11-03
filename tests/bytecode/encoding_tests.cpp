@@ -68,6 +68,39 @@ static instruction_t _sample(opcode_t opcode)
     case format_t::step:
     case format_t::extended:
         break;
+    case format_t::frame_load:
+    case format_t::frame_store:
+        instruction.a = 9;
+        instruction.b = 10;
+        instruction.word = 0xFEDCBA98;
+        break;
+    case format_t::through_load:
+    case format_t::through_store:
+        instruction.a = 11;
+        instruction.b = 0x34;
+        instruction.c = 0x12;
+        instruction.word = 0x80000001;
+        break;
+    case format_t::address_of:
+    case format_t::memory_constant:
+        instruction.a = 200;
+        instruction.word = 0x7FFFFFFF;
+        break;
+    case format_t::memory_copy:
+        instruction.a = 3;
+        instruction.b = 254;
+        instruction.word = 0xABCDEF00; // a record above a zero low byte
+        break;
+    case format_t::memory_zero:
+        instruction.a = 255;
+        instruction.word = 0x12345600;
+        break;
+    case format_t::memory_compare:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 3;
+        instruction.word = 0x00FEDC00; // a record above c's byte
+        break;
     }
     return instruction;
 }
@@ -157,6 +190,21 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::step:
     case format_t::extended:
         return {false, false, false, 1, 0};
+    case format_t::frame_load:
+    case format_t::frame_store:
+        return {true, true, false, 2, UINT32_MAX};
+    case format_t::through_load:
+    case format_t::through_store:
+        return {true, true, true, 2, UINT32_MAX};
+    case format_t::address_of:
+    case format_t::memory_constant:
+        return {true, false, false, 2, UINT32_MAX};
+    case format_t::memory_copy:
+        return {true, true, false, 2, 0xFFFFFF00};
+    case format_t::memory_zero:
+        return {true, false, false, 2, 0xFFFFFF00};
+    case format_t::memory_compare:
+        return {true, true, false, 2, UINT32_MAX}; // c the second word's low byte, the record above it
     }
     return {};
 }
@@ -274,6 +322,16 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::return_values, .a = 2, .b = 3, .c = 0, .d = 0, .word = 0}, "234", "", -1},
         {{.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
         {{.opcode = opcode_t::trap, .a = 3, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
+        // The memory rows (plans/005-data 01 R17): a type's `b` or `c` is no register, nor is a record's second word.
+        {{.opcode = opcode_t::load_frame, .a = 1, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 8}, "", "1", -1},
+        {{.opcode = opcode_t::store_frame, .a = 1, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 8}, "1", "", -1},
+        {{.opcode = opcode_t::load_through, .a = 1, .b = 2, .c = static_cast<uint8_t>(bytecode::type_t::int32), .d = 0, .word = 4}, "2", "1", -1},
+        {{.opcode = opcode_t::store_through, .a = 1, .b = 2, .c = static_cast<uint8_t>(bytecode::type_t::int32), .d = 0, .word = 4}, "12", "", -1},
+        {{.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8}, "", "1", -1},
+        {{.opcode = opcode_t::copy, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
+        {{.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 3u << 8}, "1", "", -1},
+        {{.opcode = opcode_t::equal_records, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
     };
     bytecode::registers_t registers = {};
     uint32_t reads[32] = {};

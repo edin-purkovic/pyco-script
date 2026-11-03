@@ -4,6 +4,8 @@
 
 #include "cases.h"
 
+#include <pyco-script/src/bytecode/block.h>
+
 using namespace pyco_script;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
@@ -83,5 +85,136 @@ function 1 callee (&mutable int32) -> (int32), 1 written back, frame 1
      0  return_values r0, 1
 )text",
                                                "every format"));
+    bytecode::destroy(&program);
+}
+
+void the_disassembly_shows_records_and_slots(test::context_t *context)
+{
+    // The struct program (programs.cpp, plans/005-data 01 R17): its records and struct constants first, then each
+    // function's memory, slots and memory rows.
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, STRUCT_FUNCTIONS, 2, false, &program, &STRUCT_MEMORY));
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, &program, R"text(record 0: int32, int32
+record 1: record 0, float64, bool
+struct constant 0: record 0, 01 00 00 00 02 00 00 00
+struct constant 1: record 1, 03 00 00 00 04 00 00 00 00 00 00 00 00 00 04 40 01 00 00 00 00 00 00 00
+function 0 shift (address, &mutable address, address) -> (int32), frame 5
+  slot 0: parameter 0, record 0
+  slot 1: parameter 1, record 0
+  slot 2: result 0, record 0
+     0  load_through r3, int32 [r0 + 4]
+     2  store_through int32 [r1 + 0], r3
+     4  copy r2, r0, record 0
+     6  load_through r4, int32 [r1 + 0]
+     8  return_values r4, 1
+function 1 main () -> (bool, int32), frame 16, memory 48
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 0 at 8
+  slot 2: memory, record 1 at 16
+  slot 3: memory, record 0 at 40
+     0  address_of r0, [frame + 0]
+     2  copy_constant r0, struct constant 0
+     4  address_of r1, [frame + 8]
+     6  zero r1, record 0
+     8  address_of r2, [frame + 40]
+    10  move r5, r0
+    11  move r6, r1
+    12  move r7, r2
+    13  call 0 shift, r5, 3 in, 1 out
+    15  load_frame r8, int32 [frame + 0]
+    17  load_frame r9, int32 [frame + 8]
+    19  store_frame int32 [frame + 4], r9
+    21  address_of r10, [frame + 16]
+    23  copy_constant r10, struct constant 1
+    25  load_frame r11, float64 [frame + 24]
+    27  address_of r12, [frame + 40]
+    29  address_of r13, [frame + 0]
+    31  equal_records r14, r12, r13, record 0
+    33  not_equal_records r15, r12, r13, record 0
+    35  move r0, r14
+    36  move r1, r5
+    37  return_values r0, 2
+)text",
+                                               "the struct program"));
+    bytecode::destroy(&program);
+}
+
+// ---- a malformed program's fallbacks (AQ68) -----------------------------------------------------------------------
+
+template <typename T>
+static T *_section(bytecode::program_t *program, bytecode::_section_t section)
+{
+    const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+    return reinterpret_cast<T *>(program->block + header->sections[static_cast<uint32_t>(section)].offset);
+}
+
+// The function's code, its first word at 0.
+static uint32_t *_code(bytecode::program_t *program, uint32_t function)
+{
+    const bytecode::_function_record_t *record = _section<bytecode::_function_record_t>(program, bytecode::_section_t::functions) + function;
+    return _section<uint32_t>(program, bytecode::_section_t::code) + record->code_first;
+}
+
+// A first word's byte `index`: 0 its opcode's code, 1 `a`, 2 `b`, 3 `c`.
+static void _set_byte(uint32_t *word, uint32_t index, uint32_t value)
+{
+    *word = (*word & ~(0xFFu << (8 * index))) | ((value & 0xFFu) << (8 * index));
+}
+
+void the_disassembly_shows_a_malformed_program_by_number(test::context_t *context)
+{
+    // The disassembler takes unverified programs, so what no verified program holds shows as a number: the struct
+    // program with point's second field of type 12, main's slot 1 of kind 7, a load and a store of type 255 (address_of
+    // untyped by its row, never by a type byte) and shift's first load_through of type 11.
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, STRUCT_FUNCTIONS, 2, false, &program, &STRUCT_MEMORY));
+    _section<uint32_t>(&program, bytecode::_section_t::record_fields)[1] = 12;
+    uint32_t main_slots = _section<bytecode::_function_record_t>(&program, bytecode::_section_t::functions)[1].slots_first;
+    _section<bytecode::slot_t>(&program, bytecode::_section_t::slots)[main_slots + 1].kind = static_cast<bytecode::slot_kind_t>(7);
+    _set_byte(&_code(&program, 1)[15], 2, UINT8_MAX);
+    _set_byte(&_code(&program, 1)[19], 2, UINT8_MAX);
+    _set_byte(&_code(&program, 0)[0], 3, bytecode::TYPE_COUNT);
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, &program, R"text(record 0: int32, type 12
+record 1: record 0, float64, bool
+struct constant 0: record 0, 01 00 00 00 02 00 00 00
+struct constant 1: record 1, 03 00 00 00 04 00 00 00 00 00 00 00 00 00 04 40 01 00 00 00 00 00 00 00
+function 0 shift (address, &mutable address, address) -> (int32), frame 5
+  slot 0: parameter 0, record 0
+  slot 1: parameter 1, record 0
+  slot 2: result 0, record 0
+     0  load_through r3, type 11 [r0 + 4]
+     2  store_through int32 [r1 + 0], r3
+     4  copy r2, r0, record 0
+     6  load_through r4, int32 [r1 + 0]
+     8  return_values r4, 1
+function 1 main () -> (bool, int32), frame 16, memory 48
+  slot 0: memory, record 0 at 0
+  slot 1: kind 7, record 0, place 8
+  slot 2: memory, record 1 at 16
+  slot 3: memory, record 0 at 40
+     0  address_of r0, [frame + 0]
+     2  copy_constant r0, struct constant 0
+     4  address_of r1, [frame + 8]
+     6  zero r1, record 0
+     8  address_of r2, [frame + 40]
+    10  move r5, r0
+    11  move r6, r1
+    12  move r7, r2
+    13  call 0 shift, r5, 3 in, 1 out
+    15  load_frame r8, type 255 [frame + 0]
+    17  load_frame r9, int32 [frame + 8]
+    19  store_frame type 255 [frame + 4], r9
+    21  address_of r10, [frame + 16]
+    23  copy_constant r10, struct constant 1
+    25  load_frame r11, float64 [frame + 24]
+    27  address_of r12, [frame + 40]
+    29  address_of r13, [frame + 0]
+    31  equal_records r14, r12, r13, record 0
+    33  not_equal_records r15, r12, r13, record 0
+    35  move r0, r14
+    36  move r1, r5
+    37  return_values r0, 2
+)text",
+                                               "the struct program, malformed"));
     bytecode::destroy(&program);
 }

@@ -8,3 +8,7 @@ audit/*
 !audit/watchdog.sh
 
 .DS_Store
+
+# Python's bytecode caches: the verification tools set dont_write_bytecode, but a probe importing them may not.
+__pycache__/
+*.pyc

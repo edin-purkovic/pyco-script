@@ -207,7 +207,7 @@ namespace
                 made = bytecode::emit(&builder, {.opcode = bytecode::opcode_t::branch_equal_signed_short, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept;
             }
             made = made && bytecode::emit(&builder, {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = static_cast<uint8_t>(typed), .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept;
-            made = made && bytecode::end_function(&builder, typed) == bytecode::built_t::kept;
+            made = made && bytecode::end_function(&builder, typed, 0) == bytecode::built_t::kept;
         }
         made = made && bytecode::finish(&builder, program) == bytecode::built_t::kept;
         bytecode::destroy(&builder);
@@ -451,11 +451,92 @@ void run_coverage_target(test::context_t *context, const char *case_name, fuzzer
 
 namespace
 {
+    // One corpus file's text replayed: its first line; a block's verdict line, then its hex; a block held to that
+    // verdict; and the input run through its target. Whether it held, each failure printed with `path`, for the case
+    // to check, and for a_block_that_lost_its_verdict_fails to see refused (AQ73).
+    bool _replays(test::context_t *context, const core::array_t<uint8_t> &text, bool hex, fuzzer::target_t target, const char *what, const char *path)
+    {
+        const char *broke = "# broke: ";
+        bool opens = text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0;
+        uint32_t first = 0;
+        while (first < text.count && text.data[first] != '\n')
+        {
+            first++;
+        }
+        // A block's verdict line, after the first.
+        const char *verdict = "# verdict: ";
+        uint32_t verdict_at = first + 1;
+        bool judged = !hex || (opens && verdict_at + strlen(verdict) < text.count && memcmp(text.data + verdict_at, verdict, strlen(verdict)) == 0);
+        core::string_view_t recorded = {};
+        if (hex && judged)
+        {
+            first = verdict_at + static_cast<uint32_t>(strlen(verdict));
+            recorded.data = reinterpret_cast<const char *>(text.data + first);
+            while (first < text.count && text.data[first] != '\n')
+            {
+                first++;
+            }
+            recorded.length = first - (verdict_at + static_cast<uint32_t>(strlen(verdict)));
+        }
+        // The hex: two digits a byte, anything but a digit or whitespace refused, and an odd digit left over too.
+        core::array_t<uint8_t> input = {.allocator = context->allocator};
+        bool parsed = opens && judged;
+        uint32_t digits = 0;
+        uint8_t value = 0;
+        for (uint32_t index = first; hex && index < text.count && parsed; index++)
+        {
+            uint8_t character = text.data[index];
+            int32_t digit = character >= '0' && character <= '9'   ? character - '0'
+                            : character >= 'a' && character <= 'f' ? character - 'a' + 10
+                            : character >= 'A' && character <= 'F' ? character - 'A' + 10
+                                                                   : -1;
+            if (digit < 0)
+            {
+                parsed = character == ' ' || character == '\n' || character == '\r' || character == '\t';
+                continue;
+            }
+            value = static_cast<uint8_t>(value << 4 | digit);
+            parsed = ++digits % 2 != 0 || core::push(&input, value);
+        }
+        parsed = parsed && (!hex || (digits % 2 == 0 && input.count > 0));
+        bool kept_verdict = true;
+        if (hex && parsed)
+        {
+            // The verifier's verdict now, against the one recorded.
+            bytecode::verified_t verified = bytecode::verified_t::refused;
+            bytecode::rule_t rule = bytecode::rule_t::block_size;
+            bool read = block_verdict(input.data, input.count, &verified, &rule);
+            core::string_builder_t found = {.bytes = {.allocator = context->allocator}};
+            bool named = read && (verified == bytecode::verified_t::accepted ? core::append(&found, core::text("accepted"))
+                                                                             : core::append(&found, core::text("rejected by ")) && core::append(&found, bytecode::rule_name(rule)));
+            kept_verdict = named && verified != bytecode::verified_t::refused && core::equal({.data = found.bytes.data, .length = found.bytes.count}, recorded);
+            if (!kept_verdict)
+            {
+                printf("pyco-script-spec-tests: %s: %s records \"%.*s\" but was %.*s\n", what, path, static_cast<int>(recorded.length), recorded.data, static_cast<int>(found.bytes.count), found.bytes.data);
+            }
+            core::destroy(&found.bytes);
+        }
+        const core::array_t<uint8_t> &run = hex ? input : text;
+        bool passed = parsed && target(context, run.data, run.count);
+        if (!parsed)
+        {
+            printf("pyco-script-spec-tests: %s: %s can't be read, or is no corpus file (its first line, its verdict, or its hex)\n", what, path);
+        }
+        else if (!passed)
+        {
+            printf("pyco-script-spec-tests: %s: %s no longer passes\n", what, path);
+        }
+        core::destroy(&input);
+        return parsed && kept_verdict && passed;
+    }
+
     // A corpus directory's files, each a reduced finding of one of the two targets (plans/003 10 R4, R20), listed at
     // run time by their extension (test::list_files), so a finding added changes no binary: its first line
     // `# broke: <check> at <snapshot>, <seed>/<input>`, then the input. A source finding is main.pyco whole, that line
     // a Pyco Script comment in it; a block finding's input is its bytes in hex after that line, whitespace between
-    // them, since a block is no text. Each is run through its target, which must pass it now.
+    // them, since a block is no text. Each is run through its target, which must pass it now. A block finding's second
+    // line records the verdict it must keep, `# verdict: accepted` or `# verdict: rejected by <rule>`, and the block is
+    // held to it, so a block that stops reaching its rule, by a format's version or any other, fails, named (AQ73).
     void _replay_directory(test::context_t *context, const char *directory, const char *extension, bool hex, fuzzer::target_t target, const char *what)
     {
         test::file_names_t names = {};
@@ -468,7 +549,6 @@ namespace
             char path[1024];
             snprintf(path, sizeof(path), "%s/%s", directory, at);
             core::array_t<uint8_t> text = {.allocator = context->allocator};
-            core::array_t<uint8_t> input = {.allocator = context->allocator};
             FILE *opened = fopen(path, "rb");
             bool kept = opened != nullptr;
             for (int byte = opened ? fgetc(opened) : EOF; byte != EOF && kept; byte = fgetc(opened))
@@ -479,51 +559,12 @@ namespace
             {
                 fclose(opened);
             }
-            const char *broke = "# broke: ";
-            bool opens = kept && text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0;
-            PYCO_SCRIPT_CHECK(context, opens);
-            uint32_t first = 0;
-            while (first < text.count && text.data[first] != '\n')
-            {
-                first++;
-            }
-            // The hex: two digits a byte, anything but a digit or whitespace refused, and an odd digit left over too.
-            bool parsed = opens;
-            uint32_t digits = 0;
-            uint8_t value = 0;
-            for (uint32_t index = first; hex && index < text.count && parsed; index++)
-            {
-                uint8_t character = text.data[index];
-                int32_t digit = character >= '0' && character <= '9'   ? character - '0'
-                                : character >= 'a' && character <= 'f' ? character - 'a' + 10
-                                : character >= 'A' && character <= 'F' ? character - 'A' + 10
-                                                                       : -1;
-                if (digit < 0)
-                {
-                    parsed = character == ' ' || character == '\n' || character == '\r' || character == '\t';
-                    continue;
-                }
-                value = static_cast<uint8_t>(value << 4 | digit);
-                parsed = ++digits % 2 != 0 || core::push(&input, value);
-            }
-            parsed = parsed && (!hex || (digits % 2 == 0 && input.count > 0));
-            PYCO_SCRIPT_CHECK(context, parsed);
-            const core::array_t<uint8_t> &run = hex ? input : text;
-            bool passed = parsed && target(context, run.data, run.count);
-            PYCO_SCRIPT_CHECK(context, !parsed || passed);
-            if (!parsed)
-            {
-                printf("pyco-script-spec-tests: %s: %s can't be read, or is no corpus file (its first line, or its hex)\n", what, path);
-            }
-            else if (!passed)
-            {
-                printf("pyco-script-spec-tests: %s: %s no longer passes\n", what, path);
-            }
-            files += parsed ? 1 : 0;
-            core::destroy(&input);
+            bool held = kept && _replays(context, text, hex, target, what, path);
+            PYCO_SCRIPT_CHECK(context, held);
+            files += held ? 1 : 0;
             core::destroy(&text);
         }
-        printf("pyco-script-spec-tests: %s: %u files replayed\n", what, files);
+        printf("pyco-script-spec-tests: %s: %u files replayed, each held\n", what, files);
         test::destroy(&names);
     }
 } // namespace
@@ -531,6 +572,37 @@ namespace
 void the_block_corpus_still_holds(test::context_t *context)
 {
     _replay_directory(context, PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY, ".block", true, fuzz_block, "the block corpus");
+}
+
+void a_block_that_lost_its_verdict_fails(test::context_t *context)
+{
+    // The block corpus's finding with its version put back to 2, as 005/01-2 left it: rejected by `version`, not by
+    // the debug_paths it records, so the replay must refuse it, though the block target passes it (AQ73).
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY, "debug_paths_past_their_size.block");
+    core::array_t<uint8_t> text = {.allocator = context->allocator};
+    FILE *opened = fopen(path, "rb");
+    bool kept = opened != nullptr;
+    for (int byte = opened ? fgetc(opened) : EOF; byte != EOF && kept; byte = fgetc(opened))
+    {
+        kept = core::push(&text, static_cast<uint8_t>(byte));
+    }
+    if (opened)
+    {
+        fclose(opened);
+    }
+    PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
+    // The header's magic and version, `50 59 43 42 03`, its version's last digit made 2.
+    const char *version_3 = "50 59 43 42 03";
+    uint32_t at = 0;
+    while (at + strlen(version_3) <= text.count && memcmp(text.data + at, version_3, strlen(version_3)) != 0)
+    {
+        at++;
+    }
+    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_3) <= text.count);
+    text.data[at + strlen(version_3) - 1] = '2';
+    PYCO_SCRIPT_CHECK(context, !_replays(context, text, true, fuzz_block, "a block that lost its verdict", path));
+    core::destroy(&text);
 }
 
 void the_source_corpus_still_holds(test::context_t *context)

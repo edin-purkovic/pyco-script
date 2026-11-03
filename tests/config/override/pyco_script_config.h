@@ -15,6 +15,7 @@ namespace pyco_script
     constexpr size_t ARENA_LARGEST_CHUNK_SIZE = 16 * 1024 * 1024;
     constexpr uint32_t VM_RECURSION_LIMIT = 1024;
     constexpr uint32_t VM_REGISTER_CAPACITY = 4096;
+    constexpr uint64_t VM_MEMORY_CHUNK_SIZE = 64 * 1024;
 
     constexpr uint32_t _CONFIG_OVERRIDE_MARKER = 7;
 } // namespace pyco_script

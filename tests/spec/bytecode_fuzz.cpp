@@ -19,6 +19,8 @@
 
 #include "cases.h"
 
+#include "../bytecode/cases.h" // the hand-built struct program, a seed (plans/005-data 01 R20)
+
 #include "differential/differential.h"
 #include "evaluator/evaluator.h"
 #include "fuzzer/fuzzer.h"
@@ -65,10 +67,12 @@ enum class _mutation_t : uint32_t
     cut,
     misaligned,
     call_duplicated,
+    memory_section, // a word of the records, their fields, the slots or the struct constants (plans/005-data 01 R20)
+    memory_operand, // a memory row's offset, record or constant index, its type, or a register it names
     count,
 };
 
-static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated"};
+static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
@@ -322,6 +326,12 @@ static bool _pick_of_format(const bytecode::program_t *program, test::random_t *
 static bool _is_load(format_t format)
 {
     return format == format_t::a_type_immediate || format == format_t::a_type_constant;
+}
+
+static bool _is_memory(format_t format)
+{
+    return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
+           format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare;
 }
 
 static bool _is_trap(format_t format)
@@ -1064,6 +1074,36 @@ static void _mutate(const bytecode::program_t *program, uint8_t *block, test::ra
             return;
         }
         break;
+    case _mutation_t::memory_section:
+    {
+        // A word of the records, their fields, the slots or the struct constants' directory or bytes, nudged, so the
+        // records' and slots' block rules are met (plans/005-data 01 R17, R20).
+        const bytecode::_section_t sections[] = {bytecode::_section_t::records, bytecode::_section_t::record_fields, bytecode::_section_t::slots, bytecode::_section_t::memory_constants,
+                                                 bytecode::_section_t::memory_bytes};
+        const bytecode::_extent_t &extent = header->sections[static_cast<uint32_t>(sections[test::below(random, 5)])];
+        if (extent.size < 4)
+        {
+            break;
+        }
+        uint32_t at = extent.offset + 4 * test::below(random, extent.size / 4);
+        _set_word(block, at, _nudged(random, _word_at(block, at)), change);
+        return;
+    }
+    case _mutation_t::memory_operand:
+        // A memory row's second word (an offset, a record above `c` or a constant's index) nudged, or one of its first
+        // word's bytes another: a register, a reference among them, or a type (plans/005-data 01 R20).
+        if (_pick_of_format(program, random, _is_memory, &offset, &instruction))
+        {
+            if (test::below(random, 2) == 0)
+            {
+                _set_word(block, offset + 4, _nudged(random, _word_at(block, offset + 4)), change);
+                return;
+            }
+            uint32_t byte = 1 + test::below(random, 3);
+            _set_byte(block, offset, byte, test::below(random, 2) == 0 ? test::below(random, 16) : static_cast<uint32_t>(test::next(random)) & 0xFFu, change);
+            return;
+        }
+        break;
     case _mutation_t::swapped:
         if (_swap_independent(program, block, random, change))
         {
@@ -1467,6 +1507,62 @@ struct _tally_t
 // verifier's gap, read as the API reads it (R11), and run on the VM, held to the evaluator's run (09 R8). With
 // `original`, the mutant keeps the program valid and must also compute what `original` computes (BF3's oracle). What
 // went wrong, or null.
+// The areas a function's address parameters take (plans/005-data 01 R10): each a zeroed struct of its slot's record,
+// aligned to 8, in one block from `allocator`, its address the argument, as the VM's entry asks; the evaluator gives
+// itself its own. `*block` and `*size` are the block to free; false when the allocator refused.
+static bool _struct_areas(const allocator_t *allocator, const bytecode::verified_program_t *verified_program, const bytecode::function_t &running, uint64_t *arguments, uint8_t **block, uint64_t *size)
+{
+    uint32_t parameters = 0;
+    for (uint32_t index = 0; index < running.slots.count; index++)
+    {
+        parameters += running.slots.data[index].kind == bytecode::slot_kind_t::parameter ? 1 : 0;
+    }
+    // Each address's record, by its slot: the struct parameters' first, then the results'.
+    uint32_t records[bytecode::PARAMETERS_MAXIMUM] = {};
+    uint64_t offsets[bytecode::PARAMETERS_MAXIMUM] = {};
+    uint64_t total = 0;
+    uint32_t ordinal = 0;
+    for (uint32_t parameter = 0; parameter < running.parameters.count; parameter++)
+    {
+        if (running.parameters.data[parameter] != bytecode::type_t::address)
+        {
+            continue;
+        }
+        bytecode::slot_kind_t kind = ordinal < parameters ? bytecode::slot_kind_t::parameter : bytecode::slot_kind_t::result;
+        uint32_t place = ordinal < parameters ? ordinal : ordinal - parameters;
+        ordinal++;
+        for (uint32_t index = 0; index < running.slots.count; index++)
+        {
+            if (running.slots.data[index].kind == kind && running.slots.data[index].place == place)
+            {
+                records[parameter] = running.slots.data[index].record;
+            }
+        }
+        offsets[parameter] = total;
+        total = (total + bytecode::record_layout(verified_program, records[parameter]).size + 7) & ~uint64_t{7};
+    }
+    *block = nullptr;
+    *size = total;
+    if (total == 0)
+    {
+        return true;
+    }
+    *block = static_cast<uint8_t *>(core::allocate(allocator, total, 8));
+    if (*block == nullptr)
+    {
+        return false;
+    }
+    memset(*block, 0, total);
+    for (uint32_t parameter = 0; parameter < running.parameters.count; parameter++)
+    {
+        if (running.parameters.data[parameter] == bytecode::type_t::address)
+        {
+            arguments[parameter] = reinterpret_cast<uint64_t>(*block + offsets[parameter]);
+        }
+    }
+    return true;
+}
+
 static const char *_run_accepted(const allocator_t *allocator, const bytecode::verified_program_t *verified_program, const bytecode::program_t *original, test::random_t *random, _tally_t *tally, core::string_builder_t *difference)
 {
     const char *what = nullptr;
@@ -1478,6 +1574,13 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
         for (uint32_t parameter = 0; parameter < running.parameters.count; parameter++)
         {
             arguments[parameter] = _canonical(running.parameters.data[parameter], random);
+        }
+        uint8_t *areas = nullptr;
+        uint64_t areas_size = 0;
+        if (!_struct_areas(allocator, verified_program, running, arguments, &areas, &areas_size))
+        {
+            what = "an accepted mutant's struct areas were refused";
+            break;
         }
         evaluator::outcome_t outcome = {.allocator = allocator};
         const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 2000};
@@ -1526,6 +1629,10 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
             }
         }
         evaluator::destroy(&outcome);
+        if (areas != nullptr)
+        {
+            core::free(allocator, areas, areas_size, 8);
+        }
     }
     return what;
 }
@@ -1533,6 +1640,87 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
 // The fuzz's corpus, which the block target's seeds are too: docs/language's examples and the fuzz's own programs,
 // `spread`'s among them, each that compiles at O0 and optimized (_gather), each of the fuzz's own at both levels, which
 // the context checks. False when the docs can't be read or an allocator refused.
+// A corpus block that is no example's: the bytecode suite's hand-built struct program (plans/005-data 01 R20), which
+// no example compiles to while bytecode lacks structs, and the hand-built programs at the memory rules' edges below,
+// each with and without debug info.
+constexpr uint32_t _STRUCT_SEED = UINT32_MAX;
+
+// Programs at the edge of a rule no other seed's mutant is one step from (AQ71), each accepted as it is:
+// - records nested exactly 64 deep, and a record of sixteen fields each 63 deep, so a field's type nudged up by one
+//   nests it 65 (record_depth);
+// - records doubling from one byte to 2^30, and one holding a record of each size, 2^31 - 1 bytes, so any field grown
+//   reaches 2^31 (record_size); no slot is of either, so nothing is laid out in a frame;
+// - two struct results, each written whole just before the return, so a write moved to the other result, or lost,
+//   leaves one unwritten (result_unwritten).
+constexpr uint32_t _WIDE_DEPTH_FIELDS = 16;
+constexpr uint32_t _DOUBLINGS = 31;
+static uint32_t _deep_fields[bytecode::RECORD_DEPTH_MAXIMUM + _WIDE_DEPTH_FIELDS];
+static hand_record_t _deep_records[bytecode::RECORD_DEPTH_MAXIMUM + 1];
+static uint32_t _doubling_fields[2 * _DOUBLINGS + _DOUBLINGS];
+static hand_record_t _doubling_records[_DOUBLINGS + 1];
+static const instruction_t _RETURNING[] = {{.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+static const hand_function_t _LONE = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {_RETURNING, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+static const uint32_t _POINT_FIELDS[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+static const hand_record_t _POINT[] = {{{_POINT_FIELDS, 2}}};
+static const bytecode::type_t _TWO_ADDRESSES[] = {bytecode::type_t::address, bytecode::type_t::address};
+static const bytecode::parameter_mode_t _BY_VALUE[] = {bytecode::parameter_mode_t::value, bytecode::parameter_mode_t::value};
+static const bytecode::slot_t _TWO_RESULTS[] = {{bytecode::slot_kind_t::result, 0, 0}, {bytecode::slot_kind_t::result, 0, 1}};
+static const instruction_t _BOTH_ZEROED[] = {{.opcode = bytecode::opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = bytecode::opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+                                             {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+static const hand_function_t _RESULTS = {.name = "results", .parameters = {_TWO_ADDRESSES, 2}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {_BOTH_ZEROED, 3}, .name_range = {}, .modes = {_BY_VALUE, 2}, .slots = {_TWO_RESULTS, 2}, .memory_size = 0};
+
+static bool _add_seed(core::array_t<_corpus_block_t> *blocks, const hand_function_t *functions, uint32_t count, const hand_memory_t *memory)
+{
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::program_t built = {};
+        bytecode::verified_program_t verified = {};
+        bytecode::rejection_t rejection = {};
+        if (!build_unverified(HEAP, functions, count, debug == 1, &built, memory) || bytecode::verify(HEAP, &built, &rejection, &verified) != bytecode::verified_t::accepted)
+        {
+            bytecode::destroy(&built);
+            return false;
+        }
+        if (!core::push(blocks, _corpus_block_t{.example = _STRUCT_SEED, .optimized = debug == 1, .program = verified}))
+        {
+            bytecode::destroy(&verified);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
+{
+    // The deep records: record 0 an int32, each next the one before, the last of the 64 nested 64 deep; then the wide
+    // one, each field the 63rd.
+    for (uint32_t index = 0; index < bytecode::RECORD_DEPTH_MAXIMUM; index++)
+    {
+        _deep_fields[index] = index == 0 ? static_cast<uint32_t>(bytecode::type_t::int32) : bytecode::RECORD_BASE + index - 1;
+        _deep_records[index] = {{_deep_fields + index, 1}};
+    }
+    for (uint32_t field = 0; field < _WIDE_DEPTH_FIELDS; field++)
+    {
+        _deep_fields[bytecode::RECORD_DEPTH_MAXIMUM + field] = bytecode::RECORD_BASE + bytecode::RECORD_DEPTH_MAXIMUM - 2;
+    }
+    _deep_records[bytecode::RECORD_DEPTH_MAXIMUM] = {{_deep_fields + bytecode::RECORD_DEPTH_MAXIMUM, _WIDE_DEPTH_FIELDS}};
+    const hand_memory_t deep = {{_deep_records, bytecode::RECORD_DEPTH_MAXIMUM + 1}, {}};
+    // The doubling records: record 0 a uint8, record k two of record k - 1, 2^k bytes; then one of each, the largest
+    // first, 2^31 - 1 bytes, aligned to 1.
+    for (uint32_t index = 0; index < _DOUBLINGS; index++)
+    {
+        uint32_t held = index == 0 ? static_cast<uint32_t>(bytecode::type_t::uint8) : bytecode::RECORD_BASE + index - 1;
+        _doubling_fields[2 * index] = held;
+        _doubling_fields[2 * index + 1] = held;
+        _doubling_records[index] = {{_doubling_fields + 2 * index, index == 0 ? 1u : 2u}};
+        _doubling_fields[2 * _DOUBLINGS + index] = bytecode::RECORD_BASE + _DOUBLINGS - 1 - index;
+    }
+    _doubling_records[_DOUBLINGS] = {{_doubling_fields + 2 * _DOUBLINGS, _DOUBLINGS}};
+    const hand_memory_t doubling = {{_doubling_records, _DOUBLINGS + 1}, {}};
+    const hand_memory_t point = {{_POINT, 1}, {}};
+    return _add_seed(blocks, STRUCT_FUNCTIONS, 2, &STRUCT_MEMORY) && _add_seed(blocks, &_LONE, 1, &deep) && _add_seed(blocks, &_LONE, 1, &doubling) && _add_seed(blocks, &_RESULTS, 1, &point);
+}
+
 static bool _corpus(test::context_t *context, spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks, core::string_builder_t *spread)
 {
     if (!read_docs(context, specification) || specification->examples.count <= 400 || !_write_spread(spread))
@@ -1547,7 +1735,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     }
     own[own_count - 1] = {.data = spread->bytes.data, .length = spread->bytes.count};
     uint32_t first_own = specification->examples.count;
-    if (!_add_own(specification, own, own_count) || !_gather(context, specification, blocks) || blocks->count <= 100)
+    if (!_add_own(specification, own, own_count) || !_gather(context, specification, blocks) || blocks->count <= 100 || !_add_struct_seeds(blocks))
     {
         return false;
     }
@@ -1555,7 +1743,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     uint32_t own_blocks = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
     {
-        own_blocks += blocks->data[index].example >= first_own ? 1 : 0;
+        own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
     }
     PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count);
     return true;
@@ -1579,12 +1767,16 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     // falling back to a bit in the many blocks without one (AQ39).
     core::array_t<uint32_t> tabled = {.allocator = context->allocator};
     core::array_t<uint32_t> trapping = {.allocator = context->allocator};
+    // And the blocks with records (plans/005-data 01 R20), which the memory mutations are drawn from, and a quarter of
+    // the others, so the memory rules are reached among a corpus of blocks without structs.
+    core::array_t<uint32_t> structured = {.allocator = context->allocator};
     for (uint32_t index = 0; index < blocks.count; index++)
     {
         PYCO_SCRIPT_REQUIRE(context, !_has_tables(bytecode::program(&blocks.data[index].program)) || core::push(&tabled, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_trap(bytecode::program(&blocks.data[index].program)) || core::push(&trapping, index));
+        PYCO_SCRIPT_REQUIRE(context, bytecode::record_count(bytecode::program(&blocks.data[index].program)) == 0 || core::push(&structured, index));
     }
-    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0);
+    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && structured.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     uint32_t count = test::iterations(context, 2000);
@@ -1603,9 +1795,12 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         _mutation_t mutation = static_cast<_mutation_t>(test::below(&random, static_cast<uint32_t>(_mutation_t::count)));
         bool tabling = mutation == _mutation_t::table_word || mutation == _mutation_t::table_use || mutation == _mutation_t::directory_entry;
-        const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling : tabling                          ? &tabled
-                                                                                                 : mutation == _mutation_t::trap_code ? &trapping
-                                                                                                                                      : nullptr;
+        bool memory = mutation == _mutation_t::memory_section || mutation == _mutation_t::memory_operand || test::below(&random, 4) == 0;
+        const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
+                                               : tabling                                ? &tabled
+                                               : mutation == _mutation_t::trap_code     ? &trapping
+                                               : memory                                 ? &structured
+                                                                                        : nullptr;
         bool aimed = drawn != nullptr && drawn->count > 0;
         const _corpus_block_t &chosen = blocks.data[aimed ? drawn->data[test::below(&random, drawn->count)] : test::below(&random, blocks.count)];
         // A copy of exactly the block's size, so a read past it is ASan's to see.
@@ -1659,8 +1854,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         }
         if (what != nullptr)
         {
-            const spec::example_t &example = specification.examples.data[chosen.example];
-            printf("the bytecode fuzz, seed %llu, iteration %u: example %u (#%.*s), %s, %s at byte %u, 0x%llx to 0x%llx: %s\n", static_cast<unsigned long long>(seed), step, chosen.example, static_cast<int>(example.anchor.length), example.anchor.data,
+            core::string_view_t anchor = chosen.example == _STRUCT_SEED ? core::text("a hand-built struct program") : specification.examples.data[chosen.example].anchor;
+            printf("the bytecode fuzz, seed %llu, iteration %u: example %u (#%.*s), %s, %s at byte %u, 0x%llx to 0x%llx: %s\n", static_cast<unsigned long long>(seed), step, chosen.example, static_cast<int>(anchor.length), anchor.data,
                    chosen.optimized ? "optimized" : "at O0", _MUTATION_NAMES[static_cast<uint32_t>(change.mutation)], change.offset, static_cast<unsigned long long>(change.before), static_cast<unsigned long long>(change.after), what);
             sound = false;
         }
@@ -1706,12 +1901,15 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     written = written && core::append(&line, core::text(unbroken == 0 ? " none" : ""));
     printf("%.*s\n", static_cast<int>(line.bytes.count), line.bytes.data);
     PYCO_SCRIPT_CHECK(context, sound && written);
+    // The memory mutations made, each having found a word or an operand to change (plans/005-data 01 R20).
+    PYCO_SCRIPT_CHECK(context, applied[static_cast<uint32_t>(_mutation_t::memory_section)] > 0 && applied[static_cast<uint32_t>(_mutation_t::memory_operand)] > 0);
     core::destroy(&line.bytes);
     core::destroy(&spread.bytes);
     core::destroy(&rejected);
     core::destroy(&calling);
     core::destroy(&tabled);
     core::destroy(&trapping);
+    core::destroy(&structured);
     for (uint32_t index = 0; index < blocks.count; index++)
     {
         bytecode::destroy(&blocks.data[index].program);
@@ -1721,6 +1919,22 @@ void bytecode_survives_mutated_programs(test::context_t *context)
 }
 
 // ---- the block target (plans/003 10 R18, R20) -----------------------------------------------------------------------
+
+bool block_verdict(const uint8_t *data, size_t size, bytecode::verified_t *verified, bytecode::rule_t *rule)
+{
+    // The verifier's verdict on a block's bytes, copied to an allocation of exactly their size as fuzz_block copies
+    // them, so a corpus block is held to the verdict its file records (AQ73). False when the copy was refused.
+    _copy_t copy = {};
+    if (size == 0 || !_copy(data, static_cast<uint32_t>(size), 0, &copy))
+    {
+        return false;
+    }
+    bytecode::rejection_t rejection = {};
+    *verified = bytecode::verify(nullptr, &copy.program, &rejection);
+    *rule = rejection.rule;
+    _free_copy(&copy);
+    return true;
+}
 
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
 {

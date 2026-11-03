@@ -5,7 +5,8 @@
 //
 // The sections, in this order: the functions' records; the signatures' types, a byte each; the constant pools, 64-bit
 // slots; the code, 32-bit words; the jump tables' directory and the tables; the names' bytes; the callable functions
-// by name, for `find`; and the debug entries, empty without debug info.
+// by name, for `find`; the debug entries, empty without debug info; the modes and the debug info's paths; and the
+// records, their fields, the functions' slots and the struct constants (plans/005-data 01 R17).
 
 #include "block.h"
 
@@ -54,7 +55,38 @@ namespace pyco_script
                 .name_range = {.start = {record.name_start}, .end = {record.name_end}},
                 .name_position = record.name_position,
                 .entries = {.data = _section<debug_entry_t>(program, _section_t::debug) + record.debug_first, .count = record.debug_count},
+                .slots = {.data = _section<slot_t>(program, _section_t::slots) + record.slots_first, .count = record.slots_count},
+                .memory_size = record.memory_size,
             };
+        }
+
+        static uint32_t _words(const program_t *program, _section_t section)
+        {
+            return _header(program)->sections[static_cast<uint32_t>(section)].size / static_cast<uint32_t>(sizeof(uint32_t));
+        }
+
+        uint32_t record_count(const program_t *program)
+        {
+            return _words(program, _section_t::records) / 2;
+        }
+
+        record_t record(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < record_count(program), "a record of the program");
+            const uint32_t *pair = _section<uint32_t>(program, _section_t::records) + 2 * index;
+            return {.fields = {.data = _section<uint32_t>(program, _section_t::record_fields) + pair[0], .count = pair[1]}};
+        }
+
+        uint32_t memory_constant_count(const program_t *program)
+        {
+            return _words(program, _section_t::memory_constants) / 3;
+        }
+
+        memory_constant_t memory_constant(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < memory_constant_count(program), "a struct constant of the program");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::memory_constants) + 3 * index;
+            return {.record = entry[0], .bytes = {.data = _section<uint8_t>(program, _section_t::memory_bytes) + entry[1], .count = entry[2]}};
         }
 
         table_t table(const program_t *program, uint32_t function, uint32_t index)
@@ -205,12 +237,13 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(!builder->debug || builder->registry != nullptr, "the sources a program's debug info is of (09 R15)");
             PYCO_SCRIPT_ASSERT(write_back_count <= results.count && write_back_count <= parameters.count, "the write-backs are results, each a `&mutable` parameter's");
             PYCO_SCRIPT_ASSERT(modes.count == 0 || modes.count == parameters.count, "a mode for each parameter, or none for every parameter by value");
+            // A struct's `&mutable` is its slot's address, written in place, with no write-back (plans/005-data 01 R5).
             uint32_t mutable_count = 0;
             for (uint32_t index = 0; index < modes.count; index++)
             {
-                mutable_count += modes.data[index] == parameter_mode_t::mutable_reference ? 1 : 0;
+                mutable_count += modes.data[index] == parameter_mode_t::mutable_reference && parameters.data[index] != type_t::address ? 1 : 0;
             }
-            PYCO_SCRIPT_ASSERT(mutable_count == write_back_count, "a write-back for each `&mutable` parameter (09 R14)");
+            PYCO_SCRIPT_ASSERT(mutable_count == write_back_count, "a write-back for each scalar `&mutable` parameter (09 R14)");
             if (parameters.count > PARAMETERS_MAXIMUM || results.count > RESULTS_MAXIMUM)
             {
                 return built_t::limited;
@@ -235,6 +268,9 @@ namespace pyco_script
                 .name_start = builder->debug ? name_range.start._value : 0,
                 .name_end = builder->debug ? name_range.end._value : 0,
                 .name_position = _position_of(builder, name_range),
+                .slots_first = builder->slots.count,
+                .slots_count = 0,
+                .memory_size = 0,
             };
             bool kept = true;
             for (uint32_t index = 0; index < name.length && kept; index++)
@@ -358,14 +394,110 @@ namespace pyco_script
             return true;
         }
 
-        built_t end_function(builder_t *builder, uint32_t frame_size)
+        built_t add_record(builder_t *builder, core::view_t<const uint32_t> fields, uint32_t *index)
+        {
+            uint32_t count = builder->records.count / 2;
+            for (uint32_t field = 0; field < fields.count; field++)
+            {
+                PYCO_SCRIPT_ASSERT(fields.data[field] < TYPE_COUNT || (fields.data[field] >= RECORD_BASE && fields.data[field] - RECORD_BASE < count), "a field's type a scalar or an earlier record's");
+            }
+            if (count >= RECORDS_MAXIMUM)
+            {
+                return built_t::limited;
+            }
+            uint32_t first = builder->record_fields.count;
+            bool kept = core::push(&builder->records, first) && core::push(&builder->records, fields.count);
+            for (uint32_t field = 0; field < fields.count && kept; field++)
+            {
+                kept = core::push(&builder->record_fields, fields.data[field]);
+            }
+            if (!kept)
+            {
+                builder->records.count = 2 * count;
+                builder->record_fields.count = first;
+                return built_t::refused;
+            }
+            *index = count;
+            return built_t::kept;
+        }
+
+        bool add_slot(builder_t *builder, const slot_t &slot)
         {
             _function_record_t *record = _open(builder);
-            if (frame_size > FRAME_REGISTERS_MAXIMUM)
+            PYCO_SCRIPT_ASSERT(slot.record < builder->records.count / 2, "a slot's record is the program's");
+            if (!core::push(&builder->slots, slot))
+            {
+                return false;
+            }
+            record->slots_count++;
+            return true;
+        }
+
+        // FNV-1a of a struct constant's record and bytes, which the builder interns it by.
+        static uint64_t _memory_key(uint32_t record, core::view_t<const uint8_t> bytes)
+        {
+            uint64_t hash = 14695981039346656037ull;
+            for (uint32_t index = 0; index < 4; index++)
+            {
+                hash = (hash ^ ((record >> (8 * index)) & 0xFF)) * 1099511628211ull;
+            }
+            for (uint32_t index = 0; index < bytes.count; index++)
+            {
+                hash = (hash ^ bytes.data[index]) * 1099511628211ull;
+            }
+            return hash;
+        }
+
+        bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, uint32_t *index)
+        {
+            PYCO_SCRIPT_ASSERT(record < builder->records.count / 2, "a constant's record is the program's");
+            uint64_t key = _memory_key(record, bytes);
+            uint32_t count = builder->memory_constants.count / 3;
+            if (const uint32_t *found = core::find(&builder->_memory_pool, key))
+            {
+                // The same hash: the same constant when its record and bytes are, else a constant of its own.
+                const uint32_t *entry = builder->memory_constants.data + 3 * *found;
+                if (entry[0] == record && entry[2] == bytes.count && (bytes.count == 0 || memcmp(builder->memory_bytes.data + entry[1], bytes.data, bytes.count) == 0))
+                {
+                    *index = *found;
+                    return true;
+                }
+            }
+            uint32_t bytes_before = builder->memory_bytes.count;
+            uint32_t first = (bytes_before + 7) & ~7u;
+            bool kept = true;
+            while (builder->memory_bytes.count < first && kept)
+            {
+                kept = core::push(&builder->memory_bytes, uint8_t{0});
+            }
+            for (uint32_t byte = 0; byte < bytes.count && kept; byte++)
+            {
+                kept = core::push(&builder->memory_bytes, bytes.data[byte]);
+            }
+            kept = kept && core::push(&builder->memory_constants, record) && core::push(&builder->memory_constants, first) && core::push(&builder->memory_constants, bytes.count);
+            if (kept && !core::find(&builder->_memory_pool, key))
+            {
+                kept = core::insert(&builder->_memory_pool, key, count);
+            }
+            if (!kept)
+            {
+                builder->memory_bytes.count = bytes_before;
+                builder->memory_constants.count = 3 * count;
+                return false;
+            }
+            *index = count;
+            return true;
+        }
+
+        built_t end_function(builder_t *builder, uint32_t frame_size, uint32_t memory_size)
+        {
+            _function_record_t *record = _open(builder);
+            if (frame_size > FRAME_REGISTERS_MAXIMUM || memory_size > MEMORY_BYTES_MAXIMUM)
             {
                 return built_t::limited;
             }
             record->frame_size = frame_size;
+            record->memory_size = memory_size;
             builder->_open = false;
             return built_t::kept;
         }
@@ -494,6 +626,11 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->entries.count) * sizeof(uint32_t),
                 builder->modes.count,
                 paths.count,
+                static_cast<uint64_t>(builder->records.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->record_fields.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->slots.count) * sizeof(slot_t),
+                static_cast<uint64_t>(builder->memory_constants.count) * sizeof(uint32_t),
+                builder->memory_bytes.count,
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
@@ -537,6 +674,11 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::debug)], builder->entries.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::modes)], builder->modes.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::paths)], paths.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::records)], builder->records.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::record_fields)], builder->record_fields.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::slots)], builder->slots.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::memory_constants)], builder->memory_constants.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::memory_bytes)], builder->memory_bytes.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -556,7 +698,13 @@ namespace pyco_script
             core::destroy(&builder->names);
             core::destroy(&builder->entries);
             core::destroy(&builder->callable);
+            core::destroy(&builder->records);
+            core::destroy(&builder->record_fields);
+            core::destroy(&builder->slots);
+            core::destroy(&builder->memory_constants);
+            core::destroy(&builder->memory_bytes);
             core::destroy(&builder->_pool);
+            core::destroy(&builder->_memory_pool);
             builder->_open = false;
         }
     } // namespace bytecode

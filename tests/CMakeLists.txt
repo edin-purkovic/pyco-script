@@ -92,7 +92,7 @@ pyco_script_add_suite(runner)
 # and one left empty; the case writes and removes its own files there.
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/listing/sub.block" "${CMAKE_CURRENT_BINARY_DIR}/listing_empty")
 target_compile_definitions(pyco-script-runner-tests PRIVATE "PYCO_SCRIPT_RUNNER_SCRATCH=\"${CMAKE_CURRENT_BINARY_DIR}\"")
-pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp)
+pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp dominator_tests.cpp)
 pyco_script_add_suite(source)
 pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
@@ -102,7 +102,7 @@ pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp interpr
 pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
-pyco_script_add_suite(vm programs.cpp row_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
+pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through
 # pyco-script/pyco_script.h.
 pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp fuzz_tests.cpp)
@@ -140,7 +140,7 @@ add_test(NAME pyco-script-generator-hang-is-bounded
         -DEXPECTED_EXIT=1
         "-DEXPECTED_OUTPUT_1=input 3 \\(--seed=[0-9]+ --input=3\\): [0-9]+ ms of processor time, past the bound of 10000 ms \\(a hang, V3\\)"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
-pyco_script_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp coverage_runs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator pyco-script-fuzzer)
+pyco_script_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp coverage_runs.cpp ../bytecode/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator pyco-script-fuzzer)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit
 # needs no rebuild (R1). The directory's .md files, globbed again at each build, are checked against the README's

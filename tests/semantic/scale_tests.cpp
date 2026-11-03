@@ -9,6 +9,8 @@
 #include "cases.h"
 #include "programs.h"
 
+#include <pyco-script/src/bytecode/bytecode.h> // RECORD_DEPTH_MAXIMUM, the checker's and the loader's (R21)
+
 #include <stdio.h>
 #include <time.h>
 
@@ -764,9 +766,20 @@ static void _write_struct_chain(_written_t *written, uint32_t count)
     _end_part(written);
 }
 
+// A chain past 64 deep is E9918 once, at s64 (R21); a shorter one compiles.
+static bool _struct_chain_ends_right(const compiled_program_t *compiled, uint32_t count)
+{
+    if (count <= bytecode::RECORD_DEPTH_MAXIMUM)
+    {
+        return _ends(compiled, semantic::status_t::compiled, 0);
+    }
+    return _ends(compiled, semantic::status_t::failed, 1) && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code_t::e9918;
+}
+
 void struct_chains_scale_linearly(test::context_t *context)
 {
-    // 10,000 structs each holding the one before (R14): containment's walk, the sizes and each struct's default value
-    // made once each, on explicit stacks, so the chain costs no native stack and no walk per struct.
-    _scales_linearly(context, "struct chains", _phase_t::check, _write_struct_chain, _struct_fields_end_right, 10000);
+    // 10,000 structs each holding the one before (R14): containment's walk, the sizes, the depths and each struct's
+    // default value made once each, on explicit stacks, so the chain costs no native stack and no walk per struct, and
+    // past 64 deep it is one E9918 (R21).
+    _scales_linearly(context, "struct chains", _phase_t::check, _write_struct_chain, _struct_chain_ends_right, 10000);
 }

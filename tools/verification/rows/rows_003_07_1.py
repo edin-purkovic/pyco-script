@@ -1145,8 +1145,9 @@ row("RU4 E9908's row gone from the catalogue", "docs/language/diagnostics.md",
 
 # ---- 003-06-1b: AM1, the verifier's dominators ----
 _verifier_text = open(IV, encoding="utf-8").read()
-_lt_start = _verifier_text.index("            uint32_t *semi = verifier->semi.data;\n")
-_lt_end = _verifier_text.index("                dominator[verifier->vertex.data[w]] = verifier->vertex.data[immediate[w]];\n            }\n") + len("                dominator[verifier->vertex.data[w]] = verifier->vertex.data[immediate[w]];\n            }\n")
+# `find`, not `index`: 005-01-2 moved these dominators to core/dominators.cpp, and its rows rewrite V6 to V9 there.
+_lt_start = _verifier_text.find("            uint32_t *semi = verifier->semi.data;\n")
+_lt_end = _verifier_text.find("                dominator[verifier->vertex.data[w]] = verifier->vertex.data[immediate[w]];\n            }\n") + len("                dominator[verifier->vertex.data[w]] = verifier->vertex.data[immediate[w]];\n            }\n")
 CHK = """            // Cooper, Harvey and Kennedy's walks put back: a postorder of their own, then the fixed point.
             PYCO_SCRIPT_UNUSED(&_evaluate);
             uint32_t *dominator = verifier->dominator.data;

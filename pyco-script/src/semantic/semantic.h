@@ -211,7 +211,8 @@ namespace pyco_script
             assertion, // `assert` (04)
         };
 
-        // A struct's limits (005/01 R12): its fields (E9914), and its size, below 2^31 bytes as 06 lays it out (E9915).
+        // A struct's limits (005/01 R12): its fields (E9914), and its size, below 2^31 bytes as 06 lays it out (E9915);
+        // and its nesting, bytecode::RECORD_DEPTH_MAXIMUM deep (R21, E9918).
         constexpr uint32_t STRUCT_FIELDS_MAXIMUM = 65535;
         constexpr uint64_t STRUCT_BYTES_MAXIMUM = (1ull << 31) - 1;
 

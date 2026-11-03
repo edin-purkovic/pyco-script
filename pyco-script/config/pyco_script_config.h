@@ -41,4 +41,7 @@ namespace pyco_script
     // never past what the recursion limit lets frames of 256 registers fill, so a host that wants no allocation in a
     // run gives a first capacity that large.
     constexpr uint32_t VM_REGISTER_CAPACITY = 4096;
+    // The frames' memory, which holds their struct slots: a chunk's size, kept once made, a frame larger than it
+    // getting a chunk of its own size.
+    constexpr uint64_t VM_MEMORY_CHUNK_SIZE = 64 * 1024;
 } // namespace pyco_script

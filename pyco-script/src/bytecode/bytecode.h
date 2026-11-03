@@ -40,9 +40,16 @@ namespace pyco_script
             uint64,
             float32,
             float64,
+            address, // a struct parameter's or result's register: the address of a slot (plans/005-data 01 R5, R17)
         };
 
+        // The scalar types, which every table by type counts; `address` is no scalar, and no row's type.
         constexpr uint32_t TYPE_COUNT = 11;
+
+        constexpr bool is_scalar(type_t type)
+        {
+            return static_cast<uint32_t>(type) < TYPE_COUNT;
+        }
 
         core::string_view_t type_name(type_t type); // as 03 writes it: "int32"
         core::scalar_kind_t scalar_kind(type_t type);
@@ -78,6 +85,7 @@ namespace pyco_script
             integer_or_bool,  // any integer type, or bool: equality
             unsigned_or_bool, // any unsigned integer type, or bool: equality with a zero-extended immediate
             scalar,           // any type: a move, and a load, whose type its `b` names
+            address,          // a reference: a slot's address, which only `address_of` and an address parameter make
         };
 
         // Whether a register of `type` is one of the class.
@@ -147,6 +155,18 @@ namespace pyco_script
             step,                    // nothing
             trap,                    // a the trap_t raised
             extended,                // c the extended page's code; the row's own format says the rest
+            // Memory (plans/005-data 01 R4, R17): a frame's memory at a byte offset in the second word, or a slot
+            // through a reference register; a record's index the second word's upper 24 bits, above `c`'s byte or
+            // zeros.
+            frame_load,      // a written, of the type b names; the second word an offset in the frame's memory
+            frame_store,     // a read, of the type b names; the second word an offset in the frame's memory
+            through_load,    // a written, of the type c names; b a reference read; the second word an offset in its slot
+            through_store,   // a read, of the type c names; b a mutable reference read; the second word an offset
+            address_of,      // a written, a reference; the second word a memory slot's offset in the frame's memory
+            memory_copy,     // extended: a a mutable reference, b a reference, read; the record above the low byte
+            memory_constant, // extended: a a mutable reference, read; the second word a struct constant's index
+            memory_zero,     // extended: a a mutable reference, read; the record above the low byte
+            memory_compare,  // extended: a written, a bool; b and c references read, c the low byte; the record above it
         };
 
         enum class page_t : uint8_t
@@ -223,7 +243,8 @@ namespace pyco_script
         // ---- instructions (opcodes.cpp) -----------------------------------------------------------------------------
 
         // An instruction, decoded: its registers and its second word, as its format reads them. `word` is an
-        // immediate's 32 bits, an offset's (as two's complement), or an index; `d` is abcd's fourth register.
+        // immediate's 32 bits, an offset's (as two's complement), or an index; `d` is abcd's fourth register. A
+        // memory row's record is `word >> 8` (record_of), its low byte `c` or zero.
         struct instruction_t
         {
             opcode_t opcode;
@@ -233,6 +254,12 @@ namespace pyco_script
             uint8_t d;
             uint32_t word;
         };
+
+        // A memory row's record: the second word's upper 24 bits (plans/005-data 01 R17).
+        constexpr uint32_t record_of(const instruction_t &instruction)
+        {
+            return instruction.word >> 8;
+        }
 
         // How many words an instruction of `opcode` takes: 1, or 2 with a second word.
         uint32_t instruction_words(opcode_t opcode);
@@ -308,6 +335,21 @@ namespace pyco_script
             case format_t::step:
             case format_t::extended:
                 return {.a = false, .b = false, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::frame_load:
+            case format_t::frame_store:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::through_load:
+            case format_t::through_store:
+                return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::address_of:
+            case format_t::memory_constant:
+                return {.a = true, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::memory_copy:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
+            case format_t::memory_zero:
+                return {.a = true, .b = false, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
+            case format_t::memory_compare:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
             }
             return {};
         }
@@ -357,23 +399,74 @@ namespace pyco_script
         // multiple of its alignment, and its size is rounded up to its largest alignment, a struct of no fields one
         // byte as C++'s. The one layout routine of the runtime's, which the loader and the compiler both use. A size is
         // counted in 64 bits and saturates at UINT64_MAX, so a struct nested past every limit is a size too large,
-        // never a wrap.
+        // never a wrap. A value's depth is its nesting: a scalar's 0, and a struct's 1 more than its deepest field's,
+        // so a struct of scalars alone, or of none, is 1 deep.
         struct layout_t
         {
             uint64_t size;
             uint32_t alignment;
+            uint32_t depth;
         };
+
+        // A struct nests at most this deep (plans/005-data 01 R21): the checker's E9918 and the loader's record_depth,
+        // so an access's descent, a constant's walk and a comparison's walk each take at most this many levels.
+        constexpr uint32_t RECORD_DEPTH_MAXIMUM = 64;
 
         layout_t scalar_layout(type_t type);
         // The struct of `fields`' layouts, in order: each one's offset into `offsets`, when it is not null.
         layout_t lay_out(core::view_t<const layout_t> fields, uint64_t *offsets);
 
+        // ---- records and slots (plans/005-data 01 R6, R17) ---------------------------------------------------------
+
+        // A record is a struct's field types, each a scalar `type_t` below TYPE_COUNT or RECORD_BASE plus an earlier
+        // record's index, so the records come in containment order and none holds itself (R6). It holds no offsets:
+        // the loader lays each out with `lay_out_records`, which places each field as `lay_out` does, by the one
+        // definition of a field's place, into the verified program's own table.
+        constexpr uint32_t RECORD_BASE = 16;
+        // A record's index fits the extended rows' 24 bits (R17), and a record's size and a frame's memory are below
+        // 2^31 bytes (R12: E9915 and E9916).
+        constexpr uint32_t RECORDS_MAXIMUM = 1u << 24;
+        constexpr uint64_t MEMORY_BYTES_MAXIMUM = (1ull << 31) - 1;
+
+        struct record_t
+        {
+            core::view_t<const uint32_t> fields;
+        };
+
+        // A function's slot (R3, R17): a struct its frame's memory holds, at its byte offset there, or a struct
+        // parameter's or result's, by its ordinal among the signature's struct parameters or results, an address in
+        // the window.
+        enum class slot_kind_t : uint32_t
+        {
+            memory = 0,
+            parameter,
+            result,
+        };
+
+        constexpr uint32_t SLOT_KIND_COUNT = 3;
+
+        struct slot_t
+        {
+            slot_kind_t kind;
+            uint32_t record;
+            uint32_t place;
+        };
+
+        // A struct constant (R2, R17): typed by its record, its bytes laid out by it, each once in the program.
+        struct memory_constant_t
+        {
+            uint32_t record;
+            core::view_t<const uint8_t> bytes;
+        };
+
         // ---- programs (bytecode_program.cpp) ------------------------------------------------------------------------
 
         // The sections of a program's block, in their order: the functions' records, the signatures' types, the
         // constant pools, the code, the jump tables' directory and the tables, the names, the callable functions by
-        // name, the debug entries, the parameters' modes (plans/003 09 R14), and the debug info's paths (R15).
-        constexpr uint32_t SECTION_COUNT = 11;
+        // name, the debug entries, the parameters' modes (plans/003 09 R14), the debug info's paths (R15), then the
+        // records and their fields, the functions' slots, and the struct constants' directory and bytes (plans/005-data
+        // 01 R17).
+        constexpr uint32_t SECTION_COUNT = 16;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -455,10 +548,20 @@ namespace pyco_script
             source::range_t name_range;                // with debug info; else empty
             debug_position_t name_position;            // with debug info; else zero
             core::view_t<const debug_entry_t> entries; // with debug info, by offset; else none
+            core::view_t<const slot_t> slots;
+            uint32_t memory_size; // the frame's memory, bytes
         };
 
         uint32_t function_count(const program_t *program);
         function_t function(const program_t *program, uint32_t index);
+        uint32_t record_count(const program_t *program);
+        record_t record(const program_t *program, uint32_t index);
+        uint32_t memory_constant_count(const program_t *program);
+        memory_constant_t memory_constant(const program_t *program, uint32_t index);
+        // Every record of `program`, in containment order (layout.cpp): each one's layout into `layouts` (a record's
+        // count) and each field's offset into `offsets` (record_fields' count), saturating, each field placed as
+        // `lay_out` places it (R6). Each field's record must come before its own, which the verifier checks first.
+        void lay_out_records(const program_t *program, layout_t *layouts, uint64_t *offsets);
         // The jump table at `index` of the function at `function`.
         table_t table(const program_t *program, uint32_t function, uint32_t index);
         // The callable function named `name`, a root module's, by a binary search of their sorted names, each unique
@@ -510,6 +613,9 @@ namespace pyco_script
             uint32_t name_start;
             uint32_t name_end;
             debug_position_t name_position;
+            uint32_t slots_first;
+            uint32_t slots_count;
+            uint32_t memory_size;
         };
 
         // A program as it is built: functions one at a time, each begun, its instructions emitted, its constants and
@@ -534,7 +640,13 @@ namespace pyco_script
             core::array_t<char> names;
             core::array_t<uint32_t> entries;            // the debug entries: offset, start, end and the position's five words for each
             core::array_t<uint32_t> callable;           // the functions a host can call, by index
-            core::hash_map_t<uint64_t, uint32_t> _pool; // the open function's constants, by bits, to their index
+            core::array_t<uint32_t> records;            // each record's first field and field count
+            core::array_t<uint32_t> record_fields;
+            core::array_t<slot_t> slots;
+            core::array_t<uint32_t> memory_constants; // each struct constant's record, first byte and size
+            core::array_t<uint8_t> memory_bytes;
+            core::hash_map_t<uint64_t, uint32_t> _pool;        // the open function's constants, by bits, to their index
+            core::hash_map_t<uint64_t, uint32_t> _memory_pool; // the struct constants, by their bytes' and record's hash
             bool _open;
         };
 
@@ -555,8 +667,16 @@ namespace pyco_script
         [[nodiscard]] bool add_constant(builder_t *builder, uint64_t bits, uint32_t *index);
         // Adds a jump table to the open function and gives its index there.
         [[nodiscard]] bool add_table(builder_t *builder, uint64_t low, core::view_t<const int32_t> offsets, int32_t default_offset, uint32_t *index);
-        // Ends the open function with its frame's size. Limited past FRAME_REGISTERS_MAXIMUM.
-        [[nodiscard]] built_t end_function(builder_t *builder, uint32_t frame_size);
+        // Adds a record of `fields`, each a scalar type or RECORD_BASE plus an earlier record's index, and gives its
+        // index. Limited past RECORDS_MAXIMUM.
+        [[nodiscard]] built_t add_record(builder_t *builder, core::view_t<const uint32_t> fields, uint32_t *index);
+        // Declares a slot of the open function, in the order the function's slots are numbered.
+        [[nodiscard]] bool add_slot(builder_t *builder, const slot_t &slot);
+        // A struct constant of `record`, its bytes laid out by it, and its index, interned by record and bytes.
+        [[nodiscard]] bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, uint32_t *index);
+        // Ends the open function with its frame's size in registers and its memory's in bytes. Limited past
+        // FRAME_REGISTERS_MAXIMUM or MEMORY_BYTES_MAXIMUM.
+        [[nodiscard]] built_t end_function(builder_t *builder, uint32_t frame_size, uint32_t memory_size);
         // Lays out the program, its block from the builder's allocator. The builder can then be destroyed. Limited when
         // the block would pass the builder's block-byte maximum.
         [[nodiscard]] built_t finish(const builder_t *builder, program_t *program);
@@ -586,6 +706,11 @@ namespace pyco_script
         };
 
         constexpr uint32_t TYPE_SET_COUNT = 8;
+
+        // A function's slots (plans/005-data 01), each of which a reference in the verifier's 16-bit register states
+        // can name: past the states of not reached, the sets and unset, two a slot, read-only and mutable (R17; E9917
+        // at codegen).
+        constexpr uint32_t SLOTS_MAXIMUM = (UINT16_MAX - (TYPE_SET_COUNT + 2) + 1) / 2;
 
         type_set_t type_set(type_t type); // the set of the type's canonical bits
         // Whether every value of `set` is canonical for `type`, so a register of the set can be read as the type.
@@ -647,6 +772,17 @@ namespace pyco_script
         struct verified_program_t
         {
             program_t _program;
+            layout_t *_layouts; // each record's, laid out by `lay_out_records` (R6)
+            uint32_t *_offsets; // each record field's, as record_fields numbers them
+            // Each record's: no float and no padding anywhere in it, so `==` compares its bytes (R8). A verified
+            // program's struct memory holds its padding at zero: every whole write leaves it zero (`zero`, a
+            // `copy_constant` of a constant whose padding the verifier holds at zero, AQ67, a `copy` of a slot whose
+            // padding is zero, a call's result written by these), a field store writes only its own bytes, and no host
+            // passes a struct area (R10). A host's copy-in (M5) must zero padding before anything relies on this.
+            bool *_plain;
+            const allocator_t *_allocator;
+            uint32_t _record_count;
+            uint32_t _field_count;
         };
 
         // Verifies `program` as `verify` does; when it is accepted, moves its block into `verified`, `program` then
@@ -654,23 +790,36 @@ namespace pyco_script
         [[nodiscard]] verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified);
         // The verified program's block, which the accessors above read.
         const program_t *program(const verified_program_t *verified);
+        // A record's layout, and its field's offset, from the verified program's own table.
+        layout_t record_layout(const verified_program_t *verified, uint32_t record);
+        uint32_t field_offset(const verified_program_t *verified, uint32_t record, uint32_t field);
+        bool record_plain(const verified_program_t *verified, uint32_t record);
         void destroy(verified_program_t *verified);
 
         // The most scratch `verify` takes from its allocator (R19), every array of it sized exactly: for a program
         // whose largest function has `words` words of code, its tables `entries` entries and defaults and `tables`
         // tables, at most VERIFY_SCRATCH_PER_WORD a word (the worst a frame of 256 with a block at every one-word
-        // instruction: each block's 332, of which 256 are its states, 64 its sets and 12 its indexes, the write graph's
-        // 60 for an instruction and the walks' 21 for a word), 4 a table's entry and 1 a table, and
-        // VERIFY_SCRATCH_FIXED. No function is larger than its block's code and tables, so a host loading a block (D18)
-        // can give an allocator of 104 bytes a byte of the block and 12 more, and a refusal is `refused` (D8).
-        constexpr uint64_t VERIFY_SCRATCH_PER_WORD = 413;
-        constexpr uint64_t VERIFY_SCRATCH_PER_TABLE_ENTRY = 4;
+        // instruction: each block's 588, of which 512 are its states, two bytes a register since a reference names its
+        // slot (plans/005-data 01 R17), 64 its sets and 12 its indexes, the write graph's 62 for an instruction, the
+        // walks' 21 for a word, and the slots' dominance's 76 a block and 4 an edge (R18)), 8 a table's entry (its
+        // edge's 4 among them) and 1 a table; for the program's records and their fields, a record's layout (16) and a
+        // field's offset (8); for the largest function's slots, each one's written depth and log (8); and
+        // VERIFY_SCRATCH_FIXED, 1,040 of it the walk a constant's fields take, two words a level of
+        // RECORD_DEPTH_MAXIMUM and one (R21). No function is larger than its block's code, tables and slots, and the
+        // records are the block's, so a host loading a block (D18) can give an allocator of 188 bytes a byte of the
+        // block and 1,120 more, and a refusal is `refused` (D8).
+        constexpr uint64_t VERIFY_SCRATCH_PER_WORD = 751;
+        constexpr uint64_t VERIFY_SCRATCH_PER_TABLE_ENTRY = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE = 1;
-        constexpr uint64_t VERIFY_SCRATCH_FIXED = 12;
+        constexpr uint64_t VERIFY_SCRATCH_PER_RECORD = 16;
+        constexpr uint64_t VERIFY_SCRATCH_PER_FIELD = 8;
+        constexpr uint64_t VERIFY_SCRATCH_PER_SLOT = 8;
+        constexpr uint64_t VERIFY_SCRATCH_FIXED = 1120;
 
-        constexpr uint64_t verify_scratch_bound(uint64_t words, uint64_t entries, uint64_t tables)
+        constexpr uint64_t verify_scratch_bound(uint64_t words, uint64_t entries, uint64_t tables, uint64_t records = 0, uint64_t fields = 0, uint64_t slots = 0)
         {
-            return VERIFY_SCRATCH_PER_WORD * words + VERIFY_SCRATCH_PER_TABLE_ENTRY * entries + VERIFY_SCRATCH_PER_TABLE * tables + VERIFY_SCRATCH_FIXED;
+            return VERIFY_SCRATCH_PER_WORD * words + VERIFY_SCRATCH_PER_TABLE_ENTRY * entries + VERIFY_SCRATCH_PER_TABLE * tables + VERIFY_SCRATCH_PER_RECORD * records + VERIFY_SCRATCH_PER_FIELD * fields +
+                   VERIFY_SCRATCH_PER_SLOT * slots + VERIFY_SCRATCH_FIXED;
         }
         uint32_t rule_count();
         core::string_view_t rule_name(rule_t rule); // as rules.inc names it: "record_frame"

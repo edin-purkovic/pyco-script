@@ -509,6 +509,202 @@ namespace pyco_script
             return holds != UNLESS ? _target(pc, WORDS, pc[1]) : pc + WORDS;
         }
 
+        // ---- memory (plans/005-data 01 R4, R8, R17) -----------------------------------------------------------------
+
+        // A field's bits, read at `at` as its type, which the verifier holds to the field's (R17), into the canonical
+        // bits a register of the type holds: a signed type's sign-extended, the rest zero-extended.
+        static inline uint64_t _load_field(const uint8_t *at, uint8_t type)
+        {
+            switch (static_cast<bytecode::type_t>(type))
+            {
+            case bytecode::type_t::boolean:
+            case bytecode::type_t::uint8:
+                return *at;
+            case bytecode::type_t::int8:
+                return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(*at)));
+            case bytecode::type_t::int16:
+            {
+                int16_t value = 0;
+                memcpy(&value, at, sizeof(value));
+                return static_cast<uint64_t>(static_cast<int64_t>(value));
+            }
+            case bytecode::type_t::uint16:
+            {
+                uint16_t value = 0;
+                memcpy(&value, at, sizeof(value));
+                return value;
+            }
+            case bytecode::type_t::int32:
+            {
+                int32_t value = 0;
+                memcpy(&value, at, sizeof(value));
+                return static_cast<uint64_t>(static_cast<int64_t>(value));
+            }
+            case bytecode::type_t::uint32:
+            case bytecode::type_t::float32:
+            {
+                uint32_t value = 0;
+                memcpy(&value, at, sizeof(value));
+                return value;
+            }
+            case bytecode::type_t::int64:
+            case bytecode::type_t::uint64:
+            case bytecode::type_t::float64:
+            case bytecode::type_t::address:
+                break;
+            }
+            uint64_t value = 0;
+            memcpy(&value, at, sizeof(value));
+            return value;
+        }
+
+        // A register's canonical bits written to a field of its type: the type's width of them.
+        static inline void _store_field(uint8_t *at, uint8_t type, uint64_t bits)
+        {
+            uint64_t width = bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size;
+            memcpy(at, &bits, width); // little-endian on every target M3 builds (D18), so the low bytes first
+        }
+
+        // Whether two scalar fields of `type` are equal: a float's by IEEE, -0.0 equal to 0.0 and a NaN to nothing
+        // (11 "Equality"); any other's by its bits.
+        static inline bool _fields_equal(const uint8_t *left, const uint8_t *right, uint32_t type)
+        {
+            uint64_t first = _load_field(left, static_cast<uint8_t>(type));
+            uint64_t second = _load_field(right, static_cast<uint8_t>(type));
+            if (type == static_cast<uint32_t>(bytecode::type_t::float32))
+            {
+                return core::from_bits<float32_t>(first) == core::from_bits<float32_t>(second);
+            }
+            if (type == static_cast<uint32_t>(bytecode::type_t::float64))
+            {
+                return core::from_bits<float64_t>(first) == core::from_bits<float64_t>(second);
+            }
+            return first == second;
+        }
+
+        // Two structs of `record` compared field by field in declaration order (R8), on a walk stack of its own, one
+        // entry a nesting level (K3): a plain record, with no float and no padding, by its bytes. A record nests at
+        // most RECORD_DEPTH_MAXIMUM deep (R21, record_depth), so the stack is that many entries, never allocated.
+        static bool _records_equal(const bytecode::verified_program_t *verified, uint32_t record, const uint8_t *left, const uint8_t *right)
+        {
+            const bytecode::program_t *program = bytecode::program(verified);
+            walk_entry_t walk[bytecode::RECORD_DEPTH_MAXIMUM];
+            uint32_t depth = 0;
+            walk[depth++] = {.record = record, .field = 0, .offset = 0};
+            while (depth > 0)
+            {
+                walk_entry_t &top = walk[depth - 1];
+                if (bytecode::record_plain(verified, top.record))
+                {
+                    if (memcmp(left + top.offset, right + top.offset, bytecode::record_layout(verified, top.record).size) != 0)
+                    {
+                        return false;
+                    }
+                    depth--;
+                    continue;
+                }
+                core::view_t<const uint32_t> fields = bytecode::record(program, top.record).fields;
+                if (top.field == fields.count)
+                {
+                    depth--;
+                    continue;
+                }
+                uint32_t field = top.field++;
+                uint32_t type = fields.data[field];
+                uint64_t at = top.offset + bytecode::field_offset(verified, top.record, field);
+                if (type < bytecode::TYPE_COUNT)
+                {
+                    if (!_fields_equal(left + at, right + at, type))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                PYCO_SCRIPT_ASSERT(depth < bytecode::RECORD_DEPTH_MAXIMUM, "a record's nesting within RECORD_DEPTH_MAXIMUM (record_depth)");
+                walk[depth++] = {.record = type - bytecode::RECORD_BASE, .field = 0, .offset = at};
+            }
+            return true;
+        }
+
+        constexpr uint64_t _aligned_8(uint64_t size)
+        {
+            return (size + 7) & ~uint64_t{7};
+        }
+
+        // Room for a frame's memory of `size` bytes: in the chunk in use, else the next, made when there is none or it
+        // is too small, kept once made; in `relocate_at_every_call` a chunk of its own, for a frame with any memory.
+        // The frame record keeps where the stack stood, which its return gives back. False when the allocator
+        // refused.
+        static bool _hold_memory(context_t *context, frame_t *frame, uint32_t size)
+        {
+            frame->chunk = context->chunk;
+            frame->used = context->used;
+            frame->memory = nullptr;
+            if (size == 0)
+            {
+                return true; // no slot, so nothing a reference could outlive, in either mode
+            }
+            uint64_t needed = _aligned_8(size);
+            bool fits = context->chunk < context->chunk_count && context->used + needed <= context->chunks[context->chunk].size;
+            if (fits && !context->relocate_at_every_call)
+            {
+                frame->memory = context->chunks[context->chunk].bytes + context->used;
+                context->used += needed;
+                return true;
+            }
+            // The next chunk: past the one in use, or the first.
+            uint32_t next = context->chunk_count == 0 ? 0 : context->chunk + 1;
+            if (next < context->chunk_count && (context->chunks[next].size < needed || context->relocate_at_every_call))
+            {
+                core::free(context->allocator, context->chunks[next].bytes, context->chunks[next].size, 8);
+                context->chunks[next] = {};
+            }
+            if (next >= context->chunk_capacity)
+            {
+                uint32_t capacity = context->chunk_capacity == 0 ? 4 : context->chunk_capacity * 2;
+                void *grown = core::reallocate(context->allocator, context->chunks, sizeof(memory_chunk_t) * context->chunk_capacity, sizeof(memory_chunk_t) * capacity, alignof(memory_chunk_t));
+                if (!grown)
+                {
+                    return false;
+                }
+                context->chunks = static_cast<memory_chunk_t *>(grown);
+                for (uint32_t index = context->chunk_capacity; index < capacity; index++)
+                {
+                    context->chunks[index] = {};
+                }
+                context->chunk_capacity = capacity;
+            }
+            if (context->chunks[next].bytes == nullptr)
+            {
+                uint64_t chunk = context->relocate_at_every_call || needed > VM_MEMORY_CHUNK_SIZE ? needed : VM_MEMORY_CHUNK_SIZE;
+                uint8_t *bytes = static_cast<uint8_t *>(core::allocate(context->allocator, chunk, 8));
+                if (!bytes)
+                {
+                    return false;
+                }
+                context->chunks[next] = {.bytes = bytes, .size = chunk};
+            }
+            context->chunk_count = next + 1 > context->chunk_count ? next + 1 : context->chunk_count;
+            context->chunk = next;
+            context->used = needed;
+            frame->memory = context->chunks[next].bytes;
+            return true;
+        }
+
+        // A frame's memory given back at its return: the stack as it stood before it; in `relocate_at_every_call` its
+        // chunk freed, so a reference kept past it reads freed memory.
+        static void _release_memory(context_t *context, const frame_t *frame)
+        {
+            if (context->relocate_at_every_call && frame->memory != nullptr && context->chunk < context->chunk_count && context->chunks[context->chunk].bytes == frame->memory)
+            {
+                core::free(context->allocator, context->chunks[context->chunk].bytes, context->chunks[context->chunk].size, 8);
+                context->chunks[context->chunk] = {};
+                context->chunk_count = context->chunk;
+            }
+            context->chunk = frame->chunk;
+            context->used = frame->used;
+        }
+
         // ---- debug builds' net --------------------------------------------------------------------------------------
 
         // What a handler can see of its function, kept only when asserts are on: its code, frame, pool, tables and
@@ -524,6 +720,7 @@ namespace pyco_script
             uint32_t table_count;
             const bytecode::type_t *results;
             uint32_t result_count;
+            uint32_t memory_size;
         };
 
         static void _watch(_net_t *net, const bytecode::program_t *program, uint32_t index)
@@ -539,7 +736,8 @@ namespace pyco_script
                         .constant_count = function.constants.count,
                         .table_count = function.table_count,
                         .results = function.results.data,
-                        .result_count = function.results.count};
+                        .result_count = function.results.count,
+                        .memory_size = function.memory_size};
             }
         }
 
@@ -647,6 +845,30 @@ namespace pyco_script
                     {
                         PYCO_SCRIPT_ASSERT(bytecode::is_canonical(net.results[slot], registers[a + slot]), "a returned value canonical for its result (08 R1's 9)");
                     }
+                }
+                else if constexpr (F == format_t::frame_load || F == format_t::frame_store)
+                {
+                    bool typed = b < bytecode::TYPE_COUNT;
+                    PYCO_SCRIPT_ASSERT(a < frame && typed, "a register inside the frame and a type (08 R1's 5, 6)");
+                    PYCO_SCRIPT_ASSERT(!typed || uint64_t(pc[1]) + bytecode::scalar_layout(static_cast<bytecode::type_t>(b)).size <= net.memory_size, "a frame's access inside its memory (005/01 R17)");
+                    if constexpr (F == format_t::frame_store)
+                    {
+                        PYCO_SCRIPT_ASSERT(!typed || bytecode::is_canonical(static_cast<bytecode::type_t>(b), registers[a]), "a stored register canonical for its type (08 R1's 9)");
+                    }
+                }
+                else if constexpr (F == format_t::through_load || F == format_t::through_store)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && c < bytecode::TYPE_COUNT, "registers inside the frame and a type (08 R1's 5, 6)");
+                    PYCO_SCRIPT_ASSERT(registers[b] != 0, "a reference a slot's address (005/01 R17)");
+                }
+                else if constexpr (F == format_t::address_of)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && pc[1] < net.memory_size, "a register inside the frame and a slot inside its memory (005/01 R17)");
+                }
+                else if constexpr (F == format_t::memory_copy || F == format_t::memory_zero || F == format_t::memory_constant || F == format_t::memory_compare)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && (F != format_t::memory_copy || b < frame) && (F != format_t::memory_compare || (b < frame && c < frame)), "registers inside the frame (08 R1's 5)");
+                    PYCO_SCRIPT_ASSERT(F == format_t::memory_constant ? pc[1] < bytecode::memory_constant_count(net.program) : (pc[1] >> 8) < bytecode::record_count(net.program), "a record, or a struct constant, of the program's (005/01 R17)");
                 }
                 else
                 {
@@ -913,6 +1135,77 @@ namespace pyco_script
     {                                                                                         \
         PYCO_SCRIPT_VM_EXTENDED();                                                            \
     }
+// The memory rows (plans/005-data 01 R17) rely on the verifier's memory rules where a check would be: a frame's access
+// lies inside a memory slot of the frame's memory, at a field of the access's type; a reference is a slot's address
+// that `address_of` or an address parameter made, its slot live for the access (R4's chunks never move); a load's slot
+// is written; and a copy's, a zeroing's and a comparison's record is their slots'.
+#define PYCO_SCRIPT_VM_BODY_frame_load(format, page, result, operands, evaluation, kind, other)                \
+    {                                                                                                         \
+        _check<format_t::frame_load, page_t::primary, type_class_t::none>(net, pc, registers);                \
+        registers[_a(word)] = _load_field(frame->memory + pc[1], _b(word));                                   \
+        pc += _WORDS<format_t::frame_load, page_t::primary>;                                                  \
+        PYCO_SCRIPT_VM_NEXT();                                                                                \
+    }
+#define PYCO_SCRIPT_VM_BODY_frame_store(format, page, result, operands, evaluation, kind, other)               \
+    {                                                                                                         \
+        _check<format_t::frame_store, page_t::primary, type_class_t::none>(net, pc, registers);               \
+        _store_field(frame->memory + pc[1], _b(word), registers[_a(word)]);                                   \
+        pc += _WORDS<format_t::frame_store, page_t::primary>;                                                 \
+        PYCO_SCRIPT_VM_NEXT();                                                                                \
+    }
+#define PYCO_SCRIPT_VM_BODY_through_load(format, page, result, operands, evaluation, kind, other)                                                         \
+    {                                                                                                                                                    \
+        _check<format_t::through_load, page_t::primary, type_class_t::none>(net, pc, registers);                                                         \
+        registers[_a(word)] = _load_field(reinterpret_cast<const uint8_t *>(registers[_b(word)]) + pc[1], _c<format_t::through_load, page_t::primary>(word, pc)); \
+        pc += _WORDS<format_t::through_load, page_t::primary>;                                                                                           \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                           \
+    }
+#define PYCO_SCRIPT_VM_BODY_through_store(format, page, result, operands, evaluation, kind, other)                                                       \
+    {                                                                                                                                                   \
+        _check<format_t::through_store, page_t::primary, type_class_t::none>(net, pc, registers);                                                       \
+        _store_field(reinterpret_cast<uint8_t *>(registers[_b(word)]) + pc[1], _c<format_t::through_store, page_t::primary>(word, pc), registers[_a(word)]); \
+        pc += _WORDS<format_t::through_store, page_t::primary>;                                                                                         \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                          \
+    }
+#define PYCO_SCRIPT_VM_BODY_address_of(format, page, result, operands, evaluation, kind, other)                \
+    {                                                                                                         \
+        _check<format_t::address_of, page_t::primary, type_class_t::none>(net, pc, registers);                \
+        registers[_a(word)] = reinterpret_cast<uint64_t>(frame->memory + pc[1]);                               \
+        pc += _WORDS<format_t::address_of, page_t::primary>;                                                  \
+        PYCO_SCRIPT_VM_NEXT();                                                                                \
+    }
+#define PYCO_SCRIPT_VM_BODY_memory_copy(format, page, result, operands, evaluation, kind, other)                                                                         \
+    {                                                                                                                                                                  \
+        _check<format_t::memory_copy, page_t::extended, type_class_t::none>(net, pc, registers);                                                                       \
+        memmove(reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), bytecode::record_layout(context->program, pc[1] >> 8).size); \
+        pc += _WORDS<format_t::memory_copy, page_t::extended>;                                                                                                         \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                                         \
+    }
+#define PYCO_SCRIPT_VM_BODY_memory_constant(format, page, result, operands, evaluation, kind, other)           \
+    {                                                                                                         \
+        _check<format_t::memory_constant, page_t::extended, type_class_t::none>(net, pc, registers);          \
+        bytecode::memory_constant_t constant = bytecode::memory_constant(program, pc[1]);                     \
+        memcpy(reinterpret_cast<uint8_t *>(registers[_a(word)]), constant.bytes.data, constant.bytes.count);  \
+        pc += _WORDS<format_t::memory_constant, page_t::extended>;                                            \
+        PYCO_SCRIPT_VM_NEXT();                                                                                \
+    }
+#define PYCO_SCRIPT_VM_BODY_memory_zero(format, page, result, operands, evaluation, kind, other)                                       \
+    {                                                                                                                                \
+        _check<format_t::memory_zero, page_t::extended, type_class_t::none>(net, pc, registers);                                     \
+        memset(reinterpret_cast<uint8_t *>(registers[_a(word)]), 0, bytecode::record_layout(context->program, pc[1] >> 8).size); \
+        pc += _WORDS<format_t::memory_zero, page_t::extended>;                                                                       \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                       \
+    }
+// `==` and `!=` are one format; the row's own code, the first word's top byte on the extended page, tells them apart.
+#define PYCO_SCRIPT_VM_BODY_memory_compare(format, page, result, operands, evaluation, kind, other)                                                                                 \
+    {                                                                                                                                                                             \
+        _check<format_t::memory_compare, page_t::extended, type_class_t::none>(net, pc, registers);                                                                               \
+        bool equal = _records_equal(context->program, pc[1] >> 8, reinterpret_cast<const uint8_t *>(registers[_b(word)]),                                                \
+                                    reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::extended>(word, pc)]));                                     \
+        registers[_a(word)] = equal == ((word >> 24) == bytecode::code_of(opcode_t::equal_records)) ? 1 : 0;                                                                     \
+        pc += _WORDS<format_t::memory_compare, page_t::extended>;                                                                                                                 \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                                                    \
+    }
 
         // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
         static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
@@ -1009,8 +1302,14 @@ namespace pyco_script
                 goto _trapped;
             }
             PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
+            frame_t made = {.function = index, .base = base, .call = pc, .constants = callee.constants.data, .memory = nullptr, .chunk = 0, .used = 0};
+            if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
+            {
+                trap = bytecode::trap_t::out_of_memory;
+                goto _trapped;
+            }
             frame = &context->frames[context->frame_count++];
-            *frame = {.function = index, .base = base, .call = pc, .constants = callee.constants.data};
+            *frame = made;
             context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
             registers = context->registers + base;
             _poison(registers, callee.parameters.count, callee.frame_size);
@@ -1028,6 +1327,7 @@ namespace pyco_script
             _check<format_t::return_values, page_t::primary, type_class_t::none>(net, pc, registers);
             uint32_t first = _a(word);
             uint32_t count = _b(word);
+            _release_memory(context, frame);
             if (context->frame_count == 1)
             {
                 for (uint32_t slot = 0; slot < count; slot++)
@@ -1128,6 +1428,11 @@ namespace pyco_script
                         .frames = nullptr,
                         .frame_capacity = frames,
                         .frame_count = 0,
+                        .chunks = nullptr,
+                        .chunk_capacity = 0,
+                        .chunk_count = 0,
+                        .chunk = 0,
+                        .used = 0,
                         ._interrupted = 0,
                         .program = nullptr,
                         .trap = bytecode::trap_t::none,
@@ -1153,8 +1458,23 @@ namespace pyco_script
             context->step_budget = step_budget;
         }
 
+        // Every chunk of the frames' memory freed, the array kept.
+        static void _free_chunks(context_t *context)
+        {
+            for (uint32_t index = 0; index < context->chunk_count; index++)
+            {
+                core::free(context->allocator, context->chunks[index].bytes, context->chunks[index].size, 8);
+                context->chunks[index] = {};
+            }
+            context->chunk_count = 0;
+            context->chunk = 0;
+            context->used = 0;
+        }
+
         void destroy(context_t *context)
         {
+            _free_chunks(context);
+            core::free(context->allocator, context->chunks, sizeof(memory_chunk_t) * context->chunk_capacity, alignof(memory_chunk_t));
             core::free(context->allocator, context->registers, size_t(context->register_capacity) * sizeof(uint64_t), alignof(uint64_t));
             core::free(context->allocator, context->frames, size_t(context->frame_capacity) * sizeof(frame_t), alignof(frame_t));
             *context = {};
@@ -1179,7 +1499,8 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(arguments.count == entry.parameters.count, "an argument for each parameter (V8: the API checks it)");
             for (uint32_t index = 0; index < arguments.count; index++)
             {
-                PYCO_SCRIPT_ASSERT(bytecode::is_canonical(entry.parameters.data[index], arguments.data[index]), "an argument canonical for its parameter (V8: the API checks it)");
+                PYCO_SCRIPT_ASSERT(entry.parameters.data[index] == bytecode::type_t::address ? arguments.data[index] != 0 : bytecode::is_canonical(entry.parameters.data[index], arguments.data[index]),
+                                   "an argument canonical for its parameter, or a struct's address aligned to 8 (V8: the API checks it)");
             }
             context->program = verified;
             context->trap = bytecode::trap_t::none;
@@ -1189,7 +1510,7 @@ namespace pyco_script
             context->trap_at_entry = false;
             // The host's call is a call: one level, then one step (06 R5), its frame the first record, which create
             // always gives room for. The limit and a budget are at least 1, so only an interrupt stops the entry here.
-            context->frames[0] = {.function = function, .base = 0, .call = nullptr, .constants = entry.constants.data};
+            context->frames[0] = {.function = function, .base = 0, .call = nullptr, .constants = entry.constants.data, .memory = nullptr, .chunk = 0, .used = 0};
             context->frame_count = 1;
             context->steps = 1;
             context->deepest = 1;
@@ -1198,7 +1519,14 @@ namespace pyco_script
                 _set_interrupt(context, 0);
                 return _entry_trapped(context, entry, bytecode::trap_t::budget_exhausted);
             }
-            if (!_hold_registers(context, entry.frame_size, 0))
+            // The frames' memory from its first chunk again, the chunks kept, or in `relocate_at_every_call` all freed.
+            if (context->relocate_at_every_call)
+            {
+                _free_chunks(context);
+            }
+            context->chunk = 0;
+            context->used = 0;
+            if (!_hold_registers(context, entry.frame_size, 0) || !_hold_memory(context, &context->frames[0], entry.memory_size))
             {
                 return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
             }

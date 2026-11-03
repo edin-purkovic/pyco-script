@@ -85,6 +85,9 @@ PYCO_SCRIPT_OPERATION(load, "load", load, none, 0, none)
 PYCO_SCRIPT_OPERATION(store, "store", store, scalars, 0, none)
 PYCO_SCRIPT_OPERATION(copy, "copy", copy, none, 0, none)
 PYCO_SCRIPT_OPERATION(copy_constant, "copy_constant", copy_constant, none, 0, none)
+// A struct written whole with every scalar zero: before a struct ternary's first condition, so its slot is written by
+// a write that dominates its read after the merge (005/01 R18).
+PYCO_SCRIPT_OPERATION(zero, "zero", zero, none, 0, none)
 PYCO_SCRIPT_OPERATION(equal_structures, "equal_structures", compare, none, 0, none)
 PYCO_SCRIPT_OPERATION(not_equal_structures, "not_equal_structures", compare, none, 0, none)
 

@@ -43,6 +43,11 @@ namespace pyco_script
             traps,      // 10: a trap instruction's trap its row's
             counts,     // 11: every cycle passes a step or a call
             debug,      // 12: with debug info, every trapping instruction's range found, and each range in order
+            // 13 (plans/005-data 01 R17): the records lie in containment order inside the block; each frame's access
+            // lies in a memory slot at a field of its type; a reference is live, to a slot of the record its use
+            // names, mutable where it is written through; a slot is written whole before a field store or any read;
+            // a call's address arguments meet R17's call rules; and a return finds each result slot written.
+            memory,
         };
 
         core::string_view_t assumption_name(assumption_t assumption);
@@ -62,6 +67,10 @@ namespace pyco_script
             uint64_t steps;
             uint32_t deepest;
             assumption_t broken; // the assumption a `malformed` or a `gap` broke, or none
+            // The entry's struct results (plans/005-data 01 R5, R10): each result parameter's bytes, laid out by its
+            // record, one after another, each at a multiple of 8, and each one's record.
+            core::array_t<uint8_t> areas;
+            core::array_t<uint32_t> area_records;
         };
 
         enum class mode_t : uint8_t
@@ -79,7 +88,9 @@ namespace pyco_script
         };
 
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, canonical for its
-        // parameters' types, holding every step to R1's twelve in `mode`.
+        // parameters' types, holding every step to R1's twelve and the memory assumption in `mode`. An address
+        // parameter's argument is not read: the evaluator gives a struct parameter a zeroed struct of its own and a
+        // struct result an area of its own, whose bytes the outcome then holds.
         ran_t run(const bytecode::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome, mode_t mode = mode_t::checking);
         void destroy(outcome_t *outcome);
     } // namespace evaluator

@@ -141,7 +141,7 @@ namespace pyco_script
         bool has_effect(opcode_t opcode)
         {
             const operation_info_t &info = operation_info(opcode);
-            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant;
+            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero;
         }
 
         // Whether `to` holds every value of the integer type `from`: the same signedness and at least its width, or

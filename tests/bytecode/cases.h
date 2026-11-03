@@ -24,14 +24,40 @@ struct hand_function_t
     // Its parameters' modes (plans/003 09 R14); none for the last `write_back_count` parameters `&mutable` and the rest
     // by value.
     pyco_script::core::view_t<const pyco_script::bytecode::parameter_mode_t> modes;
+    // Its slots and its frame's memory in bytes (plans/005-data 01 R17).
+    pyco_script::core::view_t<const pyco_script::bytecode::slot_t> slots;
+    uint32_t memory_size;
+};
+
+// A hand-built program's records, each its fields' types, and its struct constants, each a record's and its bytes
+// (plans/005-data 01 R17), added before its functions.
+struct hand_record_t
+{
+    pyco_script::core::view_t<const uint32_t> fields;
+};
+
+struct hand_constant_t
+{
+    uint32_t record;
+    pyco_script::core::view_t<const uint8_t> bytes;
+};
+
+struct hand_memory_t
+{
+    pyco_script::core::view_t<const hand_record_t> records;
+    pyco_script::core::view_t<const hand_constant_t> constants;
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
-// verifies it (AQ11), its scratch from the heap. False when an allocator refused, a limit was passed, or the verifier
-// rejected it, which is printed with its rule, function and offset.
-bool build_hand(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program);
+// verifies it (AQ11), its scratch from the heap; with `memory`'s records and struct constants. False when an allocator
+// refused, a limit was passed, or the verifier rejected it, which is printed with its rule, function and offset.
+bool build_hand(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr);
+// The struct program of programs.cpp (plans/005-data 01 R17): its records and constants, and `shift` and `main`, whose
+// `main` returns (true, 2), every memory row run on the way.
+extern const hand_memory_t STRUCT_MEMORY;
+extern const hand_function_t STRUCT_FUNCTIONS[2];
 // build_hand() unverified, for a program malformed on purpose, which its case says.
-bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program);
+bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr);
 // The program's disassembly is `expected`, printed when it is not.
 bool disassembles_as(pyco_script::test::context_t *context, const pyco_script::bytecode::program_t *program, const char *expected, const char *name);
 
@@ -60,6 +86,8 @@ void the_block_is_bounded(pyco_script::test::context_t *context);
 
 // disassembler_tests.cpp: goldens of hand-built programs.
 void the_disassembly_shows_every_format(pyco_script::test::context_t *context);
+void the_disassembly_shows_records_and_slots(pyco_script::test::context_t *context);
+void the_disassembly_shows_a_malformed_program_by_number(pyco_script::test::context_t *context);
 
 // evaluator_tests.cpp: hand-built programs run.
 void the_evaluator_runs_each_family(pyco_script::test::context_t *context);
@@ -73,6 +101,10 @@ void each_rule_rejects_what_breaks_it_alone(pyco_script::test::context_t *contex
 void a_refusal_anywhere_in_the_verifier_ends_clean(pyco_script::test::context_t *context);
 void the_verifiers_scratch_is_within_its_bound(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_the_frame(pyco_script::test::context_t *context);
+void verifying_scales_linearly_in_slots(pyco_script::test::context_t *context);
+void verifying_scales_linearly_in_records(pyco_script::test::context_t *context);
+void memory_rules_hold_on_their_own_programs(pyco_script::test::context_t *context);
 
 // layout_tests.cpp: the layout routine against C++'s sizeof, alignof and offsetof.
 void layouts_are_cpps(pyco_script::test::context_t *context);
+void records_lay_out_as_cpp_and_lay_out_do(pyco_script::test::context_t *context);

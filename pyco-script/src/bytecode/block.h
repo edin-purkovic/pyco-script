@@ -12,7 +12,7 @@ namespace pyco_script
     namespace bytecode
     {
         constexpr uint32_t _MAGIC = 0x42435950; // "PYCB"
-        constexpr uint32_t _VERSION = 2;        // 2 from 09-2: the parameters' modes and the positions (plans/003 09 R14, R15)
+        constexpr uint32_t _VERSION = 3;        // 3 from 005/01-2: records, slots and struct constants (plans/005-data 01 R17)
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
 
         enum class _section_t : uint32_t
@@ -28,9 +28,14 @@ namespace pyco_script
             debug,
             modes,
             paths,
+            records,          // two words a record: its first field in record_fields and its field count
+            record_fields,    // a word a field: its type, a scalar or RECORD_BASE plus a record's index
+            slots,            // slot_t's three words a slot, each function's from its record's slots_first
+            memory_constants, // three words a struct constant: its record, its first byte in memory_bytes and its size
+            memory_bytes,     // the struct constants' bytes, each laid out by its record, each at a multiple of 8
         };
 
-        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::paths) + 1, "a section for each of the block's parts");
+        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::memory_bytes) + 1, "a section for each of the block's parts");
 
         // The `paths` section, with debug info (plans/003 09 R15): a word holding the files' count, then each file's
         // path as its first byte and its length, from the bytes' start, then the bytes, each path where the previous
@@ -59,7 +64,8 @@ namespace pyco_script
         // What is read in place, as the builder writes it: a record and a debug entry as 32-bit words with no padding,
         // a type and a mode a byte, so a change to one of them, or to source::range_t, fails the build, not a loaded
         // file.
-        static_assert(sizeof(_function_record_t) == 23 * sizeof(uint32_t) && alignof(_function_record_t) == alignof(uint32_t), "a function's record is 23 words, read in place");
+        static_assert(sizeof(_function_record_t) == 26 * sizeof(uint32_t) && alignof(_function_record_t) == alignof(uint32_t), "a function's record is 26 words, read in place");
+        static_assert(sizeof(slot_t) == 3 * sizeof(uint32_t) && alignof(slot_t) == alignof(uint32_t), "a slot is three words, read in place");
         static_assert(sizeof(debug_position_t) == 20 && alignof(debug_position_t) == alignof(uint32_t), "a position is five words");
         static_assert(sizeof(debug_entry_t) == 32 && alignof(debug_entry_t) <= 8 && offsetof(debug_entry_t, offset) == 0 && offsetof(debug_entry_t, range) == 4 && offsetof(debug_entry_t, position) == 12,
                       "a debug entry is its offset, range and position, eight words");

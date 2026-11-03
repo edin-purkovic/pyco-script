@@ -401,6 +401,13 @@ namespace pyco_script
                     memmove(machine.leaves.data + to, program->leaves.data + constant.first_leaf, sizeof(uint64_t) * count);
                     break;
                 }
+                case ir::form_t::zero:
+                {
+                    // Every scalar's zero is its canonical bits 0: false, 0 and +0.0.
+                    uint32_t to = _leaf(&machine, *frame, row, 0);
+                    memset(machine.leaves.data + to, 0, sizeof(uint64_t) * ir::leaf_count(program, _access_type(&machine, *frame, row, 0)));
+                    break;
+                }
                 case ir::form_t::compare:
                 {
                     // Field by field in declaration order, each scalar by core's `equal`, so a float is IEEE's.

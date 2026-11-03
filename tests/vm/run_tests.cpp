@@ -13,6 +13,11 @@ using namespace pyco_script;
 static const test::case_t CASES[] = {
     {"the_vms_codes_are_the_tables", the_vms_codes_are_the_tables},
     {"every_row_runs_as_the_evaluator_runs_it", every_row_runs_as_the_evaluator_runs_it},
+    {"struct_programs_run_as_the_evaluator_runs_them", struct_programs_run_as_the_evaluator_runs_them},
+    {"deep_records_compare_as_the_evaluator_compares_them", deep_records_compare_as_the_evaluator_compares_them},
+    {"frames_memory_crosses_chunks_and_comes_back", frames_memory_crosses_chunks_and_comes_back},
+    {"narrow_fields_load_as_the_evaluator_loads_them", narrow_fields_load_as_the_evaluator_loads_them},
+    {"plain_records_compare_every_byte", plain_records_compare_every_byte},
     {"calls_and_limits_run_as_the_evaluator_runs_them", calls_and_limits_run_as_the_evaluator_runs_them},
     {"a_zero_budget_is_no_budget", a_zero_budget_is_no_budget},
     {"an_interrupt_stops_the_next_step_or_call", an_interrupt_stops_the_next_step_or_call},

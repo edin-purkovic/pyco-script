@@ -129,6 +129,7 @@ namespace pyco_script
             store,         // one access to a scalar, and one operand of its type
             copy,          // two accesses of one struct type: the destination, then the source
             copy_constant, // one access to a struct; the immediate is the program's constant of its type
+            zero,          // one access to a struct, every scalar of it made zero (005/01 R18)
             compare,       // two accesses of one struct type; a bool
         };
 

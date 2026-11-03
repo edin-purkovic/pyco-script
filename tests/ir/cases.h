@@ -15,6 +15,9 @@ void the_dump_shows_asserts_and_endless_loops(pyco_script::test::context_t *cont
 void the_dump_shows_slots_and_their_operations(pyco_script::test::context_t *context);
 void structs_run_as_values(pyco_script::test::context_t *context);
 void the_verifier_holds_slots_and_accesses(pyco_script::test::context_t *context);
+void the_verifier_refuses_a_struct_result_never_written(pyco_script::test::context_t *context);
+void the_verifier_refuses_a_field_copied_before_a_whole_write(pyco_script::test::context_t *context);
+void the_verifier_refuses_a_struct_ternary_unzeroed(pyco_script::test::context_t *context);
 
 // ir/interpreter_tests.cpp: the builder's IR run, the host's limits, and two runs compared.
 void the_interpreter_runs_what_the_builder_makes(pyco_script::test::context_t *context);
@@ -54,6 +57,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(pyco_script::test::context_t *conte
 // ir/scale_tests.cpp: the verifier's and each pass's time on long inputs.
 void verifying_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
 void verifying_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
+void verifying_returned_structs_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_deciding_ifs_scales_linearly(pyco_script::test::context_t *context);

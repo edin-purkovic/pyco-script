@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # tools/verification/reversions.py: the reversion table (CLAUDE.md, "Test time goes only where it can tell something"
-# and its amendments). Every row of rows/ (rows_005_01_1.py and the chain it reads) takes one rule out of the tree's
+# and its amendments). Every row of rows/ (rows_005_01_2.py and the chain it reads) takes one rule out of the tree's
 # code, builds in a scratch tree, and runs what must catch it; a row is caught or it is a finding.
 #
 # Usage, from anywhere: python3 -I tools/verification/reversions.py <source tree> <scratch directory> [option...]
 # - the source tree is the repository, copied by content into the scratch directory's trees, which hold every build;
 #   the log, reversions.log, and the case times, times.jsonl, go to the scratch directory too;
-# - `rows:<keys>` runs the named rows alone (each by its own edit); `trial` runs pass 1 alone; `select:<file>` chooses
+# - `rows:<keys>` runs the named rows alone (each by its own edit); `trial` runs pass 1 alone, and the named rows on
+#   another preset after it without their growth cases; `select:<file>` chooses
 #   the passes' rows by the carrying rules (below); `nofuzz` and `nogenerator` carry the two columns; `noquiet` and
 #   `suites:` as said below; `choose` and `dump` print the selection or the named rows' entries and run nothing.
 # - **A selection** (`select:<file>`, a JSON object; the workers are given it too): `whole_suites`, the suites whose
@@ -18,6 +19,19 @@
 #   003-10-3-3b's: {"whole_suites": ["runner"], "new_rows": ["NA1", "WD2"], "last_tables": [<table1032's log>,
 #   <table1033's log>], "carry_columns": true, "build_rows": []}.
 # - Without a selection or `rows:`, every row runs, both columns, every build row: the full table.
+# - **The carry** (CLAUDE.md, the user's second amendment of 2026-11-03, AQ72; carry.py): every run of a row records
+#   its entry (the harness's digest, its edit, seed, arguments, environment, toolchain, link line, run-time inputs and
+#   every linked object's fingerprint) with its result, into `carry_*.jsonl`, merged at the end into `carry.json` in
+#   the scratch directory and copied to `store:<path>` when given; `from:<label>` names what the rows are built from (a
+#   commit, or a snapshot and its sources hash). Every suite runs in carry.py's fixed environment. Given
+#   `carry:<store>`, a row is still built, and its run is skipped when the store's entry for its key and kind is alike
+#   in every field: its line `CARRIED from <table> (<why>): <the stored result>`, judged as that result. Any difference,
+#   or an entry that cannot be made (an unmodelled relocation, a -D path outside both roots, an input missing), runs
+#   it, `RERUN <key> (<kind>): <why>` said first. The bases, ctest rows and build rows always run.
+# - `record:<a table's scratch directory>` runs no suite: it builds every row that table ran, as it ran it, makes each
+#   entry, and takes the result from that table's log, so a table run before the carry is a store; `against:<tree>`,
+#   the tree that table ran in, rebuilds 20 of its pass-1 rows, drawn with the seed, there, and the store is void
+#   unless each one's objects are alike to those recorded.
 # What follows is 10-1's account of the harness, which stands.
 # 003-10-1's reversion table (plans/003 10): every carried row rerun, since 10-1's `--input=K` changed the test runner
 # every suite's binary is built on, 10-1's own, in two passes (CLAUDE.md, "Test time goes only where it can tell
@@ -43,10 +57,18 @@
 #   (`generated_programs_run_alike`, its 500 programs) on `sanitize`, 3 workers, as the fuzz column runs.
 # The table runs its own workers as `worker:<k>/<n>`, `fuzz:<k>/<n>` and `generator:<k>/<n>`, passing them its
 # `rows:`, `suites:` and `select:`.
-import builtins, json, os, re, signal, subprocess, sys, time
+import builtins, json, os, random, re, shutil, signal, subprocess, sys, time
+
+sys.dont_write_bytecode = True  # no __pycache__ in the tree
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import carry  # noqa: E402
+
+# `reversions.py self-test`: the carry's decision on entries made for it (carry.py), nothing built or run.
+if sys.argv[1:] == ["self-test"]:
+    sys.exit(carry.self_test())
 
 source, scratch = sys.argv[1], sys.argv[2]
-mode = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3].startswith(("worker:", "fuzz:", "generator:")) else "main"
+mode = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3].startswith(("worker:", "fuzz:", "generator:", "recorder:")) else "main"
 only = next((argument for argument in sys.argv[3:] if argument.startswith("rows:")), None)
 trial = "trial" in sys.argv[3:]
 # `preflight`: the preflight alone, then the run ends: verify.sh's first check (004-01b: its gate built and ran debug
@@ -64,6 +86,15 @@ noquiet = "noquiet" in sys.argv[3:]
 # `suites:<names>`: the passes and the sanitize rows run only those suites' rows, and the build rows carry; the column
 # still runs every verifier row, since it runs the spec binary.
 suites = next((argument[7:].split(",") for argument in sys.argv[3:] if argument.startswith("suites:")), None)
+
+# The carry's options, as the usage above says; `carry:` and `from:` go to every worker too.
+carry_path = next((argument[6:] for argument in sys.argv[3:] if argument.startswith("carry:")), None)
+PREVIOUS = carry.load(carry_path) if carry_path else None
+BUILT_FROM = next((argument[5:] for argument in sys.argv[3:] if argument.startswith("from:")), "unnamed")
+store_path = next((argument[6:] for argument in sys.argv[3:] if argument.startswith("store:")), None)
+record_from = next((argument[7:] for argument in sys.argv[3:] if argument.startswith("record:")), None)
+against = next((argument[8:] for argument in sys.argv[3:] if argument.startswith("against:")), None)
+PASSED_ON = [argument for argument in sys.argv[3:] if argument.startswith(("carry:", "from:", "record:"))]
 
 # `select:<file>`: the passes' rows chosen by the carrying rules, as the usage above says.
 selection_path = next((argument[7:] for argument in sys.argv[3:] if argument.startswith("select:")), None)
@@ -136,7 +167,11 @@ def build_row_runs(key):
         return key in SELECTION.get("build_rows", [])
     # `suites:` runs the sanitize row of a suite it names; the build rows carry under it, libpyco_script.a unchanged.
     return suites is None or (key == "NM7s" and "ir" in suites) or (key == "C6s" and "core" in suites)
-WORKERS = 3
+# `workers:<n>`: how many worker processes a pass, a column or record mode runs, 3 unless given: each builds at -j 4
+# and counts as one heavy run under the machine's shared count (CLAUDE.md, the amendment of 2026-11-03).
+WORKERS = next((int(argument[8:]) for argument in sys.argv[3:] if argument.startswith("workers:")), 3)
+# The scratch directory made before its log opens, so a fresh one is no FileNotFoundError (AQ70).
+os.makedirs(scratch, exist_ok=True)
 log_path = os.path.join(scratch, "reversions.log")
 log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | (os.O_TRUNC if mode == "main" and not resume else 0), 0o644)
 who = "" if mode == "main" else f"[{mode.split(':')[0]} {mode.split(':')[1].split('/')[0]}] "
@@ -222,13 +257,16 @@ def record_times(name, stdout, row_key, growth, preset):
             TIMES.write(json.dumps({"who": who.strip(), "row": row_key, "suite": name, "preset": preset, "growth": growth, "case": found.group(1), "seconds": float(found.group(2))}) + "\n")
     TIMES.flush()
 
+# A suite's command line past its binary, which the carry records as the run's arguments.
+def suite_arguments(growth=True, fuzzing=False, arguments=()):
+    return ([] if growth else ["--without-growth"]) + ([] if fuzzing else ["--case-times"]) + [f"--seed={SEED}", *arguments]
+
 def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=None):
     binary = os.path.join(work, f"build/{preset}/bin/pyco-script-{name}-tests")
-    extra = [] if growth else ["--without-growth"]
-    timed = [] if fuzzing else ["--case-times"]
-    command = ["perl", "-e", "alarm shift; exec @ARGV", "300", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 4", "-k", "quit", "--", binary, *extra, *timed, f"--seed={SEED}", *arguments]
+    command = ["perl", "-e", "alarm shift; exec @ARGV", "300", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 4", "-k", "quit", "--", binary, *suite_arguments(growth, fuzzing, arguments)]
     started = time.time()
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", stdin=subprocess.DEVNULL, start_new_session=True)
+    # In the carry's fixed environment, which every entry records, never the harness's own (AQ72's ruling 3b).
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", stdin=subprocess.DEVNULL, start_new_session=True, env=carry.ENVIRONMENT)
     try:
         stdout, stderr = process.communicate(timeout=330)
     except subprocess.TimeoutExpired:
@@ -246,6 +284,10 @@ def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=
     summary += [line for line in lines if fuzzing and line.startswith(f"pyco-script-{name}-tests: the generator's census: ")]
     # AQ52's case's line (10-3-3): what a row's programs converted to a float, so its catch is read, not assumed.
     summary += [line for line in lines if line.startswith(f"pyco-script-{name}-tests: ") and "programs of literal leaves" in line]
+    # A growth case's ratios (the auditor's, at 01-2b's pass 2): each `not linear` line whole, and the run's highest
+    # `grew ... times` line, so a catch shows by how much, and a pass its noise floor. Text only: caught() reads them as
+    # it read the result without them.
+    summary += carry.growth_lines(lines)
     stops = [line.strip() for line in lines if "stop reason" in line or "PYCO_SCRIPT_ASSERT failed" in line or "runtime error:" in line][:2]
     # A case past the runner's own limit ends the run with its FAIL line and no summary, which is the case's catch.
     ended = [line.strip() for line in lines if "passed its time limit, so the run ends" in line][:1]
@@ -284,8 +326,8 @@ def quiet():
     load = os.getloadavg()[0]
     return "" if load < QUIET else f" LOADED: load average {load:.1f}"
 
-def caught(result):
-    return any(text in result for text in ("FAIL ", "stop reason", "PYCO_SCRIPT_ASSERT", "runtime error", "TIMED OUT", "AddressSanitizer", "ENDED BY THE ENGINE'S WATCHDOG"))
+# Whether a row's result is a catch: carry.py's, so its self-test holds it.
+caught = carry.caught
 
 # ctest's entries matching `pattern` in the worker's tree, on `preset`: the names of those that failed, or that all
 # passed, which a row's catch reads as any other run's.
@@ -304,6 +346,58 @@ def ctest(pattern, preset="debug"):
     return f"ctest {pattern}: {shown + '; ' if shown else ''}{summary} ({time.time() - started:.0f} s)"
 
 FLAG = "[[maybe_unused]] static volatile bool _reversion = true;\n[[maybe_unused]] static volatile unsigned _reversion_sink = 0;\n"
+
+# ---- the carry (carry.py) ----
+_TOOLS = None
+TABLE = os.path.abspath(scratch)
+
+def _tools():
+    global _TOOLS
+    if _TOOLS is None:
+        _TOOLS = carry.toolchain()
+    return _TOOLS
+
+def _record(entry, result, table, built_from):
+    # This process's entries, a line each, into a file of its own, which the main merges at the end.
+    name = re.sub(r"[^a-z0-9]+", "_", mode.lower())
+    with open(os.path.join(scratch, f"carry_{name}.jsonl"), "a", encoding="utf-8") as file:
+        file.write(json.dumps(dict(entry, result=result, table=table, built_from=built_from)) + "\n")
+
+def carried_run(entry, kind, preset, suite_name, arguments, running):
+    # The row built, its entry made from this tree's build; its stored result when the store's entry is alike in
+    # every field, else `running()`'s. Either way its entry is recorded.
+    try:
+        current = carry.make_entry(entry, kind, FLAG, SEED, arguments, os.path.join(work, "build", preset), work, f"pyco-script-{suite_name}-tests", _tools())
+    except carry.Uncomparable as why:
+        # Nothing may carry on it, nor be recorded for it: the row runs.
+        say(f"RERUN {entry['key']} ({kind}): {why}")
+        return running()
+    previous = PREVIOUS.get((entry["key"], kind)) if PREVIOUS is not None else None
+    alike, why = carry.decide(previous, current) if PREVIOUS is not None else (False, None)
+    if alike:
+        _record(current, previous["result"], previous["table"], previous["built_from"])
+        return f"CARRIED from {previous['table']} ({why}): {previous['result']}"
+    if why:
+        say(f"RERUN {entry['key']} ({kind}): {why}")
+    result = running()
+    _record(current, result, TABLE, BUILT_FROM)
+    return result
+
+def merge_store():
+    # Every process's entries into carry.json, one per key and kind, the last recorded standing; copied to store:.
+    entries = {}
+    for name in sorted(os.listdir(scratch)):
+        if name.startswith("carry_") and name.endswith(".jsonl"):
+            for line in open(os.path.join(scratch, name), encoding="utf-8"):
+                entry = json.loads(line)
+                entries[(entry["key"], entry["kind"])] = entry
+    path = os.path.join(scratch, "carry.json")
+    json.dump({"table": TABLE, "built_from": BUILT_FROM, "entries": [entries[key] for key in sorted(entries)]}, open(path, "w", encoding="utf-8"))
+    if store_path:
+        os.makedirs(os.path.dirname(os.path.abspath(store_path)), exist_ok=True)
+        shutil.copyfile(path, store_path)
+    carried = sum(1 for entry in entries.values() if entry["table"] != TABLE)
+    say(f"the carry's store: {len(entries)} entries, {carried} of them carried from an earlier table, {path}" + (f", copied to {store_path}" if store_path else ""))
 ROWS = []
 # Every suite's binary changed with the test runner, so every row reruns.
 RERUN_SUITES = {"runner", "core", "source", "diagnostics", "syntax", "semantic", "ir", "bytecode", "codegen", "spec", "vm", "api", "generator", "benchmark", "fuzzer"}
@@ -375,18 +469,21 @@ def run_row(entry, growth):
             return failed
         if entry.get("ctest"):
             return ctest(entry["ctest"], entry["preset"])
-        return suite(entry["suite"], preset=entry["preset"], growth=growth, row_key=entry["key"])
+        kind = f"{'pass2' if growth else 'pass1'}@{entry['preset']}"
+        return carried_run(entry, kind, entry["preset"], entry["suite"], suite_arguments(growth), lambda: suite(entry["suite"], preset=entry["preset"], growth=growth, row_key=entry["key"]))
     finally:
         time.sleep(1)
         for path, text in originals.items():
             open(path, "w", encoding="utf-8").write(text)
 
-def prepare(tree):
+def prepare(tree, debug=True):
     global work
     work = tree
     # By content, and with no times kept, so a file a stopped row left edited comes back newer than its object.
     subprocess.run(["rsync", "-rl", "--checksum", "--delete", "--exclude", "build", "--exclude", "snapshots", "--exclude", "audit", "--exclude", ".git", source + "/", work + "/"], check=True)
     os.chdir(work)
+    if not debug:
+        return None
     run(["cmake", "--preset", "debug"])
     return build()
 
@@ -395,7 +492,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_01_1.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_01_2.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -523,7 +620,7 @@ def generator_worker(k, n):
             open(entry["path"], "w", encoding="utf-8").write(edited)
             try:
                 failed = build("pyco-script-generator-tests", "sanitize")
-                result = failed if failed else generated()
+                result = failed if failed else carried_run(entry, "generator@sanitize", "sanitize", "generator", suite_arguments(True, True, ("generated_programs_run_alike",)), generated)
             finally:
                 time.sleep(1)
                 open(entry["path"], "w", encoding="utf-8").write(original)
@@ -570,7 +667,7 @@ def run_fuzz_row(entry):
     open(entry["path"], "w", encoding="utf-8").write(edited)
     try:
         failed = build("pyco-script-spec-tests", "sanitize")
-        return failed if failed else fuzz()
+        return failed if failed else carried_run(entry, "fuzz@sanitize", "sanitize", "spec", suite_arguments(True, True, (f"--iterations={FUZZ_ITERATIONS}", "bytecode_survives_mutated_programs")), fuzz)
     finally:
         time.sleep(1)
         open(entry["path"], "w", encoding="utf-8").write(original)
@@ -620,7 +717,7 @@ def main():
     CARRIED.clear()
     workers = []
     for k in range(0 if resume else WORKERS):
-        command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"worker:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else [])
+        command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"worker:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         workers.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"worker{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
     try:
         for process in workers:
@@ -648,14 +745,26 @@ def main():
     define_rows()
     say(f"carried: {sum(1 for entry in ROWS if not in_passes(entry))} rows of the passes, each as its last table gave it")
     if trial:
+        # The named rows on another preset, results only, without the growth cases, in a tree of their own (005/01 R20
+        # as amended: a verifier row the debug net caught runs on release, where its case alone must catch it).
+        others = [entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)]
+        if others:
+            prepare(os.path.join(scratch, "tree"), debug=False)
+            for entry in others:
+                run(["cmake", "--preset", entry["preset"]])
+                failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
+                say(f"{entry['preset']} base build: {failed or 'passed'}; base {entry['suite']} suite: {suite(entry['suite'], preset=entry['preset'], growth=False)}")
+                say(f"ROW {entry['name']} (pass 1, on {entry['preset']}): {run_row(entry, growth=False)}")
+            os.chdir(source)
         not_run()
+        merge_store()
         say(f"crash reports after: {reports()}")
         say("RUN ENDED")
         return
     # The fuzz column (R23), on 3 workers.
     columns = []
     for k in range(0 if nofuzz else WORKERS):
-        command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"fuzz:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else [])
+        command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"fuzz:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         columns.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"fuzz{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
     try:
         for process in columns:
@@ -676,7 +785,7 @@ def main():
     # The generator's column (10 R11), on 3 workers.
     generators = []
     for k in range(0 if nogenerator else WORKERS):
-        command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"generator:{k}/{WORKERS}"] + ([only] if only else []) + ([f"select:{selection_path}"] if selection_path else [])
+        command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"generator:{k}/{WORKERS}"] + ([only] if only else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         generators.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"generator{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
     try:
         for process in generators:
@@ -875,6 +984,7 @@ def main():
             entry = {"name": "C6s MIN % -1 left to C, on sanitize", "key": "C6s", "path": "pyco-script/src/core/scalars.h", "old": "                    if (divisor == -1)\n", "new": "                    if (false)\n", "flagged": False, "suite": "core", "preset": "sanitize"}
             say(f"ROW {entry['name']}: {run_row(entry, growth=True)}")
     not_run()
+    merge_store()
     say(f"crash reports after: {reports()}")
     say("RUN ENDED")
 
@@ -896,8 +1006,160 @@ if "dump" in sys.argv[3:]:
     print(json.dumps(ROWS))
     sys.exit(0)
 
+# ---- `record:`: a table run before the carry made a store, its rows built as it ran them, no suite run ----
+
+def table_results(directory):
+    # Each row's result in that table, by key and kind, from its log: pass 1's, pass 2's, a row's on another preset,
+    # the two columns'. A row whose edit did not apply, whose build failed, or that its column does not run, has none.
+    by_key = {entry["key"]: entry for entry in ROWS}
+    results = {}
+    for line in open(os.path.join(directory, "reversions.log"), encoding="utf-8", errors="replace"):
+        found = re.match(r"^\S+ \S+ (?:\[\w+ \d+\] )?ROW (\S+) ", line)
+        if not found or found.group(1) not in by_key:
+            continue
+        entry = by_key[found.group(1)]
+        rest = line.rstrip("\n").split(f"ROW {entry['name']}", 1)[-1]
+        on = re.match(r"^ \(pass 1, on ([a-z-]+)\): (.*)$", rest)
+        kinds = [(" (pass 1): ", f"pass1@{entry['preset']}"), (" (pass 2): ", f"pass2@{entry['preset']}"), (" (fuzz): ", "fuzz@sanitize"), (" (generator): ", "generator@sanitize"), (": ", f"pass2@{entry['preset']}")]
+        kind, result = (f"pass1@{on.group(1)}", on.group(2)) if on else next(((kind, rest[len(mark):]) for mark, kind in kinds if rest.startswith(mark)), (None, None))
+        if kind is None or result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "A ROW OF SEVERAL EDITS", "CARRIED from")):
+            continue
+        results[(entry["key"], kind)] = result
+    return results
+
+def _applied(entry):
+    # The row's edits applied as run_row applies them: the originals to restore, or why they did not apply.
+    originals, edited = {}, {}
+    for path, old, new in [(entry["path"], entry["old"], entry["new"])] + list(entry.get("also", [])):
+        if path not in originals:
+            originals[path] = open(path, encoding="utf-8").read()
+            edited[path] = originals[path]
+        if edited[path].count(old) != 1:
+            return None, f"EDIT DID NOT APPLY in {path}"
+        edited[path] = edited[path].replace(old, new)
+    if entry["flagged"]:
+        edited[entry["path"]] = FLAG + edited[entry["path"]]
+    time.sleep(1)
+    for path, text in edited.items():
+        open(path, "w", encoding="utf-8").write(text)
+    return originals, None
+
+def _restored(originals):
+    time.sleep(1)
+    for path, text in originals.items():
+        open(path, "w", encoding="utf-8").write(text)
+
+def _kind_build(kind, entry):
+    # The preset and suite a kind's run builds: a pass's row its own; the columns the spec's and the generator's.
+    preset = kind.split("@")[1]
+    return preset, "spec" if kind.startswith("fuzz") else "generator" if kind.startswith("generator") else entry["suite"]
+
+def _kind_arguments(kind):
+    if kind.startswith("fuzz"):
+        return suite_arguments(True, True, (f"--iterations={FUZZ_ITERATIONS}", "bytecode_survives_mutated_programs"))
+    if kind.startswith("generator"):
+        return suite_arguments(True, True, ("generated_programs_run_alike",))
+    return suite_arguments(kind.startswith("pass2"))
+
+def recorder(k, n):
+    # This worker's share of the rows, each built once per preset and suite its kinds need, each kind's entry made.
+    global work
+    failed = prepare(os.path.join(scratch, f"tree{k}"))
+    if failed:
+        say(f"recorder base build: {failed}")
+        return 1
+    define_rows()
+    results = table_results(record_from)
+    by_key = {entry["key"]: entry for entry in ROWS}
+    configured = {"debug"}
+    keys = sorted({key for key, _ in results})
+    for index, key in enumerate(keys):
+        if index % n != k:
+            continue
+        entry = by_key[key]
+        kinds = sorted(kind for found, kind in results if found == key)
+        builds = {}
+        for kind in kinds:
+            builds.setdefault(_kind_build(kind, entry), []).append(kind)
+        for (preset, suite_name), its_kinds in sorted(builds.items()):
+            if preset not in configured:
+                run(["cmake", "--preset", preset])
+                configured.add(preset)
+            originals, why = _applied(entry)
+            if originals is None:
+                say(f"RECORD {key}: {why}, not recorded")
+                continue
+            try:
+                failed = build(f"pyco-script-{suite_name}-tests", preset)
+                for kind in its_kinds:
+                    if failed:
+                        say(f"RECORD {key} ({kind}): {failed}, not recorded")
+                        continue
+                    current = carry.make_entry(entry, kind, FLAG, SEED, _kind_arguments(kind), os.path.join(work, "build", preset), work, f"pyco-script-{suite_name}-tests", _tools())
+                    _record(current, results[(key, kind)], os.path.abspath(record_from), BUILT_FROM)
+                    say(f"RECORD {key} ({kind}): {len(current['objects'])} objects, {len(current['inputs'])} inputs")
+            finally:
+                _restored(originals)
+    return 0
+
+def record_main():
+    say(f"RUN BEGINS: the carry's store recorded from the table in {record_from}, built from {BUILT_FROM}, {WORKERS} workers, no suite run; this log")
+    os.chdir(source)
+    define_rows()
+    results = table_results(record_from)
+    say(f"that table's results: {len(results)} runs of {len({key for key, _ in results})} rows")
+    ROWS.clear()
+    workers = [subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"recorder:{k}/{WORKERS}"] + PASSED_ON, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"recorder{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True) for k in range(WORKERS)]
+    for process in workers:
+        process.wait()
+    for k, process in enumerate(workers):
+        if process.returncode != 0:
+            say(f"recorder {k} ended with status {process.returncode}")
+    merge_store()
+    stored = carry.load(os.path.join(scratch, "carry.json"))
+    void = len(stored) != len(results)
+    if void:
+        say(f"THE STORE IS VOID: {len(stored)} entries recorded of {len(results)} runs")
+    elif against:
+        void = not sample_against(stored)
+    if void and store_path and os.path.exists(store_path):
+        os.remove(store_path)
+    say("the store is void, so no table may carry from it" if void else "the store stands")
+    say("RUN ENDED")
+
+def sample_against(stored):
+    # 20 of the recorded pass-1 rows, drawn with the seed, built again in the tree the table ran in: each one's
+    # objects and inputs alike to those recorded, or the store does not show the table's code.
+    global work
+    work = os.path.abspath(against)
+    os.chdir(work)
+    define_rows()
+    by_key = {entry["key"]: entry for entry in ROWS}
+    drawn = random.Random(SEED).sample(sorted(key for key, kind in stored if kind == "pass1@debug"), 20)
+    differing = []
+    for key in drawn:
+        entry = by_key[key]
+        originals, why = _applied(entry)
+        if originals is None:
+            differing.append(f"{key}: {why}")
+            continue
+        try:
+            failed = build(f"pyco-script-{entry['suite']}-tests", "debug")
+            if failed:
+                differing.append(f"{key}: {failed}")
+                continue
+            current = carry.make_entry(entry, "pass1@debug", FLAG, SEED, _kind_arguments("pass1@debug"), os.path.join(work, "build", "debug"), work, f"pyco-script-{entry['suite']}-tests", _tools())
+            alike, reason = carry.decide(stored[(key, "pass1@debug")], current)
+            say(f"SAMPLE {key} against {against}: {'alike' if alike else reason}")
+            if not alike:
+                differing.append(f"{key}: {reason}")
+        finally:
+            _restored(originals)
+    say(f"the sample against the table's tree: {20 - len(differing)} of 20 alike" + (f"; {'; '.join(differing)}: THE STORE IS VOID" if differing else ""))
+    return not differing
+
 if mode == "main":
-    main()
+    record_main() if record_from else main()
 else:
     k, n = (int(part) for part in mode.split(":")[1].split("/"))
-    sys.exit(worker(k, n) if mode.startswith("worker:") else fuzz_worker(k, n) if mode.startswith("fuzz:") else generator_worker(k, n))
+    sys.exit(worker(k, n) if mode.startswith("worker:") else fuzz_worker(k, n) if mode.startswith("fuzz:") else generator_worker(k, n) if mode.startswith("generator:") else recorder(k, n))

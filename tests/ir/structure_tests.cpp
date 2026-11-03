@@ -93,6 +93,23 @@ void structs_run_as_values(test::context_t *context)
         // A ternary of structs, each arm copied into its value.
         {"a ternary of structs", "point :: struct { x int }\n\npick :: function(left bool) point {\n    return if left then point { .x = 1 } else point { .x = 2 }\n}\n\nmain :: function() (point, point) {\n    return pick(true), pick(false)\n}\n",
          "returned point { 1 }, point { 2 }"},
+        // R18's compiled forms (005/01): each struct ternary's slot zeroed before its first condition, so a whole write
+        // dominates its read after the merge, at O0 and optimized: nested ternaries, an `else if` chain, a ternary as
+        // an argument, and a local from one (`return if c then a else b` is the row above).
+        {"nested ternaries",
+         "point :: struct { x int }\n\npick :: function(a bool, b bool) point {\n    return if a then (if b then point { .x = 1 } else point { .x = 2 }) else point { .x = 3 }\n}\n\n"
+         "main :: function() (point, point, point) {\n    return pick(true, true), pick(true, false), pick(false, true)\n}\n",
+         "returned point { 1 }, point { 2 }, point { 3 }"},
+        {"an else-if chain of structs",
+         "point :: struct { x int }\n\npick :: function(n int) point {\n    return if n == 0 then point { .x = 10 } else if n == 1 then point { .x = 11 } else point { .x = 12 }\n}\n\n"
+         "main :: function() (point, point, point) {\n    return pick(0), pick(1), pick(2)\n}\n",
+         "returned point { 10 }, point { 11 }, point { 12 }"},
+        {"a ternary as an argument",
+         "point :: struct { x int }\n\nwidth :: function(spot point) int {\n    return spot.x\n}\n\nmain :: function() int {\n    flag := true\n    return width(if flag then point { .x = 4 } else point { .x = 5 })\n}\n",
+         "returned 4"},
+        {"a local from a ternary",
+         "point :: struct { x int }\n\nmain :: function() int {\n    flag := false\n    spot := if flag then point { .x = 6 } else point { .x = 7 }\n    spot.x += 1\n    return spot.x\n}\n",
+         "returned 8"},
         // 05 "Returns": a struct's value is taken before the deferred blocks run.
         {"a return before its defers", "point :: struct { x int }\n\nmain :: function() point {\n    spot := point { .x = 1 }\n    {\n        defer { spot.x = 100 }\n        return spot\n    }\n}\n",
          "returned point { 1 }"},
@@ -140,6 +157,7 @@ enum class _broken_slot_t : uint32_t
     form,
     no_slot_taken,
     struct_result,
+    slot_unwritten,
 };
 
 static uint32_t _instruction(const ir::function_t *function, ir::opcode_t opcode)
@@ -339,6 +357,27 @@ static bool _break_slots(ir::program_t *program, _broken_slot_t broken)
         main->instructions.data[found].access_count = 1;
         return true;
     }
+    case _broken_slot_t::slot_unwritten:
+    {
+        // The first copy of a constant made into another temporary of its type, so its own is read with no whole
+        // write of it dominating the read (005/01 R18).
+        found = _instruction(main, ir::opcode_t::copy_constant);
+        if (found == UINT32_MAX)
+        {
+            return false;
+        }
+        ir::access_t &access = main->accesses.data[main->instructions.data[found].first_access];
+        for (uint32_t slot = 1; slot < main->slots.count; slot++)
+        {
+            const ir::slot_t &other = main->slots.data[slot];
+            if (slot != access.slot && other.kind == ir::slot_kind_t::temporary && ir::same(other.type, main->slots.data[access.slot].type))
+            {
+                access.slot = slot;
+                return true;
+            }
+        }
+        return false;
+    }
     case _broken_slot_t::struct_result:
     {
         // A value returned for a struct result, which is its slot.
@@ -354,6 +393,134 @@ static bool _break_slots(ir::program_t *program, _broken_slot_t broken)
     }
     }
     return false;
+}
+
+void the_verifier_refuses_a_struct_ternary_unzeroed(test::context_t *context)
+{
+    // R18: a struct ternary's temporary, which the builder zeroes before the condition, written whole in each arm and
+    // read after the merge. With its zero moved to another slot of its type, no whole write of it dominates the read,
+    // though each arm writes it: the verifier must undo one arm's writes before it walks the other and the merge.
+    const char *const TEXT = "point :: struct { x int }\n\n"
+                             "main :: function() int {\n    c := true\n    other := point {}\n    chosen := if c then point { .x = 1 } else point { .x = 2 }\n    return chosen.x + other.x\n}\n";
+    built_program_t built = {};
+    build_text(context->allocator, TEXT, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1);
+    ir::function_t *holder = &built.ir.functions.data[0]; // main, holding the ternary
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_CHECK(context, ir::verify(&built.ir, 0, &message) == ir::verified_t::held);
+    uint32_t found = _instruction(holder, ir::opcode_t::zero);
+    bool moved = false;
+    if (found != UINT32_MAX)
+    {
+        ir::access_t &access = holder->accesses.data[holder->instructions.data[found].first_access];
+        for (uint32_t slot = 1; slot < holder->slots.count && !moved; slot++)
+        {
+            if (slot != access.slot && ir::same(holder->slots.data[slot].type, holder->slots.data[access.slot].type))
+            {
+                access.slot = slot;
+                moved = true;
+            }
+        }
+    }
+    core::clear(&message.bytes);
+    uint32_t at = 0;
+    bool refused = moved && ir::verify(&built.ir, 0, &message) != ir::verified_t::held && core::find(core::view(&message), core::text("a slot no whole write of it dominates"), &at);
+    if (!refused)
+    {
+        printf("a struct ternary unzeroed: %s%.*s\n", moved ? "" : "no zero moved; ", static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, refused);
+    core::destroy(&message.bytes);
+    destroy(&built);
+}
+
+void the_verifier_refuses_a_field_copied_before_a_whole_write(test::context_t *context)
+{
+    // R18: a copy into a field of a slot is no whole write of it. `o.held = i` copies into a field of o, its only
+    // access after o's own whole write; with that whole write moved to another slot of its type, the field copy alone
+    // must be refused, though nothing reads o after it.
+    const char *const TEXT = "inner :: struct { x int }\nouter :: struct { held inner, z int }\n\n"
+                             "main :: function() int {\n    i := inner { .x = 1 }\n    other := outer {}\n    o := outer {}\n    o.held = i\n    return other.z + i.x\n}\n";
+    built_program_t built = {};
+    build_text(context->allocator, TEXT, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1);
+    ir::function_t *holder = &built.ir.functions.data[0]; // main
+    // The field copy: a copy whose first access, its destination, has a path; its slot is o's.
+    uint32_t target = 0;
+    for (uint32_t index = 0; index < holder->instructions.count && target == 0; index++)
+    {
+        const ir::instruction_t &row = holder->instructions.data[index];
+        const ir::access_t *first = row.access_count > 0 ? &holder->accesses.data[row.first_access] : nullptr;
+        target = row.opcode == ir::opcode_t::copy && first && first->index_count > 0 ? first->slot : 0;
+    }
+    // o's whole writes moved to another slot of its type.
+    bool moved = false;
+    for (uint32_t index = 0; index < holder->instructions.count && target != 0; index++)
+    {
+        const ir::instruction_t &row = holder->instructions.data[index];
+        ir::access_t *first = row.access_count > 0 ? &holder->accesses.data[row.first_access] : nullptr;
+        bool whole = (row.opcode == ir::opcode_t::copy || row.opcode == ir::opcode_t::copy_constant || row.opcode == ir::opcode_t::zero) && first && first->slot == target && first->index_count == 0;
+        for (uint32_t slot = 1; slot < holder->slots.count && whole; slot++)
+        {
+            if (slot != target && ir::same(holder->slots.data[slot].type, holder->slots.data[target].type))
+            {
+                first->slot = slot;
+                moved = true;
+                whole = false;
+            }
+        }
+    }
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    uint32_t at = 0;
+    bool refused = moved && ir::verify(&built.ir, 0, &message) != ir::verified_t::held && core::find(core::view(&message), core::text("a slot no whole write of it dominates"), &at);
+    if (!refused)
+    {
+        printf("a field copied first: %s%.*s\n", moved ? "" : "no whole write moved; ", static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, refused);
+    core::destroy(&message.bytes);
+    destroy(&built);
+}
+
+void the_verifier_refuses_a_struct_result_never_written(test::context_t *context)
+{
+    // R18: each return is dominated by a whole write of each struct result. `make`'s return writes its result slot by a
+    // copy of p; with that copy moved to another slot of its type, the return leaves the result unwritten.
+    const char *const TEXT = "point :: struct { x int }\n\nmake :: function() point {\n    p := point { .x = 1 }\n    q := point { .x = 2 }\n    return if q.x > 1 then p else q\n}\n\n"
+                             "main :: function() int {\n    return make().x\n}\n";
+    built_program_t built = {};
+    build_text(context->allocator, TEXT, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built);
+    bool moved = false;
+    uint32_t function = 0;
+    for (; function < built.ir.functions.count && !moved; function++)
+    {
+        ir::function_t *holder = &built.ir.functions.data[function];
+        for (uint32_t index = 0; index < holder->instructions.count && !moved; index++)
+        {
+            const ir::instruction_t &row = holder->instructions.data[index];
+            ir::access_t *first = row.access_count > 0 ? &holder->accesses.data[row.first_access] : nullptr;
+            bool into_result = (row.opcode == ir::opcode_t::copy || row.opcode == ir::opcode_t::copy_constant || row.opcode == ir::opcode_t::zero) && first && holder->slots.data[first->slot].kind == ir::slot_kind_t::result;
+            for (uint32_t slot = 1; slot < holder->slots.count && into_result && !moved; slot++)
+            {
+                if (holder->slots.data[slot].kind != ir::slot_kind_t::result && ir::same(holder->slots.data[slot].type, holder->slots.data[first->slot].type))
+                {
+                    first->slot = slot;
+                    moved = true;
+                }
+            }
+        }
+    }
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    uint32_t at = 0;
+    bool refused = moved && ir::verify(&built.ir, function - 1, &message) != ir::verified_t::held && core::find(core::view(&message), core::text("a return leaves a struct result no whole write of it dominates"), &at);
+    if (!refused)
+    {
+        printf("a struct result never written: %s%.*s\n", moved ? "" : "no write moved; ", static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, refused);
+    core::destroy(&message.bytes);
+    destroy(&built);
 }
 
 void the_verifier_holds_slots_and_accesses(test::context_t *context)
@@ -382,6 +549,7 @@ void the_verifier_holds_slots_and_accesses(test::context_t *context)
         {_broken_slot_t::form, "it has another number of operands, results, accesses or edges than its form"},
         {_broken_slot_t::no_slot_taken, "it has another number of operands, results, accesses or edges than its form"},
         {_broken_slot_t::struct_result, "a return takes a value for each of the function's scalar results, its write-backs included"},
+        {_broken_slot_t::slot_unwritten, "it reads, or writes a field of, a slot no whole write of it dominates"},
     };
     built_program_t built = {};
     build_text(context->allocator, SLOTS_PROGRAM, &built);

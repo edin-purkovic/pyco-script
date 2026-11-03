@@ -376,6 +376,21 @@ PYCO_SCRIPT_OPCODE(move, ab, primary, scalar, scalar, 0, none, none, none, "a = 
 PYCO_SCRIPT_OPCODE(load_immediate, a_type_immediate, primary, scalar, none, 0, none, none, none, "a = the immediate, extended as the type in b, canonical for it")
 PYCO_SCRIPT_OPCODE(load_constant, a_type_constant, primary, scalar, none, 0, none, none, none, "a = the pool constant the second word names, canonical for the type in b")
 
+// Memory (plans/005-data 01 R4, R7, R8, R17). A frame's memory holds its struct slots at the offsets its slots
+// declare; a reference is a slot's address, which `address_of` and an address parameter alone make, and nothing stores,
+// returns or computes. A load's or a store's type is an operand, as a pool load's is (R4, the type an operand); a copy,
+// a zeroing and the comparisons walk the record the second word names, a comparison field by field (R8).
+PYCO_SCRIPT_OPCODE(load_frame, frame_load, primary, scalar, none, 0, none, none, none, "a = the field of the type in b at the frame's memory plus the offset")
+PYCO_SCRIPT_OPCODE(store_frame, frame_store, primary, none, scalar, 0, none, none, none, "the field of the type in b at the frame's memory plus the offset = a")
+PYCO_SCRIPT_OPCODE(load_through, through_load, primary, scalar, address, 0, none, none, none, "a = the field of the type in c at b's slot plus the offset")
+PYCO_SCRIPT_OPCODE(store_through, through_store, primary, none, scalar, 0, none, none, none, "the field of the type in c at b's slot plus the offset = a")
+PYCO_SCRIPT_OPCODE(address_of, address_of, primary, address, none, 0, none, none, none, "a = the address of the frame's slot at the offset")
+PYCO_SCRIPT_OPCODE(copy, memory_copy, extended, none, address, 0, none, none, none, "a's slot = b's slot, the record's bytes")
+PYCO_SCRIPT_OPCODE(copy_constant, memory_constant, extended, none, address, 0, none, none, none, "a's slot = the struct constant the second word names")
+PYCO_SCRIPT_OPCODE(zero, memory_zero, extended, none, address, 0, none, none, none, "a's slot = zeros, the record's bytes")
+PYCO_SCRIPT_OPCODE(equal_records, memory_compare, extended, boolean, address, 0, none, none, none, "a = b's slot == c's slot, field by field")
+PYCO_SCRIPT_OPCODE(not_equal_records, memory_compare, extended, boolean, address, 0, none, none, none, "a = b's slot != c's slot, field by field")
+
 // Control (R4, 06 R5). `jump_table` is the IR's `switch`; `step` counts V14's step at a loop body's entry; `call`
 // checks the depth, then counts its step, then enters the callee with its window at register a, b arguments in, c
 // results back there; `return_values` gives its caller the b registers from a; `trap` raises the trap in a; `extended`

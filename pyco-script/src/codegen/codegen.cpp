@@ -250,7 +250,7 @@ namespace pyco_script
             {
                 return checked == ir::verified_t::refused ? _function_result_t::refused : _function_result_t::faulted;
             }
-            bytecode::built_t ended = bytecode::end_function(state->builder, state->frame_size);
+            bytecode::built_t ended = bytecode::end_function(state->builder, state->frame_size, state->memory_size);
             if (ended != bytecode::built_t::kept)
             {
                 PYCO_SCRIPT_UNUSED(core::append(state->message, core::text("a frame past the encoding's registers")));

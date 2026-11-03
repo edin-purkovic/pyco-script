@@ -52,6 +52,19 @@ static bool _write_deciding_ifs(core::string_builder_t *out, uint32_t count)
     return written && core::append(out, core::text("    return x\n}\n")) && core::append_byte(out, '\0');
 }
 
+// `count` struct locals, each returned under its own `if`: as many slots as returns, so a return checking every slot
+// for an unwritten result is `count` times `count` (plans/005-data 01 R18).
+static bool _write_returned_structs(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("point :: struct { x int }\n\nspread :: function(n int) point {\n"));
+    for (uint32_t local = 0; local < count && written; local++)
+    {
+        written = core::append(out, core::text("    s")) && core::append_unsigned(out, local) && core::append(out, core::text(" := point {}\n    if n == ")) && core::append_unsigned(out, local) &&
+                  core::append(out, core::text(" {\n        return s")) && core::append_unsigned(out, local) && core::append(out, core::text("\n    }\n"));
+    }
+    return written && core::append(out, core::text("    return point {}\n}\n")) && core::append_byte(out, '\0');
+}
+
 // A case's shape, and what it times: the verifier, or each pass in R7's order.
 struct _measured_t
 {
@@ -96,6 +109,13 @@ void verifying_an_else_if_chain_scales_linearly(test::context_t *context)
     const char *const names[1] = {"verifying an else if chain"};
     _measured_t measured = {.write = _write_else_ifs, .passes = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+}
+
+void verifying_returned_structs_scales_linearly(test::context_t *context)
+{
+    const char *const names[1] = {"verifying struct locals each returned"};
+    _measured_t measured = {.write = _write_returned_structs, .passes = false};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 32000));
 }
 
 void verifying_a_loop_of_breaks_scales_linearly(test::context_t *context)

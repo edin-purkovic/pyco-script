@@ -162,7 +162,7 @@ void a_program_reads_as_it_was_built(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, bytecode::add_constant(&builder, 7, &first) && bytecode::add_constant(&builder, 9, &second) && bytecode::add_constant(&builder, 7, &third));
         PYCO_SCRIPT_CHECK(context, first == 0 && second == 1 && third == 0);
         PYCO_SCRIPT_CHECK(context, bytecode::emit(&builder, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept);
-        PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, 0, 0) == bytecode::built_t::kept);
     }
     PYCO_SCRIPT_REQUIRE(context, bytecode::finish(&builder, &program) == bytecode::built_t::kept);
     PYCO_SCRIPT_CHECK(context, bytecode::find(&program, core::text("same"), &found) && found == 1 && bytecode::function(&program, 0).constants.count == 2);
@@ -224,8 +224,8 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, {}, 0, true) == bytecode::built_t::limited);
     PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0, true) == bytecode::built_t::limited);
     PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {}, {many, bytecode::RESULTS_MAXIMUM}, 0, true) == bytecode::built_t::kept);
-    PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM + 1) == bytecode::built_t::limited);
-    PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM) == bytecode::built_t::kept);
+    PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM + 1, 0) == bytecode::built_t::limited);
+    PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, bytecode::FRAME_REGISTERS_MAXIMUM, 0) == bytecode::built_t::kept);
     bytecode::destroy(&builder);
     PYCO_SCRIPT_CHECK(context, bytecode::function_fits(bytecode::FUNCTION_WORDS_MAXIMUM) && !bytecode::function_fits(bytecode::FUNCTION_WORDS_MAXIMUM + 1ull));
     // The farthest branch in a function at the limit reaches its start and its end.
@@ -263,7 +263,7 @@ static bytecode::built_t _build_steps(bytecode::builder_t *builder, uint32_t ste
         built = bytecode::emit(builder, {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {});
     }
     built = built == bytecode::built_t::kept ? bytecode::emit(builder, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {}) : built;
-    built = built == bytecode::built_t::kept ? bytecode::end_function(builder, 1) : built;
+    built = built == bytecode::built_t::kept ? bytecode::end_function(builder, 1, 0) : built;
     return built == bytecode::built_t::kept ? bytecode::finish(builder, program) : built;
 }
 

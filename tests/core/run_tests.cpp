@@ -250,6 +250,7 @@ static const test::case_t CASES[] = {
     {"exact_integers_match_the_native_128_bit_type", exact_integers_match_the_native_128_bit_type},
     {"evaluate_runs_each_operation_on_bits", evaluate_runs_each_operation_on_bits},
     {"evaluate_reads_each_kind_as_its_c_type", evaluate_reads_each_kind_as_its_c_type},
+    {"dominators_hold_on_random_graphs", dominators_hold_on_random_graphs},
 };
 
 int main(int argument_count, char **arguments)

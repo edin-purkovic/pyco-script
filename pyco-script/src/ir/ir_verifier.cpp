@@ -12,7 +12,9 @@
 // - positions: every trapping instruction and every call has a range;
 // - reachability: every block is reachable from the entry;
 // - SSA: each use is dominated by its definition, the dominators by Lengauer and Tarjan's algorithm with path
-//   compression, O(m log n) on any graph, whatever shape the builder or a pass gave it;
+//   compression, O(m log n) on any graph, whatever shape the builder or a pass gave it (core/dominators.h);
+// - slots' writes (005/01 R18): each read of a slot, or write of a field of one, dominated by a whole write of it, and
+//   each return by one of each result's;
 // - regions (R2): their tree, each region's header dominating its blocks, and every edge either structured or an exit
 //   its regions record. R2 admits only the exits a region records, and a region may record one no edge takes;
 // - counts (R5): exactly one `step` at each loop body's entry, and none elsewhere.
@@ -442,6 +444,7 @@ namespace pyco_script
                 access_count = 2;
                 break;
             case form_t::copy_constant:
+            case form_t::zero:
                 access_count = 1;
                 break;
             case form_t::compare:
@@ -674,6 +677,12 @@ namespace pyco_script
                     return _fail(verifier, block, instruction, "it copies no constant of its access's type");
                 }
                 return true;
+            case form_t::zero:
+                if (!is_structure(_access_type(verifier, row, 0)))
+                {
+                    return _fail(verifier, block, instruction, "it zeroes no struct");
+                }
+                return true;
             }
             return true;
         }
@@ -781,127 +790,45 @@ namespace pyco_script
             return true;
         }
 
-        // Lengauer and Tarjan's `eval` in its simple form: the label of least semidominator on the forest's path from
-        // `v` to its root, with that path compressed. The path is walked twice with an explicit stack, top first, as
-        // the recursive `compress` would.
-        static bool _evaluate(_verifier_t *verifier, uint32_t v, uint32_t *result)
-        {
-            uint32_t *ancestor = verifier->ancestor.data;
-            uint32_t *label = verifier->label.data;
-            const uint32_t *semi = verifier->semi.data;
-            if (ancestor[v] == 0)
-            {
-                *result = v;
-                return true;
-            }
-            core::clear(&verifier->stack);
-            for (uint32_t at = v; ancestor[ancestor[at]] != 0; at = ancestor[at])
-            {
-                if (!core::push(&verifier->stack, at))
-                {
-                    return _refused(verifier);
-                }
-            }
-            while (verifier->stack.count > 0)
-            {
-                uint32_t at = verifier->stack.data[--verifier->stack.count];
-                uint32_t above = ancestor[at];
-                if (semi[label[above]] < semi[label[at]])
-                {
-                    label[at] = label[above];
-                }
-                ancestor[at] = ancestor[above];
-            }
-            *result = label[v];
-            return true;
-        }
-
-        // Each block's immediate dominator by Lengauer and Tarjan's "A Fast Algorithm for Finding Dominators in a
-        // Flowgraph" (1979), its simple form, O(m log n) for m edges and n blocks on any graph: semidominators in
-        // reverse preorder, each evaluated over a forest whose paths are compressed, then each immediate dominator
-        // from its semidominator's. Then the dominator tree's preorder and postorder numbers, so a query is two
-        // comparisons. Cooper, Harvey and Kennedy's walks, which an earlier version used, are quadratic on a block of
-        // many predecessors under a chain of dominators, such as an `else if` chain's merge (003-06-1's AM1).
+        // Each block's immediate dominator by core's Lengauer and Tarjan (core/dominators.h, the one routine both
+        // verifiers call, plans/005-data 01 R18), O(m log n) for m edges and n blocks on any graph. Then the dominator
+        // tree's preorder and postorder numbers, so a query is two comparisons. Cooper, Harvey and Kennedy's walks,
+        // which an earlier version used, are quadratic on a block of many predecessors under a chain of dominators,
+        // such as an `else if` chain's merge (003-06-1's AM1).
         static bool _dominators(_verifier_t *verifier)
         {
             uint32_t blocks = verifier->function->blocks.count;
             if (!_fill(verifier, &verifier->dominator, blocks, 0) || !_fill(verifier, &verifier->semi, blocks + 1, 0) || !_fill(verifier, &verifier->immediate, blocks + 1, 0) ||
                 !_fill(verifier, &verifier->ancestor, blocks + 1, 0) || !_fill(verifier, &verifier->label, blocks + 1, 0) || !_fill(verifier, &verifier->bucket, blocks + 1, 0) ||
-                !_fill(verifier, &verifier->bucket_next, blocks + 1, 0))
+                !_fill(verifier, &verifier->bucket_next, blocks + 1, 0) || !_fill(verifier, &verifier->stack, blocks + 1, 0))
             {
                 return false;
             }
-            uint32_t *semi = verifier->semi.data;
-            uint32_t *immediate = verifier->immediate.data;
-            for (uint32_t number = 1; number <= blocks; number++)
-            {
-                semi[number] = number;
-                verifier->label.data[number] = number;
-            }
-            for (uint32_t w = blocks; w >= 2; w--)
-            {
-                uint32_t block = verifier->vertex.data[w];
-                for (uint32_t edge = verifier->first_predecessor.data[block]; edge < verifier->first_predecessor.data[block + 1]; edge++)
-                {
-                    uint32_t u = 0;
-                    if (!_evaluate(verifier, verifier->preorder.data[verifier->predecessors.data[edge]], &u))
-                    {
-                        return false;
-                    }
-                    semi[w] = semi[u] < semi[w] ? semi[u] : semi[w];
-                }
-                // w waits in its semidominator's bucket, and joins its parent's tree in the forest.
-                verifier->bucket_next.data[w] = verifier->bucket.data[semi[w]];
-                verifier->bucket.data[semi[w]] = w;
-                uint32_t parent = verifier->parent.data[w];
-                verifier->ancestor.data[w] = parent;
-                for (uint32_t v = verifier->bucket.data[parent]; v != 0; v = verifier->bucket_next.data[v])
-                {
-                    uint32_t u = 0;
-                    if (!_evaluate(verifier, v, &u))
-                    {
-                        return false;
-                    }
-                    immediate[v] = semi[u] < semi[v] ? u : parent;
-                }
-                verifier->bucket.data[parent] = 0;
-            }
-            for (uint32_t w = 2; w <= blocks; w++)
-            {
-                if (immediate[w] != semi[w])
-                {
-                    immediate[w] = immediate[immediate[w]];
-                }
-            }
+            core::flow_graph_t graph = {.count = blocks,
+                                        .first_predecessor = verifier->first_predecessor.data,
+                                        .predecessors = verifier->predecessors.data,
+                                        .preorder = verifier->preorder.data,
+                                        .vertex = verifier->vertex.data,
+                                        .parent = verifier->parent.data,
+                                        .reached = blocks};
+            core::dominator_work_t work = {.semi = verifier->semi.data,
+                                           .immediate = verifier->immediate.data,
+                                           .ancestor = verifier->ancestor.data,
+                                           .label = verifier->label.data,
+                                           .bucket = verifier->bucket.data,
+                                           .bucket_next = verifier->bucket_next.data,
+                                           .stack = verifier->stack.data};
+            core::dominators(graph, work, verifier->dominator.data);
             uint32_t *dominator = verifier->dominator.data;
-            for (uint32_t w = 2; w <= blocks; w++)
-            {
-                dominator[verifier->vertex.data[w]] = verifier->vertex.data[immediate[w]];
-            }
             // The tree's children in CSR form, then its numbers by an explicit walk.
-            if (!_fill(verifier, &verifier->first_child, blocks + 1, 0) || !_fill(verifier, &verifier->children, blocks > 0 ? blocks - 1 : 0, 0) || !_fill(verifier, &verifier->entered, blocks, 0) ||
-                !_fill(verifier, &verifier->left, blocks, 0))
-            {
-                return false;
-            }
-            for (uint32_t block = 1; block < blocks; block++)
-            {
-                verifier->first_child.data[dominator[block] + 1]++;
-            }
-            for (uint32_t block = 0; block < blocks; block++)
-            {
-                verifier->first_child.data[block + 1] += verifier->first_child.data[block];
-            }
             core::array_t<uint32_t> placed = {.allocator = verifier->program->allocator};
-            if (!_fill(verifier, &placed, blocks, 0))
+            if (!_fill(verifier, &verifier->first_child, blocks + 1, 0) || !_fill(verifier, &verifier->children, blocks > 0 ? blocks - 1 : 0, 0) || !_fill(verifier, &verifier->entered, blocks, 0) ||
+                !_fill(verifier, &verifier->left, blocks, 0) || !_fill(verifier, &placed, blocks, 0))
             {
+                core::destroy(&placed);
                 return false;
             }
-            for (uint32_t block = 1; block < blocks; block++)
-            {
-                uint32_t parent = dominator[block];
-                verifier->children.data[verifier->first_child.data[parent] + placed.data[parent]++] = block;
-            }
+            core::dominator_children(blocks, dominator, verifier->first_child.data, verifier->children.data, placed.data);
             core::destroy(&placed);
             core::clear(&verifier->stack);
             if (!core::push(&verifier->stack, 0u) || !core::push(&verifier->stack, 0u))
@@ -1076,6 +1003,130 @@ namespace pyco_script
             return true;
         }
 
+        // A slot's writes (005/01 R18): a slot is read only where a whole write of it dominates the read, earlier in
+        // its block or in a block that dominates its block, as the bytecode verifier holds it. A read is a load, a
+        // store of a field, a copy's source or a write of a field, a comparison's, and a call's struct argument; a
+        // whole write is a copy, a copy of a constant or a zeroing of the whole slot, or a call's struct result into
+        // it; a parameter's slot is written at the entry; and a return needs each result's slot written. The dominator
+        // tree is walked in preorder with an explicit stack, each slot holding the depth it became written at on the
+        // walk's path, and a log of those set, undone when a block's subtree is left.
+        static bool _check_slot_writes(_verifier_t *verifier)
+        {
+            const function_t *function = verifier->function;
+            uint32_t slots = function->slots.count;
+            uint32_t blocks = function->blocks.count;
+            if (slots <= 1 || blocks == 0)
+            {
+                return true;
+            }
+            constexpr uint32_t UNWRITTEN = UINT32_MAX;
+            core::array_t<uint32_t> written = {.allocator = verifier->program->allocator};
+            core::array_t<uint32_t> log = {.allocator = verifier->program->allocator};
+            core::array_t<uint32_t> results = {.allocator = verifier->program->allocator}; // the result slots, which a return checks
+            if (!_fill(verifier, &written, slots, UNWRITTEN) || !_fill(verifier, &log, slots, 0))
+            {
+                core::destroy(&written);
+                core::destroy(&log);
+                return false;
+            }
+            bool kept = true;
+            for (uint32_t slot = 1; slot < slots && kept; slot++)
+            {
+                slot_kind_t kind = function->slots.data[slot].kind;
+                written.data[slot] = kind == slot_kind_t::parameter ? 0 : UNWRITTEN;
+                kept = kind != slot_kind_t::result || core::push(&results, slot);
+            }
+            verifier->refused = verifier->refused || !kept;
+            const type_t *types = verifier->program->types.data;
+            uint32_t logged = 0;
+            core::clear(&verifier->stack);
+            kept = kept && core::push(&verifier->stack, 0u) && core::push(&verifier->stack, 0u);
+            verifier->refused = verifier->refused || !kept;
+            bool entering = true;
+            while (kept && verifier->stack.count > 0)
+            {
+                uint32_t block = verifier->stack.data[verifier->stack.count - 2];
+                uint32_t level = verifier->stack.count / 2;
+                if (entering)
+                {
+                    entering = false;
+                    const block_t &row = function->blocks.data[block];
+                    for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count && kept; instruction++)
+                    {
+                        const instruction_t &held = function->instructions.data[instruction];
+                        form_t form = operation_info(held.opcode).form;
+                        // The accesses read, from `reads`, and those written whole after them, from `whole`.
+                        uint32_t first_whole = held.access_count;
+                        if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero)
+                        {
+                            first_whole = 0; // the destination; a copy's source, its second, is read
+                        }
+                        if (form == form_t::call)
+                        {
+                            const signature_t &signature = verifier->program->functions.data[held.immediate].signature;
+                            uint32_t parameters = 0;
+                            for (uint32_t index = 0; index < signature.parameter_count; index++)
+                            {
+                                parameters += is_structure(types[signature.first_type + index]) ? 1 : 0;
+                            }
+                            first_whole = parameters;
+                        }
+                        for (uint32_t index = 0; index < held.access_count && kept; index++)
+                        {
+                            const access_t &access = function->accesses.data[held.first_access + index];
+                            bool whole = index >= first_whole && (form == form_t::call || index == 0) && access.index_count == 0;
+                            if (!whole && written.data[access.slot] == UNWRITTEN)
+                            {
+                                kept = _fail(verifier, block, instruction, "it reads, or writes a field of, a slot no whole write of it dominates");
+                            }
+                        }
+                        for (uint32_t index = first_whole; index < held.access_count && kept; index++)
+                        {
+                            const access_t &access = function->accesses.data[held.first_access + index];
+                            if ((form == form_t::call || index == 0) && access.index_count == 0 && written.data[access.slot] == UNWRITTEN)
+                            {
+                                written.data[access.slot] = level;
+                                log.data[logged++] = access.slot;
+                            }
+                        }
+                        if (form == form_t::return_values)
+                        {
+                            for (uint32_t result = 0; result < results.count && kept; result++)
+                            {
+                                if (written.data[results.data[result]] == UNWRITTEN)
+                                {
+                                    kept = _fail(verifier, block, instruction, "a return leaves a struct result no whole write of it dominates");
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                uint32_t next = verifier->stack.data[verifier->stack.count - 1];
+                uint32_t first = verifier->first_child.data[block];
+                if (first + next < verifier->first_child.data[block + 1])
+                {
+                    verifier->stack.data[verifier->stack.count - 1]++;
+                    kept = core::push(&verifier->stack, verifier->children.data[first + next]) && core::push(&verifier->stack, 0u);
+                    entering = true;
+                    if (!kept)
+                    {
+                        verifier->refused = true;
+                    }
+                    continue;
+                }
+                while (logged > 0 && written.data[log.data[logged - 1]] == level)
+                {
+                    written.data[log.data[--logged]] = UNWRITTEN;
+                }
+                verifier->stack.count -= 2;
+            }
+            core::destroy(&written);
+            core::destroy(&log);
+            core::destroy(&results);
+            return kept;
+        }
+
         static bool _check_regions(_verifier_t *verifier)
         {
             const function_t *function = verifier->function;
@@ -1214,7 +1265,7 @@ namespace pyco_script
                     kept = _fail(&verifier, row.block, instruction, "an instruction that may trap has no range");
                 }
             }
-            kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_regions(&verifier);
+            kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_slot_writes(&verifier) && _check_regions(&verifier);
             _destroy(&verifier);
             return kept ? verified_t::held : verifier.refused ? verified_t::refused
                                                               : verified_t::violated;

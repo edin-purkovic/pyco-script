@@ -227,7 +227,8 @@ namespace pyco_script
             core::array_t<_holding_t> note_writes;
             core::array_t<uint32_t> aliases; // a value whose register a free conversion's result shares, or itself
             uint32_t frame_size;
-            bool limited; // the builder limited the function's code (E9912)
+            uint32_t memory_size; // the frame's memory, bytes: its slots laid out (plans/005-data 01 R17)
+            bool limited;         // the builder limited the function's code (E9912)
 
             // The check's scratch.
             core::array_t<bytecode::instruction_t> decoded;

@@ -22,7 +22,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     // No code is in two phases' tables, so each expectation belongs to one phase. The checker's grows with its stages
     // (K1): a code it will report beyond that table, as stage 02's E0608, is still the checker's, and not yet within
     // the reach. At 05's end the table was R7's 77 codes, the warnings and E0501 among them; 005/01-1 adds nine, 06's
-    // struct codes, E1709, E9914 and E9915 (AQ63).
+    // struct codes, E1709, E9914 and E9915 (AQ63); 005/01-2 adds E9918 (R21).
     uint32_t lexer = 0;
     uint32_t parser = 0;
     uint32_t checker = 0;
@@ -41,12 +41,12 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 86u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 87u);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0501) && spec::reached(code_t::w0201) && spec::reached(code_t::w0401) && spec::reached(code_t::w0501) && spec::reached(code_t::w1702));
-    PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0607) && spec::reached(code_t::e1709) && spec::reached(code_t::e9915) && spec::phase_of(code_t::e0608) == spec::phase_t::checker && !spec::reached(code_t::e0608) && !spec::reached(code_t::e1801));
+    PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0607) && spec::reached(code_t::e1709) && spec::reached(code_t::e9915) && spec::reached(code_t::e9918) && spec::phase_of(code_t::e0608) == spec::phase_t::checker && !spec::reached(code_t::e0608) && !spec::reached(code_t::e1801));
     PYCO_SCRIPT_CHECK(context, spec::built(spec::phase_t::lexer) && spec::built(spec::phase_t::parser) && spec::built(spec::phase_t::checker) && spec::built(spec::phase_t::run));
 }
 

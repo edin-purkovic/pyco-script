@@ -320,6 +320,7 @@ static const test::case_t CASES[] = {
     {"blocks_fuzzed_by_coverage", blocks_fuzzed_by_coverage},
     {"the_block_corpus_still_holds", the_block_corpus_still_holds},
     {"the_source_corpus_still_holds", the_source_corpus_still_holds},
+    {"a_block_that_lost_its_verdict_fails", a_block_that_lost_its_verdict_fails},
 };
 
 // The coverage-guided targets' long-run options (cases.h, coverage_runs.cpp) are taken first, the rest left to the

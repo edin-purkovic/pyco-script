@@ -376,6 +376,17 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::trap:
         case format_t::extended:
             break;
+        // The memory rows need a frame's slots, which their own case builds (plans/005-data 01-2).
+        case format_t::frame_load:
+        case format_t::frame_store:
+        case format_t::through_load:
+        case format_t::through_store:
+        case format_t::address_of:
+        case format_t::memory_copy:
+        case format_t::memory_constant:
+        case format_t::memory_zero:
+        case format_t::memory_compare:
+            break;
         }
     }
     vm::destroy(&rows.vm);

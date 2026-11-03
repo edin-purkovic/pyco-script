@@ -12,8 +12,8 @@
 # float32-to-int8 conversion is written in about 5 programs in 5000 and runs in fewer, so its row,
 # convert_checked_float32_to_int8, was dispatched by 4 of the standing seed's programs at 10-2 and by none once AQ52's
 # take-back shifted the draws. The VM suite's every_row_runs_as_the_evaluator_runs_it holds every value row whatever
-# the fuzz draws. Then the profiles merged and the library's coverage printed,
-# a line per module of pyco-script/src, lines and branches, with the bytecode verifier's rules no mutant broke and the
+# the fuzz draws. Then the profiles merged and the library's coverage printed, a line per module of pyco-script/src,
+# lines and branches, with the bytecode fuzz's rejections by rule (AQ71), the verifier's rules no mutant broke and the
 # VM's rows no run dispatched, named, and the run's time. The library alone is instrumented, so the figures are its.
 # They are printed, never asserted (R5): a fuzz that fails fails the run, and nothing else does. DEBUGGER runs each
 # process under lldb, as every suite run here is, so a crash stops in the debugger and writes no crash report. Every
@@ -44,6 +44,7 @@ set(index 0)
 set(binaries "")
 set(code_files "")
 set(unbroken "")
+set(rejections "")
 foreach(run IN LISTS runs)
     string(REPLACE "|" ";" parts "${run}")
     list(GET parts 0 suite)
@@ -75,6 +76,9 @@ foreach(run IN LISTS runs)
     endif()
     if(output MATCHES "the bytecode fuzz's rules no mutant broke:([^\n]*)")
         string(STRIP "${CMAKE_MATCH_1}" unbroken)
+    endif()
+    if(output MATCHES "the bytecode fuzz's rejections by rule:([^\n]*)")
+        string(STRIP "${CMAKE_MATCH_1}" rejections)
     endif()
     if(NOT program IN_LIST binaries)
         list(APPEND binaries "${program}")
@@ -167,6 +171,7 @@ _pyco_script_percent(${total_lines_covered} ${total_lines_count} lines)
 _pyco_script_percent(${total_branches_covered} ${total_branches_count} branches)
 string(APPEND report "pyco_script coverage: the library: lines ${total_lines_covered} of ${total_lines_count} (${lines}), "
                      "branches ${total_branches_covered} of ${total_branches_count} (${branches})\n")
+string(APPEND report "pyco_script coverage: the verifier's rejections by rule: ${rejections}\n")
 string(APPEND report "pyco_script coverage: the verifier's rules no mutant broke: ${unbroken}\n")
 
 execute_process(

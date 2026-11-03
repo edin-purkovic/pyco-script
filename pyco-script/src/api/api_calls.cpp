@@ -85,6 +85,8 @@ namespace pyco_script
             return {.type = value_type_t::float32, .as = {.float32 = core::from_bits<float32_t>(bits)}};
         case bytecode::type_t::float64:
             return {.type = value_type_t::float64, .as = {.float64 = core::from_bits<float64_t>(bits)}};
+        case bytecode::type_t::address:
+            break; // a function with an address in its signature is never callable (plans/005-data 01 R10)
         }
         return {};
     }

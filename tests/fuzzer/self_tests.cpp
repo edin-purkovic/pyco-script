@@ -234,7 +234,11 @@ void a_corpus_file_reads_back(test::context_t *context)
 {
     // A corpus written as a file (R21) reads back entry for entry, an empty entry among them; a file cut inside a
     // length or inside an entry is refused, not read short. No instrumentation needed, so on every preset.
-    const char path[] = PYCO_SCRIPT_FUZZER_SCRATCH "/a_corpus_file_reads_back.corpus";
+    // The path joined at run time, so the build root's length is the string's alone and no array of the code is sized
+    // by it (AQ55).
+    char path[4096];
+    int joined = snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_FUZZER_SCRATCH, "a_corpus_file_reads_back.corpus");
+    PYCO_SCRIPT_REQUIRE(context, joined > 0 && static_cast<uint32_t>(joined) < sizeof(path));
     const uint8_t first[3] = {1, 2, 3};
     const uint8_t last[5] = {'P', 'y', 'c', 'o', 0};
     const fuzzer::seed_t entries[] = {{.data = first, .size = sizeof(first)}, {.data = nullptr, .size = 0}, {.data = last, .size = sizeof(last)}};

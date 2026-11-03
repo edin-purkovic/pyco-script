@@ -356,6 +356,23 @@ static bool _breaks(test::context_t *context, const bytecode::program_t *program
     return named;
 }
 
+// Whether the run, in trusting mode, ended in a verifier's gap that broke `assumption` (plans/003 08 R21), printed
+// when it did not: what the evaluator alone names, the verifier passed by.
+static bool _gap(test::context_t *context, const bytecode::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, evaluator::assumption_t assumption, const char *name)
+{
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = evaluator::run(program, function, arguments, LIMITS, &outcome, evaluator::mode_t::trusting);
+    bool named = ran == evaluator::ran_t::gap && outcome.broken == assumption;
+    if (!named)
+    {
+        core::string_view_t broken = evaluator::assumption_name(outcome.broken);
+        core::string_view_t expected = evaluator::assumption_name(assumption);
+        printf("%s: ran %u, broke %.*s, not a gap of %.*s\n", name, static_cast<uint32_t>(ran), static_cast<int>(broken.length), broken.data, static_cast<int>(expected.length), expected.data);
+    }
+    evaluator::destroy(&outcome);
+    return named;
+}
+
 void the_evaluator_refuses_malformed_code(test::context_t *context)
 {
     // What stage 08's verifier rejects before a program runs, the evaluator refuses where it meets it, naming which of
@@ -428,6 +445,114 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
     shorter.size = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(bytecode::function(&program, PYCO_SCRIPT_COUNT_OF(expected) - 1).code.data) - program.block) + 2;
     PYCO_SCRIPT_CHECK(context, _breaks(context, &shorter, PYCO_SCRIPT_COUNT_OF(expected) - 1, {one, 1}, evaluator::assumption_t::structure, "a view of the block 8 bytes short"));
     bytecode::destroy(&program);
+    // The memory assumption (plans/005-data 01 R17), on struct programs malformed on purpose: a slot read before any
+    // whole write, a load at no field, a reference read from a value, an address inside a slot, a copy of another
+    // record, a store through a read-only reference, a result never written, and a read-only reference for a
+    // `&mutable` parameter; and records nested past 64 (R21).
+    {
+        using bytecode::slot_kind_t;
+        static const bytecode::slot_t ONE_POINT[] = {{slot_kind_t::memory, 0, 0}};
+        static const bytecode::slot_t ONE_PARAMETER[] = {{slot_kind_t::parameter, 0, 0}};
+        static const bytecode::slot_t ONE_RESULT[] = {{slot_kind_t::result, 0, 0}};
+        static const type_t ONE_ADDRESS[] = {type_t::address};
+        static const bytecode::parameter_mode_t READ_ONLY[] = {bytecode::parameter_mode_t::reference};
+        static const bytecode::parameter_mode_t WRITABLE[] = {bytecode::parameter_mode_t::mutable_reference};
+        static const instruction_t READ_UNWRITTEN[] = {_word(opcode_t::load_frame, 0, _type(type_t::int32), 0), _op(opcode_t::return_values, 0, 1, 0)};
+        static const instruction_t AT_NO_FIELD[] = {_word(opcode_t::address_of, 0, 0, 0), _word(opcode_t::zero, 0, 0, 0), _word(opcode_t::load_frame, 1, _type(type_t::int32), 2), _op(opcode_t::return_values, 1, 1, 0)};
+        static const instruction_t THROUGH_A_VALUE[] = {_word(opcode_t::load_immediate, 0, _type(type_t::int32), 8), {.opcode = opcode_t::load_through, .a = 1, .b = 0, .c = _type(type_t::int32), .d = 0, .word = 0},
+                                                        _op(opcode_t::return_values, 1, 1, 0)};
+        static const instruction_t INSIDE_A_SLOT[] = {_word(opcode_t::address_of, 0, 0, 4), _op(opcode_t::return_values, 0, 0, 0)};
+        static const instruction_t OTHER_RECORD[] = {_word(opcode_t::address_of, 0, 0, 0), _word(opcode_t::zero, 0, 0, 1u << 8), _op(opcode_t::return_values, 0, 0, 0)};
+        static const instruction_t THROUGH_READ_ONLY[] = {_word(opcode_t::zero, 0, 0, 0), _op(opcode_t::return_values, 0, 0, 0)};
+        static const instruction_t NEVER_WRITTEN[] = {_op(opcode_t::return_values, 0, 0, 0)};
+        static const instruction_t PASSED_READ_ONLY[] = {{.opcode = opcode_t::call, .a = 0, .b = 1, .c = 0, .d = 0, .word = 8}, _op(opcode_t::return_values, 0, 0, 0)};
+        const hand_function_t memory_functions[] = {
+            {.name = "read_unwritten", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {READ_UNWRITTEN, 2}, .name_range = {}, .modes = {}, .slots = {ONE_POINT, 1}, .memory_size = 8},
+            {.name = "at_no_field", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {AT_NO_FIELD, 4}, .name_range = {}, .modes = {}, .slots = {ONE_POINT, 1}, .memory_size = 8},
+            {.name = "through_a_value", .parameters = {}, .results = {INT32, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {THROUGH_A_VALUE, 3}, .name_range = {}, .modes = {}, .slots = {ONE_POINT, 1}, .memory_size = 8},
+            {.name = "inside_a_slot", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {INSIDE_A_SLOT, 2}, .name_range = {}, .modes = {}, .slots = {ONE_POINT, 1}, .memory_size = 8},
+            {.name = "other_record", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {OTHER_RECORD, 3}, .name_range = {}, .modes = {}, .slots = {ONE_POINT, 1}, .memory_size = 8},
+            {.name = "through_read_only", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {THROUGH_READ_ONLY, 2}, .name_range = {}, .modes = {READ_ONLY, 1}, .slots = {ONE_PARAMETER, 1}, .memory_size = 0},
+            {.name = "never_written", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NEVER_WRITTEN, 1}, .name_range = {}, .modes = {}, .slots = {ONE_RESULT, 1}, .memory_size = 0},
+            {.name = "passed_read_only", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {PASSED_READ_ONLY, 2}, .name_range = {}, .modes = {READ_ONLY, 1}, .slots = {ONE_PARAMETER, 1}, .memory_size = 0},
+            // Function 8, which passed_read_only calls: zeroes its `&mutable` point.
+            {.name = "bump", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {THROUGH_READ_ONLY, 2}, .name_range = {}, .modes = {WRITABLE, 1}, .slots = {ONE_PARAMETER, 1}, .memory_size = 0},
+        };
+        bytecode::program_t memory_program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, memory_functions, PYCO_SCRIPT_COUNT_OF(memory_functions), false, &memory_program, &STRUCT_MEMORY));
+        const uint64_t none = 0;
+        for (uint32_t index = 0; index + 1 < PYCO_SCRIPT_COUNT_OF(memory_functions); index++)
+        {
+            uint32_t count = memory_functions[index].parameters.count;
+            PYCO_SCRIPT_CHECK(context, _breaks(context, &memory_program, index, {&none, count}, evaluator::assumption_t::memory, memory_functions[index].name));
+        }
+        bytecode::destroy(&memory_program);
+        // Records nested 65 deep, each holding the one before, which no walk of the evaluator's may meet (R21), in a
+        // function that touches none of them.
+        uint32_t nested[bytecode::RECORD_DEPTH_MAXIMUM + 1] = {static_cast<uint32_t>(type_t::int32)};
+        hand_record_t records[bytecode::RECORD_DEPTH_MAXIMUM + 1] = {};
+        for (uint32_t index = 0; index <= bytecode::RECORD_DEPTH_MAXIMUM; index++)
+        {
+            nested[index] = index == 0 ? nested[0] : bytecode::RECORD_BASE + index - 1;
+            records[index] = {{nested + index, 1}};
+        }
+        const hand_memory_t deep = {{records, bytecode::RECORD_DEPTH_MAXIMUM + 1}, {}};
+        const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NEVER_WRITTEN, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &memory_program, &deep));
+        PYCO_SCRIPT_CHECK(context, _breaks(context, &memory_program, 0, {}, evaluator::assumption_t::memory, "records 65 deep"));
+        bytecode::destroy(&memory_program);
+        // Its twin at 64, which runs.
+        const hand_memory_t deepest = {{records, bytecode::RECORD_DEPTH_MAXIMUM}, {}};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &memory_program, &deepest));
+        PYCO_SCRIPT_CHECK(context, _returned(context, &memory_program, 0, {}, LIMITS, {}, "records 64 deep"));
+        bytecode::destroy(&memory_program);
+        // A constant with a padding byte set, copied into its slot: one value in a second form (AQ67).
+        static const uint32_t BYTE_THEN_INT[] = {static_cast<uint32_t>(type_t::uint8), static_cast<uint32_t>(type_t::int32)};
+        static const hand_record_t padded_record[] = {{{BYTE_THEN_INT, 2}}};
+        static const uint8_t PADDING_SET[] = {7, 1, 0, 0, 9, 0, 0, 0};
+        static const hand_constant_t padded_constant[] = {{0, {PADDING_SET, 8}}};
+        static const instruction_t COPIED[] = {_word(opcode_t::address_of, 0, 0, 0), _word(opcode_t::copy_constant, 0, 0, 0), _op(opcode_t::return_values, 0, 0, 0)};
+        const hand_memory_t padded = {{padded_record, 1}, {padded_constant, 1}};
+        const hand_function_t copier = {.name = "copier", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {COPIED, 3}, .name_range = {},
+                                        .modes = {}, .slots = {ONE_POINT, 1}, .memory_size = 8};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &copier, 1, false, &memory_program, &padded));
+        PYCO_SCRIPT_CHECK(context, _breaks(context, &memory_program, 0, {}, evaluator::assumption_t::immediates, "a constant's padding set"));
+        bytecode::destroy(&memory_program);
+        // Memory well-typed only while no two memory slots share a byte (AQ69), each a verifier's gap in trusting mode:
+        // a flag (one bool) at 4 first and a point at 0 after it, the point's second int32 stored as 5 and the flag's
+        // bool loaded from the frame and through a reference, so a bool of 5, which the slots' order names and, past
+        // it, the load; and slots that break only the order, with nothing loaded: a memory slot after a parameter's,
+        // a point at 2, and two points sharing four bytes.
+        static const uint32_t TWO_INT32[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+        static const uint32_t ONE_BOOL[] = {static_cast<uint32_t>(type_t::boolean)};
+        static const hand_record_t layered_records[] = {{{TWO_INT32, 2}}, {{ONE_BOOL, 1}}};
+        const hand_memory_t layered = {{layered_records, 2}, {}};
+        static const type_t BOOL[] = {type_t::boolean};
+        static const bytecode::slot_t FLAG_OVER_POINT[] = {{slot_kind_t::memory, 1, 4}, {slot_kind_t::memory, 0, 0}};
+        static const bytecode::slot_t MEMORY_AFTER_PARAMETER[] = {{slot_kind_t::parameter, 0, 0}, {slot_kind_t::memory, 0, 0}};
+        static const bytecode::slot_t POINT_AT_2[] = {{slot_kind_t::memory, 0, 2}};
+        static const bytecode::slot_t POINTS_SHARING[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 0, 4}};
+        static const instruction_t FRAME_BOOL_OF_5[] = {_word(opcode_t::address_of, 0, 0, 4), _word(opcode_t::zero, 0, 0, 1u << 8), _word(opcode_t::address_of, 1, 0, 0), _word(opcode_t::zero, 1, 0, 0),
+                                                        _word(opcode_t::load_immediate, 2, _type(type_t::int32), 5), {.opcode = opcode_t::store_through, .a = 2, .b = 1, .c = _type(type_t::int32), .d = 0, .word = 4},
+                                                        _word(opcode_t::load_frame, 3, _type(type_t::boolean), 4), _op(opcode_t::return_values, 3, 1, 0)};
+        static const instruction_t THROUGH_BOOL_OF_5[] = {_word(opcode_t::address_of, 0, 0, 4), _word(opcode_t::zero, 0, 0, 1u << 8), _word(opcode_t::address_of, 1, 0, 0), _word(opcode_t::zero, 1, 0, 0),
+                                                          _word(opcode_t::load_immediate, 2, _type(type_t::int32), 5), {.opcode = opcode_t::store_through, .a = 2, .b = 1, .c = _type(type_t::int32), .d = 0, .word = 4},
+                                                          {.opcode = opcode_t::load_through, .a = 3, .b = 0, .c = _type(type_t::boolean), .d = 0, .word = 0}, _op(opcode_t::return_values, 3, 1, 0)};
+        const hand_function_t layered_functions[] = {
+            {.name = "frame_bool_of_5", .parameters = {}, .results = {BOOL, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {FRAME_BOOL_OF_5, 8}, .name_range = {}, .modes = {}, .slots = {FLAG_OVER_POINT, 2}, .memory_size = 8},
+            {.name = "through_bool_of_5", .parameters = {}, .results = {BOOL, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {THROUGH_BOOL_OF_5, 8}, .name_range = {}, .modes = {}, .slots = {FLAG_OVER_POINT, 2}, .memory_size = 8},
+            {.name = "memory_after_parameter", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NEVER_WRITTEN, 1}, .name_range = {}, .modes = {READ_ONLY, 1}, .slots = {MEMORY_AFTER_PARAMETER, 2}, .memory_size = 8},
+            {.name = "point_at_2", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NEVER_WRITTEN, 1}, .name_range = {}, .modes = {}, .slots = {POINT_AT_2, 1}, .memory_size = 10},
+            {.name = "points_sharing", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {NEVER_WRITTEN, 1}, .name_range = {}, .modes = {}, .slots = {POINTS_SHARING, 2}, .memory_size = 12},
+        };
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, layered_functions, PYCO_SCRIPT_COUNT_OF(layered_functions), false, &memory_program, &layered));
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(layered_functions); index++)
+        {
+            uint32_t count = layered_functions[index].parameters.count;
+            PYCO_SCRIPT_CHECK(context, _gap(context, &memory_program, index, {&none, count}, evaluator::assumption_t::memory, layered_functions[index].name));
+        }
+        bytecode::destroy(&memory_program);
+    }
     // A jump table whose count runs past the block, its selector past the entries it has (R1's 1).
     static const instruction_t SWITCHING[] = {_word(opcode_t::jump_table, 0, 0, 0), _op(opcode_t::return_values, 0, 1, 0)};
     static const int32_t TO_THE_RETURN[] = {0, 0};
@@ -516,7 +641,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("unknown"), {}, {}, {}, {}, 0, true) == bytecode::built_t::kept);
         PYCO_SCRIPT_CHECK(context, bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept && bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept);
         builder.code.data[builder.code.count - 1] = free_code;
-        PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, 0) == bytecode::built_t::kept && bytecode::finish(&builder, &program) == bytecode::built_t::kept);
+        PYCO_SCRIPT_CHECK(context, bytecode::end_function(&builder, 0, 0) == bytecode::built_t::kept && bytecode::finish(&builder, &program) == bytecode::built_t::kept);
         PYCO_SCRIPT_CHECK(context, _breaks(context, &program, 0, {}, evaluator::assumption_t::decoding, "a word no row has"));
         bytecode::destroy(&program);
         bytecode::destroy(&builder);

@@ -15,7 +15,7 @@ namespace pyco_script
         core::string_view_t type_name(type_t type)
         {
             uint32_t index = static_cast<uint32_t>(type);
-            return core::text(index < TYPE_COUNT ? TYPE_NAMES[index] : "?");
+            return core::text(index < TYPE_COUNT ? TYPE_NAMES[index] : (type == type_t::address ? "address" : "?"));
         }
 
         core::scalar_kind_t scalar_kind(type_t type)
@@ -26,7 +26,7 @@ namespace pyco_script
 
         bool is_integer(type_t type)
         {
-            return type != type_t::boolean && type != type_t::float32 && type != type_t::float64;
+            return is_scalar(type) && type != type_t::boolean && type != type_t::float32 && type != type_t::float64;
         }
 
         bool is_float(type_t type)
@@ -89,14 +89,16 @@ namespace pyco_script
             case type_class_t::unsigned_or_bool:
                 return (is_integer(type) && !is_signed(type)) || type == type_t::boolean;
             case type_class_t::scalar:
-                return true;
+                return is_scalar(type);
+            case type_class_t::address:
+                return type == type_t::address;
             default:
                 // The classes of one type follow none, in the types' order.
                 return static_cast<uint32_t>(type_class) - 1 == static_cast<uint32_t>(type);
             }
         }
 
-        static const char *const CLASS_NAMES[] = {"none", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "integer", "signed integer", "unsigned integer", "integer or bool", "unsigned integer or bool", "scalar"};
+        static const char *const CLASS_NAMES[] = {"none", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "integer", "signed integer", "unsigned integer", "integer or bool", "unsigned integer or bool", "scalar", "address"};
 
         core::string_view_t class_name(type_class_t type_class)
         {
@@ -154,7 +156,8 @@ namespace pyco_script
 
         static constexpr bool _extended_format(format_t format)
         {
-            return format == format_t::ab || format == format_t::abc || format == format_t::abc_count;
+            return format == format_t::ab || format == format_t::abc || format == format_t::abc_count || format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero ||
+                   format == format_t::memory_compare;
         }
 
         static constexpr _pages_t _layout()
@@ -185,7 +188,7 @@ namespace pyco_script
 
         static constexpr _pages_t LAYOUT = _layout();
         static_assert(LAYOUT.fits, "each page holds at most 256 opcodes (R3)");
-        static_assert(LAYOUT.extended_fits, "an extended opcode is of a format the extended encoding has: ab, abc or abc_count");
+        static_assert(LAYOUT.extended_fits, "an extended opcode is of a format the extended encoding has: ab, abc, abc_count or a memory row's");
         static_assert(_PAGES[static_cast<uint32_t>(opcode_t::extended)] == page_t::primary, "`extended` is a primary opcode");
 
         static const opcode_info_t OPCODES[] = {
@@ -256,7 +259,9 @@ namespace pyco_script
             {
                 return 1;
             }
-            out[1] = fields.second_is_c ? instruction.c : (fields.second_is_d ? instruction.d : instruction.word);
+            // A memory comparison's second word holds `c` and its record above it; abc's and abcd's hold their byte
+            // alone.
+            out[1] = fields.second_is_c ? (instruction.c | (instruction.word & fields.second & 0xFFFFFF00u)) : (fields.second_is_d ? instruction.d : instruction.word);
             return 2;
         }
 
@@ -321,6 +326,29 @@ namespace pyco_script
             case format_t::trap:
             case format_t::extended:
                 break;
+            case format_t::frame_load:
+            case format_t::address_of:
+                registers->writes[registers->write_count++] = instruction.a;
+                break;
+            case format_t::frame_store:
+            case format_t::memory_constant:
+            case format_t::memory_zero:
+                registers->reads[registers->read_count++] = instruction.a;
+                break;
+            case format_t::through_load:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::through_store:
+            case format_t::memory_copy:
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::memory_compare:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                break;
             }
         }
 
@@ -359,7 +387,7 @@ namespace pyco_script
                 .b = static_cast<uint8_t>(first >> 16),
                 .c = fields.second_is_c ? static_cast<uint8_t>(second) : (extended ? static_cast<uint8_t>(0) : static_cast<uint8_t>(first >> 24)),
                 .d = fields.second_is_d ? static_cast<uint8_t>(second) : static_cast<uint8_t>(0),
-                .word = fields.second_is_c || fields.second_is_d ? 0 : second,
+                .word = fields.second_is_d ? 0 : (fields.second_is_c ? second & 0xFFFFFF00u : second),
             };
             *words = fields.words;
             return true;

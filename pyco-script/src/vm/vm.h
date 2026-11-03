@@ -14,6 +14,11 @@
 // (R3). A call pushes a frame record on the context's own array, so the C++ stack a run uses does not grow with the
 // script's depth (K3). A trap is a value the context holds, with the frame records as they stood, until its next
 // entry, and nothing is allocated at the trap (R5).
+//
+// A frame's memory, which holds its struct slots (plans/005-data 01 R4), is a stack of its own: chunks from the
+// context's allocator, kept once made, a frame's memory contiguous in one and never moved, so a slot's address is
+// valid for the frame's life and every call it makes. In `relocate_at_every_call` every call takes a chunk of its own
+// and frees it at its return, so a reference kept past its frame is a use after free `sanitize` reports.
 
 #include <pyco-script/src/bytecode/bytecode.h>
 
@@ -51,6 +56,24 @@ namespace pyco_script
             uint32_t base;
             const uint32_t *call;
             const uint64_t *constants;
+            uint8_t *memory;     // its memory's first byte, aligned to 8; null for none
+            uint32_t chunk;      // the memory stack's chunk in use before its memory was taken, given back at its return
+            uint64_t used;       // and the bytes of that chunk then used
+        };
+
+        // A chunk of the frames' memory, and an entry of the record walk's stack (`==` field by field, R8, K3), which
+        // holds at most bytecode::RECORD_DEPTH_MAXIMUM (R21).
+        struct memory_chunk_t
+        {
+            uint8_t *bytes;
+            uint64_t size;
+        };
+
+        struct walk_entry_t
+        {
+            uint32_t record;
+            uint32_t field;
+            uint64_t offset;
         };
 
         // One thread's execution context (D8): its stacks and limits, and its last entry's report, which stays until
@@ -66,6 +89,11 @@ namespace pyco_script
             frame_t *frames;
             uint32_t frame_capacity;
             uint32_t frame_count; // after a trap, the frames as they stood, the entry's first and the trapping one's last
+            memory_chunk_t *chunks; // the frames' memory, each chunk kept once made
+            uint32_t chunk_capacity;
+            uint32_t chunk_count;
+            uint32_t chunk;   // in use
+            uint64_t used;    // bytes of it
             uint32_t _interrupted;
             // The last entry's report: its program, its trap, `none` when it returned, the trapping instruction's
             // function and word offset and its debug range (for a trap at the entry, the function's name range, the
@@ -105,9 +133,11 @@ namespace pyco_script
 
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, each canonical for
         // its parameter's type, and writes its results' bits to `results`, which holds as many as the function's
-        // results. The entry counts one level, then one step, as a call does. An allocation refused in the run, the
-        // register stack's or the frame records' growth, traps with out_of_memory at the call that needed it, or at the
-        // entry.
+        // results. An address parameter's argument is the address of a struct of its slot's record, aligned to 8: a
+        // struct result's is the area the run writes it to (plans/005-data 01 R10), which a host never calls, since no
+        // function with an address in its signature is callable. The entry counts one level, then one step, as a call
+        // does. An allocation refused in the run, the register stack's, the frame records' or the frames' memory's
+        // growth, traps with out_of_memory at the call that needed it, or at the entry.
         [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results);
 
         // The word offset in its caller's code of the call that made the frame at `frame` of the last entry's, which a

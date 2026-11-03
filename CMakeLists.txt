@@ -75,6 +75,7 @@ pyco_script_add_module(core
     pyco-script/src/core/allocator.cpp
     pyco-script/src/core/arena.cpp
     pyco-script/src/core/assert.cpp
+    pyco-script/src/core/dominators.cpp
     pyco-script/src/core/evaluate.cpp
     pyco-script/src/core/heap_allocator.cpp
     pyco-script/src/core/exact_integer.cpp

@@ -1663,7 +1663,8 @@ namespace pyco_script
 
         // A finished component of containment by value: E0603 once when it holds a cycle (R1), at its first field in
         // program order that is on it, labelled at each other struct's first such field, each member then in error with
-        // its fields; else its one struct laid out, and E9915 when it reaches the limit (R12).
+        // its fields; else its one struct laid out, and E9918 when it nests past the limit (R21), or E9915 when its
+        // size reaches it (R12), its holders quiet.
         static void _finish_structures(_checker_t *checker, core::view_t<symbol_t> component, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
         {
             bool cycle = component.count > 1;
@@ -1686,10 +1687,16 @@ namespace pyco_script
             if (!cycle)
             {
                 symbol_t structure = component.data[0];
-                if (_layout(checker, structure, layouts, fields) && core::at(layouts, structure._value).size > STRUCT_BYTES_MAXIMUM)
+                if (!_layout(checker, structure, layouts, fields))
+                {
+                    return;
+                }
+                const bytecode::layout_t &layout = core::at(layouts, structure._value);
+                bool deep = layout.depth > bytecode::RECORD_DEPTH_MAXIMUM;
+                if (deep || layout.size > STRUCT_BYTES_MAXIMUM)
                 {
                     const symbol_row_t &row = _row(checker, structure);
-                    diagnostics::report(checker->diagnostics, code_t::e9915, _range(_context(checker, row.file), row.name_node));
+                    diagnostics::report(checker->diagnostics, deep ? code_t::e9918 : code_t::e9915, _range(_context(checker, row.file), row.name_node));
                     core::at(layouts, structure._value).alignment = 0;
                 }
                 return;
@@ -1743,9 +1750,10 @@ namespace pyco_script
             uint32_t next;
         };
 
-        // E0603 and E9915 (06, 005/01 R1 and R12): Tarjan's algorithm over the structs, a struct reaching each struct
-        // a field holds by value, on explicit stacks (K3), so it is linear in the fields however deep the nesting. A
-        // component is finished after every one it reaches, so each struct is laid out after the structs it holds.
+        // E0603, E9915 and E9918 (06, 005/01 R1, R12 and R21): Tarjan's algorithm over the structs, a struct reaching
+        // each struct a field holds by value, on explicit stacks (K3), so it is linear in the fields however deep the
+        // nesting. A component is finished after every one it reaches, so each struct is laid out after the structs it
+        // holds.
         static void _check_containment(_checker_t *checker, uint32_t collected)
         {
             core::array_t<uint32_t> order = {.allocator = checker->allocator}; // Tarjan's index, from 1

@@ -8,5 +8,13 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
 
 - **Its first line,** `# broke: <check> at <snapshot>, <seed>/<input>`: the check that failed (the failure's signature,
   as `--fuzz-reduce` prints it), the snapshot it failed at, and the long run's seed and input count that found it.
+- **Its second line,** `# verdict: accepted` or `# verdict: rejected by <rule>`: the verifier's verdict the block must
+  keep (AQ73). The replay holds it, so a block that stops reaching its rule, by the format's version or any other
+  check that now comes first, fails the case, named, instead of passing as checked.
 - **Then the block,** its bytes in hex, two digits a byte, whitespace between them as it falls, since a block is no
   text. The input is the one `--fuzz-reduce` wrote, so it fails as the run's input did on the code before the fix.
+- **A change to the block format's version remakes every block here in the same change** (AQ73: 005/01-2's version 3
+  left `debug_paths_past_their_size.block` at version 2, rejected by `version` and checking nothing until 01-2c), each
+  keeping its defect and its verdict. That block, remade at version 3 by hand: each function's record given its three
+  new words, zero (slots_first, slots_count, memory_size), the five new sections empty after `paths`, which stays
+  five bytes, so a read past it still runs past the block.

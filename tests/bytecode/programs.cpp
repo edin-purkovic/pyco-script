@@ -10,7 +10,7 @@ using namespace pyco_script;
 // characters and a line feed, so every range build_unverified gives has a position, from its file and its lines.
 constexpr uint32_t HAND_SOURCE_SIZE = 4096;
 
-bool build_unverified(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program)
+bool build_unverified(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program, const hand_memory_t *memory)
 {
     // The registry from the heap, so a sweep of the builder's allocations counts the builder's alone.
     char text[HAND_SOURCE_SIZE];
@@ -40,9 +40,26 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
                                    .names = {.allocator = allocator},
                                    .entries = {.allocator = allocator},
                                    .callable = {.allocator = allocator},
+                                   .records = {.allocator = allocator},
+                                   .record_fields = {.allocator = allocator},
+                                   .slots = {.allocator = allocator},
+                                   .memory_constants = {.allocator = allocator},
+                                   .memory_bytes = {.allocator = allocator},
                                    ._pool = {.allocator = allocator},
+                                   ._memory_pool = {.allocator = allocator},
                                    ._open = false};
     bool kept = true;
+    // The records, then the struct constants, each at the index its place gives it.
+    for (uint32_t index = 0; memory && index < memory->records.count && kept; index++)
+    {
+        uint32_t at = 0;
+        kept = bytecode::add_record(&builder, memory->records.data[index].fields, &at) == bytecode::built_t::kept && at == index;
+    }
+    for (uint32_t index = 0; memory && index < memory->constants.count && kept; index++)
+    {
+        uint32_t at = 0;
+        kept = bytecode::add_memory_constant(&builder, memory->constants.data[index].record, memory->constants.data[index].bytes, &at) && at == index;
+    }
     for (uint32_t index = 0; index < count && kept; index++)
     {
         const hand_function_t &hand = functions[index];
@@ -64,12 +81,16 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         }
         uint32_t table = 0;
         kept = kept && (hand.table.count == 0 || bytecode::add_table(&builder, hand.table_low, hand.table, hand.table_default, &table));
+        for (uint32_t slot = 0; slot < hand.slots.count && kept; slot++)
+        {
+            kept = bytecode::add_slot(&builder, hand.slots.data[slot]);
+        }
         for (uint32_t instruction = 0; instruction < hand.code.count && kept; instruction++)
         {
             source::range_t range = {.start = {instruction + 10}, .end = {instruction + 11}};
             kept = bytecode::emit(&builder, hand.code.data[instruction], range) == bytecode::built_t::kept;
         }
-        kept = kept && bytecode::end_function(&builder, hand.frame_size) == bytecode::built_t::kept;
+        kept = kept && bytecode::end_function(&builder, hand.frame_size, hand.memory_size) == bytecode::built_t::kept;
     }
     kept = kept && bytecode::finish(&builder, program) == bytecode::built_t::kept;
     bytecode::destroy(&builder);
@@ -77,9 +98,9 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     return kept;
 }
 
-bool build_hand(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program)
+bool build_hand(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program, const hand_memory_t *memory)
 {
-    if (!build_unverified(allocator, functions, count, debug, program))
+    if (!build_unverified(allocator, functions, count, debug, program, memory))
     {
         return false;
     }
@@ -109,3 +130,77 @@ bool disassembles_as(test::context_t *context, const bytecode::program_t *progra
     core::destroy(&out);
     return same;
 }
+
+// ---- a struct program (plans/005-data 01 R17) -----------------------------------------------------------------------
+//
+// Records: 0 point { int32 x, int32 y }, 8 bytes; 1 pair { point a, float64 f, bool flag }, 24 bytes aligned to 8.
+// Constants: 0 point { 1, 2 }; 1 pair { point { 3, 4 }, 2.5, true }.
+// `shift(p point, &mutable q point) (point, int32)`: q.x = p.y, its result p, and q.x returned.
+// `main() (bool, int32)`: point s0 at 0 from constant 0, point s1 at 8 zeroed, shift(s0, &mutable s1) into point s3 at
+// 40, s0.y = s1.x, pair s2 at 16 from constant 1 and its f loaded, s3 != s0 too, then s3 == s0 and shift's int32:
+// (true, 2).
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint8_t INT32_BYTE = static_cast<uint8_t>(type_t::int32);
+    constexpr uint8_t FLOAT64_BYTE = static_cast<uint8_t>(type_t::float64);
+
+    const uint32_t POINT_FIELDS[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const uint32_t PAIR_FIELDS[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::float64), static_cast<uint32_t>(type_t::boolean)};
+    const hand_record_t STRUCT_RECORDS[] = {{{POINT_FIELDS, 2}}, {{PAIR_FIELDS, 3}}};
+    const uint8_t POINT_BYTES[] = {1, 0, 0, 0, 2, 0, 0, 0};
+    const uint8_t PAIR_BYTES[] = {3, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04, 0x40, 1, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t STRUCT_CONSTANTS[] = {{0, {POINT_BYTES, 8}}, {1, {PAIR_BYTES, 24}}};
+
+    const type_t SHIFT_PARAMETERS[] = {type_t::address, type_t::address, type_t::address};
+    const bytecode::parameter_mode_t SHIFT_MODES[] = {bytecode::parameter_mode_t::value, bytecode::parameter_mode_t::mutable_reference, bytecode::parameter_mode_t::value};
+    const type_t SHIFT_RESULTS[] = {type_t::int32};
+    const bytecode::slot_t SHIFT_SLOTS[] = {{slot_kind_t::parameter, 0, 0}, {slot_kind_t::parameter, 0, 1}, {slot_kind_t::result, 0, 0}};
+    const instruction_t SHIFT_CODE[] = {
+        {.opcode = opcode_t::load_through, .a = 3, .b = 0, .c = INT32_BYTE, .d = 0, .word = 4},
+        {.opcode = opcode_t::store_through, .a = 3, .b = 1, .c = INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::load_through, .a = 4, .b = 1, .c = INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 4, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+
+    const type_t MAIN_RESULTS[] = {type_t::boolean, type_t::int32};
+    const bytecode::slot_t MAIN_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 0, 8}, {slot_kind_t::memory, 1, 16}, {slot_kind_t::memory, 0, 40}};
+    const instruction_t MAIN_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 40},
+        {.opcode = opcode_t::move, .a = 5, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 6, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 7, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::call, .a = 5, .b = 3, .c = 1, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 8, .b = INT32_BYTE, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 9, .b = INT32_BYTE, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::store_frame, .a = 9, .b = INT32_BYTE, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::address_of, .a = 10, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::copy_constant, .a = 10, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::load_frame, .a = 11, .b = FLOAT64_BYTE, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::address_of, .a = 12, .b = 0, .c = 0, .d = 0, .word = 40},
+        {.opcode = opcode_t::address_of, .a = 13, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::equal_records, .a = 14, .b = 12, .c = 13, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::not_equal_records, .a = 15, .b = 12, .c = 13, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::move, .a = 0, .b = 14, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 1, .b = 5, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 2, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t STRUCT_MEMORY = {{STRUCT_RECORDS, 2}, {STRUCT_CONSTANTS, 2}};
+const hand_function_t STRUCT_FUNCTIONS[2] = {
+    {.name = "shift", .parameters = {SHIFT_PARAMETERS, 3}, .results = {SHIFT_RESULTS, 1}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {SHIFT_CODE, PYCO_SCRIPT_COUNT_OF(SHIFT_CODE)}, .name_range = {}, .modes = {SHIFT_MODES, 3}, .slots = {SHIFT_SLOTS, 3}, .memory_size = 0},
+    {.name = "main", .parameters = {}, .results = {MAIN_RESULTS, 2}, .write_back_count = 0, .frame_size = 16, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {MAIN_CODE, PYCO_SCRIPT_COUNT_OF(MAIN_CODE)}, .name_range = {}, .modes = {}, .slots = {MAIN_SLOTS, 4}, .memory_size = 48},
+};

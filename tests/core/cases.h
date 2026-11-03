@@ -106,3 +106,6 @@ void exact_integers_match_the_native_128_bit_type(pyco_script::test::context_t *
 // core/evaluate_tests.cpp: core's one evaluator of 03's operations on bits (core/evaluate.h).
 void evaluate_runs_each_operation_on_bits(pyco_script::test::context_t *context);
 void evaluate_reads_each_kind_as_its_c_type(pyco_script::test::context_t *context);
+
+// core/dominator_tests.cpp: the one dominator routine (core/dominators.h) against a brute force.
+void dominators_hold_on_random_graphs(pyco_script::test::context_t *context);

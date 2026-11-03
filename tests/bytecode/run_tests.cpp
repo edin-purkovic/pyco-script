@@ -24,6 +24,8 @@ static const test::case_t CASES[] = {
     {"a_refused_build_leaks_nothing", a_refused_build_leaks_nothing},
     {"the_block_is_bounded", the_block_is_bounded},
     {"the_disassembly_shows_every_format", the_disassembly_shows_every_format},
+    {"the_disassembly_shows_records_and_slots", the_disassembly_shows_records_and_slots},
+    {"the_disassembly_shows_a_malformed_program_by_number", the_disassembly_shows_a_malformed_program_by_number},
     {"the_evaluator_runs_each_family", the_evaluator_runs_each_family},
     {"the_evaluator_calls_through_windows", the_evaluator_calls_through_windows},
     {"the_evaluator_counts_as_the_interpreter_does", the_evaluator_counts_as_the_interpreter_does},
@@ -33,7 +35,11 @@ static const test::case_t CASES[] = {
     {"a_refusal_anywhere_in_the_verifier_ends_clean", a_refusal_anywhere_in_the_verifier_ends_clean},
     {"the_verifiers_scratch_is_within_its_bound", the_verifiers_scratch_is_within_its_bound},
     {"verifying_scales_linearly_in_the_frame", verifying_scales_linearly_in_the_frame, true},
+    {"verifying_scales_linearly_in_slots", verifying_scales_linearly_in_slots, true},
+    {"verifying_scales_linearly_in_records", verifying_scales_linearly_in_records, true},
+    {"memory_rules_hold_on_their_own_programs", memory_rules_hold_on_their_own_programs},
     {"layouts_are_cpps", layouts_are_cpps},
+    {"records_lay_out_as_cpp_and_lay_out_do", records_lay_out_as_cpp_and_lay_out_do},
 };
 
 int main(int argument_count, char **arguments)

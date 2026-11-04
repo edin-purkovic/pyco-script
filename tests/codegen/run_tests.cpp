@@ -10,6 +10,7 @@ static const test::case_t CASES[] = {
     {"every_family_runs_alike_on_bytecode", every_family_runs_alike_on_bytecode},
     {"structs_run_alike_on_bytecode", structs_run_alike_on_bytecode},
     {"methods_run_alike_on_bytecode", methods_run_alike_on_bytecode},
+    {"distinct_types_run_alike_on_bytecode", distinct_types_run_alike_on_bytecode},
     {"a_branch_with_both_edges_to_one_block_runs_alike", a_branch_with_both_edges_to_one_block_runs_alike},
     {"a_bytecode_run_is_alike_only_whole", a_bytecode_run_is_alike_only_whole},
     {"codegen_emits_the_goldens", codegen_emits_the_goldens},

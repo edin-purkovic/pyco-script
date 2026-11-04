@@ -180,6 +180,46 @@ void methods_run_as_values(test::context_t *context)
     }
 }
 
+void distinct_types_run_as_values(test::context_t *context)
+{
+    // plans/005-data 02 R4, R6 by the interpreter: a distinct type's values on its representation, its conversions at
+    // no cost and its operators, its own built-in functions; a distinct scalar's methods, its receiver by value and a
+    // mutable one written back into a local, a field and a `&mutable` parameter, a temporary's too (R2); a distinct
+    // struct on its base's record, its own methods and its base's through a conversion; aliases as their targets.
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        const char *expected;
+    };
+    const row_t ROWS[] = {
+        {"16's meters",
+         "meters :: distinct float\nseconds :: distinct float\ntile_index :: int\n\nseconds.milliseconds :: function() float {\n    return float(this) * 1000.0\n}\n\n"
+         "speed :: function(distance meters, time seconds) float {\n    return float(distance) / float(time)\n}\n\n"
+         "main :: function() (float, meters, int, float) {\n    run := meters(100.0)\n    run += meters(10.0)\n    first := tile_index(3)\n    return speed(run, seconds(10.0)), run * 2.0, first + 1, seconds(0.25).milliseconds()\n}\n",
+         "returned 11.0, 220.0, 4, 250.0"},
+        {"a mutable method on a distinct scalar, through a path and a parameter",
+         "tile :: distinct int\nspot :: struct { at tile, count int }\n\ntile.step :: mutable function(by_much tile) {\n    this = wrapping_add(this, by_much)\n}\n\ntile.doubled :: function() tile {\n    return this * 2\n}\n\n"
+         "twice :: function(&mutable t tile) {\n    t.step(tile(1))\n    t.step(t.doubled())\n}\n\n"
+         "main :: function() (int, int, int) {\n    s := spot { .at = tile(2), .count = 5 }\n    s.at.step(tile(3))\n    local := tile(1)\n    twice(&mutable local)\n    local.step(tile(10))\n    return int(s.at), int(local), int(tile(4).doubled().doubled())\n}\n",
+         "returned 5, 16, 16"},
+        {"a distinct struct",
+         "point :: struct { x int, y int = 2 }\n\npoint.sum :: function() int {\n    return this.x + this.y\n}\n\npose :: distinct point\n\npose.shift :: mutable function(by_much int) {\n    this.x += by_much\n}\n\n"
+         "main :: function() (int, int, bool) {\n    p := pose { .x = 1 }\n    p.shift(10)\n    q := pose(point { .x = 11 })\n    return point(p).sum(), p.y, p == q\n}\n",
+         "returned 13, 2, true"},
+        {"aliases",
+         "point :: struct { x int }\npt :: point\ncount :: int\nnumber :: count\n\nmake :: function(n number) pt {\n    return pt { .x = n }\n}\n\nmain :: function() (count, int) {\n    p := make(4)\n    return p.x + count(1), pt{}.x\n}\n",
+         "returned 5, 0"},
+        {"a distinct type's own operations",
+         "tile :: distinct int\nflag :: distinct bool\n\nmain :: function() (int, int, bool, int) {\n    t := tile(-7)\n    u := min(t, tile(3)) + max(t, 1) + abs(t) + clamp(t, 0, 9) + rotate_left(tile(1), 3) + saturating_sub(tile(2), 5)\n    f := flag(t < tile(0)) && flag(true)\n    return int(u), int(-t), bool(!f), int(t << 1)\n}\n",
+         "returned 6, 7, false, -14"},
+    };
+    for (const row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+}
+
 // Two struct types, one inside the other: a callee with a struct parameter of each mode and a struct result, and a
 // caller whose literals, copies, loads, stores, comparison and call each take slots. The point's y defaults to 2, so
 // its literal copies its default constant, not a `zero` (R7).

@@ -36,6 +36,13 @@ namespace pyco_script
 
         // ---- declaring ----------------------------------------------------------------------------------------------
 
+        // The IR's type of a checker's type: a distinct type lowered to its representation first (005/02 R6), so the
+        // IR, codegen and the VM see scalars and structs alone, and a distinct struct uses its base's record.
+        static type_t _lowered(const semantic::model_t *model, const program_t *ir, semantic::type_t type)
+        {
+            return type_in(ir, semantic::representation(&model->types, type));
+        }
+
         // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, its fields'
         // types, and its scalars, each struct's after those of the structs it holds: a walk on an explicit stack (K3),
         // which ends since no struct holds itself (E0603) in a program that compiled.
@@ -57,7 +64,7 @@ namespace pyco_script
                 row.first_field = ir->fields.count;
                 for (uint32_t field = 0; field < row.field_count && kept; field++)
                 {
-                    kept = core::push(&ir->fields, type_in(ir, semantic::symbol(model, {row.symbol._value + 1 + field}).type)) && core::push(&ir->field_leaves, 0u);
+                    kept = core::push(&ir->fields, _lowered(model, ir, semantic::symbol(model, {row.symbol._value + 1 + field}).type)) && core::push(&ir->field_leaves, 0u);
                 }
             }
             core::array_t<uint32_t> pending = {.allocator = ir->allocator};
@@ -169,7 +176,7 @@ namespace pyco_script
                 bool kept = true;
                 for (uint32_t index = 0; index < parameters && kept; index++)
                 {
-                    kept = core::push(&ir->types, type_in(ir, semantic::parameter_type(types, signature, index))) && core::push(&ir->modes, semantic::parameter_mode(types, signature, index));
+                    kept = core::push(&ir->types, _lowered(model, ir, semantic::parameter_type(types, signature, index))) && core::push(&ir->modes, semantic::parameter_mode(types, signature, index));
                 }
                 // The declared results: one type, or a `results` type of none or several.
                 semantic::type_t result = semantic::result_type(types, signature);
@@ -179,20 +186,20 @@ namespace pyco_script
                     declared = semantic::result_count(types, result);
                     for (uint32_t index = 0; index < declared && kept; index++)
                     {
-                        kept = core::push(&ir->types, type_in(ir, semantic::result_at(types, result, index)));
+                        kept = core::push(&ir->types, _lowered(model, ir, semantic::result_at(types, result, index)));
                     }
                 }
                 else
                 {
                     declared = 1;
-                    kept = kept && core::push(&ir->types, type_in(ir, result));
+                    kept = kept && core::push(&ir->types, _lowered(model, ir, result));
                 }
                 // Then a write-back for each scalar `&mutable` parameter, in parameter order: a struct's is the
                 // caller's slot itself (005/01 R5).
                 uint32_t write_backs = 0;
                 for (uint32_t index = 0; index < parameters && kept; index++)
                 {
-                    type_t type = type_in(ir, semantic::parameter_type(types, signature, index));
+                    type_t type = _lowered(model, ir, semantic::parameter_type(types, signature, index));
                     if (semantic::parameter_mode(types, signature, index) == semantic::parameter_mode_t::mutable_reference && !is_structure(type))
                     {
                         kept = core::push(&ir->types, type);
@@ -329,6 +336,18 @@ namespace pyco_script
             uint32_t count;
         };
 
+        // A method's receiver, its parameter 0 (005/02 R2): a struct's place by address, or a distinct scalar's value,
+        // by M3's write-back into its variable or its field's place when the method is mutable.
+        struct _receiver_t
+        {
+            _place_t place;
+            value_t value;
+            bool scalar;
+            bool written_back;
+            uint32_t variable; // the scalar's, or none
+            _place_t field;    // the scalar field's place, or none
+        };
+
         struct _builder_t
         {
             const semantic::model_t *model;
@@ -456,7 +475,7 @@ namespace pyco_script
         // A node's IR type: its use type, after any adaptation (05 R7).
         static type_t _type(const _builder_t *builder, uint32_t node)
         {
-            return type_in(builder->ir, semantic::type_of(builder->model, builder->file, node));
+            return _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, node));
         }
 
         // A struct local's or parameter's slot, or 0.
@@ -675,7 +694,7 @@ namespace pyco_script
                     if (_kind(builder, binding) == node_kind_t::name)
                     {
                         semantic::symbol_t symbol = _symbol(builder, binding);
-                        type_t type = type_in(builder->ir, semantic::symbol(builder->model, symbol).type);
+                        type_t type = _lowered(builder->model, builder->ir, semantic::symbol(builder->model, symbol).type);
                         if (is_structure(type))
                         {
                             _declare_structure(builder, symbol, type, slot_kind_t::local, 0);
@@ -1437,6 +1456,7 @@ namespace pyco_script
         // ---- structs (005/01 R3) ------------------------------------------------------------------------------------
 
         static _values_t _postfix_until(_builder_t *builder, uint32_t node, uint32_t end);
+        static value_t _result_value(const _values_t &values, uint32_t index);
         static _place_t _place(_builder_t *builder, uint32_t node);
         static void _branch(_builder_t *builder, value_t condition, uint32_t otherwise, bool otherwise_on_true, value_t extra, source::range_t range);
 
@@ -1456,7 +1476,7 @@ namespace pyco_script
             }
             const semantic::model_t *model = builder->model;
             uint32_t index = ir->constants.count;
-            _push(builder, &ir->constants, structure_constant_t{.type = type_in(ir, semantic::constant(model, value).type), .first_leaf = ir->leaves.count});
+            _push(builder, &ir->constants, structure_constant_t{.type = _lowered(model, ir, semantic::constant(model, value).type), .first_leaf = ir->leaves.count});
             struct open_t
             {
                 semantic::value_t value;
@@ -1476,7 +1496,7 @@ namespace pyco_script
                 }
                 semantic::value_t field = semantic::member(model, top.value, top.next++);
                 const semantic::constant_t &member = semantic::constant(model, field);
-                if (semantic::is_structure(&model->types, member.type))
+                if (semantic::is_structure(&model->types, semantic::representation(&model->types, member.type)))
                 {
                     _push(builder, &open, open_t{.value = field, .next = 0});
                 }
@@ -1539,7 +1559,7 @@ namespace pyco_script
                 }
                 semantic::value_t field = semantic::member(model, top.value, top.next++);
                 const semantic::constant_t &member = semantic::constant(model, field);
-                if (!semantic::is_structure(&model->types, member.type))
+                if (!semantic::is_structure(&model->types, semantic::representation(&model->types, member.type)))
                 {
                     top.zero = member.bits == 0;
                 }
@@ -1895,7 +1915,7 @@ namespace pyco_script
 
         static bool _is_untyped(const _builder_t *builder, uint32_t node)
         {
-            return semantic::is_untyped(semantic::type_of(builder->model, builder->file, node));
+            return semantic::is_untyped(&builder->model->types, semantic::type_of(builder->model, builder->file, node));
         }
 
         // A chain of one operator kind, left to right (03): its leading untyped constants come folded from the model,
@@ -2104,12 +2124,20 @@ namespace pyco_script
 
         // `T(x)` (03 "Conversions"): nothing for the same type, `convert` where every value fits or rounds, and
         // `convert_checked` where one may not.
+        // The type a call's or a conversion's suffix gives in postfix `node`: the one the checker records at its
+        // arguments when a method's receiver is that value, no node of its own (005/02 R2), else the node's.
+        static type_t _suffix_type(const _builder_t *builder, uint32_t node, uint32_t arguments)
+        {
+            semantic::type_t recorded = semantic::type_of(builder->model, builder->file, arguments);
+            return recorded._value != 0 ? _lowered(builder->model, builder->ir, recorded) : _type(builder, node);
+        }
+
         static value_t _conversion(_builder_t *builder, uint32_t node, uint32_t arguments)
         {
             uint32_t argument = _child(builder, arguments, 0);
             value_t value = _value(builder, argument);
             type_t from = _type(builder, argument);
-            type_t to = _type(builder, node);
+            type_t to = _suffix_type(builder, node, arguments);
             if (same(from, to))
             {
                 return value;
@@ -2201,7 +2229,7 @@ namespace pyco_script
             {
                 operands[index] = _value(builder, _argument_node(builder, _child(builder, arguments, index)));
             }
-            type_t type = _type(builder, node);
+            type_t type = _suffix_type(builder, node, arguments);
             type_t from = _type(builder, _argument_node(builder, _child(builder, arguments, 0)));
             bool conversion = built_in == semantic::built_in_t::saturating_convert || built_in == semantic::built_in_t::wrapping_convert || built_in == semantic::built_in_t::bit_cast;
             if ((conversion && same(from, type)) || (built_in == semantic::built_in_t::abs && is_integer(type) && !is_signed(type)))
@@ -2217,7 +2245,7 @@ namespace pyco_script
         // temporary copy for one by value; and each struct result goes to a temporary of its own, the call's places
         // the struct parameters' in order, then the results'. Its declared results: the scalars' values consecutive,
         // and the structs' temporaries.
-        PYCO_SCRIPT_NOINLINE static _values_t _call(_builder_t *builder, source::range_t range, uint32_t callee, uint32_t arguments, const _place_t *receiver)
+        PYCO_SCRIPT_NOINLINE static _values_t _call(_builder_t *builder, source::range_t range, uint32_t callee, uint32_t arguments, const _receiver_t *receiver)
         {
             uint32_t index = 0;
             if (!function_of(builder->ir, _symbol(builder, callee), &index))
@@ -2236,12 +2264,21 @@ namespace pyco_script
             uint32_t places = builder->places.count;
             uint32_t typed = builder->call_types.count;
             uint32_t count = _count(builder, arguments);
-            // A method's receiver is its parameter 0, a struct's place by address (005/02 R2), read before the
-            // arguments.
+            // A method's receiver is its parameter 0 (005/02 R2), read before the arguments: a struct's place by
+            // address, or a scalar's value, its write-back the first, since it is the first parameter.
             uint32_t skipped = receiver ? 1 : 0;
-            if (receiver)
+            if (receiver && !receiver->scalar)
             {
-                _push(builder, &builder->places, *receiver);
+                _push(builder, &builder->places, receiver->place);
+            }
+            else if (receiver)
+            {
+                _push(builder, &builder->scratch, receiver->value);
+                if (receiver->written_back)
+                {
+                    _push(builder, &builder->write_backs, receiver->variable);
+                    _push(builder, &builder->write_back_places, receiver->field);
+                }
             }
             for (uint32_t written_index = 0; written_index < count && written_index + skipped < signature.parameter_count && !_stopped(builder); written_index++)
             {
@@ -2363,9 +2400,41 @@ namespace pyco_script
             {
                 // A method's call (005/02 R2): its receiver, the value before its selector, in place. A declaration's
                 // slot is this call's, never a call's in the receiver (AQ82).
+                // A distinct scalar's receiver is its value, and a mutable method's is written back into its variable
+                // or its field (R2).
                 _place_t destination = builder->destination;
                 builder->destination = _no_place(builder);
-                _place_t receiver = _prefix_place(builder, node, end - 2);
+                semantic::symbol_t method = _symbol(builder, _child(builder, node, end - 2));
+                const semantic::symbol_row_t &receiver_row = semantic::symbol(builder->model, {method._value + 1});
+                type_t receiver_type = _lowered(builder->model, builder->ir, receiver_row.type);
+                _receiver_t receiver = {.place = _no_place(builder), .value = {0}, .scalar = !is_structure(receiver_type), .written_back = false, .variable = _NO_VARIABLE, .field = _no_place(builder)};
+                if (!receiver.scalar)
+                {
+                    receiver.place = _prefix_place(builder, node, end - 2);
+                }
+                else
+                {
+                    uint32_t from = _fields_from(builder, node, end - 2);
+                    uint32_t base = _child(builder, node, 0);
+                    if (end - 2 == 1)
+                    {
+                        receiver.value = _value(builder, base);
+                        node_kind_t kind = _kind(builder, base);
+                        receiver.variable = kind == node_kind_t::name || kind == node_kind_t::receiver ? _variable(builder, _symbol(builder, base)) : _NO_VARIABLE;
+                    }
+                    else if (from < end - 2)
+                    {
+                        receiver.field = _fields_place(builder, node, from, end - 2);
+                        receiver.value = _load(builder, receiver.field, receiver_type, _range(builder, node));
+                    }
+                    else
+                    {
+                        // A call's or a conversion's value, folded when the checker folded it.
+                        semantic::value_t folded = semantic::value_of(builder->model, builder->file, _child(builder, node, end - 3));
+                        receiver.value = folded._value != 0 ? _model_constant(builder, folded) : _result_value(_postfix_until(builder, node, end - 2), 0);
+                    }
+                    receiver.written_back = (semantic::symbol(builder->model, method).flags & semantic::SYMBOL_MUTABLE) != 0;
+                }
                 builder->destination = destination;
                 source::range_t range = _range(builder, node);
                 range.end = _range(builder, last).end;
@@ -2375,6 +2444,20 @@ namespace pyco_script
             switch (semantic::resolution_of(builder->model, builder->file, suffix))
             {
             case semantic::resolution_t::conversion:
+                if (is_structure(_suffix_type(builder, node, suffix)))
+                {
+                    // A distinct struct's conversion to or from its base is its value's place (005/02 R4), a field's
+                    // copied out, so the value is a slot's whole, as a call's struct result is.
+                    uint32_t argument = _child(builder, suffix, 0);
+                    _place_t place = _place(builder, argument);
+                    if (place.count != 0)
+                    {
+                        _place_t copy = _temporary(builder, _suffix_type(builder, node, suffix));
+                        _copy(builder, copy, place, _range(builder, argument));
+                        place = copy;
+                    }
+                    return {{0}, 1, place.slot, nullptr};
+                }
                 return {_conversion(builder, node, suffix), 1, 0, nullptr};
             case semantic::resolution_t::call:
             {

@@ -489,6 +489,7 @@ static const _diagnosis_t FIXES[] = {
     {"X :: abs(&-5)", "machine: X :: abs(-5)\n"},
     {"X :: !3", "note: `!` takes a `bool`: `3 == 0` tests an integer for zero\n"},
     {"X :: if 1 then 2 else 3", "manual: X :: if 1 != 0 then 2 else 3\n"},
+    {"flag :: distinct bool\nX :: if flag(true) then 2 else 3", "machine: flag :: distinct bool\nX :: if bool(flag(true)) then 2 else 3\n"},
     {"X :: float(2.0) ^ float(1.0)", "note: `^` is exclusive or, of integers: `math.pow` raises to a power\n"},
     {"X :: int64(1) + int32(2)", "label: `int64(1)` this is `int64`\nlabel: `int32(2)` this is `int`\n"},
     {"max :: 1", "note: it is a built-in name of the universe scope, which no declaration may reuse\n"},
@@ -640,9 +641,7 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
     {"color :: enum { red }", "enums", "color :: enum { red }"},
     {"shape :: interface { area :: function() int }", "interfaces", "shape :: interface { area :: function() int }"},
-    {"meters :: distinct float", "type_definitions", "meters :: distinct float"},
-    {"meters :: float", "type_definitions", "meters :: float"},
-    {"grid :: []int", "type_definitions", "grid :: []int"},
+    {"grid :: []int", "arrays", "[]int"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"color :: enum { red }\n\ncolor.name :: function() int {\n    return 1\n}", "enums", "color :: enum { red }"},
@@ -713,16 +712,9 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         {"color :: enum { red }\narea :: function(at color) {\n}\nORIGIN :: color.red", "enums", ""},
         // A definition's name is checked by what it defines, supported or not.
         {"Color :: enum { red }", "enums", "E0207 1 `Color`\n"},
-        // `NAME :: type` is an alias (02), named as a type is.
+        // `NAME :: type` is an alias (02), named as a type is. Aliases of aliases and their cycles, which stage 02-2
+        // builds, are type_definition_tests.cpp's.
         {"color :: enum { red }\nORIGIN :: color", "enums", "E0207 2 `ORIGIN`\n"},
-        // An alias of an alias is followed to the type, once, and each is named as a type.
-        {"a :: b\nb :: int", "type_definitions", ""},
-        {"A :: B\nB :: int", "type_definitions", "E0207 1 `A`\nE0207 2 `B`\n"},
-        {"LIMIT :: OTHER\nOTHER :: 3\nalias :: int", "type_definitions", ""},
-        // Definitions that only name one another are what their first one's name says: types here, so 16's E1601.
-        {"first_type :: second_type\nsecond_type :: first_type", "type_definitions", ""},
-        {"second_type :: first_type\nfirst_type :: second_type\nVALUE :: 1", "type_definitions", ""},
-        {"START :: first\nfirst :: second\nsecond :: first", "type_definitions", "E0207 1 `START`\n"},
         {"X :: [1] + [2]", "arrays", ""},
     };
     uint32_t rows = 0;

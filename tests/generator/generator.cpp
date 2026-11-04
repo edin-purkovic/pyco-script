@@ -117,7 +117,8 @@ namespace pyco_script
         static const char *const _CONSTRUCT_NAMES[] = {"functions", "by-value parameters", "& parameters", "&mutable parameters", "several results", "calls", "nested calls", "module calls", "recursions", "ifs", "elses", "whiles", "endless loops", "fors", "labels", "breaks", "continues", "early returns",
                                                        "defers", "constants", "ternaries", "asserts", "compound assignments", "multiple assignments", "discards", "modules", "pressure functions",
                                                        "structs", "struct values", "struct results", "field reads", "field writes", "copies changed", "struct comparisons", "field references", "NaN fields",
-                                                       "methods", "mutable methods", "method calls", "mutable method calls"};
+                                                       "methods", "mutable methods", "method calls", "mutable method calls", "distinct types", "aliases", "alias uses", "distinct conversions",
+                                                       "distinct operations"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -195,6 +196,13 @@ namespace pyco_script
             type_t type;
         };
 
+        // A distinct type or an alias of the root, with FEATURE_DISTINCT: its name's number and the type it is over.
+        struct _defined_t
+        {
+            uint32_t number;
+            type_t base;
+        };
+
         // A module constant: untyped, an integer from 0 to 100 or a float, adapting to the operand beside it.
         struct _constant_t
         {
@@ -217,6 +225,8 @@ namespace pyco_script
             core::array_t<_function_t> functions;
             core::array_t<_constant_t> constants;
             core::array_t<_structure_t> structures; // the root's, with FEATURE_STRUCTS
+            core::array_t<_defined_t> distincts;    // the root's distinct types, with FEATURE_DISTINCT
+            core::array_t<_defined_t> aliases;      // the root's aliases, with FEATURE_DISTINCT
             core::array_t<uint32_t> labels;         // each enclosing loop's label, 0 for none
             uint32_t next_name;
             uint32_t loop_depth;
@@ -406,11 +416,41 @@ namespace pyco_script
             return _type(state, true);
         }
 
+        // Whether the root's distinct types and aliases may be written where the generator is: in the root's file,
+        // outside a twin, whose side program has none of them.
+        static bool _defined_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_DISTINCT) && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // One of `defined` over `base`, drawn, or none (UINT32_MAX).
+        static uint32_t _over(_state_t *state, const core::array_t<_defined_t> &defined, type_t base)
+        {
+            uint32_t found = UINT32_MAX;
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < defined.count; index++)
+            {
+                if (ir::same(defined.data[index].base, base) && _below(state, ++count) == 0)
+                {
+                    found = index;
+                }
+            }
+            return found;
+        }
+
         static void _write_type(_state_t *state, type_t type)
         {
             if (_is_structure(type))
             {
                 _write_name(state, "s_", _structure_of(state, type).number);
+                return;
+            }
+            // An alias of the type one time in four, where the root's may be written: the same type (16).
+            uint32_t alias = _defined_here(state) && _below(state, 4) == 0 ? _over(state, state->aliases, type) : UINT32_MAX;
+            if (alias != UINT32_MAX)
+            {
+                _write_name(state, "t_", state->aliases.data[alias].number);
+                _count(state, construct_t::alias_use);
                 return;
             }
             _write(state, _type_name(state, type));
@@ -1274,11 +1314,83 @@ namespace pyco_script
             return varying;
         }
 
+        // A value of the root's distinct type `distinct` (16, 005/02 R4, R4a): a conversion from its base, or its
+        // operators and built-in functions on two of it or on one and an untyped constant, none of which traps, so a
+        // program's guards stay as they are. Whether it varies.
+        static bool _distinct_value(_state_t *state, uint32_t distinct, uint32_t depth)
+        {
+            const _defined_t defined = state->distincts.data[distinct];
+            bool integer = ir::is_integer(defined.base);
+            uint32_t choice = depth == 0 || _spent(state) ? 0 : _below(state, 4);
+            bool varying = false;
+            switch (choice)
+            {
+            case 0:
+                _write_name(state, "d_", defined.number);
+                _write(state, "(");
+                varying = _expression(state, defined.base, depth == 0 ? 0 : depth - 1);
+                _write(state, ")");
+                _count(state, construct_t::distinct_conversion);
+                return varying;
+            case 1:
+                _write(state, integer ? "wrapping_add(" : "(");
+                varying = _distinct_value(state, distinct, depth - 1);
+                _write(state, integer ? ", " : " + ");
+                varying = _distinct_value(state, distinct, depth - 1) || varying;
+                _write(state, ")");
+                break;
+            case 2:
+                _write(state, _below(state, 2) == 0 ? "min(" : "max(");
+                varying = _distinct_value(state, distinct, depth - 1);
+                _write(state, ", ");
+                varying = _distinct_value(state, distinct, depth - 1) || varying;
+                _write(state, ")");
+                break;
+            default:
+                // An untyped constant beside it takes its type.
+                _write(state, integer ? "wrapping_mul(" : "(");
+                varying = _distinct_value(state, distinct, depth - 1);
+                _write(state, integer ? ", 3)" : " * 2.0)");
+                break;
+            }
+            _count(state, construct_t::distinct_operation);
+            return varying;
+        }
+
         static bool _expression(_state_t *state, type_t type, uint32_t depth)
         {
             if (_is_structure(type))
             {
                 return _structure_expression(state, type, depth);
+            }
+            // A distinct value converted back to its base, one time in ten, or two of one compared for a `bool`, where
+            // the root's distinct types may be written (02 R9). The whole is recorded as an expression of `type`, which
+            // the reducer may replace; the distinct values in it are not, since no literal of `type` stands for them.
+            bool boolean = ir::same(type, ir::TYPE_BOOL);
+            uint32_t distinct = _defined_here(state) && depth > 0 && _below(state, 10) == 0 ? (boolean ? (state->distincts.count > 0 ? _below(state, state->distincts.count) : UINT32_MAX) : _over(state, state->distincts, type)) : UINT32_MAX;
+            if (distinct != UINT32_MAX)
+            {
+                uint32_t first = _here(state);
+                bool varying = false;
+                if (boolean)
+                {
+                    _write(state, "(");
+                    varying = _distinct_value(state, distinct, depth - 1);
+                    _write(state, _below(state, 2) == 0 ? " < " : " == ");
+                    varying = _distinct_value(state, distinct, depth - 1) || varying;
+                    _write(state, ")");
+                    _count(state, construct_t::distinct_operation);
+                }
+                else
+                {
+                    _write(state, _type_name(state, type));
+                    _write(state, "(");
+                    varying = _distinct_value(state, distinct, depth - 1);
+                    _write(state, ")");
+                    _count(state, construct_t::distinct_conversion);
+                }
+                _record(state, first, range_kind_t::expression, type);
+                return varying;
             }
             if (depth == 0 || _spent(state) || _below(state, 4) == 0)
             {
@@ -2357,6 +2469,39 @@ namespace pyco_script
 
         // The root's structs (R13), before anything names them: one to three, each of none to four fields, a field a
         // scalar, some with a default, or one time in three an earlier struct, so they nest.
+        // The root's distinct types over its numeric types and aliases of its scalar types, with FEATURE_DISTINCT (02
+        // R9): `d_N :: distinct T` and `t_N :: T`, before its structs, whose fields may name an alias.
+        static void _write_type_definitions(_state_t *state)
+        {
+            if (!_has(state, FEATURE_DISTINCT))
+            {
+                return;
+            }
+            uint32_t distincts = 1 + _below(state, 3);
+            for (uint32_t index = 0; index < distincts && state->kept; index++)
+            {
+                _defined_t defined = {.number = _name(state), .base = _type(state, false)};
+                _write_name(state, "d_", defined.number);
+                _write(state, " :: distinct ");
+                _write(state, _type_name(state, defined.base));
+                _write(state, "\n");
+                state->kept = state->kept && core::push(&state->distincts, defined);
+                _count(state, construct_t::distinct_type);
+            }
+            uint32_t aliases = 1 + _below(state, 2);
+            for (uint32_t index = 0; index < aliases && state->kept; index++)
+            {
+                _defined_t defined = {.number = _name(state), .base = _type(state, true)};
+                _write_name(state, "t_", defined.number);
+                _write(state, " :: ");
+                _write(state, _type_name(state, defined.base));
+                _write(state, "\n");
+                state->kept = state->kept && core::push(&state->aliases, defined);
+                _count(state, construct_t::alias);
+            }
+            _write(state, "\n");
+        }
+
         static void _write_structures(_state_t *state)
         {
             if (!_has(state, FEATURE_STRUCTS))
@@ -2402,6 +2547,7 @@ namespace pyco_script
             }
             _write(state, modules > 0 ? "\n" : "");
             _write_constants(state, 0);
+            _write_type_definitions(state);
             _write_structures(state);
             uint32_t count = _has(state, FEATURE_CALLS) ? _below(state, state->options.function_most + 1) : 0;
             for (uint32_t index = 0; index < count && state->kept && !_spent(state); index++)
@@ -2677,6 +2823,8 @@ namespace pyco_script
                               .functions = {.allocator = allocator},
                               .constants = {.allocator = allocator},
                               .structures = {.allocator = allocator},
+                              .distincts = {.allocator = allocator},
+                              .aliases = {.allocator = allocator},
                               .labels = {.allocator = allocator},
                               .next_name = 0,
                               .loop_depth = 0,
@@ -2730,6 +2878,8 @@ namespace pyco_script
             core::destroy(&state.functions);
             core::destroy(&state.constants);
             core::destroy(&state.structures);
+            core::destroy(&state.distincts);
+            core::destroy(&state.aliases);
             core::destroy(&state.labels);
             return state.kept;
         }

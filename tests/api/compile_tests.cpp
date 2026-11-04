@@ -222,6 +222,50 @@ void a_method_is_found_by_no_host(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, call(machine, main, nullptr, 0, &result, 1) == call_status_t::returned && result.type == value_type_t::int32 && result.as.int32 == 7);
     destroy(machine);
     destroy(program);
+    // A distinct scalar's methods, whose receivers are a host's types (R7), are no host's to call either: a plain one
+    // takes `&` its receiver, a mutable one `&mutable`.
+    const char *scalar = "seconds :: distinct float\n\nseconds.twice :: function() float {\n    return float(this) * 2.0\n}\n\n"
+                         "seconds.add :: mutable function(amount float) {\n    this += seconds(amount)\n}\n\n"
+                         "main :: function() float {\n    s := seconds(1.0)\n    s.add(0.5)\n    return s.twice()\n}\n";
+    program = compile_printed(compiler, scalar, {}, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
+    const value_type_t FLOAT[] = {value_type_t::float32};
+    const parameter_t READ[] = {{.type = value_type_t::float32, .mode = parameter_mode_t::reference}};
+    const parameter_t WRITTEN[] = {{.type = value_type_t::float32, .mode = parameter_mode_t::mutable_reference}, {.type = value_type_t::float32, .mode = parameter_mode_t::value}};
+    const signature_t TWICE = {.parameters = READ, .parameter_count = 1, .results = FLOAT, .result_count = 1};
+    const signature_t ADD = {.parameters = WRITTEN, .parameter_count = 2, .results = nullptr, .result_count = 0};
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("seconds.twice"), TWICE)._program == nullptr && find(program, text_of("twice"), TWICE)._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("seconds.add"), ADD)._program == nullptr && find(program, text_of("add"), ADD)._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("main"), {.parameters = nullptr, .parameter_count = 0, .results = FLOAT, .result_count = 1})._program == program);
+    destroy(program);
+    destroy(compiler);
+}
+
+void a_distinct_scalar_is_called_as_its_base(test::context_t *context)
+{
+    // R7 (005/02): a function whose signature holds a distinct scalar is a host's to call as its base, the API naming
+    // the type by its base; one of a distinct struct is not, as one of a struct is not (005/01 R10).
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    const char *text = "meters :: distinct float\npoint :: struct { x int }\npose :: distinct point\n\nscaled :: function(d meters, by_much float) meters {\n    return d * meters(by_much)\n}\n\n"
+                       "first :: function(p pose) int {\n    return p.x\n}\n\nmain :: function() int {\n    return first(pose { .x = int(float(scaled(meters(1.5), 2.0))) })\n}\n";
+    compiled_t compiled = compiled_t::none;
+    program_t *program = compile_printed(compiler, text, {}, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
+    const parameter_t TAKES[] = {{.type = value_type_t::float32, .mode = parameter_mode_t::value}, {.type = value_type_t::float32, .mode = parameter_mode_t::value}};
+    const value_type_t GIVES[] = {value_type_t::float32};
+    function_t scaled = find(program, text_of("scaled"), {.parameters = TAKES, .parameter_count = 2, .results = GIVES, .result_count = 1});
+    PYCO_SCRIPT_CHECK(context, scaled._program == program);
+    context_t *machine = create_context({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
+    const value_t arguments[] = {{.type = value_type_t::float32, .as = {.float32 = 1.5f}}, {.type = value_type_t::float32, .as = {.float32 = 2.0f}}};
+    value_t result = {};
+    PYCO_SCRIPT_CHECK(context, call(machine, scaled, arguments, 2, &result, 1) == call_status_t::returned && result.type == value_type_t::float32 && result.as.float32 == 3.0f);
+    const parameter_t STRUCTURE[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
+    const value_type_t RETURNS[] = {value_type_t::int32};
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("first"), {.parameters = STRUCTURE, .parameter_count = 1, .results = RETURNS, .result_count = 1})._program == nullptr);
+    destroy(machine);
+    destroy(program);
     destroy(compiler);
 }
 

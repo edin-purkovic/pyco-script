@@ -68,6 +68,12 @@ void struct_literals_and_fields_are_checked(test::context_t *context)
         _one("a scalar type's name as a value", "LIMIT :: int + 1\n\nmain :: function() int {\n    return 0\n}\n", "E0607 main.pyco:1 `int`\n"),
         _one("arithmetic", "point :: struct { x int }\n\nmain :: function() int {\n    total := point{} + point{}\n    return 0\n}\n", "E0302 main.pyco:4 `point{} + point{}`\n"),
         _one("ordering", "point :: struct { x int }\n\nmain :: function() bool {\n    return point{} < point{}\n}\n", "E0302 main.pyco:4 `point{} < point{}`\n"),
+        // AQ104: an untyped constant beside a struct, either side, a compound assignment's too, and beside a distinct
+        // struct, is E0302 and nothing else, never an error unreported.
+        _one("a constant beside a struct", "point :: struct { x int }\n\nmain :: function() int {\n    spot := point{}\n    total := spot + 1\n    other := 1 + spot\n    third := spot * 1.5\n    return 0\n}\n",
+             "E0302 main.pyco:5 `spot + 1`\nE0302 main.pyco:6 `1 + spot`\nE0302 main.pyco:7 `spot * 1.5`\n"),
+        _one("a constant added to a struct", "point :: struct { x int }\n\nmain :: function() int {\n    spot := point{}\n    spot += 1\n    return spot.x\n}\n", "E0302 main.pyco:5 `spot += 1`\n"),
+        _one("a constant beside a distinct struct", "point :: struct { x int }\npose :: distinct point\n\nmain :: function() int {\n    p := pose{}\n    total := p + 1\n    return 0\n}\n", "E0302 main.pyco:6 `p + 1`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
     // E0606's fixes, each the field's name before its value.

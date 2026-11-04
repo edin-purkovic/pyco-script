@@ -14,7 +14,7 @@ namespace pyco_script
     {
         bool read_file(const char *path, core::array_t<char> *bytes)
         {
-            FILE *file = fopen(path, "rb");
+            FILE *file = test::open_input(path, "rb");
             bool read = file != nullptr;
             char chunk[4096];
             for (size_t got = sizeof(chunk); read && got == sizeof(chunk);)

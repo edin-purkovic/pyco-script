@@ -98,7 +98,7 @@ what the fix does, and which kind it is.
 | E0307 | A constant shift count out of range: negative, or at least the width of a typed left operand | | [Bitwise operators and shifts](03-scalars-and-operators.md#bitwise-operators-and-shifts) |
 | E0308 | A constant expression on typed operands whose result does not fit their type | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
 | E0309 | An operation in a constant expression that makes an infinity or NaN from finite operands, a conversion included | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
-| E0310 | A conversion of a number to `bool`, or a conversion (deliberate ones included) between types it does not cover | machine for `bool`: `x != 0` | [Conversions](03-scalars-and-operators.md#conversions) |
+| E0310 | A conversion of a number to `bool`, or a conversion (deliberate ones included) between types it does not cover, a distinct type's to or from any type but its base among them, whose note writes the conversion through the base | machine for `bool`: `x != 0` | [Conversions](03-scalars-and-operators.md#conversions) |
 | E0311 | A chain of comparisons, such as `low < value < high` | `low < value && value < high`: machine when no middle operand holds a call, `await` or `async`, manual otherwise | [Precedence](03-scalars-and-operators.md#precedence) |
 | E0312 | Operators that may not be combined without parentheses | machine: the parentheses C would read | [Precedence](03-scalars-and-operators.md#precedence) |
 | E0313 | `and`, `or` or `not` used as an operator | machine: `&&`, `\|\|`, `!`, with the parentheses the words' usual precedence implies | [Logic](03-scalars-and-operators.md#logic) |
@@ -112,7 +112,7 @@ what the fix does, and which kind it is.
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E0401 | A condition that is not a `bool` | manual: `x != 0` for an integer | [if](04-statements.md#if) |
+| E0401 | A condition that is not a `bool`, a distinct type's of `bool` among them | manual: `x != 0` for an integer; machine for a distinct `bool`: `bool(flag)` | [if](04-statements.md#if) |
 | E0402 | An expression statement that has no effect | manual: `x = 1` for `x == 1` | [Expression statements](04-statements.md#expression-statements) |
 | E0403 | A call statement that drops the value it returns | machine: `_ = ` | [Expression statements](04-statements.md#expression-statements) |
 | E0404 | `_` read as a value, or declared with `:=` | machine: `_ = value` for `_ := value` | [Discarding a result](04-statements.md#discarding-a-result) |
@@ -120,7 +120,7 @@ what the fix does, and which kind it is.
 | E0406 | A `break` or `continue` naming a label no enclosing loop has | | [Labels](04-statements.md#labels) |
 | E0407 | A loop reusing the label of a loop that encloses it | | [Labels](04-statements.md#labels) |
 | E0408 | An assignment to a loop variable | | [for](04-statements.md#for) |
-| E0409 | Range bounds that are not integers | | [for](04-statements.md#for) |
+| E0409 | Range bounds that are not integers, a distinct type's among them | | [for](04-statements.md#for) |
 | E0410 | `..`, which is not a range operator | manual: `..<` or `..=` | [for](04-statements.md#for) |
 | E0411 | A C-style `for init; condition; step` loop | for a counting loop, a range: machine when its bound holds no call, `await` or `async` and the body neither writes the counter or a name in the bound nor calls a method on one, manual otherwise | [for](04-statements.md#for) |
 | E0412 | `for { }` without a range | machine: `while { }` | [for](04-statements.md#for) |
@@ -178,7 +178,7 @@ what the fix does, and which kind it is.
 | E0608 | An assignment to a field of `this` in a method that is not `mutable` | machine: `mutable function` | [Methods](06-structs-and-methods.md#methods) |
 | E0609 | A mutable method called on a receiver that can't be assigned | | [Methods](06-structs-and-methods.md#methods) |
 | E0610 | A method named like a field or another method of its type | | [Methods](06-structs-and-methods.md#methods) |
-| E0611 | A method on a built-in type, or on a name that is not a type | | [Methods](06-structs-and-methods.md#methods) |
+| E0611 | A method on a built-in type, on a name that is not a type, or on an alias, whose note names its target | | [Methods](06-structs-and-methods.md#methods) |
 | E0612 | A struct literal in the header of an `if`, `while`, `for` or `match` without parentheses | machine: add them | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0613 | `this` outside a method | | [Methods](06-structs-and-methods.md#methods) |
 | E0614 | A `:=` declaration in a method of a name that is a member of `this`'s type | machine: `this.name = ...` | [Methods](06-structs-and-methods.md#methods) |

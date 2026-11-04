@@ -74,6 +74,7 @@ namespace pyco_script
             signature,       // a function's: each parameter's type and mode, then the result
             results,         // several results, or none at all: the type of a call that has no single value (E0514)
             structure,       // a struct (06): its one operand is its definition's symbol, so two structs are two types
+            distinct,        // a distinct type (16): its definition's symbol, then its base, so two are two types (005/02 R4)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -105,8 +106,9 @@ namespace pyco_script
         // A type: its kind, and its operands from `first` on in the table's `operands`. A signature's operands are each
         // parameter's type and mode in turn, then its result: one type, or a `results` type for none or several. A
         // `results` type's operands are its types. A struct's one operand is its definition's symbol, which makes it
-        // nominal (005/01 R1): its fields are the model's, after its symbol. M4 adds kinds, interned by their operands,
-        // not a redesign.
+        // nominal (005/01 R1): its fields are the model's, after its symbol. A distinct type's operands are its
+        // definition's symbol and its base, nominal by the symbol (005/02 R4). M4 adds kinds, interned by their
+        // operands, not a redesign.
         struct type_row_t
         {
             type_kind_t kind;
@@ -122,7 +124,7 @@ namespace pyco_script
             core::array_t<uint32_t> operands;
             core::hash_map_t<uint64_t, uint32_t> _by_hash; // a row's structural hash to the last row with it
             core::array_t<uint32_t> _same_hash;            // each row's previous row with its hash, 0 for none
-            core::array_t<core::string_view_t> names;      // a struct's name, by its row, as a diagnostic writes it
+            core::array_t<core::string_view_t> names;      // a struct's or a distinct type's name, by its row, as a diagnostic writes it
         };
 
         // Puts the built-in types at their handles. False when the allocator refuses.
@@ -134,6 +136,16 @@ namespace pyco_script
         // The struct `symbol` defines, named `name` (the interner's), interned: one type for each definition.
         [[nodiscard]] bool intern_structure(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *structure);
         uint32_t structure_symbol(const type_table_t *table, type_t structure); // the symbol a struct type's definition has
+        // The distinct type `symbol` defines over `base`, named `name`, interned: one type for each definition.
+        [[nodiscard]] bool intern_distinct(type_table_t *table, uint32_t symbol, type_t base, core::string_view_t name, type_t *distinct);
+        bool is_distinct(const type_table_t *table, type_t type);
+        uint32_t distinct_symbol(const type_table_t *table, type_t distinct); // its definition's symbol
+        type_t distinct_base(const type_table_t *table, type_t distinct);     // the type it was defined over: a distinct type's own base
+        // A type's representation (005/02 R4, R6): a distinct type followed down its bases to a scalar or a struct, any
+        // other type itself. The one routine that follows a distinct type to its base: every rule that treats a
+        // distinct value as its representation asks it, and the IR's builder and the API ask it of every type they
+        // lower.
+        type_t representation(const type_table_t *table, type_t type);
 
         type_kind_t kind_of(const type_table_t *table, type_t type);
         uint32_t parameter_count(const type_table_t *table, type_t signature);
@@ -143,14 +155,17 @@ namespace pyco_script
         uint32_t result_count(const type_table_t *table, type_t results);
         type_t result_at(const type_table_t *table, type_t results, uint32_t index);
 
-        // What 03's rules ask of a type. Only the built-ins have these, so they need no table.
-        bool is_integer(type_t type);    // int8 to uint64
-        bool is_signed(type_t type);     // the signed integers
-        bool is_float(type_t type);      // float32 and float64
-        bool is_numeric(type_t type);    // integer or float
-        bool is_scalar(type_t type);     // numeric or bool
-        bool is_untyped(type_t type);    // an untyped integer or float constant
-        uint32_t bit_width(type_t type); // a scalar's bits; bool's 8
+        // What 03's rules ask of a type. Only the built-ins have these. Each takes the table and, but `is_untyped`,
+        // asserts it is never given a distinct type (005/02 R4): a site that treats a distinct value as its base asks
+        // `representation` first, and a site that forgets fails on debug and in the fuzzers, never giving a wrong
+        // type. Any other type that is no built-in has none of them.
+        bool is_integer(const type_table_t *table, type_t type);    // int8 to uint64
+        bool is_signed(const type_table_t *table, type_t type);     // the signed integers
+        bool is_float(const type_table_t *table, type_t type);      // float32 and float64
+        bool is_numeric(const type_table_t *table, type_t type);    // integer or float
+        bool is_scalar(const type_table_t *table, type_t type);     // numeric or bool
+        bool is_untyped(const type_table_t *table, type_t type);    // an untyped integer or float constant
+        uint32_t bit_width(const type_table_t *table, type_t type); // a scalar's bits; bool's 8
 
         // A type as diagnostics and the dump write it: `int`, `float`, `untyped integer`,
         // `function(int, &mutable float) (int, int)`.
@@ -173,10 +188,12 @@ namespace pyco_script
             parameter,              // a function's parameter
             module_declaration,     // a `:=` at the module level (E0213), declared so its uses are quiet (02)
             unreadable_definition,  // a definition the parser could not read, `NAME :: ...`, declared so its uses are quiet
-            unsupported_definition, // an enum, interface, alias, distinct type or generic struct: M4's, its uses quiet
+            unsupported_definition, // an enum, interface or generic struct: M4's, its uses quiet
             structure,              // a struct (06): `type` its type, `field_count` its fields, the symbols after it
             field,                  // a struct's field: `type` its type, `value` its default, `target` its struct
             method,                 // a type's method (06): `type` its signature, the receiver first; `target` its type's symbol
+            alias,                  // another name of a type (16): `type` its target's, the same handle (005/02 R5)
+            distinct_type,          // a distinct type (16): `type` its own, over its base (005/02 R4)
             built_in_type,          // the universe's scalar types
             built_in_function,      // the universe's functions, `built_in` says which
             unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported

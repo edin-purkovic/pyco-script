@@ -82,6 +82,9 @@ void this_is_checked_where_it_stands(pyco_script::test::context_t *context);
 void receivers_and_members_are_checked(pyco_script::test::context_t *context);
 void receivers_are_exclusive(pyco_script::test::context_t *context);
 void method_warnings_follow_r8(pyco_script::test::context_t *context);
+// type_definition_tests.cpp: aliases and distinct types (plans/005-data 02, R4, R4a, R5, R8).
+void aliases_are_their_targets(pyco_script::test::context_t *context);
+void distinct_types_are_their_own(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);

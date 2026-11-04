@@ -1030,7 +1030,7 @@ constexpr uint32_t SOURCE_INPUTS = 8000;
 
 static bool _read_corpus_file(const char *path, core::array_t<char> *text)
 {
-    FILE *opened = fopen(path, "rb");
+    FILE *opened = test::open_input(path, "rb");
     if (opened == nullptr)
     {
         return false;

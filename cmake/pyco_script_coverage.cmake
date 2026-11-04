@@ -13,12 +13,13 @@
 # convert_checked_float32_to_int8, was dispatched by 4 of the standing seed's programs at 10-2 and by none once AQ52's
 # take-back shifted the draws. At 005/01-3b, 01-3's struct draws shifted them again:
 # convert_checked_float64_to_uint8 was dispatched by none, and the bytecode fuzz's 20000 mutants broke every rule but
-# record_depth, which a run of 100,000 on debug breaks. The VM suite's every_row_runs_as_the_evaluator_runs_it holds
-# every value row, and the bytecode suite's verifier cases each rule at its edge (record_depth at 64 and 65 deep),
-# whatever the fuzz draws. Then the profiles merged and the library's coverage printed, a line per module of
-# pyco-script/src, lines and branches, with the bytecode fuzz's rejections by rule (AQ71), the verifier's rules no
-# mutant broke and the VM's rows no run dispatched, named, and the run's time. The library alone is instrumented, so
-# the figures are its.
+# record_depth, which a run of 100,000 on debug breaks. At 005/02-1b, methods' draws shifted them once more:
+# saturating_float32_to_int8 was dispatched by none, and result_unwritten broken by no mutant. The VM suite's
+# every_row_runs_as_the_evaluator_runs_it holds every value row, and the bytecode suite's verifier cases each rule at
+# its edge (record_depth at 64 and 65 deep, result_unwritten by "a result never written"), whatever the fuzz draws. Then
+# the profiles merged and the library's coverage printed, a line per module of pyco-script/src, lines and branches, with
+# the bytecode fuzz's rejections by rule (AQ71), the verifier's rules no mutant broke and the VM's rows no run
+# dispatched, named, and the run's time. The library alone is instrumented, so the figures are its.
 # They are printed, never asserted (R5): a fuzz that fails fails the run, and nothing else does. DEBUGGER runs each
 # process under lldb, as every suite run here is, so a crash stops in the debugger and writes no crash report. Every
 # program of the preset is linked with the profile runtime, the codes tool too, so each is given its profile's path: one

@@ -1,0 +1,5 @@
+# broke: the source target: the checker built IR the verifier refused at ec76961 (005/02-1), 9446815091030066949/1773890
+point::struct{y int}
+N::point{}
+main::function()(point,bool){spot:=point{}
+return spot+1+1+1}#

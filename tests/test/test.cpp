@@ -14,16 +14,19 @@
 #include <string.h>
 #include <time.h>
 
-// The watchdog's thread, lock and condition (CASE_SECONDS), the cases' threads (test.h, AQ38), and the OS's entropy for
-// a fresh seed (AQ48). The Windows branch is unbuilt here, in docs/claude/verification.md's by-hand list.
+// The watchdog's thread, lock and condition (CASE_SECONDS), the cases' threads (test.h, AQ38), the OS's entropy for a
+// fresh seed (AQ48), and the process's peak memory (AQ91). The Windows branch is unbuilt here, in
+// docs/claude/verification.md's by-hand list.
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <bcrypt.h>
+#include <psapi.h>
 #else
 #include <pthread.h>
 #include <sys/random.h>
+#include <sys/resource.h>
 #endif
 // A thread's processor clock (test.h).
 #if defined(__APPLE__)
@@ -512,8 +515,49 @@ namespace pyco_script
             }
         } // namespace
 
+        // ---- the run's inputs (AQ95) --------------------------------------------------------------------------------
+
+        // The record of the outermost run (the runner's cases run tables of their own inside it, which add to it), open
+        // from its start until its summary: each line `file\t<path>` or `listing\t<directory>\t<extension>`, flushed as
+        // it is written, then `complete`. A run that ends before its summary leaves no `complete`, so its record keys
+        // nothing. The process that made it names it in PYCO_SCRIPT_INPUTS, so a child that runs the binary again (a
+        // reduction's replays) adds its reads to it, never truncating it, and only the maker writes `complete` (AQ98).
+        static FILE *_inputs = nullptr;
+        static bool _inputs_begun = false; // by the process's first run, the outermost
+        static bool _inputs_made = false;  // by this process, which alone ends it
+
+        static bool _name_record(const char *path)
+        {
+#if defined(_WIN32)
+            return _putenv_s("PYCO_SCRIPT_INPUTS", path) == 0;
+#else
+            return setenv("PYCO_SCRIPT_INPUTS", path, 1) == 0;
+#endif
+        }
+
+        static void _record_input(const char *kind, const char *path, const char *extension)
+        {
+            if (!_inputs)
+            {
+                return;
+            }
+            // A line in one write, so a child's lines never cut into its parent's; one too long for it is a line the
+            // carry cannot read, so the record keys nothing.
+            char entry[4096];
+            int length = extension ? snprintf(entry, sizeof(entry), "%s\t%s\t%s\n", kind, path, extension) : snprintf(entry, sizeof(entry), "%s\t%s\n", kind, path);
+            fputs(length > 0 && static_cast<size_t>(length) < sizeof(entry) ? entry : "unrecorded\n", _inputs);
+            fflush(_inputs);
+        }
+
+        FILE *open_input(const char *path, const char *mode)
+        {
+            _record_input("file", path, nullptr);
+            return fopen(path, mode);
+        }
+
         bool list_files(const allocator_t *allocator, const char *directory, const char *extension, file_names_t *names)
         {
+            _record_input("listing", directory, extension);
             *names = {.allocator = allocator, .bytes = nullptr, .size = 0, .capacity = 0, .count = 0};
             core::array_t<char> found = {.allocator = allocator};
             core::array_t<uint32_t> starts = {.allocator = allocator};
@@ -794,11 +838,54 @@ namespace pyco_script
             return true;
         }
 
+        // The process's peak resident memory, in bytes, 0 when the OS does not say (AQ91): getrusage's ru_maxrss, which
+        // macOS gives in bytes and Linux in kilobytes, or Windows's peak working set.
+        static uint64_t _peak_memory()
+        {
+#if defined(_WIN32)
+            PROCESS_MEMORY_COUNTERS counters = {};
+            return K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)) ? static_cast<uint64_t>(counters.PeakWorkingSetSize) : 0;
+#else
+            struct rusage usage = {};
+            if (getrusage(RUSAGE_SELF, &usage) != 0)
+            {
+                return 0;
+            }
+#if defined(__APPLE__)
+            return static_cast<uint64_t>(usage.ru_maxrss);
+#else
+            return static_cast<uint64_t>(usage.ru_maxrss) * 1024;
+#endif
+#endif
+        }
+
         int32_t run(const case_t *cases, uint32_t case_count, int32_t argument_count, const char *const *arguments, const run_description_t &description)
         {
             const output_t &output = description.output;
             const char *program = _program_name(argument_count, arguments);
             char line[_LINE_SIZE];
+            // The outermost run opens the record, beside its binary, or its parent's when it is a child; a run inside
+            // it adds to that one. Every writer appends, so a parent's lines and its children's never overwrite each
+            // other.
+            bool recording = !_inputs_begun && argument_count >= 1 && arguments[0];
+            _inputs_begun = true;
+            const char *parents = recording ? getenv("PYCO_SCRIPT_INPUTS") : nullptr;
+            if (parents && parents[0])
+            {
+                _inputs = fopen(parents, "a");
+            }
+            else if (recording)
+            {
+                snprintf(line, sizeof(line), "%s.inputs", arguments[0]);
+                FILE *emptied = fopen(line, "w");
+                _inputs = emptied && fclose(emptied) == 0 ? fopen(line, "a") : nullptr;
+                // Named for the children first: unnamed, a child would make its own, so this one is never ended.
+                _inputs_made = _inputs && _name_record(line);
+            }
+            if (_inputs && recording)
+            {
+                setvbuf(_inputs, nullptr, _IOFBF, 8192);
+            }
 
             if (!_check_table(cases, case_count, output, program))
             {
@@ -941,9 +1028,24 @@ namespace pyco_script
             }
             snprintf(line, sizeof(line), "%s: %u cases, %u checks, %u failed", program, cases_run, checks, cases_failed);
             _write(output, line);
+            // A line of its own after the summary, whose form a dozen tools and the runner's own cases hold: the run's
+            // peak memory, so a run that loads the machine has an owner in its log (AQ91: a swap's rise of 5 GB that
+            // neither session could name).
+            unsigned long long peak = _peak_memory();
+            snprintf(line, sizeof(line), "%s: peak memory %llu MB (the process's resident peak)", program, (peak + (1u << 20) - 1) >> 20);
+            _write(output, line);
 #if PYCO_SCRIPT_COVERAGE
             _write_code_counts();
 #endif
+            if (recording && _inputs)
+            {
+                if (_inputs_made)
+                {
+                    fputs("complete\n", _inputs);
+                }
+                fclose(_inputs);
+                _inputs = nullptr;
+            }
             return cases_failed > 0 ? 1 : 0;
         }
 

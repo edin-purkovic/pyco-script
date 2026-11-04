@@ -42,12 +42,12 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 94u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 96u);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0501) && spec::reached(code_t::w0201) && spec::reached(code_t::w0401) && spec::reached(code_t::w0501) && spec::reached(code_t::w1702));
-    PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0607) && spec::reached(code_t::e1709) && spec::reached(code_t::e9915) && spec::reached(code_t::e9918) && spec::reached(code_t::e0608) && spec::reached(code_t::e1708) && spec::phase_of(code_t::e1301) == spec::phase_t::checker && !spec::reached(code_t::e1301) && !spec::reached(code_t::e1801));
+    PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0607) && spec::reached(code_t::e1709) && spec::reached(code_t::e9915) && spec::reached(code_t::e9918) && spec::reached(code_t::e0608) && spec::reached(code_t::e1708) && spec::reached(code_t::e1601) && spec::reached(code_t::e1602) && spec::phase_of(code_t::e1301) == spec::phase_t::checker && !spec::reached(code_t::e1301) && !spec::reached(code_t::e1801));
     PYCO_SCRIPT_CHECK(context, spec::built(spec::phase_t::lexer) && spec::built(spec::phase_t::parser) && spec::built(spec::phase_t::checker) && spec::built(spec::phase_t::run));
 }
 

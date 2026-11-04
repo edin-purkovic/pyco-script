@@ -66,7 +66,7 @@ if rows_file:
 # path a `-D` of its build names, which holds only while every open takes its path from such a macro, a scratch macro
 # into the build directory (written, not read, so left out), a command-line argument (recorded with the row's
 # arguments), or a caller listed here. A new open, or one whose line changed, fails until it is listed with its origin.
-OPEN = re.compile(r"\bfopen\(|(?<![_a-z])open\(|ifstream|\bread_corpus\(|\blist_files\(|\bmmap\(|\bopendir\(|\bread_file\(|\bread_directory\(|\bwrite_corpus\(|\bfreopen\(|\bread_mapped\("
+OPEN = re.compile(r"\bfopen\(|\bopen_input\(|(?<![_a-z])open\(|ifstream|\bread_corpus\(|\blist_files\(|\bmmap\(|\bopendir\(|\bread_file\(|\bread_directory\(|\bwrite_corpus\(|\bfreopen\(|\bread_mapped\("
                   r"|\bgetenv\(|(?<![_a-zA-Z0-9.>])stat\(|\blstat\(|(?<![_a-zA-Z0-9.>])access\(|\brealpath\(|\bpopen\(|(?<![_a-zA-Z0-9.>:])system\(|\breaddir\(")
 OPEN_SITES = {
     # The readers themselves, and their declarations: each caller below gives the path.
@@ -74,6 +74,13 @@ OPEN_SITES = {
     ("tests/test/test.cpp", "DIR *opened = opendir(directory);"): "a reader: list_files's caller's directory",
     ("tests/test/test.cpp", "for (struct dirent *entry = read ? readdir(opened) : nullptr; entry != nullptr && read; entry = readdir(opened))"): "a reader: list_files's caller's directory",
     ("tests/test/test.cpp", 'const char *path = getenv("PYCO_SCRIPT_CODE_COUNTS");'): "the environment: PYCO_SCRIPT_CODE_COUNTS, which the carry's fixed environment never sets",
+    ("tests/test/test.cpp", "FILE *open_input(const char *path, const char *mode)"): "a reader: its callers' path, recorded (AQ95)",
+    ("tests/test/test.cpp", "return fopen(path, mode);"): "a reader: open_input's caller's path, recorded",
+    ("tests/test/test.cpp", 'FILE *emptied = fopen(line, "w");'): "a writer: the run's inputs record, beside its binary in the build directory (AQ95)",
+    ("tests/test/test.cpp", '_inputs = emptied && fclose(emptied) == 0 ? fopen(line, "a") : nullptr;'): "a writer: the run's inputs record, as above",
+    ("tests/test/test.cpp", '_inputs = fopen(parents, "a");'): "a writer: the parent run's inputs record, from PYCO_SCRIPT_INPUTS (AQ98)",
+    ("tests/test/test.cpp", 'const char *parents = recording ? getenv("PYCO_SCRIPT_INPUTS") : nullptr;'): "the environment: PYCO_SCRIPT_INPUTS, which a run sets for its children alone; the carry's fixed environment never sets it (AQ98)",
+    ("tests/test/test.h", "FILE *open_input(const char *path, const char *mode);"): "a declaration",
     ("tests/fuzzer/reduction.cpp", 'FILE *output = popen(command, "r");'): "an argument: the reduction's replay command and candidate path",
     ("tests/test/test.h", "[[nodiscard]] bool list_files(const allocator_t *allocator, const char *directory, const char *extension, file_names_t *names);"): "a declaration",
     ("tests/fuzzer/engine.cpp", "bool read_mapped(const char *path, core::array_t<uint8_t> *input)"): "a reader: its callers' path",
@@ -85,7 +92,7 @@ OPEN_SITES = {
     ("tests/fuzzer/fuzzer.h", "[[nodiscard]] bool write_corpus(const char *path, core::view_t<const seed_t> entries);"): "a declaration",
     ("tests/fuzzer/fuzzer.h", "[[nodiscard]] bool read_corpus(const char *path, core::array_t<uint8_t> *bytes, core::array_t<uint32_t> *sizes);"): "a declaration",
     ("tests/spec/reader.cpp", "bool read_file(const char *path, core::array_t<char> *bytes)"): "a reader: its callers' path",
-    ("tests/spec/reader.cpp", 'FILE *file = fopen(path, "rb");'): "a reader: read_file's caller's path",
+    ("tests/spec/reader.cpp", 'FILE *file = test::open_input(path, "rb");'): "a reader: read_file's caller's path, recorded",
     ("tests/spec/reader.cpp", "kept = read_file(path, &bytes) && keep(&scratch, {.data = bytes.data, .length = bytes.count}, &source.text) && core::push(&sources, source);"): "read_directory's directory: PYCO_SCRIPT_DOCS_DIRECTORY (run_tests.cpp's read_docs)",
     ("tests/spec/spec.h", "bool read_file(const char *path, core::array_t<char> *bytes);"): "a declaration",
     ("tests/spec/reader.cpp", "bool read_directory(specification_t *specification, const char *directory, core::string_view_t names)"): "a reader: its callers' directory",
@@ -106,6 +113,10 @@ OPEN_SITES = {
     ("tests/fuzzer/self_tests.cpp", 'file = fopen(path, "wb");'): "scratch: PYCO_SCRIPT_FUZZER_SCRATCH",
     ("tests/fuzzer/self_tests.cpp", "PYCO_SCRIPT_CHECK(context, !fuzzer::read_corpus(path, &bytes, &sizes));"): "scratch: PYCO_SCRIPT_FUZZER_SCRATCH",
     ("tests/runner/run_tests.cpp", 'FILE *opened = fopen(path, "wb");'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",
+    ("tests/runner/run_tests.cpp", 'FILE *opened = fopen(path, "rb");'): "the environment: the run's inputs record, beside its binary in the build directory, from PYCO_SCRIPT_INPUTS (AQ98)",
+    ("tests/runner/run_tests.cpp", 'const char *record = getenv("PYCO_SCRIPT_INPUTS");'): "the environment: PYCO_SCRIPT_INPUTS, which the runner's own run sets (AQ98)",
+    ("tests/runner/run_tests.cpp", 'FILE *child = popen(command, "r");'): "the environment: the runner's own binary, from PYCO_SCRIPT_INPUTS, run as a child (AQ98)",
+    ("tests/runner/run_tests.cpp", 'PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_RUNNER_SCRATCH "/listing_empty", ".parent", &names));'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",
     ("tests/runner/run_tests.cpp", 'PYCO_SCRIPT_CHECK(context, test::list_files(context->allocator, directory, ".block", &names));'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",
     ("tests/runner/run_tests.cpp", 'PYCO_SCRIPT_CHECK(context, test::list_files(context->allocator, directory, ".pyco", &names));'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",
     ("tests/runner/run_tests.cpp", 'PYCO_SCRIPT_CHECK(context, test::list_files(context->allocator, PYCO_SCRIPT_RUNNER_SCRATCH "/listing_empty", ".block", &names));'): "scratch: PYCO_SCRIPT_RUNNER_SCRATCH",
@@ -113,13 +124,14 @@ OPEN_SITES = {
     # The run-time inputs, each from a macro the build defines, which the carry hashes.
     ("tests/spec/run_tests.cpp", "return spec::read_directory(specification, PYCO_SCRIPT_DOCS_DIRECTORY, core::text(PYCO_SCRIPT_DOCS_FILES));"): "input: PYCO_SCRIPT_DOCS_DIRECTORY",
     ("tests/spec/run_tests.cpp", 'bool read = spec::read_file(PYCO_SCRIPT_SPEC_MANIFEST, &bytes) && spec::read_manifest(manifest, specification, core::text("tests/spec/unsupported.txt"), {.data = bytes.data, .length = bytes.count});'): "input: PYCO_SCRIPT_SPEC_MANIFEST",
-    ("tests/spec/library_tests.cpp", 'FILE *opened = fopen(path, "rb");'): "input: PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY's files (library_tests.cpp's list_files)",
+    ("tests/spec/library_tests.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY's files (library_tests.cpp's list_files)",
     ("tests/spec/library_tests.cpp", 'PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY, ".pyco", &names));'): "input: PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY",
     ("tests/spec/coverage_runs.cpp", "bool listed = test::list_files(context->allocator, directory, extension, &names);"): "input: PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY and PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY (its two callers)",
-    ("tests/spec/coverage_runs.cpp", 'FILE *opened = fopen(path, "rb");'): "input: the files of _replay_directory's directory, as above, and a_block_that_lost_its_verdict_fails's block of PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY",
+    ("tests/spec/coverage_runs.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: the files of _replay_directory's directory, as above, and a_block_that_lost_its_verdict_fails's block of PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY",
     ("tests/generator/generator_tests.cpp", 'PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_CORPUS_DIRECTORY, ".pyco", &names));'): "input: PYCO_SCRIPT_CORPUS_DIRECTORY",
-    ("tests/generator/generator_tests.cpp", 'FILE *opened = fopen(path, "rb");'): "input: PYCO_SCRIPT_CORPUS_DIRECTORY's files",
-    ("benchmarks/runner/run_benchmarks.cpp", 'FILE *file = fopen(path, "rb");'): "input: PYCO_SCRIPT_BENCHMARK_DIRECTORY's programs, and --against's file (an argument)",
+    ("tests/generator/generator_tests.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_CORPUS_DIRECTORY's files",
+    ("benchmarks/runner/run_benchmarks.cpp", 'FILE *file = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_BENCHMARK_DIRECTORY's programs",
+    ("benchmarks/runner/run_benchmarks.cpp", 'FILE *file = fopen(path, "rb");'): "an argument: --against's file",
     # The long runs' corpora and the coverage tool's counts: arguments and the environment, never a table's suite run.
     ("tests/spec/coverage_runs.cpp", "if (!fuzzer::read_corpus(path, bytes, sizes))"): "an argument: the merge's corpora",
     ("tests/spec/coverage_runs.cpp", "bool read = fuzzer::read_corpus(_long_run.replay, &bytes, &sizes) && _views(bytes, sizes, &views);"): "an argument: the replayed corpus",
@@ -133,8 +145,7 @@ OPEN_SITES = {
 OPEN_REPEATS = {
     ("tests/fuzzer/engine.cpp", 'FILE *file = fopen(path, "rb");'): 2,
     ("tests/fuzzer/self_tests.cpp", "PYCO_SCRIPT_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));"): 2,
-    ("benchmarks/runner/run_benchmarks.cpp", 'FILE *file = fopen(path, "rb");'): 2,
-    ("tests/spec/coverage_runs.cpp", 'FILE *opened = fopen(path, "rb");'): 2,
+    ("tests/spec/coverage_runs.cpp", 'FILE *opened = test::open_input(path, "rb");'): 2,
 }
 found = {}
 for top in ("tests", "benchmarks", "pyco-script"):
@@ -154,6 +165,17 @@ for top in ("tests", "benchmarks", "pyco-script"):
 for site in sorted(OPEN_SITES):
     if found.get(site, 0) != OPEN_REPEATS.get(site, 1):
         failures.append(f"the open site listed for {site[0]} is in the tree {found.get(site, 0)} times, not {OPEN_REPEATS.get(site, 1)}: {site[1][:120]}")
+# AQ95: the carry keys a row on what its last run read, which holds only while every read of a run-time input is
+# recorded: each input site is a recording call (open_input, list_files, or read_file or read_directory, which open
+# through open_input), and the readers record.
+RECORDING = ("open_input(", "list_files(", "read_file(", "read_directory(")
+for (path, text), origin in sorted(OPEN_SITES.items()):
+    if origin.startswith("input:") and not any(call in text for call in RECORDING):
+        failures.append(f"{path}: an input opened without its record (AQ95): {text[:120]}")
+for path, text in (("tests/test/test.cpp", '_record_input("file", path, nullptr);'), ("tests/test/test.cpp", '_record_input("listing", directory, extension);'),
+                   ("tests/spec/reader.cpp", 'FILE *file = test::open_input(path, "rb");')):
+    if not any(line.strip() == text for line in open(os.path.join(source, path), encoding="utf-8")):
+        failures.append(f"{path}: the reader no longer records its input (AQ95): {text}")
 library = sum(count for (path, _), count in found.items() if path.startswith("pyco-script/"))
 print(f"preflight: {sum(found.values())} open sites, each with its path's origin; {library} in the library")
 

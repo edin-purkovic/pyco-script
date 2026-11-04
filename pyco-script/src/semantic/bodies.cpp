@@ -261,7 +261,7 @@ namespace pyco_script
         // An untyped constant where nothing gives it a type takes its default, `int` or `float` (03).
         static _operand_t _defaulted(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand)
         {
-            if (!is_untyped(operand.type))
+            if (!is_untyped(&checker->model->types, operand.type))
             {
                 return operand;
             }
@@ -393,7 +393,7 @@ namespace pyco_script
             core::string_view_t written_type = _text(checker, _range(context, type_node));
             core::string_view_t written_value = valued ? _text(checker, _range(context, syntax::child(context.tree, node, 2))) : core::string_view_t{};
             bool already = valued && !untyped && same(value.type, type) && !same(type, TYPE_ERROR);
-            bool certain = !valued || already || (is_scalar(type) && untyped);
+            bool certain = !valued || already || (is_scalar(&checker->model->types, representation(&checker->model->types, type)) && untyped);
             core::string_builder_t *replacement = _scratch(checker);
             bool built = core::append(replacement, written_name) && core::append(replacement, core::text(" := "));
             if (!valued)
@@ -429,8 +429,8 @@ namespace pyco_script
             {
                 uint32_t value_node = syntax::child(context.tree, node, 2);
                 value = _expression(checker, context, value_node, type);
-                untyped = is_untyped(value.type);
-                if (untyped && is_scalar(type))
+                untyped = is_untyped(&checker->model->types, value.type);
+                if (untyped && is_scalar(&checker->model->types, representation(&checker->model->types, type)))
                 {
                     _operand_t converted = _convert(checker, type, value, _range(context, value_node), _range(context, value_node));
                     if (!same(converted.type, TYPE_ERROR))
@@ -488,8 +488,7 @@ namespace pyco_script
                 feature = feature_t::interfaces;
                 break;
             default:
-                feature = feature_t::type_definitions; // an alias, or a distinct type
-                break;
+                break; // an alias or a distinct type (16), E0212 alone as a struct is, since stage 02-2 has them
             }
             if (feature != feature_t::none)
             {
@@ -882,7 +881,7 @@ namespace pyco_script
             {
                 return;
             }
-            if (!is_numeric(type))
+            if (!is_numeric(&checker->model->types, representation(&checker->model->types, type))) // a distinct number's too
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, _range(context, node));
                 return;
@@ -1196,14 +1195,17 @@ namespace pyco_script
             {
                 return TYPE_ERROR;
             }
-            bool integers = (is_integer(left.operand.type) || same(left.operand.type, TYPE_UNTYPED_INTEGER)) && (is_integer(right.operand.type) || same(right.operand.type, TYPE_UNTYPED_INTEGER));
+            // A range's bounds are of the integer family, which a distinct type is not one of (005/02 R4a).
+            const type_table_t *types = &checker->model->types;
+            bool integers = ((!is_distinct(types, left.operand.type) && is_integer(types, left.operand.type)) || same(left.operand.type, TYPE_UNTYPED_INTEGER)) &&
+                            ((!is_distinct(types, right.operand.type) && is_integer(types, right.operand.type)) || same(right.operand.type, TYPE_UNTYPED_INTEGER));
             if (!integers)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0409, _range(context, range));
                 return TYPE_ERROR;
             }
-            bool left_untyped = is_untyped(left.operand.type);
-            bool right_untyped = is_untyped(right.operand.type);
+            bool left_untyped = is_untyped(&checker->model->types, left.operand.type);
+            bool right_untyped = is_untyped(&checker->model->types, right.operand.type);
             if (!left_untyped && !right_untyped && !same(left.operand.type, right.operand.type))
             {
                 _different_types(checker, left, right, _range(context, range));

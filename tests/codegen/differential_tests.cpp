@@ -262,6 +262,41 @@ void methods_run_alike_on_bytecode(test::context_t *context)
     }
 }
 
+void distinct_types_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 02 R4, R6 on bytecode three ways at O0 and optimized: a distinct type is its representation below
+    // the checker, so nothing new is in the bytecode (R2); its operators and own functions, a distinct scalar's
+    // methods with their receivers by value and written back, a distinct struct on its base's record, aliases.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"16's meters",
+         "meters :: distinct float\nseconds :: distinct float\ntile_index :: int\n\nseconds.milliseconds :: function() float {\n    return float(this) * 1000.0\n}\n\n"
+         "speed :: function(distance meters, time seconds) float {\n    return float(distance) / float(time)\n}\n\n"
+         "main :: function() (float, meters, int, float) {\n    run := meters(100.0)\n    run += meters(10.0)\n    first := tile_index(3)\n    return speed(run, seconds(10.0)), run * 2.0, first + 1, seconds(0.25).milliseconds()\n}\n"},
+        {"a mutable method on a distinct scalar, through a path and a parameter",
+         "tile :: distinct int\nspot :: struct { at tile, count int }\n\ntile.step :: mutable function(by_much tile) {\n    this = wrapping_add(this, by_much)\n}\n\ntile.doubled :: function() tile {\n    return this * 2\n}\n\n"
+         "twice :: function(&mutable t tile) {\n    t.step(tile(1))\n    t.step(t.doubled())\n}\n\n"
+         "main :: function() (int, int, int) {\n    s := spot { .at = tile(2), .count = 5 }\n    s.at.step(tile(3))\n    local := tile(1)\n    twice(&mutable local)\n    local.step(tile(10))\n    return int(s.at), int(local), int(tile(4).doubled().doubled())\n}\n"},
+        {"a distinct struct",
+         "point :: struct { x int, y int = 2 }\n\npoint.sum :: function() int {\n    return this.x + this.y\n}\n\npose :: distinct point\n\npose.shift :: mutable function(by_much int) {\n    this.x += by_much\n}\n\n"
+         "main :: function() (int, int, bool) {\n    p := pose { .x = 1 }\n    p.shift(10)\n    q := pose(point { .x = 11 })\n    return point(p).sum(), p.y, p == q\n}\n"},
+        {"an alias of a struct converting a distinct struct (AQ99)",
+         "point :: struct { x int, y int }\nspot :: point\npose :: distinct point\n\nmain :: function() (int, int, int) {\n    q := pose { .x = 3 }\n    back := pose(spot { .x = 4, .y = 5 })\n    return spot(q).x, spot(back).y + point(q).y, spot(pose(spot(back))).x\n}\n"},
+        {"aliases",
+         "point :: struct { x int }\npt :: point\ncount :: int\nnumber :: count\n\nmake :: function(n number) pt {\n    return pt { .x = n }\n}\n\nmain :: function() (count, int) {\n    p := make(4)\n    return p.x + count(1), pt{}.x\n}\n"},
+        {"a distinct type's own operations",
+         "tile :: distinct int\nflag :: distinct bool\n\nmain :: function() (int, int, bool, int) {\n    t := tile(-7)\n    u := min(t, tile(3)) + max(t, 1) + abs(t) + clamp(t, 0, 9) + rotate_left(tile(1), 3) + saturating_sub(tile(2), 5)\n    f := flag(t < tile(0)) && flag(true)\n    return int(u), int(-t), bool(!f), int(t << 1)\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
 void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
 {
     // Whichever stub the landing gives an edge, each is held by the verifier, generated alike with the structural

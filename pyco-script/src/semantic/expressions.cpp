@@ -126,11 +126,15 @@ namespace pyco_script
 
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
         {
-            if (!is_untyped(operand->type) || same(target, TYPE_NONE) || same(target, TYPE_ERROR))
+            if (!is_untyped(&checker->model->types, operand->type) || same(target, TYPE_NONE) || same(target, TYPE_ERROR))
             {
                 return _adapted_t::adapted;
             }
-            if (!is_numeric(target))
+            // An untyped constant takes a distinct type as it takes its representation, and is that type then, its
+            // value the representation's (16, 005/02 R4: constants fold on the representation).
+            type_t written = target;
+            target = representation(&checker->model->types, target);
+            if (!is_numeric(&checker->model->types, target))
             {
                 return _adapted_t::mismatch;
             }
@@ -139,7 +143,7 @@ namespace pyco_script
             if (same(constant.type, TYPE_UNTYPED_INTEGER))
             {
                 // In an integer type within its range, and in a float type exactly (03).
-                bool fits = is_integer(target) ? core::fits(constant.integer, bit_width(target), is_signed(target), &bits) : _integer_as_float(constant.integer, same(target, TYPE_FLOAT32) ? 0 : 1, &bits);
+                bool fits = is_integer(&checker->model->types, target) ? core::fits(constant.integer, bit_width(&checker->model->types, target), is_signed(&checker->model->types, target), &bits) : _integer_as_float(constant.integer, same(target, TYPE_FLOAT32) ? 0 : 1, &bits);
                 if (!fits)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0304, range);
@@ -147,7 +151,7 @@ namespace pyco_script
                     return _adapted_t::failed;
                 }
             }
-            else if (is_integer(target))
+            else if (is_integer(&checker->model->types, target))
             {
                 // A float constant is never an integer, even when it is whole (03).
                 diagnostics::report(checker->diagnostics, code_t::e0305, range);
@@ -159,7 +163,7 @@ namespace pyco_script
                 *operand = ERROR_OPERAND;
                 return _adapted_t::failed;
             }
-            *operand = {.type = target, .value = _typed_value(checker, target, bits)};
+            *operand = {.type = written, .value = _typed_value(checker, target, bits)};
             if (node != 0)
             {
                 _record(context, node, operand->type, operand->value);
@@ -251,6 +255,13 @@ namespace pyco_script
             case symbol_kind_t::built_in_function:
                 _unsupported(checker, feature_t::function_values, context.file, range);
                 return ERROR_OPERAND;
+            case symbol_kind_t::alias:
+            case symbol_kind_t::distinct_type:
+                if (row.flags & SYMBOL_ERRONEOUS)
+                {
+                    return ERROR_OPERAND; // reported at its definition
+                }
+                [[fallthrough]];
             case symbol_kind_t::built_in_type:
             case symbol_kind_t::structure:
                 // A type where a value goes is E0607, whose fix writes the default value `T{}` (06).
@@ -315,12 +326,14 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static _operand_t _unary_operation(_checker_t *checker, const _context_t &context, uint32_t node, syntax::token_kind_t written, uint32_t inner, _operand_t operand)
         {
             source::range_t range = _range(context, node);
+            // A distinct type's operators are its representation's, giving it (16, 005/02 R4).
+            type_t scalar = representation(&checker->model->types, operand.type);
             if (written == syntax::token_kind_t::bang)
             {
-                if (!same(operand.type, TYPE_BOOL))
+                if (!same(scalar, TYPE_BOOL))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0302, range);
-                    if (is_integer(operand.type) || same(operand.type, TYPE_UNTYPED_INTEGER))
+                    if (is_integer(&checker->model->types, scalar) || same(operand.type, TYPE_UNTYPED_INTEGER))
                     {
                         core::string_builder_t *note = _scratch(checker);
                         bool written_note = core::append(note, core::text("`!` takes a `bool`: `")) && core::append(note, _text(checker, _range(context, inner))) && core::append(note, core::text(" == 0` tests an integer for zero"));
@@ -336,7 +349,7 @@ namespace pyco_script
                 {
                     return operand;
                 }
-                return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, _constant(checker, operand.value).bits ? 0 : 1)};
+                return {.type = operand.type, .value = _typed_value(checker, TYPE_BOOL, _constant(checker, operand.value).bits ? 0 : 1)};
             }
             if (same(operand.type, TYPE_UNTYPED_INTEGER))
             {
@@ -368,7 +381,7 @@ namespace pyco_script
             }
             if (written == syntax::token_kind_t::tilde)
             {
-                if (!is_integer(operand.type))
+                if (!is_integer(&checker->model->types, scalar))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0302, range);
                     return ERROR_OPERAND;
@@ -377,15 +390,15 @@ namespace pyco_script
                 {
                     return operand;
                 }
-                return {.type = operand.type, .value = _typed_value(checker, operand.type, _fold_bit_not(operand.type, _constant(checker, operand.value).bits))};
+                return {.type = operand.type, .value = _typed_value(checker, scalar, _fold_bit_not(scalar, _constant(checker, operand.value).bits))};
             }
             // Unary `-`.
-            if (!is_numeric(operand.type))
+            if (!is_numeric(&checker->model->types, scalar))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
             }
-            if (is_integer(operand.type) && !is_signed(operand.type))
+            if (is_integer(&checker->model->types, scalar) && !is_signed(&checker->model->types, scalar))
             {
                 // It could only give 0 or trap (03): the fixes say which was meant.
                 core::string_view_t written_operand = _text(checker, _range(context, inner));
@@ -409,12 +422,12 @@ namespace pyco_script
                 return operand;
             }
             uint64_t bits = 0;
-            if (_fold_negate(operand.type, _constant(checker, operand.value).bits, &bits) != core::scalar_trap_t::none)
+            if (_fold_negate(scalar, _constant(checker, operand.value).bits, &bits) != core::scalar_trap_t::none)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0308, range);
                 return ERROR_OPERAND;
             }
-            return {.type = operand.type, .value = _typed_value(checker, operand.type, bits)};
+            return {.type = operand.type, .value = _typed_value(checker, scalar, bits)};
         }
 
         // Each frame that stays live across a recursion is kept small, and what follows the recursion is a function of
@@ -457,7 +470,7 @@ namespace pyco_script
                 return false;
             }
             const constant_t &constant = _constant(checker, operand.value);
-            return same(constant.type, TYPE_UNTYPED_INTEGER) ? core::is_zero(constant.integer) : (is_integer(constant.type) && constant.bits == 0);
+            return same(constant.type, TYPE_UNTYPED_INTEGER) ? core::is_zero(constant.integer) : (is_integer(&checker->model->types, constant.type) && constant.bits == 0);
         }
 
         // `+ - * / %` and `& | ^`, after 03's operand rules.
@@ -470,8 +483,8 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
             }
-            bool left_untyped = is_untyped(left.operand.type);
-            bool right_untyped = is_untyped(right.operand.type);
+            bool left_untyped = is_untyped(&checker->model->types, left.operand.type);
+            bool right_untyped = is_untyped(&checker->model->types, right.operand.type);
             if (left_untyped && right_untyped)
             {
                 const constant_t first = _constant(checker, left.operand.value);
@@ -540,36 +553,42 @@ namespace pyco_script
                 _different_types(checker, left, right, range);
                 return ERROR_OPERAND;
             }
-            if (left_untyped && _adapt(checker, context, left.node, left.range, &left.operand, right.operand.type) != _adapted_t::adapted)
+            // An untyped side that can't take the other's type, a struct's (06), is no error of its own: the typed
+            // side's type is then the operands', which E0302 refuses below (AQ104: it ended in an error unreported).
+            _adapted_t left_adapted = left_untyped ? _adapt(checker, context, left.node, left.range, &left.operand, right.operand.type) : _adapted_t::adapted;
+            if (left_adapted == _adapted_t::failed)
             {
                 return ERROR_OPERAND;
             }
-            if (left_untyped && left.chain != 0)
+            if (left_untyped && left_adapted == _adapted_t::adapted && left.chain != 0)
             {
                 _record_prefix(checker, context, left.chain, left.operand.value);
             }
-            if (right_untyped && _adapt(checker, context, right.node, right.range, &right.operand, left.operand.type) != _adapted_t::adapted)
+            _adapted_t right_adapted = right_untyped ? _adapt(checker, context, right.node, right.range, &right.operand, left.operand.type) : _adapted_t::adapted;
+            if (right_adapted == _adapted_t::failed)
             {
                 return ERROR_OPERAND;
             }
-            type_t type = left.operand.type;
-            if (!is_numeric(type))
+            // The operands' one type, which a distinct type's operators give, on its representation (16, 005/02 R4).
+            type_t type = left_adapted == _adapted_t::mismatch ? right.operand.type : left.operand.type;
+            type_t scalar = representation(&checker->model->types, type);
+            if (!is_numeric(&checker->model->types, scalar))
             {
                 // A struct's value has no arithmetic (06): only `==` and `!=`.
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
             }
-            if (bitwise && !is_integer(type))
+            if (bitwise && !is_integer(&checker->model->types, scalar))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
-                if (operation == _operator_t::bit_xor && is_float(type))
+                if (operation == _operator_t::bit_xor && is_float(&checker->model->types, scalar))
                 {
                     diagnostics::note(checker->diagnostics, core::text("`^` is exclusive or, of integers: `math.pow` raises to a power"));
                 }
                 return ERROR_OPERAND;
             }
             // A constant zero divisor is an error in any expression, constant or not (03 "Integers").
-            if (division && is_integer(type) && _is_constant_zero(checker, right.operand))
+            if (division && is_integer(&checker->model->types, scalar) && _is_constant_zero(checker, right.operand))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0306, right.range);
                 return ERROR_OPERAND;
@@ -581,34 +600,44 @@ namespace pyco_script
             uint64_t first = _constant(checker, left.operand.value).bits;
             uint64_t second = _constant(checker, right.operand.value).bits;
             uint64_t bits = 0;
-            if (_fold_binary(type, operation, first, second, &bits) != core::scalar_trap_t::none)
+            if (_fold_binary(scalar, operation, first, second, &bits) != core::scalar_trap_t::none)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0308, range);
                 return ERROR_OPERAND;
             }
-            if (_is_finite(type, first) && _is_finite(type, second) && !_is_finite(type, bits))
+            if (_is_finite(scalar, first) && _is_finite(scalar, second) && !_is_finite(scalar, bits))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0309, range);
                 return ERROR_OPERAND;
             }
-            return {.type = type, .value = _typed_value(checker, type, bits)};
+            return {.type = type, .value = _typed_value(checker, scalar, bits)};
         }
 
         // `&&` and `||` take two `bool`s, the only truth values (03 "Logic").
         PYCO_SCRIPT_NOINLINE static _operand_t _logic(_checker_t *checker, _operator_t operation, _side_t left, _side_t right, source::range_t range)
         {
-            if (!same(left.operand.type, TYPE_BOOL) || !same(right.operand.type, TYPE_BOOL))
+            // A distinct `bool`'s are its own, between two of it, giving it (16, 005/02 R4); beside another type,
+            // E0301.
+            const type_table_t *types = &checker->model->types;
+            bool truths = same(representation(types, left.operand.type), TYPE_BOOL) && same(representation(types, right.operand.type), TYPE_BOOL);
+            if (truths && !same(left.operand.type, right.operand.type))
+            {
+                _different_types(checker, left, right, range);
+                return ERROR_OPERAND;
+            }
+            if (!truths)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
             }
+            type_t type = left.operand.type;
             if (left.operand.value._value == 0 || right.operand.value._value == 0)
             {
-                return {.type = TYPE_BOOL, .value = {0}};
+                return {.type = type, .value = {0}};
             }
             uint64_t bits = 0;
             PYCO_SCRIPT_UNUSED(_fold_binary(TYPE_BOOL, operation, _constant(checker, left.operand.value).bits, _constant(checker, right.operand.value).bits, &bits));
-            return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, bits)};
+            return {.type = type, .value = _typed_value(checker, TYPE_BOOL, bits)};
         }
 
         // A chain's operand `index` applied to what the operands before it made, the chain read as a left-associative
@@ -658,7 +687,8 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0305, count.range);
                 return ERROR_OPERAND;
             }
-            if (!is_integer(count.operand.type) && !same(count.operand.type, TYPE_UNTYPED_INTEGER))
+            const type_table_t *types = &checker->model->types;
+            if (!is_integer(types, representation(types, count.operand.type)) && !same(count.operand.type, TYPE_UNTYPED_INTEGER))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
@@ -669,7 +699,7 @@ namespace pyco_script
             if (constant_count)
             {
                 const constant_t constant = _constant(checker, count.operand.value);
-                by = same(constant.type, TYPE_UNTYPED_INTEGER) ? constant.integer : (is_signed(constant.type) ? core::exact_from_signed(static_cast<int64_t>(constant.bits)) : core::exact_from_unsigned(constant.bits));
+                by = same(constant.type, TYPE_UNTYPED_INTEGER) ? constant.integer : (is_signed(&checker->model->types, constant.type) ? core::exact_from_signed(static_cast<int64_t>(constant.bits)) : core::exact_from_unsigned(constant.bits));
             }
             if (same(left.operand.type, TYPE_UNTYPED_FLOAT))
             {
@@ -704,13 +734,22 @@ namespace pyco_script
                 }
                 // The type it would take if the shift were its left operand alone (03's fifth rule): only a body's
                 // shift has a count that is not constant.
-                if (_adapt(checker, context, left.node, left.range, &left.operand, is_integer(expected) ? expected : TYPE_INT32) != _adapted_t::adapted)
+                if (_adapt(checker, context, left.node, left.range, &left.operand, is_integer(&checker->model->types, representation(&checker->model->types, expected)) ? expected : TYPE_INT32) != _adapted_t::adapted)
                 {
                     return ERROR_OPERAND;
                 }
             }
+            // A distinct type's shift is its own: its count of its type or an untyped constant, and beside a built-in
+            // integer, either side, E0301 (005/02 R4a).
             type_t type = left.operand.type;
-            if (!is_integer(type))
+            type_t scalar = representation(types, type);
+            bool typed_count = !same(count.operand.type, TYPE_UNTYPED_INTEGER);
+            if (typed_count && (is_distinct(types, type) || is_distinct(types, count.operand.type)) && !same(type, count.operand.type))
+            {
+                _different_types(checker, left, count, range);
+                return ERROR_OPERAND;
+            }
+            if (!is_integer(types, scalar))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
@@ -719,7 +758,7 @@ namespace pyco_script
             {
                 return {.type = type, .value = {0}};
             }
-            if (by.negative || by.magnitude.high != 0 || by.magnitude.low >= bit_width(type))
+            if (by.negative || by.magnitude.high != 0 || by.magnitude.low >= bit_width(types, scalar))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0307, count.range);
                 return ERROR_OPERAND;
@@ -734,8 +773,8 @@ namespace pyco_script
                 return {.type = type, .value = {0}};
             }
             uint64_t bits = 0;
-            PYCO_SCRIPT_UNUSED(_fold_shift(type, operation, _constant(checker, left.operand.value).bits, TYPE_INT64, by.magnitude.low, &bits)); // the count is in range
-            return {.type = type, .value = _typed_value(checker, type, bits)};
+            PYCO_SCRIPT_UNUSED(_fold_shift(scalar, operation, _constant(checker, left.operand.value).bits, TYPE_INT64, by.magnitude.low, &bits)); // the count is in range
+            return {.type = type, .value = _typed_value(checker, scalar, bits)};
         }
 
         _operand_t _binary(_checker_t *checker, const _context_t &context, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range)
@@ -820,8 +859,8 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            bool left_untyped = is_untyped(left.operand.type);
-            bool right_untyped = is_untyped(right.operand.type);
+            bool left_untyped = is_untyped(&checker->model->types, left.operand.type);
+            bool right_untyped = is_untyped(&checker->model->types, right.operand.type);
             if (left_untyped && right_untyped)
             {
                 const constant_t first_value = _constant(checker, left.operand.value);
@@ -882,10 +921,11 @@ namespace pyco_script
                 _different_types(checker, left, right, range);
                 return ERROR_OPERAND;
             }
-            type_t type = left.operand.type;
+            // A distinct type compares as its representation, giving `bool` (16, 005/02 R4).
+            type_t type = representation(&checker->model->types, left.operand.type);
             bool equality = operation == _operator_t::equal || operation == _operator_t::not_equal;
             bool structure = is_structure(&checker->model->types, type);
-            if ((!is_scalar(type) && !structure) || ((same(type, TYPE_BOOL) || structure) && !equality))
+            if ((!is_scalar(&checker->model->types, type) && !structure) || ((same(type, TYPE_BOOL) || structure) && !equality))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
@@ -918,7 +958,19 @@ namespace pyco_script
         {
             source::range_t written = _range(context, part);
             diagnostics::report(checker->diagnostics, code_t::e0401, written);
-            if (is_integer(operand.type) || same(operand.type, TYPE_UNTYPED_INTEGER))
+            type_t scalar = representation(&checker->model->types, operand.type);
+            if (same(scalar, TYPE_BOOL) && !same(operand.type, TYPE_BOOL))
+            {
+                // A distinct `bool` is no `bool` (005/02 R4a): its conversion is the fix.
+                core::string_builder_t *replacement = _scratch(checker);
+                if (!core::append(replacement, core::text("bool(")) || !core::append(replacement, _text(checker, written)) || !core::append(replacement, core::text(")")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("convert it to `bool`"));
+                diagnostics::edit(checker->diagnostics, written, core::view(replacement));
+            }
+            else if (is_integer(&checker->model->types, scalar) || same(operand.type, TYPE_UNTYPED_INTEGER))
             {
                 core::string_builder_t *replacement = _scratch(checker);
                 if (!core::append(replacement, _text(checker, written)) || !core::append(replacement, core::text(" != 0")))
@@ -938,7 +990,7 @@ namespace pyco_script
             uint32_t count = parts->count;
             if (same(type, TYPE_NONE) && !constant && !failed)
             {
-                type = is_numeric(expected) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
+                type = is_numeric(&checker->model->types, representation(&checker->model->types, expected)) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
             }
             for (uint32_t index = 1; index < count && !same(type, TYPE_NONE); index += (index + 2 < count ? 2 : 1))
             {
@@ -1026,7 +1078,7 @@ namespace pyco_script
                     _not_a_condition(checker, context, part, operand);
                     failed = true;
                 }
-                else if (!condition && is_untyped(operand.type))
+                else if (!condition && is_untyped(&checker->model->types, operand.type))
                 {
                     any_float = any_float || same(operand.type, TYPE_UNTYPED_FLOAT);
                 }
@@ -1141,6 +1193,10 @@ namespace pyco_script
                 {
                     type = row.type;
                 }
+                else if (row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type)
+                {
+                    type = _definition_type(checker, symbol); // an alias is its target's handle (005/02 R5)
+                }
                 else if (row.kind == symbol_kind_t::unsupported_built_in && (row.flags & SYMBOL_TYPE))
                 {
                     _unsupported(checker, row.feature, context.file, range);
@@ -1191,6 +1247,10 @@ namespace pyco_script
                     if (exported.kind == symbol_kind_t::structure && !(exported.flags & SYMBOL_ERRONEOUS))
                     {
                         type = exported.type;
+                    }
+                    else if ((exported.kind == symbol_kind_t::alias || exported.kind == symbol_kind_t::distinct_type) && !(exported.flags & SYMBOL_ERRONEOUS))
+                    {
+                        type = _definition_type(checker, reached);
                     }
                     else if (exported.kind == symbol_kind_t::unsupported_definition)
                     {
@@ -1296,7 +1356,10 @@ namespace pyco_script
             }
             symbol_t found = _lookup(checker, context, _name(context, type_node));
             symbol_t symbol = _meaning(checker, found);
-            if (symbol._value == 0 || _row(checker, symbol).kind != symbol_kind_t::built_in_type || !is_scalar(_row(checker, symbol).type))
+            // A scalar type's, or an alias's or a distinct type's of one: its representation's zero (16, 005/02 R4).
+            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            bool named = kind == symbol_kind_t::built_in_type || ((kind == symbol_kind_t::alias || kind == symbol_kind_t::distinct_type) && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS));
+            if (!named || !is_scalar(&checker->model->types, representation(&checker->model->types, _row(checker, symbol).type)))
             {
                 return false;
             }
@@ -1307,7 +1370,7 @@ namespace pyco_script
             _record_symbol(context, type_node, symbol);
             _use(checker, symbol);
             type_t type = _row(checker, symbol).type;
-            *value = {.type = type, .value = _typed_value(checker, type, 0)};
+            *value = {.type = type, .value = _typed_value(checker, representation(&checker->model->types, type), 0)};
             return true;
         }
 
@@ -1394,7 +1457,9 @@ namespace pyco_script
             uint32_t type_node = syntax::child(context.tree, node, 0);
             type_t type = _resolve_type(checker, context, type_node);
             uint32_t count = syntax::child_count(context.tree, node);
-            if (!is_structure(&checker->model->types, type))
+            // A distinct struct's literal is written with its name and has its base's fields (16, 005/02 R4).
+            type_t base = representation(&checker->model->types, type);
+            if (!is_structure(&checker->model->types, base))
             {
                 // A scalar type's literal with values, `int { .x = 1 }`: a type with no fields, so a named value is
                 // E0604 and a value without a name E0606, with no field to name.
@@ -1416,7 +1481,7 @@ namespace pyco_script
                 }
                 return ERROR_OPERAND;
             }
-            symbol_t structure = _structure_of(checker, type);
+            symbol_t structure = _structure_of(checker, base);
             uint32_t fields = _row(checker, structure).field_count;
             core::array_t<bool> given = {.allocator = checker->allocator};
             core::array_t<value_t> values = {.allocator = checker->allocator};
@@ -1429,7 +1494,7 @@ namespace pyco_script
             {
                 uint32_t part = syntax::child(context.tree, node, index);
                 value_t folded = {0};
-                symbol_t field = _field_value(checker, context, type, part, index - 1, &given, &folded);
+                symbol_t field = _field_value(checker, context, base, part, index - 1, &given, &folded);
                 if (field._value == 0)
                 {
                     failed = true;
@@ -1449,7 +1514,7 @@ namespace pyco_script
                 }
                 constant = constant && core::at(&values, index)._value != 0;
             }
-            _operand_t result = failed ? ERROR_OPERAND : _operand_t{.type = type, .value = constant ? _structure_value(checker, type, {.data = values.data, .count = values.count}) : value_t{0}};
+            _operand_t result = failed ? ERROR_OPERAND : _operand_t{.type = type, .value = constant ? _structure_value(checker, base, {.data = values.data, .count = values.count}) : value_t{0}};
             core::destroy(&given);
             core::destroy(&values);
             return result;

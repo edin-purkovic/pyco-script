@@ -165,12 +165,8 @@
 15-vectors-and-matrices.md#operators c72557fa6b1e0215 vectors
 15-vectors-and-matrices.md#operators 832f1b0f89ff04b8 vectors
 15-vectors-and-matrices.md#operators fa7d3366ba0abb95 vectors
-16-type-definitions.md#aliases 4cfff098bc9c37a2 type_definitions
-16-type-definitions.md#distinct-types 9421e46774bdb348 type_definitions
-16-type-definitions.md#distinct-types 73ad37e44da64ee6 type_definitions
-16-type-definitions.md#distinct-types cebfe179b4ba2997 type_definitions
-16-type-definitions.md#distinct-types dd6f075db3889316 type_definitions
-16-type-definitions.md#distinct-types 7fa5f820b1c3829f type_definitions
+16-type-definitions.md#aliases 4cfff098bc9c37a2 function_values
+16-type-definitions.md#distinct-types 73ad37e44da64ee6 vectors
 17-modules.md#imports 7ec82bd97f266414 math_module
 17-modules.md#imports 534cab1c8cabb72f math_module
 17-modules.md#imports d3365c7e5ab28edc math_module

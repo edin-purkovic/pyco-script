@@ -60,7 +60,9 @@ namespace pyco_script
         {
             // The checker's scalar handles follow the IR's, one place on.
             static_assert(semantic::TYPE_FLOAT64._value - semantic::TYPE_BOOL._value == TYPE_FLOAT64._value - TYPE_BOOL._value, "the checker's scalar types follow the IR's");
-            if (!semantic::is_scalar(type))
+            // A scalar's handle, by its range: the builder lowers a distinct type to its representation first (005/02
+            // R6), so no other handle is a scalar's.
+            if (type._value < semantic::TYPE_BOOL._value || type._value > semantic::TYPE_FLOAT64._value)
             {
                 return TYPE_NONE;
             }

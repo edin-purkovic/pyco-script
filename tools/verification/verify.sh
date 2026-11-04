@@ -13,6 +13,46 @@
 #   e.g. bash tools/verification/verify.sh /tmp/s/verify "004-00's verification" rows:WD2,NA1 trial
 # The scratch directory holds verify.log, the table's trees, builds and log (table/), the presets' logs (presets/debug/
 # and presets/rest/), and the watchdog's list of logs in flight (runs_in_flight.txt).
+# pyco-script's heavy runs in use (AQ88): the table's running workers while its log has not ended (AQ96), and each of
+# the logs named (our other heavy runs) not yet at RUN ENDED. Arguments: the table's log, its workers, then the other
+# logs.
+slots_in_use() {
+    local table=$1 workers=$2 used=0 log count
+    shift 2
+    # The table's own count while it runs, `slots.txt` beside its log (AQ96: its workers as running, a held one once it
+    # joins, one in pass 2); its workers as given until it writes one.
+    if ! tail -1 "$table" 2>/dev/null | grep -qE 'RUN ENDED$'; then
+        count=$(cat "$(dirname "$table")/slots.txt" 2>/dev/null)
+        [[ "$count" =~ ^[0-9]+$ ]] || count=$workers
+        used=$((used + count))
+    fi
+    for log in "$@"; do
+        tail -1 "$log" 2>/dev/null | grep -qE 'RUN ENDED$' || used=$((used + 1))
+    done
+    echo $used
+}
+# `verify.sh self-test`: slots_in_use on logs and counts made for it; prints `verify self-test: passed` or what failed.
+if [ "${1:-}" = self-test ]; then
+    D=$(mktemp -d)
+    printf 'x\n' > $D/running; printf 'x\nRUN ENDED\n' > $D/ended
+    failed=0
+    check() { [ "$(slots_in_use "$@" | tail -1)" = "${EXPECTED}" ] || { echo "verify self-test: FAILED: slots_in_use $* gave $(slots_in_use "$@"), not ${EXPECTED}"; failed=1; }; }
+    EXPECTED=2 check $D/running 1 $D/running
+    EXPECTED=1 check $D/ended 1 $D/running
+    EXPECTED=1 check $D/running 1 $D/ended
+    EXPECTED=0 check $D/ended 1 $D/ended
+    EXPECTED=3 check $D/running 3
+    EXPECTED=1 check $D/missing 1
+    # AQ96: workers:3 held:1 with no join file, as the table writes it, is 1; the count is the table's, not the option's.
+    mkdir $D/table; printf 'x\n' > $D/table/reversions.log; printf '1\n' > $D/table/slots.txt
+    EXPECTED=1 check $D/table/reversions.log 3
+    EXPECTED=2 check $D/table/reversions.log 3 $D/running
+    printf 'x\nRUN ENDED\n' > $D/table/reversions.log
+    EXPECTED=0 check $D/table/reversions.log 3
+    rm -rf $D
+    [ $failed = 0 ] && echo "verify self-test: passed"
+    exit $failed
+fi
 mkdir -p "$1" || exit 1
 V=$(cd "$1" && pwd)
 TITLE="$2"
@@ -68,15 +108,20 @@ say "the gate passed: $(grep -E '  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* *//')"
 printf '%s\n%s\n' $T $P2 > $FLIGHT
 python3 -I $TOOLS/reversions.py $TREE $V/table "$@" > $V/table/main.out 2>&1 &
 table=$!
-# With PRESETS_AFTER naming a run's log, the other presets start once its last line is RUN ENDED: a run they hold no
-# slot beside (the auditor, 2026-11-04, for 01-3: the long fuzzes on the commit before, within pyco-script's two).
+# The other presets start once a slot of pyco-script's is free: PRESETS_SLOTS of them (2), against the table's running
+# workers while it runs and each of PRESETS_AFTER's logs (our other heavy runs, space-separated, such as the long fuzzes on the
+# commit before) not yet at RUN ENDED. AQ88: they had waited on the long fuzzes' end at 02-1, when the table's end had
+# freed a slot two hours before.
+workers=$(printf '%s\n' "$@" | sed -n 's/^workers://p' | tail -1)
+workers=${workers:-3}
 (
-    if [ -n "${PRESETS_AFTER:-}" ]; then
-        say "the other presets wait for the RUN ENDED of $PRESETS_AFTER"
-        until tail -1 "$PRESETS_AFTER" 2>/dev/null | grep -qE 'RUN ENDED$'; do
+    slots=${PRESETS_SLOTS:-2}
+    if [ "$(slots_in_use $T $workers ${PRESETS_AFTER:-})" -ge "$slots" ]; then
+        say "the other presets wait for a slot of pyco-script's $slots: $(slots_in_use $T $workers ${PRESETS_AFTER:-}) in use, by the table and ${PRESETS_AFTER:-no other run}"
+        until [ "$(slots_in_use $T $workers ${PRESETS_AFTER:-})" -lt "$slots" ]; do
             sleep 60
         done
-        say "the other presets begin: $PRESETS_AFTER ended"
+        say "the other presets begin: $(slots_in_use $T $workers ${PRESETS_AFTER:-}) of pyco-script's $slots slots in use"
     fi
     PRESETS="dev release sanitize debug-switch fuzz coverage" PRESETS_GATE=1 bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets, beside the table" > $V/presets/rest/stdout.log 2>&1
 ) &

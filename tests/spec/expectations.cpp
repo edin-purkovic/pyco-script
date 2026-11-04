@@ -80,7 +80,8 @@ namespace pyco_script
         // The codes the checker reports where every place they arise is checked (plans/003 04 K1): at 05's end, every
         // code of chapters 02-05 and 17 that M3 reports, its warnings included, 20's two and E9902 (05 R7); from
         // 005/01-1, 06's codes for structs, E1709 for a private struct in a public face, and the limits E9914 and E9915
-        // (AQ63); from 005/01-2, E9918 (R21); from 005/02-1, 06's codes for methods and `this`, and E1708.
+        // (AQ63); from 005/01-2, E9918 (R21); from 005/02-1, 06's codes for methods and `this`, and E1708; from
+        // 005/02-2, 16's E1601 and E1602.
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -123,6 +124,8 @@ namespace pyco_script
             case code_t::e0611:
             case code_t::e0613:
             case code_t::e0614:
+            case code_t::e1601:
+            case code_t::e1602:
             case code_t::e1708:
             case code_t::e1709:
             case code_t::e9914:
@@ -573,6 +576,35 @@ namespace pyco_script
             return written && core::append(out, core::text_of(&compiled->interner, row.name));
         }
 
+        // A distinct type's value in 16's form, `meters(220.0)`: its name and an opening parenthesis for it and for
+        // each distinct base under it, down to its representation, whose form follows; `*opened` the parentheses to
+        // close.
+        static bool _open_distinct(core::string_builder_t *out, const compiled_t *compiled, semantic::type_t type, uint32_t *opened)
+        {
+            const semantic::type_table_t *types = &compiled->model.types;
+            bool written = true;
+            *opened = 0;
+            while (written && semantic::is_distinct(types, type))
+            {
+                const semantic::symbol_row_t &row = semantic::symbol(&compiled->model, {semantic::distinct_symbol(types, type)});
+                written = (row.module == 0 || (core::append(out, compiled->program.modules.data[row.module].path) && core::append(out, core::text(".")))) &&
+                          core::append(out, core::text_of(&compiled->interner, row.name)) && core::append(out, core::text("("));
+                (*opened)++;
+                type = semantic::distinct_base(types, type);
+            }
+            return written;
+        }
+
+        static bool _close(core::string_builder_t *out, uint32_t opened)
+        {
+            bool written = true;
+            for (uint32_t index = 0; index < opened && written; index++)
+            {
+                written = core::append(out, core::text(")"));
+            }
+            return written;
+        }
+
         // A struct's scalars from `*leaf` on in 10's form, `point { .x = 1, .y = 2 }`, a field of a struct its own:
         // on a stack of the struct and its next field, whatever the nesting's depth.
         static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, uint32_t *leaf)
@@ -581,9 +613,10 @@ namespace pyco_script
             {
                 ir::type_t type;
                 uint32_t next;
+                uint32_t opened; // a distinct struct field's parentheses, closed after it
             };
             core::array_t<open_t> open = {.allocator = compiled->allocator};
-            bool written = core::push(&open, {.type = type, .next = 0});
+            bool written = core::push(&open, {.type = type, .next = 0, .opened = 0});
             while (written && open.count > 0)
             {
                 open_t &top = open.data[open.count - 1];
@@ -594,7 +627,7 @@ namespace pyco_script
                 }
                 if (written && top.next == row.field_count)
                 {
-                    written = core::append(out, row.field_count == 0 ? core::text("}") : core::text(" }"));
+                    written = core::append(out, row.field_count == 0 ? core::text("}") : core::text(" }")) && _close(out, top.opened);
                     open.count--;
                     continue;
                 }
@@ -602,17 +635,36 @@ namespace pyco_script
                 ir::type_t held = compiled->ir.fields.data[row.first_field + top.next];
                 written = written && core::append(out, top.next == 0 ? core::text(" .") : core::text(", .")) && core::append(out, core::text_of(&compiled->interner, field.name)) && core::append(out, core::text(" = "));
                 top.next++;
+                uint32_t opened = 0;
+                written = written && _open_distinct(out, compiled, field.type, &opened);
                 if (written && ir::is_structure(held))
                 {
-                    written = core::push(&open, {.type = held, .next = 0});
+                    written = core::push(&open, {.type = held, .next = 0, .opened = opened});
                 }
                 else if (written)
                 {
-                    written = *leaf < results.count && _append_scalar(out, results.data[(*leaf)++], held);
+                    written = *leaf < results.count && _append_scalar(out, results.data[(*leaf)++], held) && _close(out, opened);
                 }
             }
             core::destroy(&open);
             return written;
+        }
+
+        // The entry's declared result `index`, which names a distinct type the IR's types, its representations, do not
+        // (005/02 R6): none when the entry's signature does not say.
+        static semantic::type_t _declared_result(const compiled_t *compiled, uint32_t index)
+        {
+            const semantic::type_table_t *types = &compiled->model.types;
+            if (compiled->model.entry._value == 0)
+            {
+                return semantic::TYPE_NONE;
+            }
+            semantic::type_t result = semantic::result_type(types, semantic::symbol(&compiled->model, compiled->model.entry).type);
+            if (semantic::kind_of(types, result) != semantic::type_kind_t::results)
+            {
+                return index == 0 ? result : semantic::TYPE_NONE;
+            }
+            return index < semantic::result_count(types, result) ? semantic::result_at(types, result, index) : semantic::TYPE_NONE;
         }
 
         bool append_results(core::string_builder_t *out, const compiled_t *compiled, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types)
@@ -622,7 +674,8 @@ namespace pyco_script
             for (uint32_t index = 0; index < types.count && written; index++)
             {
                 ir::type_t type = types.data[index];
-                written = index == 0 || core::append(out, core::text(", "));
+                uint32_t opened = 0;
+                written = (index == 0 || core::append(out, core::text(", "))) && _open_distinct(out, compiled, _declared_result(compiled, index), &opened);
                 if (written && ir::is_structure(type))
                 {
                     written = _append_structure(out, compiled, type, results, &leaf);
@@ -631,6 +684,7 @@ namespace pyco_script
                 {
                     written = leaf < results.count && _append_scalar(out, results.data[leaf++], type);
                 }
+                written = written && _close(out, opened);
             }
             return written;
         }

@@ -1,0 +1,97 @@
+// tests/semantic/type_definition_tests.cpp - aliases and distinct types in the checker (plans/005-data 02, R4, R4a,
+// R5, R8): an alias as its target's handle and the name the source wrote, E1601's cycles, E1602, a method through an
+// alias, a distinct type's operators, conversions and own operations, what it takes a conversion for, a distinct
+// struct, and the warnings and public faces of both. The examples of 16 are the spec suite's; these hold what no
+// example shows, each diagnostic at its place.
+
+#include "cases.h"
+#include "programs.h"
+
+#include <stdio.h>
+
+using namespace pyco_script;
+
+static program_case_t _one(const char *name, const char *text, const char *listing)
+{
+    return {.name = name, .files = {{"main.pyco", text}}, .count = 1, .listing = listing};
+}
+
+void aliases_are_their_targets(test::context_t *context)
+{
+    // R5: an alias is its target's handle, followed through aliases, named as a type is; a cycle is E1601 at its
+    // first definition in path and source order, each other member labelled, through a distinct type too; a method
+    // through an alias is E0611 with its target named; a parameter's type, a method's too, is written as the source
+    // wrote it (E0506's label); an alias or a distinct type nothing uses is W0203 (R8); one in a body is E0212 alone.
+    const program_case_t PROGRAMS[] = {
+        _one("an alias is its target", "tile_index :: int\n\nnext :: function(at tile_index) int {\n    return at + 1\n}\n\nmain :: function() int {\n    return next(tile_index(3)) + next(4)\n}\n", ""),
+        _one("an alias of an alias", "a :: b\nb :: int\n\nmain :: function() a {\n    return 1\n}\n", ""),
+        _one("named as types", "A :: B\nB :: int\n\nmain :: function() A {\n    return 1\n}\n", "E0207 main.pyco:1 `A`\nE0207 main.pyco:2 `B`\n"),
+        _one("an alias of a struct", "point :: struct { x int }\npt :: point\n\nmain :: function() int {\n    return pt { .x = 2 }.x + pt{}.x\n}\n", ""),
+        _one("a cycle", "first_type :: second_type\nsecond_type :: first_type\n\nmain :: function() int {\n    return 1\n}\n",
+             "E1601 main.pyco:1 `first_type`\n  label main.pyco:2 `second_type` in the cycle\n"),
+        // Entered at its later member, through `outer`: reported at its first in source order still.
+        _one("a cycle met from its later member", "outer :: second_type\nfirst_type :: second_type\nsecond_type :: first_type\n\nmain :: function() outer {\n    return 1\n}\n",
+             "E1601 main.pyco:2 `first_type`\n  label main.pyco:3 `second_type` in the cycle\n"),
+        _one("a cycle through a distinct type", "a :: distinct b\nb :: a\n\nmain :: function() int {\n    return 1\n}\n", "E1601 main.pyco:1 `a`\n  label main.pyco:2 `b` in the cycle\n"),
+        _one("distinct before a constant", "LIMIT :: 3\nhalf :: distinct LIMIT\n\nmain :: function() int {\n    return LIMIT\n}\n", "E1602 main.pyco:2 `LIMIT`\n"),
+        // AQ100: a call, and a qualified name of a constant, are values too; a qualified name of a type is a type.
+        _one("distinct before a call", "make :: function() int {\n    return 1\n}\n\ncount :: distinct make()\n\nmain :: function() int {\n    return make()\n}\n", "E1602 main.pyco:5 `make()`\n"),
+        {.name = "distinct before a qualified constant", .files = {{"main.pyco", "import shapes\n\ncount :: distinct shapes.LIMIT\nsize :: distinct shapes.width\n\nmain :: function() int {\n    return shapes.LIMIT + int(size(2))\n}\n"},
+                                                                   {"shapes.pyco", "export LIMIT :: 3\nexport width :: int\n"}},
+         .count = 2, .listing = "E1602 main.pyco:3 `shapes.LIMIT`\n"},
+        _one("a method through an alias", "point :: struct { x int }\npt :: point\n\npt.get :: function() int {\n    return this.x\n}\n\nmain :: function() int {\n    return pt{}.x\n}\n",
+             "E0611 main.pyco:4 `pt`\n  note `pt` is another name of `point`: a method is defined on the type itself\n"),
+        _one("a parameter's type as written", "tile_index :: int\n\nnext :: function(at tile_index) int {\n    return at\n}\n\nmain :: function() int {\n    return next(true)\n}\n",
+             "E0506 main.pyco:8 `true`\n  label main.pyco:3 `at` this parameter takes `tile_index`\n"),
+        _one("a method's parameter's type as written", "tile_index :: int\npoint :: struct { x int }\n\npoint.moved :: function(amount tile_index) int {\n    return this.x + amount\n}\n\nmain :: function() int {\n    return point{}.moved(true)\n}\n",
+             "E0506 main.pyco:9 `true`\n  label main.pyco:4 `amount` this parameter takes `tile_index`\n"),
+        _one("unused", "unused :: int\nnothing :: distinct float\n\nmain :: function() int {\n    return 1\n}\n", "W0203 main.pyco:1 `unused`\nW0203 main.pyco:2 `nothing`\n"),
+        _one("in a body", "main :: function() int {\n    small :: int8\n    return 1\n}\n", "E0212 main.pyco:2 `small`\n"),
+        _one("an exported alias of a private type", "point :: struct { x int }\nexport pt :: point\n\nmain :: function() int {\n    return 1\n}\n", "E1709 main.pyco:2 `point`\n"),
+        _one("a private distinct type in a public face", "meters :: distinct float\n\nexport far :: function(d meters) float {\n    return float(d)\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E1709 main.pyco:3 `meters`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void distinct_types_are_their_own(test::context_t *context)
+{
+    // R4: a distinct type's operators between two of it, an untyped constant adapting, E0301 beside its base;
+    // conversions to and from its base alone, E0310 with its note otherwise, a distinct of a distinct's own base, the
+    // deliberate conversions alike; `T{}` and constants through the representation; a distinct struct's base's fields
+    // and its own methods alone. R4a: its own built-in functions, and a conversion where a rule names a type or a
+    // family: E0401, E0409, E0301 for a count, E0506 for a parameter.
+    const program_case_t PROGRAMS[] = {
+        _one("operators", "meters :: distinct float\n\nmain :: function() float {\n    d := meters(2.0)\n    e := d + d * 2.0 - meters(1.0)\n    e += meters(0.5)\n    e++\n    return float(-e)\n}\n", ""),
+        _one("beside its base", "meters :: distinct float\n\nmain :: function() float {\n    d := meters(2.0)\n    x := 1.0\n    return float(d + x)\n}\n",
+             "E0301 main.pyco:6 `d + x`\n  label main.pyco:6 `d` this is `meters`\n  label main.pyco:6 `x` this is `float`\n"),
+        _one("converted to another type", "meters :: distinct float\n\nmain :: function() int {\n    d := meters(2.0)\n    return int(d)\n}\n",
+             "E0310 main.pyco:5 `int(d)`\n  note `meters` converts to and from `float` alone: convert through it\n"),
+        _one("a distinct of a distinct", "meters :: distinct float\nsteps :: distinct meters\n\nmain :: function() float {\n    s := steps(meters(1.0))\n    return float(meters(s)) + float(s)\n}\n",
+             "E0310 main.pyco:6 `float(s)`\n  note `steps` converts to and from `meters` alone: convert through it\n"),
+        // To its base, as `int(t)` would; to another type, as `int8(t)` would not.
+        _one("a deliberate conversion", "tile :: distinct int\n\nmain :: function() int {\n    t := tile(3)\n    return saturating_convert[int](t) + int(saturating_convert[int8](t))\n}\n",
+             "E0310 main.pyco:5 `saturating_convert[int8](t)`\n  note `tile` converts to and from `int` alone: convert through it\n"),
+        _one("defaults and constants", "meters :: distinct float\nLIMIT :: meters(3.0)\n\nmain :: function() float {\n    return float(LIMIT + meters{} + meters.MAXIMUM * 0.0)\n}\n", ""),
+        _one("a distinct struct", "point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\npose :: distinct point\n\npose.twice :: function() int {\n    return this.x * 2\n}\n\nmain :: function() int {\n    p := pose { .x = 2 }\n    return p.twice() + p.x + point(p).get()\n}\n",
+             ""),
+        // AQ99: an alias of a struct is its target, its conversion from a distinct struct over it too.
+        _one("an alias of a struct converting a distinct struct", "point :: struct { x int, y int }\nspot :: point\npose :: distinct point\n\nmain :: function() int {\n    q := pose { .x = 3 }\n    r := pose(spot { .y = 4 })\n    return spot(q).x + point(r).y\n}\n", ""),
+        _one("a distinct struct's base's method", "point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\npose :: distinct point\n\nmain :: function() int {\n    return pose{}.get()\n}\n",
+             "E0604 main.pyco:10 `get`\n  note the nearest field is `x`\n"),
+        _one("its own built-in functions", "tile :: distinct int\n\nmain :: function() int {\n    t := tile(3)\n    u := min(t, tile(5)) + max(t, 1) + abs(t) + clamp(t, 0, 9) + wrapping_add(t, t) + saturating_sub(t, 1) + rotate_left(t, 2) + rotate_right(t, t)\n    return int(u)\n}\n",
+             ""),
+        _one("logic beside a bool", "flag :: distinct bool\n\nmain :: function() int {\n    f := flag(true)\n    b := true\n    return int(bool(f || b))\n}\n",
+             "E0301 main.pyco:6 `f || b`\n  label main.pyco:6 `f` this is `flag`\n  label main.pyco:6 `b` this is `bool`\n"),
+        _one("a condition", "flag :: distinct bool\n\nmain :: function() int {\n    f := flag(true)\n    if f {\n        return 1\n    }\n    return int(bool(f && f))\n}\n", "E0401 main.pyco:5 `f`\n"),
+        _one("a range", "tile :: distinct int\n\nmain :: function() int {\n    total := 0\n    for index in 0 ..< tile(3) {\n        total += index\n    }\n    for index in tile(0) ..< 3 {\n        total += index\n    }\n    return total\n}\n",
+             "E0409 main.pyco:5 `0 ..< tile(3)`\nE0409 main.pyco:8 `tile(0) ..< 3`\n"),
+        _one("a count beside a built-in", "tile :: distinct int\n\nmain :: function() int {\n    count := 2\n    t := tile(3) << count\n    return int(t) + int(rotate_left(tile(1), count))\n}\n",
+             "E0301 main.pyco:5 `tile(3) << count`\n  label main.pyco:5 `tile(3)` this is `tile`\n  label main.pyco:5 `count` this is `int`\nE0301 main.pyco:6 `rotate_left(tile(1), count)`\n"),
+        _one("a parameter of its base", "meters :: distinct float\n\nhalf :: function(value float) float {\n    return value / 2.0\n}\n\nmain :: function() float {\n    return half(meters(2.0))\n}\n",
+             "E0506 main.pyco:8 `meters(2.0)`\n  label main.pyco:3 `value` this parameter takes `float`\n"),
+        _one("a method's receiver", "seconds :: distinct float\n\nseconds.milliseconds :: function() float {\n    return float(this) * 1000.0\n}\n\nseconds.add :: mutable function(amount seconds) {\n    this += amount\n}\n\nmain :: function() float {\n    s := seconds(0.25)\n    s.add(seconds(1.0))\n    return s.milliseconds() + seconds(2.0).milliseconds()\n}\n",
+             ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}

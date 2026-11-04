@@ -19,6 +19,6 @@ echo "$(now) RUN BEGINS: $LABEL: $PRESET $SUITE $*; crash reports (ours) before:
 rm -f $Q/$LABEL.stdout $Q/$LABEL.stderr $Q/$LABEL.lldb
 perl -e 'setpgrp(0,0); alarm 1200; exec @ARGV' lldb --batch -o "process launch -o $Q/$LABEL.stdout -e $Q/$LABEL.stderr" -k "bt 8" -k quit -- $B "$@" < /dev/null > $Q/$LABEL.lldb 2>&1
 pkill -f "^$B( |$)" && echo "$(now) $LABEL: left behind, killed" >> $LOG
-echo "$(now) $LABEL: $(grep -hE '^FAIL|cases,' $Q/$LABEL.stdout $Q/$LABEL.stderr | cut -c1-300 | tr '\n' ' ') $(grep -E 'exited with status|stop reason' $Q/$LABEL.lldb)" >> $LOG
+echo "$(now) $LABEL: $(grep -hE '^FAIL|cases,|: peak memory ' $Q/$LABEL.stdout $Q/$LABEL.stderr | cut -c1-300 | tr '\n' ' ') $(grep -E 'exited with status|stop reason' $Q/$LABEL.lldb)" >> $LOG
 echo "$(now) crash reports (ours) after: $(ours)" >> $LOG
 echo "$(now) RUN ENDED" >> $LOG

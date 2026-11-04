@@ -378,7 +378,7 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"f :: function() int {\n    return must(1)\n}\n", "optionals", ""},
         {"f :: function() int or problem {\n    return 1\n}\n", "results", ""},
         {"f :: function() (int, int) or problem {\n    return 1, missing\n}\n", "results", "E0202 main.pyco:2 `missing`\n"},
-        {"outcome :: int or problem\n\nf :: function() int {\n    return 1\n}\n", "type_definitions", ""},
+        {"outcome :: int or problem\n\nf :: function() int {\n    return 1\n}\n", "results", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int or problem](2)\n}\n", "generics", ""},
         {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    shape, count := find() else {\n        return 0\n    }\n    return shape + count + missing\n}\n", "optionals", "E0202 main.pyco:9 `missing`\n"},
         {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    if _, size := find() {\n        return size + missing\n    }\n    return 0\n}\n", "optionals", "E0202 main.pyco:7 `missing`\n"},

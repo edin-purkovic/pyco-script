@@ -125,13 +125,9 @@ namespace pyco_script
             return _intern(table, type_kind_t::results, operands, results);
         }
 
-        bool intern_structure(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *structure)
+        // A nominal type's name by its row, the rows before it with none.
+        static bool _name(type_table_t *table, type_t type, core::string_view_t name)
         {
-            if (!_intern(table, type_kind_t::structure, {.data = &symbol, .count = 1}, structure))
-            {
-                return false;
-            }
-            // Its name by its row, the rows before it with none.
             while (table->names.count < table->rows.count)
             {
                 if (!core::push(&table->names, core::string_view_t{}))
@@ -139,8 +135,19 @@ namespace pyco_script
                     return false;
                 }
             }
-            core::at(&table->names, structure->_value) = name;
+            core::at(&table->names, type._value) = name;
             return true;
+        }
+
+        bool intern_structure(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *structure)
+        {
+            return _intern(table, type_kind_t::structure, {.data = &symbol, .count = 1}, structure) && _name(table, *structure, name);
+        }
+
+        bool intern_distinct(type_table_t *table, uint32_t symbol, type_t base, core::string_view_t name, type_t *distinct)
+        {
+            const uint32_t operands[] = {symbol, base._value};
+            return _intern(table, type_kind_t::distinct, {.data = operands, .count = 2}, distinct) && _name(table, *distinct, name);
         }
 
         type_kind_t kind_of(const type_table_t *table, type_t type)
@@ -164,6 +171,33 @@ namespace pyco_script
         bool is_structure(const type_table_t *table, type_t type)
         {
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::structure;
+        }
+
+        bool is_distinct(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::distinct;
+        }
+
+        uint32_t distinct_symbol(const type_table_t *table, type_t distinct)
+        {
+            PYCO_SCRIPT_ASSERT(is_distinct(table, distinct), "a distinct type");
+            return _operand(table, distinct, 0);
+        }
+
+        type_t distinct_base(const type_table_t *table, type_t distinct)
+        {
+            PYCO_SCRIPT_ASSERT(is_distinct(table, distinct), "a distinct type");
+            return {_operand(table, distinct, 1)};
+        }
+
+        type_t representation(const type_table_t *table, type_t type)
+        {
+            // A base is interned before the type defined over it, so the chain ends.
+            while (is_distinct(table, type))
+            {
+                type = distinct_base(table, type);
+            }
+            return type;
         }
 
         uint32_t parameter_count(const type_table_t *table, type_t signature)
@@ -198,38 +232,52 @@ namespace pyco_script
             return {_operand(table, results, index)};
         }
 
-        bool is_integer(type_t type)
+        // A predicate's handle, which is never a distinct type's (005/02 R4): the table is read only to check it.
+        static type_t _asked(const type_table_t *table, type_t type)
         {
+            PYCO_SCRIPT_ASSERT(!is_distinct(table, type), "a distinct type's representation asked for before its kind");
+            return type;
+        }
+
+        bool is_integer(const type_table_t *table, type_t type)
+        {
+            type = _asked(table, type);
             return type._value >= TYPE_INT8._value && type._value <= TYPE_UINT64._value;
         }
 
-        bool is_signed(type_t type)
+        bool is_signed(const type_table_t *table, type_t type)
         {
+            type = _asked(table, type);
             return type._value >= TYPE_INT8._value && type._value <= TYPE_INT64._value;
         }
 
-        bool is_float(type_t type)
+        bool is_float(const type_table_t *table, type_t type)
         {
+            type = _asked(table, type);
             return same(type, TYPE_FLOAT32) || same(type, TYPE_FLOAT64);
         }
 
-        bool is_numeric(type_t type)
+        bool is_numeric(const type_table_t *table, type_t type)
         {
-            return is_integer(type) || is_float(type);
+            return is_integer(table, type) || is_float(table, type);
         }
 
-        bool is_scalar(type_t type)
+        bool is_scalar(const type_table_t *table, type_t type)
         {
-            return is_numeric(type) || same(type, TYPE_BOOL);
+            return is_numeric(table, type) || same(type, TYPE_BOOL);
         }
 
-        bool is_untyped(type_t type)
+        bool is_untyped(const type_table_t *table, type_t type)
         {
+            // A distinct type is never untyped, and no rule takes it for its base by asking this, so it need not
+            // assert.
+            PYCO_SCRIPT_UNUSED(table);
             return same(type, TYPE_UNTYPED_INTEGER) || same(type, TYPE_UNTYPED_FLOAT);
         }
 
-        uint32_t bit_width(type_t type)
+        uint32_t bit_width(const type_table_t *table, type_t type)
         {
+            type = _asked(table, type);
             switch (static_cast<type_kind_t>(type._value))
             {
             case type_kind_t::boolean:
@@ -254,6 +302,7 @@ namespace pyco_script
             case type_kind_t::signature:
             case type_kind_t::results:
             case type_kind_t::structure:
+            case type_kind_t::distinct:
                 return 0;
             }
             return 0;
@@ -297,6 +346,7 @@ namespace pyco_script
             case type_kind_t::signature:
             case type_kind_t::results:
             case type_kind_t::structure:
+            case type_kind_t::distinct:
                 return {};
             }
             return {};
@@ -336,7 +386,7 @@ namespace pyco_script
                 }
                 return written && core::append(out, core::text(")"));
             }
-            if (kind == type_kind_t::structure)
+            if (kind == type_kind_t::structure || kind == type_kind_t::distinct)
             {
                 return core::append(out, core::at(&table->names, type._value));
             }

@@ -16,7 +16,9 @@
 // FEATURE_STRUCTS the root declares structs, nested and with defaults, which its functions take in each mode and
 // return, and whose fields are read, assigned, passed `&mutable` and compared (plans/005-data 01 R13). With
 // FEATURE_METHODS some of the root's functions are its structs' methods, plain and mutable, called on paths, `this`
-// and temporaries, `this` passed on in them (plans/005-data 02 R9).
+// and temporaries, `this` passed on in them (plans/005-data 02 R9). With FEATURE_DISTINCT the root defines distinct
+// types over its numeric types, whose values its expressions make, combine with their operators and built-in
+// functions, compare and convert back, and aliases of its scalar types, written where their targets go (02 R9).
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -53,7 +55,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_TWINS = 1u << 19;          // folded twins beside the program (R15)
         constexpr uint32_t FEATURE_STRUCTS = 1u << 20;        // the root's structs and their fields (plans/005-data 01 R13)
         constexpr uint32_t FEATURE_METHODS = 1u << 21;        // the root's structs' methods, with FEATURE_STRUCTS (02 R9)
-        constexpr uint32_t FEATURE_ALL = (1u << 22) - 1;
+        constexpr uint32_t FEATURE_DISTINCT = 1u << 22;       // the root's distinct types and aliases (02 R9)
+        constexpr uint32_t FEATURE_ALL = (1u << 23) - 1;
 
         struct options_t
         {
@@ -197,6 +200,11 @@ namespace pyco_script
             mutable_method,       // a mutable method defined
             method_call,          // a plain method called
             mutable_method_call,  // a mutable method called
+            distinct_type,        // a distinct type defined
+            alias,                // an alias defined
+            alias_use,            // an alias written where its target goes
+            distinct_conversion,  // a value converted to a distinct type, or from one to its base
+            distinct_operation,   // an operator or a built-in function of a distinct type, or a comparison of two
             count,
         };
 

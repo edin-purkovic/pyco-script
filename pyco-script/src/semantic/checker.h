@@ -82,6 +82,7 @@ namespace pyco_script
             uint32_t dependency_count;
             bool on_stack;
             bool self_dependent;
+            _resolution_state_t type_state; // an alias's or a distinct type's, resolved on demand (005/02 R4, R5)
         };
 
         struct _module_scope_t
@@ -254,6 +255,7 @@ namespace pyco_script
             core::array_t<uint64_t> method_items;           // each method definition, its file and its node, in path and source order
             core::hash_map_t<uint32_t, uint32_t> last_method; // a type's symbol to its last method's, for E0604's nearest member
             core::hash_map_t<uint32_t, uint32_t> earlier_method; // a method's symbol to its type's method before it
+            core::array_t<symbol_t> definitions_path;            // the aliases and distinct types being resolved, outermost first
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -340,6 +342,10 @@ namespace pyco_script
         bool _is_qualified(_checker_t *checker, const _context_t &context, uint32_t postfix, symbol_t *module);
         // E1715: a module's name where a value or a type goes.
         void _module_used(_checker_t *checker, const _context_t &context, uint32_t name_node);
+        // An alias's or a distinct type's type, its right side resolved the first time it is asked (005/02 R4, R5):
+        // E1601 for a definition that depends on itself, at the cycle's first in path and source order, E1602 for a
+        // `distinct` before something that is not a type. The error type for any of them.
+        type_t _definition_type(_checker_t *checker, symbol_t definition);
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row);
         symbol_row_t &_row(_checker_t *checker, symbol_t symbol);
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value);
@@ -384,6 +390,10 @@ namespace pyco_script
         symbol_t _member(const _checker_t *checker, symbol_t type, core::name_t name);
         // A struct's field of `name`, or 0: one lookup (005/01 R1).
         symbol_t _field(const _checker_t *checker, symbol_t structure, core::name_t name);
+        // The member a value of `type` has under `name` (06, 16): a method of its own type, a struct's or a distinct
+        // type's, else a field of its representation's struct, so a distinct struct has its base's fields and only its
+        // own methods (005/02 R4); 0 for any other type.
+        symbol_t _type_member(const _checker_t *checker, type_t type, core::name_t name);
         // The struct a struct type's symbol is.
         symbol_t _structure_of(const _checker_t *checker, type_t type);
         // E0604 at `range` for `name`, which `type` does not have, with a note naming its nearest member, if any.

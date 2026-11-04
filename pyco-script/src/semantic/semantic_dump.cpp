@@ -134,7 +134,7 @@ namespace pyco_script
             {
                 return core::append_float(out, core::float64_of(shown.bits));
             }
-            if (is_signed(type))
+            if (is_signed(&model->types, type))
             {
                 return core::append_integer(out, static_cast<int64_t>(shown.bits));
             }
@@ -165,6 +165,10 @@ namespace pyco_script
                 return core::text("field");
             case symbol_kind_t::method:
                 return core::text("method");
+            case symbol_kind_t::alias:
+                return core::text("alias");
+            case symbol_kind_t::distinct_type:
+                return core::text("distinct");
             case symbol_kind_t::built_in_type:
                 return core::text("built_in_type");
             case symbol_kind_t::built_in_function:

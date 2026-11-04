@@ -549,7 +549,7 @@ namespace
             char path[1024];
             snprintf(path, sizeof(path), "%s/%s", directory, at);
             core::array_t<uint8_t> text = {.allocator = context->allocator};
-            FILE *opened = fopen(path, "rb");
+            FILE *opened = test::open_input(path, "rb");
             bool kept = opened != nullptr;
             for (int byte = opened ? fgetc(opened) : EOF; byte != EOF && kept; byte = fgetc(opened))
             {
@@ -581,7 +581,7 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY, "debug_paths_past_their_size.block");
     core::array_t<uint8_t> text = {.allocator = context->allocator};
-    FILE *opened = fopen(path, "rb");
+    FILE *opened = test::open_input(path, "rb");
     bool kept = opened != nullptr;
     for (int byte = opened ? fgetc(opened) : EOF; byte != EOF && kept; byte = fgetc(opened))
     {

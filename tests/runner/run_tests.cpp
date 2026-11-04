@@ -10,6 +10,7 @@
 #include <pyco-script/src/internal.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -173,6 +174,9 @@ static void passing_cases_exit_zero(test::context_t *context)
     PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 0);
     PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 2 cases, 4 checks, 0 failed\n"));
     PYCO_SCRIPT_CHECK(context, !_contains(capture, "FAIL"));
+    // The run's peak memory, on a line of its own right after the summary, never 0 on the platforms built (AQ91).
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: 2 cases, 4 checks, 0 failed\nnested: peak memory "));
+    PYCO_SCRIPT_CHECK(context, !_contains(capture, "nested: peak memory 0 MB"));
 }
 
 static void failing_check_names_case_file_and_line(test::context_t *context)
@@ -232,7 +236,7 @@ static void check_equal_writes_a_string_on_one_line(test::context_t *context)
     _capture_t capture = {};
     PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture), 1);
     PYCO_SCRIPT_CHECK(context, _contains(capture, ": text == \"plain\": \"alpha\\nbeta\\t\\\"quoted\\\"\\\\\\x01\" is not \"plain\"\n"));
-    PYCO_SCRIPT_CHECK_EQUAL(context, _line_count(capture), 2); // the FAIL line and the summary
+    PYCO_SCRIPT_CHECK_EQUAL(context, _line_count(capture), 3); // the FAIL line, the summary and the peak memory
 }
 
 // That this compiles is most of the check: every integer type, whatever the platform names it, against a literal,
@@ -694,6 +698,57 @@ static void a_directory_is_listed_by_extension_in_order(test::context_t *context
     }
 }
 
+// The lines of `path` equal to `line`, or -1 when it can't be read.
+static int32_t _lines_alike(const char *path, const char *line)
+{
+    FILE *opened = fopen(path, "rb");
+    if (!opened)
+    {
+        return -1;
+    }
+    int32_t found = 0;
+    char read[4096];
+    while (fgets(read, sizeof(read), opened))
+    {
+        found += strcmp(read, line) == 0 ? 1 : 0;
+    }
+    fclose(opened);
+    return found;
+}
+
+static void a_child_adds_to_its_parents_record(test::context_t *context)
+{
+    // AQ98: the run's inputs record (test.h's open_input) is named in PYCO_SCRIPT_INPUTS for its children, so a child
+    // that runs the binary again, as a reduction's replays do, adds its reads to the record and never truncates it, and
+    // only the run that made it ends it with `complete`. The record's path is the binary's with `.inputs` after it.
+    const char *record = getenv("PYCO_SCRIPT_INPUTS");
+    size_t length = record ? strlen(record) : 0;
+    PYCO_SCRIPT_REQUIRE(context, length > 7 && strcmp(record + length - 7, ".inputs") == 0 && length < 900);
+    test::file_names_t names = {};
+    PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_RUNNER_SCRATCH "/listing_empty", ".parent", &names));
+    test::destroy(&names);
+    char parents[1024];
+    snprintf(parents, sizeof(parents), "listing\t%s\t.parent\n", PYCO_SCRIPT_RUNNER_SCRATCH "/listing_empty");
+    char childs[1024];
+    snprintf(childs, sizeof(childs), "listing\t%s\t.pyco\n", PYCO_SCRIPT_RUNNER_SCRATCH "/listing");
+    int32_t before = _lines_alike(record, childs);
+    PYCO_SCRIPT_REQUIRE(context, _lines_alike(record, parents) >= 1 && before >= 0);
+    char command[1024];
+    snprintf(command, sizeof(command), "'%.*s' a_directory_is_listed_by_extension_in_order 2>&1", static_cast<int>(length - 7), record);
+    FILE *child = popen(command, "r");
+    PYCO_SCRIPT_REQUIRE(context, child != nullptr);
+    char line[1024];
+    bool passed = false;
+    while (fgets(line, sizeof(line), child))
+    {
+        passed = passed || (strstr(line, ": 1 cases, ") != nullptr && strstr(line, " 0 failed") != nullptr);
+    }
+    PYCO_SCRIPT_CHECK(context, pclose(child) == 0 && passed);
+    PYCO_SCRIPT_CHECK(context, _lines_alike(record, parents) >= 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _lines_alike(record, childs), before + 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, _lines_alike(record, "complete\n"), 0);
+}
+
 // ---- the table ------------------------------------------------------------------------------------------------------
 
 static const test::case_t CASES[] = {
@@ -721,6 +776,7 @@ static const test::case_t CASES[] = {
     {"without_growth_leaves_out_long_input_cases", without_growth_leaves_out_long_input_cases},
     {"growth_fails_at_the_first_size_past_linear", growth_fails_at_the_first_size_past_linear},
     {"a_directory_is_listed_by_extension_in_order", a_directory_is_listed_by_extension_in_order},
+    {"a_child_adds_to_its_parents_record", a_child_adds_to_its_parents_record},
 };
 
 // What `--deliberate-failure` runs: one check that fails, so the real process's exit code and report can be checked.

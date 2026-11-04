@@ -849,7 +849,7 @@ void the_corpus_still_holds(test::context_t *context)
     {
         char path[1024];
         snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_CORPUS_DIRECTORY, at);
-        FILE *opened = fopen(path, "rb");
+        FILE *opened = test::open_input(path, "rb");
         if (opened == nullptr)
         {
             test::fail_at(context, __FILE__, __LINE__, "a corpus file that can be opened");

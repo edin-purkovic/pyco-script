@@ -115,8 +115,9 @@ def group(preset, suite, case, count, limit, processes=4):
         flight(remove=four)
     for k, path in enumerate(paths):
         text = open(path, encoding="utf-8", errors="replace").read()
-        # Its end, not its start: the summary, any failure, a stop, a hang or a limit, and the runner's last line.
-        lines = [line for line in text.split("\n") if re.search(r"cases, [0-9]+ checks|^\S+ \S+ FAIL|stop reason|TIMED|passed its|ended after|killed|RUN ENDED", line)]
+        # Its end, not its start: the summary and the peak memory (AQ91), any failure, a stop, a hang or a limit, and the
+        # runner's last line.
+        lines = [line for line in text.split("\n") if re.search(r"cases, [0-9]+ checks|: peak memory |^\S+ \S+ FAIL|stop reason|TIMED|passed its|ended after|killed|RUN ENDED", line)]
         say(f"{preset} {case} {k}: " + " | ".join(re.sub(r"^\S+ \S+ ", "", line)[:300] for line in lines[-6:]))
     say(f"{preset} {case}: ended; {memory()}")
 

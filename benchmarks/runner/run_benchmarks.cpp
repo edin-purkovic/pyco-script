@@ -112,7 +112,7 @@ namespace
     {
         char path[512];
         snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_BENCHMARK_DIRECTORY, program);
-        FILE *file = fopen(path, "rb");
+        FILE *file = test::open_input(path, "rb");
         if (!file)
         {
             printf("pyco-script-benchmark-tests: %s can't be opened\n", path);

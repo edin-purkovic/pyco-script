@@ -518,7 +518,8 @@ namespace pyco_script
         {
             symbol_row_t &row = _row(checker, symbol);
             row.uses++;
-            bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::method;
+            bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::method ||
+                              row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type;
             if (definition && !core::push(&checker->definition_uses, {.from = checker->owner, .to = symbol}))
             {
                 _refused(checker);
@@ -594,6 +595,18 @@ namespace pyco_script
             return {structure_symbol(&checker->model->types, type)};
         }
 
+        symbol_t _type_member(const _checker_t *checker, type_t type, core::name_t name)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (is_distinct(types, type))
+            {
+                symbol_t own = _member(checker, {distinct_symbol(types, type)}, name);
+                type_t base = representation(types, type);
+                return own._value != 0 ? own : (is_structure(types, base) ? _field(checker, _structure_of(checker, base), name) : symbol_t{0});
+            }
+            return is_structure(types, type) ? _member(checker, _structure_of(checker, type), name) : symbol_t{0};
+        }
+
         uint32_t _default_node(const _checker_t *checker, symbol_t field)
         {
             const symbol_row_t &row = core::at(&checker->model->symbols, field._value);
@@ -657,24 +670,27 @@ namespace pyco_script
         {
             PYCO_SCRIPT_UNUSED(file);
             diagnostics::report(checker->diagnostics, code_t::e0604, range, name);
-            if (!is_structure(&checker->model->types, type))
+            const type_table_t *types = &checker->model->types;
+            type_t base = representation(types, type);
+            symbol_t owner = is_distinct(types, type) ? symbol_t{distinct_symbol(types, type)} : (is_structure(types, type) ? _structure_of(checker, type) : symbol_t{0});
+            if (owner._value == 0)
             {
                 return;
             }
-            // The nearest member by edit distance: the fields in declaration order, then the methods from the type's
-            // last back, the first of the nearest kept. A walk made only when the error is reported (005/01 R1, 02
-            // R1), each comparison of two names' lengths.
-            symbol_t structure = _structure_of(checker, type);
-            const symbol_row_t &row = _row(checker, structure);
+            // The nearest member by edit distance: the fields in declaration order, a distinct struct's its base's,
+            // then the methods from the type's own last back, the first of the nearest kept (005/02 R4). A walk made
+            // only when the error is reported (005/01 R1, 02 R1), each comparison of two names' lengths.
+            symbol_t structure = is_structure(types, base) ? _structure_of(checker, base) : symbol_t{0};
+            uint32_t field_count = structure._value != 0 ? _row(checker, structure).field_count : 0;
             core::array_t<uint32_t> rows = {.allocator = checker->allocator};
             symbol_t nearest = {0};
             uint32_t least = UINT32_MAX;
             bool kept = true;
-            for (uint32_t index = 0; index < row.field_count && kept; index++)
+            for (uint32_t index = 0; index < field_count && kept; index++)
             {
                 kept = _nearer(checker, name, {structure._value + 1 + index}, &rows, &nearest, &least);
             }
-            const uint32_t *method = core::find(&checker->last_method, structure._value);
+            const uint32_t *method = core::find(&checker->last_method, owner._value);
             for (uint32_t at = method ? *method : 0; at != 0 && kept;)
             {
                 kept = _nearer(checker, name, {at}, &rows, &nearest, &least);
@@ -781,7 +797,9 @@ namespace pyco_script
                 row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::interfaces, .flags = row.flags | SYMBOL_TYPE};
                 break;
             case syntax::node_kind_t::distinct_definition:
-                row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::type_definitions, .flags = row.flags | SYMBOL_TYPE};
+                row.kind = symbol_kind_t::distinct_type;
+                row.type = TYPE_ERROR; // until its base is resolved, on demand (_definition_type)
+                row.flags |= SYMBOL_TYPE;
                 break;
             default:
                 PYCO_SCRIPT_ASSERT(false, "a definition");
@@ -1621,13 +1639,127 @@ namespace pyco_script
                 _check_name(checker, context, row.name_node, found == _definition_class_t::constant);
                 if (found == _definition_class_t::alias)
                 {
-                    row.kind = symbol_kind_t::unsupported_definition;
-                    row.feature = feature_t::type_definitions;
-                    row.type = TYPE_ERROR;
+                    row.kind = symbol_kind_t::alias;
+                    row.type = TYPE_ERROR; // until its target is resolved, on demand (_definition_type)
                     row.flags |= SYMBOL_TYPE;
-                    _unsupported(checker, feature_t::type_definitions, row.file, _range(context, row.node));
                 }
             }
+        }
+
+        // ---- aliases and distinct types (16) -----------------------------------------------------------------------
+
+        // E1601 for the cycle on the definitions path from `from` on: at its first member in path and source order, its
+        // lowest id, each other member labelled; every member in error, its type the error type.
+        static void _definition_cycle(_checker_t *checker, uint32_t from)
+        {
+            core::array_t<symbol_t> &path = checker->definitions_path;
+            symbol_t head = core::at(&path, from);
+            for (uint32_t index = from; index < path.count; index++)
+            {
+                head = core::at(&path, index)._value < head._value ? core::at(&path, index) : head;
+            }
+            const symbol_row_t &first = _row(checker, head);
+            source::range_t range = _range(_context(checker, first.file), first.name_node);
+            diagnostics::report(checker->diagnostics, code_t::e1601, range, _text(checker, range));
+            for (uint32_t index = from; index < path.count; index++)
+            {
+                symbol_t member = core::at(&path, index);
+                symbol_row_t &row = _row(checker, member);
+                if (member._value != head._value)
+                {
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, row.file), row.name_node), core::text("in the cycle"));
+                }
+                row.flags |= SYMBOL_ERRONEOUS;
+                row.type = TYPE_ERROR;
+                core::at(&checker->declared, member._value).type_state = _resolution_state_t::resolved;
+            }
+        }
+
+        type_t _definition_type(_checker_t *checker, symbol_t definition)
+        {
+            _declared_t &declared = core::at(&checker->declared, definition._value);
+            if (declared.type_state == _resolution_state_t::resolved)
+            {
+                return _row(checker, definition).type;
+            }
+            core::array_t<symbol_t> &path = checker->definitions_path;
+            if (declared.type_state == _resolution_state_t::visiting)
+            {
+                uint32_t from = path.count;
+                while (from > 0 && core::at(&path, from - 1)._value != definition._value)
+                {
+                    from--;
+                }
+                _definition_cycle(checker, from - 1);
+                return TYPE_ERROR;
+            }
+            declared.type_state = _resolution_state_t::visiting;
+            if (!core::push(&path, definition))
+            {
+                _refused(checker);
+                return TYPE_ERROR;
+            }
+            const symbol_row_t &row = _row(checker, definition);
+            _context_t context = _context(checker, row.file);
+            uint32_t right = _right_of(checker, row);
+            bool distinct = row.kind == symbol_kind_t::distinct_type;
+            // The definition owns what its right side names, for W0203: an unused alias leaves its target unused.
+            symbol_t owner = checker->owner;
+            checker->owner = definition;
+            type_t type = TYPE_ERROR;
+            // E1602 for a right side that is a value: a literal, an expression, a name of a constant or a function, a
+            // call, a qualified name of a constant or a function (AQ100). A name nothing defines, a qualified name no
+            // module exports, and any other postfix (a generic type's instance) are the type resolver's to report
+            // (E0315, E1713, generics).
+            syntax::node_kind_t right_kind = _kind(context, right);
+            bool unknown = right_kind == syntax::node_kind_t::name && _lookup(checker, context, _name(context, right))._value == 0;
+            bool value = right_kind != syntax::node_kind_t::postfix ? !unknown && !_denotes_type(checker, context, right) : false;
+            if (right_kind == syntax::node_kind_t::postfix)
+            {
+                uint32_t count = syntax::child_count(context.tree, right);
+                symbol_t module = {0};
+                if (_is_qualified(checker, context, right, &module) && count == 2)
+                {
+                    symbol_t reached = _export(checker, context, right, module, false);
+                    symbol_kind_t reached_kind = reached._value != 0 ? _row(checker, reached).kind : symbol_kind_t::none;
+                    value = reached_kind == symbol_kind_t::constant || reached_kind == symbol_kind_t::function;
+                }
+                else
+                {
+                    value = _kind(context, syntax::child(context.tree, right, count - 1)) == syntax::node_kind_t::arguments;
+                }
+            }
+            if (distinct && value)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1602, _range(context, right));
+            }
+            else
+            {
+                type = _resolve_type(checker, context, right);
+            }
+            checker->owner = owner;
+            // A cycle through it reported meanwhile left it resolved, in error.
+            if (core::at(&checker->declared, definition._value).type_state == _resolution_state_t::visiting)
+            {
+                symbol_row_t &resolved = _row(checker, definition);
+                if (distinct && !same(type, TYPE_ERROR))
+                {
+                    type_t interned = TYPE_ERROR;
+                    if (!intern_distinct(&checker->model->types, definition._value, type, core::text_of(checker->interner, resolved.name), &interned))
+                    {
+                        _refused(checker);
+                    }
+                    type = interned;
+                }
+                _row(checker, definition).type = type;
+                if (same(type, TYPE_ERROR))
+                {
+                    _row(checker, definition).flags |= SYMBOL_ERRONEOUS;
+                }
+                core::at(&checker->declared, definition._value).type_state = _resolution_state_t::resolved;
+            }
+            path.count--;
+            return _row(checker, definition).type;
         }
 
         // ---- structs ------------------------------------------------------------------------------------------------
@@ -1667,7 +1799,8 @@ namespace pyco_script
         static symbol_t _held_struct(_checker_t *checker, symbol_t field)
         {
             const symbol_row_t &row = _row(checker, field);
-            return !(row.flags & SYMBOL_ERRONEOUS) && is_structure(&checker->model->types, row.type) ? _structure_of(checker, row.type) : symbol_t{0};
+            type_t held = representation(&checker->model->types, row.type); // a distinct struct holds its base
+            return !(row.flags & SYMBOL_ERRONEOUS) && is_structure(&checker->model->types, held) ? _structure_of(checker, held) : symbol_t{0};
         }
 
         // A struct's layout from its fields' (R12), each a scalar's or an earlier struct's; false when a field is in
@@ -1684,13 +1817,14 @@ namespace pyco_script
                     return false;
                 }
                 bytecode::layout_t layout = {.size = 0, .alignment = 0};
-                if (is_structure(&checker->model->types, member.type))
+                type_t held = representation(&checker->model->types, member.type); // a distinct type's is its base's
+                if (is_structure(&checker->model->types, held))
                 {
-                    layout = core::at(layouts, _structure_of(checker, member.type)._value);
+                    layout = core::at(layouts, _structure_of(checker, held)._value);
                 }
                 else
                 {
-                    layout = bytecode::scalar_layout(static_cast<bytecode::type_t>(member.type._value - TYPE_BOOL._value));
+                    layout = bytecode::scalar_layout(static_cast<bytecode::type_t>(held._value - TYPE_BOOL._value));
                 }
                 if (layout.alignment == 0)
                 {
@@ -2021,11 +2155,28 @@ namespace pyco_script
         // structs; the stages after it walk into `?T`, `[]T` and the rest.
         static bool _public_type(_checker_t *checker, const _context_t &context, uint32_t node, type_t type)
         {
-            if (!is_structure(&checker->model->types, type))
+            // A type written by an alias's name is the alias's, whose own right side is checked where it is defined; a
+            // distinct type is its definition's, as a struct is (005/02 R4, R5).
+            const type_table_t *types = &checker->model->types;
+            symbol_t named = node != 0 && _kind(context, node) == syntax::node_kind_t::name ? core::at(&context.side->symbols, node) : symbol_t{0};
+            symbol_t owner = {0};
+            if (named._value != 0 && _row(checker, named).kind == symbol_kind_t::alias)
+            {
+                owner = named;
+            }
+            else if (is_structure(types, type))
+            {
+                owner = _structure_of(checker, type);
+            }
+            else if (is_distinct(types, type))
+            {
+                owner = {distinct_symbol(types, type)};
+            }
+            if (owner._value == 0)
             {
                 return false;
             }
-            const symbol_row_t &row = _row(checker, _structure_of(checker, type));
+            const symbol_row_t &row = _row(checker, owner);
             if (row.flags & SYMBOL_EXPORTED)
             {
                 return false;
@@ -2039,7 +2190,8 @@ namespace pyco_script
         }
 
         // An exported definition's public face (17): a function's parameters and results, whose calls are then quiet,
-        // as its signature is in error; a constant's type, at its name; a struct's fields' types.
+        // as its signature is in error; a constant's type, at its name; a struct's fields' types; an alias's or a
+        // distinct type's right side (005/02 R5).
         static void _check_public_faces(_checker_t *checker, uint32_t collected)
         {
             for (uint32_t index = checker->model->first_declared; index < collected && !checker->refused; index++)
@@ -2086,6 +2238,12 @@ namespace pyco_script
                         const symbol_row_t &member = _row(checker, {field});
                         PYCO_SCRIPT_UNUSED(_public_type(checker, context, _field_type_node(checker, context, member.node), member.type));
                     }
+                }
+                else if (row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type)
+                {
+                    uint32_t right = _right_of(checker, row);
+                    type_t written = row.kind == symbol_kind_t::alias ? row.type : distinct_base(&checker->model->types, row.type);
+                    PYCO_SCRIPT_UNUSED(_public_type(checker, context, right, written));
                 }
             }
         }
@@ -2160,9 +2318,10 @@ namespace pyco_script
             }
         }
 
-        // The type a method definition's type name names, a struct of the method's own module (06, 17 "Modules
-        // together"), or 0 once what it names is reported: E0611 for a built-in type, a name that is no type and a
-        // type of another module; `unsupported` for M4's other kinds; E0202 for a name nothing declares.
+        // The type a method definition's type name names, a struct or a distinct type of the method's own module (06,
+        // 16, 17 "Modules together"), or 0 once what it names is reported: E0611 for a built-in type, a name that is no
+        // type, a type of another module and an alias, whose note names its target (005/02 R5); `unsupported` for M4's
+        // other kinds; E0202 for a name nothing declares.
         static symbol_t _method_type(_checker_t *checker, const _context_t &context, uint32_t type_name, source::range_t head)
         {
             if (_kind(context, type_name) != syntax::node_kind_t::name)
@@ -2182,10 +2341,23 @@ namespace pyco_script
             {
                 return {0};
             }
-            if (row.kind == symbol_kind_t::structure && row.module == context.module)
+            if ((row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::distinct_type) && row.module == context.module)
             {
                 _record_symbol(context, type_name, symbol);
                 return symbol;
+            }
+            if (row.kind == symbol_kind_t::alias)
+            {
+                // A method is its type's, never a spelling's: one type's members never depend on the name written.
+                core::string_builder_t *note = _scratch(checker);
+                bool written = core::append(note, core::text("`")) && core::append(note, _text(checker, _range(context, type_name))) && core::append(note, core::text("` is another name of `")) &&
+                               append_type_name(note, &checker->model->types, row.type) && core::append(note, core::text("`: a method is defined on the type itself"));
+                if (!written)
+                {
+                    _refused(checker);
+                }
+                _no_method_here(checker, _range(context, type_name), core::view(note));
+                return {0};
             }
             if (row.kind == symbol_kind_t::unsupported_definition && (row.flags & SYMBOL_TYPE) && row.module == context.module)
             {
@@ -2290,11 +2462,11 @@ namespace pyco_script
                 return;
             }
             _collect_imports(checker);
-            _collect_methods(checker);
             core::array_t<symbol_t> symbols = {.allocator = checker->allocator};
             core::array_t<type_t> types = {.allocator = checker->allocator};
             core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
-            // Each `NAME :: right` classified, so constants and aliases are named by their own rules.
+            // Each `NAME :: right` classified, so constants and aliases are named by their own rules, before the
+            // methods, so a method on an alias is E0611 (005/02 R5).
             uint32_t collected = model->symbols.count;
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
@@ -2304,6 +2476,18 @@ namespace pyco_script
                     _classify(checker, {index}, &symbols);
                 }
             }
+            // Every alias's target and distinct type's base, in path and source order, so E1601 stands at a cycle's
+            // first definition whichever use meets it first.
+            for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
+            {
+                symbol_kind_t kind = core::at(&model->symbols, index).kind;
+                if (kind == symbol_kind_t::alias || kind == symbol_kind_t::distinct_type)
+                {
+                    PYCO_SCRIPT_UNUSED(_definition_type(checker, {index}));
+                }
+            }
+            _collect_methods(checker);
+            collected = model->symbols.count;
             // The structs' fields' types, then containment by value and sizes (06), which signatures and constants use.
             _field_types(checker, collected);
             if (!checker->refused)
@@ -2469,6 +2653,7 @@ namespace pyco_script
             core::destroy(&checker->method_items);
             core::destroy(&checker->last_method);
             core::destroy(&checker->earlier_method);
+            core::destroy(&checker->definitions_path);
             core::destroy(&checker->parameter_names);
             core::destroy(&checker->definition_uses);
             core::destroy(&checker->unreachable);
@@ -2529,6 +2714,7 @@ namespace pyco_script
                 .method_items = {.allocator = allocator},
                 .last_method = {.allocator = allocator, .seed = options.map_seed},
                 .earlier_method = {.allocator = allocator, .seed = options.map_seed},
+                .definitions_path = {.allocator = allocator},
             };
             if (!_start(&checker))
             {

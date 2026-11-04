@@ -141,9 +141,9 @@ namespace pyco_script
                 {
                     _gather(checker, context, value);
                 }
-                else if (!quiet && is_structure(&checker->model->types, row.type))
+                else if (!quiet && is_structure(&checker->model->types, representation(&checker->model->types, row.type)))
                 {
-                    _depend_on_fields(checker, _structure_of(checker, row.type));
+                    _depend_on_fields(checker, _structure_of(checker, representation(&checker->model->types, row.type)));
                 }
             }
             else
@@ -176,7 +176,7 @@ namespace pyco_script
             {
                 _refused(checker);
             }
-            bool certain = is_scalar(type) && is_untyped(value.type);
+            bool certain = is_scalar(&checker->model->types, representation(&checker->model->types, type)) && is_untyped(&checker->model->types, value.type);
             diagnostics::fix(checker->diagnostics, certain ? diagnostics::applicability_t::machine : diagnostics::applicability_t::manual, core::text("convert the value"));
             diagnostics::edit(checker->diagnostics, range, core::view(converted));
         }
@@ -194,7 +194,7 @@ namespace pyco_script
                 source::range_t range = _span(_range(context, type_node), _range(context, value_node));
                 diagnostics::report(checker->diagnostics, code_t::e0211, range);
                 _typed_definition_fix(checker, context, type_node, value_node, written, operand, range);
-                if (is_untyped(operand.type) && is_numeric(written))
+                if (is_untyped(&checker->model->types, operand.type) && is_numeric(&checker->model->types, representation(&checker->model->types, written)))
                 {
                     operand = _convert(checker, written, operand, _range(context, value_node), _range(context, value_node));
                 }
@@ -212,7 +212,9 @@ namespace pyco_script
 
         value_t _default_value(_checker_t *checker, type_t type)
         {
-            if (is_scalar(type))
+            // A distinct type's is its representation's, a value of the representation's type (005/02 R4).
+            type = representation(&checker->model->types, type);
+            if (is_scalar(&checker->model->types, type))
             {
                 return _typed_value(checker, type, 0);
             }

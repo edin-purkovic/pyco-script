@@ -9,10 +9,12 @@ type_definition = type_name "::" [ "distinct" ] type .
 
 ## Aliases
 
-`tile_index :: int` makes `tile_index` another name for `int`. An alias is the same type: values of the two mix freely,
-and a diagnostic uses whichever name the source wrote. The right side is a type, which is how the definition differs
-from a constant's; the name is a type's, in snake_case. An alias may name an instantiated generic type
-(`int_stack :: stack[int]`), or a function type for the parameters that take one
+`tile_index :: int` makes `tile_index` another name for `int`. An alias is the same type: values of the two mix freely.
+A diagnostic that names a type where the source wrote one (a parameter's, a field's, a result's or a local's declared
+type, an alias's right side) writes it as written; a type computed for an expression is named by its target, since the
+two are one type. The right side is a type, which is how the definition differs from a constant's; the name is a type's,
+in snake_case. A method is defined on the type itself, never through an alias (E0611). An alias may name an instantiated
+generic type (`int_stack :: stack[int]`), or a function type for the parameters that take one
 ([12](12-functions-as-parameters.md#function-types-and-values)); generic aliases are not in this version.
 
 ```pyco
@@ -53,10 +55,19 @@ says so.
 `float`, or with another distinct type, without a conversion**. That catches the mistakes units and spaces invite:
 seconds added to frames, a local position passed where a world position belongs.
 
-- **Conversions** go both ways and cost nothing: `meters(2.5)`, `float(distance)`.
+- **Conversions** go both ways and cost nothing: `meters(2.5)`, `float(distance)`. A distinct type converts to and from
+  its base alone, in every form, the deliberate conversions included: `int(distance)` is an error (E0310), whose note
+  writes the conversion through the base, `int(float(distance))`. A distinct type of a distinct type converts to and
+  from the type it was defined over.
 - **Operators** are the base type's, between two values of the distinct type, and give the distinct type:
   `meters + meters` is `meters`. An untyped constant adapts like beside any typed operand (`distance * 2.0`); a value of
   the base type does not, and mixing them is an error (E0301) with a conversion as its fix.
+- **Its own operations** are its operators and the built-in functions that take values of one type and give that type:
+  `min`, `max`, `clamp`, `abs`, `rotate_left`, `rotate_right`, and the wrapping, checked and saturating ones, on values
+  of the distinct type (a count or a bound of it too), or one of it and an untyped constant. Everywhere else a rule
+  names a type or a family, a distinct value takes a conversion: a condition's `bool` (E0401, fixed by `bool(flag)`), a
+  range's integers (E0409), a shift's or a rotation's count beside a built-in integer (E0301), a library function's
+  parameter (E0506). A distinct type is a type of its own, never one of its base's family.
 - **Methods** may be defined on a distinct type, as on any type a script declares. A distinct struct has the base's
   fields but none of its methods.
 - `position :: distinct vec3` keeps the vector operators, swizzles and constructors. Its components and swizzles have

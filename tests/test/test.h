@@ -58,6 +58,8 @@
 
 #include <pyco-script/pyco_script.h>
 
+#include <stdio.h>
+
 namespace pyco_script
 {
     namespace test
@@ -169,6 +171,13 @@ namespace pyco_script
         };
         [[nodiscard]] bool list_files(const allocator_t *allocator, const char *directory, const char *extension, file_names_t *names);
         void destroy(file_names_t *names);
+
+        // fopen of a file a run reads as its input (a corpus's file, a benchmark's program, the spec's chapters),
+        // recorded first. A run records every input it opens and every directory it lists (list_files) in
+        // `<program>.inputs` beside its binary, a line each, then `complete` once its summary is written, so the
+        // reversion carry keys a row on what its last run read (AQ95, tools/verification/carry.py). The preflight holds
+        // every open of an input to this, list_files or a reader built on them.
+        FILE *open_input(const char *path, const char *mode);
 
         using case_function_t = void (*)(context_t *context);
 

@@ -8,16 +8,17 @@
 # An entry: `key`, `kind`; `harness`, a digest of the code that makes and judges a stored result (JUDGING, below);
 # `edit`, a digest of the row as the harness applies it; `seed` and `arguments`, the suite's command line past its
 # binary; `environment`, the fixed one every suite and build runs in; `toolchain`, the compiler's, the SDK's, macOS's and
-# cmake's versions and the toolchain's two header directories; `link`, a digest of the binary's link line, its roots as tokens; `objects`, each object the
-# binary links by its path from the build directory, with compare_code.py's fingerprint of it (every section but the
-# debug information's, every relocation and its target, the external symbols, the roots as tokens); `inputs`, every
-# source-tree path a `-D` of a linked target's build names, hashed (a directory as each file's relative path and bytes,
-# sorted); then `result`, `table` (where that result was run) and `built_from` (the commit or snapshot the row was built
-# from). The preflight holds the inputs complete: every file the tests open takes its path from such a macro, a scratch
-# macro into the build directory, an argument or a listed caller (preflight.py's OPEN_SITES). An entry that cannot be
-# made soundly (an unmodelled relocation, a -D path outside both roots, an input missing) raises Uncomparable: the row
-# runs and nothing is recorded for it. A built row's entry also holds `build` (build_skip.py), by which the next table
-# may carry it without building it.
+# cmake's versions and the toolchain's two header directories; `link`, a digest of the binary's link line, its roots as
+# tokens, without the flags that only write a side file (AQ87), and `link_whole`, the whole line's, which an entry from
+# before AQ87 is compared by; `objects`, each object the binary links by its path from the build directory, with
+# compare_code.py's fingerprint of it (every section but the debug information's, every relocation and its target, the
+# external symbols, the roots as tokens); `inputs`, every source-tree path a `-D` of a linked target's build names,
+# hashed (a directory as each file's relative path and bytes, sorted); then `result`, `table` (where that result was
+# run) and `built_from` (the commit or snapshot the row was built from). The preflight holds the inputs complete: every
+# file the tests open takes its path from such a macro, a scratch macro into the build directory, an argument or a
+# listed caller (preflight.py's OPEN_SITES). An entry that cannot be made soundly (an unmodelled relocation, a -D path
+# outside both roots, an input missing) raises Uncomparable: the row runs and nothing is recorded for it. A built row's
+# entry also holds `build` (build_skip.py), by which the next table may carry it without building it.
 #
 # carry.py self-test: the decision on entries made for it, the inputs read from a flags.make made for it, the harness
 # digest on copies of the tools changed for it, and the fixed-length root; prints `carry self-test: passed` and exits 0,
@@ -26,6 +27,7 @@
 # (design §9.2), only when the judging code of the old tools and of these is the same; with `alone:`, the entries that
 # log's run alone caught by load marks alone flagged `alone` (AQ78).
 # carry.py root <directory> <name>: the path of a tree at ROOT_LENGTH characters there (AQ76), for a frozen copy.
+# carry.py merge <store> <store> <out>: two stores as one, the second's entry standing where both have one.
 import ast
 import hashlib
 import json
@@ -265,13 +267,88 @@ def run_inputs(build_dir, source_root, objects):
     return {path: path_digest(os.path.join(source_root, path)) for path in sorted(paths)}
 
 
-def make_entry(entry, kind, flag, seed, arguments, build_dir, source_root, binary, tools):
+def read_record(path, source_root, build_dir):
+    # What a run read, from its record (AQ95: tests/test/test.cpp's `<program>.inputs`, every read of an input through
+    # open_input or list_files, which the preflight holds every input site to): each file and listing in the source
+    # tree, as `[kind, path from the root, extension]`, sorted; a path in the build directory is the run's own scratch,
+    # left out. None when the record is missing, unfinished (no `complete`: the run ended before its summary), or names
+    # a path outside the tree, so the row is keyed on every input its -D paths name.
+    if not os.path.isfile(path):
+        return None
+    lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+    while lines and lines[-1] == "":
+        lines.pop()
+    if not lines or lines[-1] != "complete":
+        return None
+    root, build = os.path.abspath(source_root), os.path.abspath(build_dir)
+    items = set()
+    for line in lines[:-1]:
+        parts = line.split("\t")
+        if len(parts) not in (2, 3) or parts[0] not in ("file", "listing") or (parts[0] == "listing") != (len(parts) == 3) or not parts[1].startswith("/"):
+            return None
+        full = os.path.normpath(parts[1])
+        if full == build or full.startswith(build + os.sep):
+            continue
+        if not full.startswith(root + os.sep):
+            return None
+        items.add((parts[0], os.path.relpath(full, root), parts[2] if len(parts) == 3 else ""))
+    return [list(item) for item in sorted(items)]
+
+
+def recorded_inputs(items, source_root):
+    # Each recorded input's digest as it is now: a file by its bytes, a listing by every name in its directory and
+    # whether it is a directory (more than list_files keeps, so a name it would keep is never missed), either `missing`
+    # when it is not there, as it may not have been when the run read it.
+    digests = {}
+    for kind, relative, extension in items:
+        full = os.path.join(source_root, relative)
+        if kind == "file":
+            digests[f"file {relative}"] = hashlib.sha256(open(full, "rb").read()).hexdigest() if os.path.isfile(full) else "missing"
+        elif os.path.isdir(full):
+            names = sorted((entry.name, entry.is_dir(follow_symlinks=False)) for entry in os.scandir(full))
+            digests[f"listing {relative} {extension}"] = hashlib.sha256(json.dumps(names).encode()).hexdigest()
+        else:
+            digests[f"listing {relative} {extension}"] = "missing"
+    return digests
+
+
+def key_inputs(entry, previous, build_dir, source_root, objects):
+    # A row's inputs before its run: what its last run read, when that run's record was whole (AQ95); else every input
+    # the -D paths of what it links name.
+    if previous is not None and previous.get("opened") is not None:
+        return dict(entry, inputs=recorded_inputs(previous["opened"], source_root), opened=previous["opened"])
+    return dict(entry, inputs=run_inputs(build_dir, source_root, objects))
+
+
+def inputs_read(entry, record, build_dir, source_root):
+    # A row's inputs after its run, for the store: what its record says it read, or, with no whole record, every input
+    # its -D paths name.
+    items = read_record(record, source_root, build_dir)
+    if items is None:
+        return dict({name: value for name, value in entry.items() if name != "opened"}, inputs=run_inputs(build_dir, source_root, sorted(entry["objects"])))
+    return dict(entry, inputs=recorded_inputs(items, source_root), opened=items)
+
+
+# A link flag that only writes a file beside the binary, which nothing a suite runs reads: the linker's map (AQ85),
+# whose flag made 02-1's every row rerun as "link differs", every object alike (AQ87). Left out of the key's link line,
+# in each form CMake's `LINKER:` gives it: `-Xlinker -map -Xlinker <file>` (Apple's ld), `-Xlinker -Map=<file>` and the
+# `-Wl,` forms.
+_SIDE_FILES = re.compile(r'(?:^|\s)(?:-Xlinker\s+-map\s+-Xlinker\s+|-Xlinker\s+-Map=|-Wl,-map,|-Wl,-Map=)"?[^\s"]+\.map"?(?=\s|$)')
+
+
+def link_digest(line):
+    # The key's link: the link line's digest without its side files' flags.
+    return hashlib.sha256(_SIDE_FILES.sub("", line).encode()).hexdigest()
+
+
+def make_entry(entry, kind, flag, seed, arguments, build_dir, source_root, binary, tools, previous=None):
     objects = linked_objects(build_dir, binary)
     link = compare_code.link_line(build_dir, binary)
     if link is None:
         raise Uncomparable(f"no link line for {binary}")
-    return {"key": entry["key"], "kind": kind, "harness": harness_digest(), "edit": edit_digest(entry, flag), "seed": seed, "arguments": list(arguments), "environment": ENVIRONMENT, "toolchain": tools,
-            "link": hashlib.sha256(link.encode()).hexdigest(), "inputs": run_inputs(build_dir, source_root, objects), "objects": object_digests(build_dir, objects)}
+    made = {"key": entry["key"], "kind": kind, "harness": harness_digest(), "edit": edit_digest(entry, flag), "seed": seed, "arguments": list(arguments), "environment": ENVIRONMENT, "toolchain": tools,
+            "link": link_digest(link), "link_whole": hashlib.sha256(link.encode()).hexdigest(), "objects": object_digests(build_dir, objects)}
+    return key_inputs(made, previous, build_dir, source_root, objects)
 
 
 def decide(previous, current):
@@ -281,12 +358,47 @@ def decide(previous, current):
     for field in COMPARED:
         if previous.get(field) == current.get(field):
             continue
+        # An entry made before AQ87 holds the whole line's digest: alike when the whole lines are.
+        if field == "link" and "link_whole" not in previous and previous.get("link") == current.get("link_whole"):
+            continue
         if field in ("objects", "inputs"):
             before, after = previous.get(field, {}), current.get(field, {})
             changed = sorted(path for path in set(before) | set(after) if before.get(path) != after.get(path))
             return False, f"{field}: {len(changed)} differ, first {changed[0]}"
         return False, f"{field} differs"
     return True, f"alike in {', '.join(COMPARED)}"
+
+
+# The test framework's objects (`tests/test/`: test.cpp in its library, sanitizer_options.cpp in each suite), by their
+# path in a build directory: those the framework rule of 2026-10-27 lets differ (AQ97). A framework file not named here
+# makes its rows rerun.
+FRAMEWORK = re.compile(r"(?:^|/)tests/CMakeFiles/[^/]+\.dir/test/(?:test|sanitizer_options)\.cpp\.o$|(?:^|/)CMakeFiles/[^/]+\.dir/__/tests/test/sanitizer_options\.cpp\.o$")
+
+
+def framework_only(previous, current):
+    # Whether two entries differ in the framework's objects alone (AQ97): every other field alike, as `decide` holds
+    # them, the same objects linked, and each that differs the framework's. Such a row carries by the framework rule,
+    # unless it is its suite's sample or its edit is in the framework, which the harness decides.
+    if previous is None or set(previous.get("objects", {})) != set(current.get("objects", {})):
+        return False
+    if not decide(dict(previous, objects=current["objects"]), current)[0]:
+        return False
+    changed = [path for path in current["objects"] if previous["objects"][path] != current["objects"][path]]
+    return bool(changed) and all(FRAMEWORK.search(path) for path in changed)
+
+
+def framework_differs(previous, current):
+    # Whether any of the framework's objects differs between two entries of a row: its table then samples the suite.
+    return previous is not None and any(FRAMEWORK.search(path) and previous.get("objects", {}).get(path) != digest for path, digest in current.get("objects", {}).items())
+
+
+def catching(result):
+    # What caught a run, so a framework sample's catch is held to its last (AQ97): whether it was caught, each failing
+    # case by name, and whether it stopped (an assert, a crash, a sanitizer's report).
+    found = re.match(r"^CARRIED from .*? \(alike in [^)]*\): (.*)$", result, re.S)
+    body = found.group(1) if found else result
+    stopped = any(mark in body for mark in ("stop reason", "PYCO_SCRIPT_ASSERT", "AddressSanitizer", "runtime error"))
+    return caught(body), sorted(set(re.findall(r"FAIL (\S+)", body))), stopped
 
 
 # The marks of a catch that only load can make (CLAUDE.md, the second amendment of 2026-11-03; pass2_alone.py's too):
@@ -339,6 +451,20 @@ def load(path):
     # A store, by key and kind: {(key, kind): entry}.
     stored = json.load(open(path, encoding="utf-8"))
     return {(entry["key"], entry["kind"]): entry for entry in stored["entries"]}
+
+
+def merge(first, second, out):
+    # Two stores as one (the auditor, at 02-1b: a `rows:` run's store beside its table's): every entry of both by key
+    # and kind, the second's standing where both hold one; the header the second's.
+    entries = {}
+    header = {}
+    for path in (first, second):
+        stored = json.load(open(path, encoding="utf-8"))
+        header = {name: value for name, value in stored.items() if name != "entries"}
+        entries.update({(entry["key"], entry["kind"]): entry for entry in stored["entries"]})
+    json.dump(dict(header, entries=[entries[key] for key in sorted(entries)]), open(out, "w", encoding="utf-8"))
+    print(f"carry merge: {len(entries)} entries, {first} and {second}, into {out}")
+    return 0
 
 
 def alone_results(log):
@@ -414,6 +540,84 @@ def self_test():
             failures.append(f"{name} carried")
     if decide(None, base) != (False, "a new row"):
         failures.append("a row the store does not hold carried")
+    # AQ97: a row whose objects differ in the framework's alone carries by the framework rule; one differing in a
+    # library object too, or in another field, does not.
+    framed = changed(objects=dict(base["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t1", "tests/CMakeFiles/s.dir/test/sanitizer_options.cpp.o": "o1"}))
+    if not framework_only(framed, changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t2"}))):
+        failures.append("a row differing only in test.cpp.o is not framework-only")
+    if not framework_only(framed, changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/s.dir/test/sanitizer_options.cpp.o": "o2"}))):
+        failures.append("a row differing only in sanitizer_options.cpp.o is not framework-only")
+    for name, current in (("one differing in a library object too", changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t2", "pyco-script/libpyco_script.a(x.o)": "z"}))),
+                          ("one differing in its suite's object too", changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t2", "tests/CMakeFiles/t.dir/y.cpp.o": "z"}))),
+                          ("one differing in its edit too", changed(edit="f", objects=dict(framed["objects"], **{"tests/CMakeFiles/pyco-script-test.dir/test/test.cpp.o": "t2"}))),
+                          ("one alike in every object", framed),
+                          ("one linking another object", changed(objects=dict(framed["objects"], **{"tests/CMakeFiles/t.dir/w.cpp.o": "w"})))):
+        if framework_only(framed, current):
+            failures.append(f"{name} is framework-only")
+    # AQ95: a row keyed on what its last run read. A file added to a directory it listed reruns it, one added to another
+    # directory carries; an unfinished record, or one naming a path outside the tree, keys nothing; the run's scratch
+    # in the build directory is left out.
+    # AQ98: a run that finds PYCO_SCRIPT_INPUTS takes itself for a child and adds to that record, so the environment a
+    # table's suites run in must never set it, or no outermost run would make its own.
+    if any(name.startswith("PYCO_SCRIPT_") for name in ENVIRONMENT):
+        failures.append("the suites' fixed environment sets a PYCO_SCRIPT_ variable")
+    import tempfile
+    root = tempfile.mkdtemp(prefix="carry_inputs_test_")
+    try:
+        for name in ("corpus/a.pyco", "other/b.pyco", "build/debug/scratch/c.block"):
+            os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+            open(os.path.join(root, name), "w").write("x")
+        record = os.path.join(root, "build/debug/bin/t.inputs")
+        os.makedirs(os.path.dirname(record))
+        written = [f"listing\t{root}/corpus\t.pyco", f"file\t{root}/corpus/a.pyco", f"listing\t{root}/build/debug/scratch\t.block", f"file\t{root}/build/debug/scratch/c.block"]
+        open(record, "w").write("\n".join(written + ["complete"]) + "\n")
+        build = os.path.join(root, "build/debug")
+        made = inputs_read(changed(), record, build, root)
+        if made.get("opened") != [["file", "corpus/a.pyco", ""], ["listing", "corpus", ".pyco"]]:
+            failures.append(f"a run's record read as {made.get('opened')}")
+        before = key_inputs(changed(), made, build, root, [])
+        open(os.path.join(root, "other/d.pyco"), "w").write("y")
+        if not decide(made, key_inputs(changed(), made, build, root, []))[0]:
+            failures.append("a file added to a directory the run never listed made the row rerun")
+        open(os.path.join(root, "corpus/e.pyco"), "w").write("z")
+        after = key_inputs(changed(), made, build, root, [])
+        if decide(made, after)[0] or decide(before, after)[0]:
+            failures.append("a file added to a directory the run listed left the row carried")
+        open(os.path.join(root, "corpus/a.pyco"), "w").write("w")
+        os.remove(os.path.join(root, "corpus/e.pyco"))
+        if decide(made, key_inputs(changed(), made, build, root, []))[0]:
+            failures.append("a file the run read, changed, left the row carried")
+        open(record, "w").write("\n".join(written) + "\n")
+        unfinished = read_record(record, root, build)
+        open(record, "w").write("\n".join(written + ["file\t/elsewhere/f.pyco", "complete"]) + "\n")
+        if unfinished is not None or read_record(record, root, build) is not None or read_record(record + ".missing", root, build) is not None:
+            failures.append("an unfinished record, one naming a path outside the tree, or none, keyed a row")
+    finally:
+        shutil.rmtree(root)
+    if catching("FAIL a x | FAIL b y | stop reason = EXC_BREAKPOINT") != (True, ["a", "b"], True) or catching("CARRIED from t (alike in all): FAIL a x") != (True, ["a"], False) or catching("1 failed 0") != (False, [], False):
+        failures.append("catching names a run's failing cases and its stop wrongly")
+    # AQ87: the map's flag, in each form, changes no key, and any other flag does; an entry from before AQ87 holds the
+    # whole line's digest.
+    line = '/usr/bin/c++ -g -Wl,-search_paths_first "CMakeFiles/t.dir/a.cpp.o" -o <BUILD>/bin/t ../lib/x.a'
+    for mapped in ('/usr/bin/c++ -g -Wl,-search_paths_first -Xlinker -map -Xlinker <BUILD>/bin/t.map "CMakeFiles/t.dir/a.cpp.o" -o <BUILD>/bin/t ../lib/x.a',
+                   '/usr/bin/c++ -g -Wl,-search_paths_first -Xlinker -Map=<BUILD>/bin/t.map "CMakeFiles/t.dir/a.cpp.o" -o <BUILD>/bin/t ../lib/x.a',
+                   '/usr/bin/c++ -g -Wl,-search_paths_first -Wl,-Map=<BUILD>/bin/t.map "CMakeFiles/t.dir/a.cpp.o" -o <BUILD>/bin/t ../lib/x.a',
+                   '/usr/bin/c++ -g -Wl,-search_paths_first -Wl,-map,<BUILD>/bin/t.map "CMakeFiles/t.dir/a.cpp.o" -o <BUILD>/bin/t ../lib/x.a'):
+        if link_digest(mapped) != link_digest(line):
+            failures.append(f"a map's flag changed the link key: {mapped}")
+    for other in (line.replace("-g ", "-g -fsanitize=address "), line.replace("../lib/x.a", "../lib/y.a"), line.replace("<BUILD>/bin/t ", "<BUILD>/bin/t.map ")):
+        if link_digest(other) == link_digest(line):
+            failures.append(f"a flag that is no side file's left the link key alike: {other}")
+    def entry_of(text):
+        return changed(link=link_digest(text), link_whole=hashlib.sha256(text.encode()).hexdigest())
+    mapped = line.replace("-g ", "-g -Xlinker -map -Xlinker <BUILD>/bin/t.map ")
+    before = changed(link=hashlib.sha256(mapped.encode()).hexdigest())  # as 02-1's entries were made
+    if not decide(before, entry_of(mapped))[0]:
+        failures.append("an entry from before AQ87 with the same whole line did not carry")
+    if decide(before, entry_of(mapped.replace("-g ", "-g -O1 ")))[0]:
+        failures.append("an entry from before AQ87 with another whole line carried")
+    if not decide(entry_of(mapped), entry_of(line))[0] or decide(entry_of(line), entry_of(line.replace("-g ", "-g -O1 ")))[0]:
+        failures.append("an entry after AQ87 was not judged by its link line without the map")
     flags = ('CXX_DEFINES = -DPYCO_SCRIPT_DOCS_DIRECTORY=\\"/src/docs/language\\" -DPYCO_SCRIPT_RUNNER_SCRATCH=\\"/src/build/debug/tests\\" '
              '-DPYCO_SCRIPT_LIBRARY_MODULES=\\"core source\\" -DPYCO_SCRIPT_TEST_EXPECTS_ASSERTS=1 -DOUTSIDE=\\"/elsewhere/x\\"\n')
     try:
@@ -508,6 +712,20 @@ def self_test():
         failures.append("a carried catch recorded alone was listed again")
     if recordable(limited, False) or not recordable(limited, True) or not recordable(failed, False):
         failures.append("a catch by load marks alone was recorded while sharing, or not when alone, or a FAIL was not")
+    # merge: an entry in both takes the second's, and one in either alone stays.
+    import tempfile
+    directory = tempfile.mkdtemp(prefix="carry_merge_test_")
+    try:
+        paths = [os.path.join(directory, name) for name in ("first.json", "second.json", "out.json")]
+        json.dump({"table": "a", "entries": [dict(base, key="A", result="old"), dict(base, key="B", result="b")]}, open(paths[0], "w"))
+        json.dump({"table": "b", "entries": [dict(base, key="A", result="new"), dict(base, key="C", result="c")]}, open(paths[1], "w"))
+        merge(*paths)
+        merged = load(paths[2])
+        results = {key: entry["result"] for (key, _), entry in merged.items()}
+        if results != {"A": "new", "B": "b", "C": "c"} or json.load(open(paths[2]))["table"] != "b":
+            failures.append(f"the merged store held {results}")
+    finally:
+        shutil.rmtree(directory)
     # The fixed-length root (AQ76): two directories of other lengths give roots of one length; one too long is refused,
     # naming the length it needs.
     short, longer = fixed_root("/tmp/a", "tree0"), fixed_root("/tmp/" + "b" * 40, "generator0")
@@ -529,5 +747,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
     sys.exit(self_test())
 if __name__ == "__main__" and sys.argv[1:2] == ["restamp"] and len(sys.argv) in (5, 6):
     sys.exit(restamp(*sys.argv[2:5], *[argument[6:] for argument in sys.argv[5:] if argument.startswith("alone:")]))
+if __name__ == "__main__" and sys.argv[1:2] == ["merge"] and len(sys.argv) == 5:
+    sys.exit(merge(*sys.argv[2:5]))
 if __name__ == "__main__" and sys.argv[1:2] == ["root"] and len(sys.argv) == 4:
     print(fixed_root(sys.argv[2], sys.argv[3]))

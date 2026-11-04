@@ -205,9 +205,10 @@ namespace pyco_script
             case type_kind_t::signature:
             case type_kind_t::results:
             case type_kind_t::structure:
+            case type_kind_t::distinct:
                 break;
             }
-            PYCO_SCRIPT_ASSERT(false, "folding is of scalar types");
+            PYCO_SCRIPT_ASSERT(false, "folding is of scalar types, a distinct type's on its representation");
             return core::scalar_kind_t::boolean;
         }
 
@@ -345,7 +346,9 @@ namespace pyco_script
 
         bool _is_finite(type_t type, uint64_t bits)
         {
-            return !is_float(type) || core::is_finite(_kind(type), bits);
+            // A constant's type is a built-in: a distinct type's constants fold on its representation (005/02 R4).
+            bool floating = same(type, TYPE_FLOAT32) || same(type, TYPE_FLOAT64);
+            return !floating || core::is_finite(_kind(type), bits);
         }
 
         // ---- conversions --------------------------------------------------------------------------------------------

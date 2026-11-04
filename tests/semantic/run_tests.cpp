@@ -48,11 +48,39 @@ static void built_in_types_have_fixed_handles(test::context_t *context)
     }
     PYCO_SCRIPT_CHECK(context, _named(context, &table, semantic::TYPE_INT32, "int") && _named(context, &table, semantic::TYPE_FLOAT32, "float"));
     PYCO_SCRIPT_CHECK(context, _named(context, &table, semantic::TYPE_FLOAT64, "float64") && _named(context, &table, semantic::TYPE_UNTYPED_INTEGER, "untyped integer"));
-    PYCO_SCRIPT_CHECK(context, semantic::is_integer(semantic::TYPE_UINT64) && !semantic::is_signed(semantic::TYPE_UINT8) && semantic::is_signed(semantic::TYPE_INT64));
-    PYCO_SCRIPT_CHECK(context, semantic::is_float(semantic::TYPE_FLOAT64) && !semantic::is_numeric(semantic::TYPE_BOOL) && semantic::is_scalar(semantic::TYPE_BOOL));
-    PYCO_SCRIPT_CHECK(context, semantic::is_untyped(semantic::TYPE_UNTYPED_FLOAT) && !semantic::is_scalar(semantic::TYPE_UNTYPED_INTEGER) && !semantic::is_integer(semantic::TYPE_ERROR));
-    PYCO_SCRIPT_CHECK_EQUAL(context, semantic::bit_width(semantic::TYPE_INT16), 16u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, semantic::bit_width(semantic::TYPE_FLOAT64), 64u);
+    PYCO_SCRIPT_CHECK(context, semantic::is_integer(&table, semantic::TYPE_UINT64) && !semantic::is_signed(&table, semantic::TYPE_UINT8) && semantic::is_signed(&table, semantic::TYPE_INT64));
+    PYCO_SCRIPT_CHECK(context, semantic::is_float(&table, semantic::TYPE_FLOAT64) && !semantic::is_numeric(&table, semantic::TYPE_BOOL) && semantic::is_scalar(&table, semantic::TYPE_BOOL));
+    PYCO_SCRIPT_CHECK(context, semantic::is_untyped(&table, semantic::TYPE_UNTYPED_FLOAT) && !semantic::is_scalar(&table, semantic::TYPE_UNTYPED_INTEGER) && !semantic::is_integer(&table, semantic::TYPE_ERROR));
+    PYCO_SCRIPT_CHECK_EQUAL(context, semantic::bit_width(&table, semantic::TYPE_INT16), 16u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, semantic::bit_width(&table, semantic::TYPE_FLOAT64), 64u);
+    _destroy(&table);
+}
+
+static void distinct_types_are_nominal_over_their_representation(test::context_t *context)
+{
+    // A distinct type is one type per definition, named by it, over its base; its representation follows the bases to
+    // a built-in or a struct, through a distinct of a distinct (005/02 R4). The predicates are never asked of it.
+    semantic::type_table_t table = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, semantic::add_built_in_types(&table));
+    semantic::type_t meters = {0};
+    semantic::type_t again = {0};
+    semantic::type_t seconds = {0};
+    semantic::type_t steps = {0};
+    semantic::type_t point = {0};
+    semantic::type_t pose = {0};
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_distinct(&table, 20, semantic::TYPE_FLOAT32, core::text("meters"), &meters));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_distinct(&table, 20, semantic::TYPE_FLOAT32, core::text("meters"), &again));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_distinct(&table, 21, semantic::TYPE_FLOAT32, core::text("seconds"), &seconds));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_distinct(&table, 22, meters, core::text("steps"), &steps));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_structure(&table, 23, core::text("point"), &point));
+    PYCO_SCRIPT_REQUIRE(context, semantic::intern_distinct(&table, 24, point, core::text("pose"), &pose));
+    PYCO_SCRIPT_CHECK(context, semantic::same(meters, again) && !semantic::same(meters, seconds) && !semantic::same(meters, semantic::TYPE_FLOAT32));
+    PYCO_SCRIPT_CHECK(context, semantic::is_distinct(&table, meters) && !semantic::is_distinct(&table, point) && !semantic::is_distinct(&table, semantic::TYPE_FLOAT32));
+    PYCO_SCRIPT_CHECK(context, semantic::distinct_symbol(&table, steps) == 22 && semantic::same(semantic::distinct_base(&table, steps), meters));
+    PYCO_SCRIPT_CHECK(context, semantic::same(semantic::representation(&table, steps), semantic::TYPE_FLOAT32) && semantic::same(semantic::representation(&table, pose), point));
+    PYCO_SCRIPT_CHECK(context, semantic::same(semantic::representation(&table, semantic::TYPE_INT8), semantic::TYPE_INT8) && semantic::same(semantic::representation(&table, point), point));
+    PYCO_SCRIPT_CHECK(context, _named(context, &table, meters, "meters") && _named(context, &table, steps, "steps") && _named(context, &table, pose, "pose"));
+    PYCO_SCRIPT_CHECK(context, !semantic::is_untyped(&table, meters) && semantic::is_float(&table, semantic::representation(&table, steps)));
     _destroy(&table);
 }
 
@@ -147,6 +175,7 @@ static void features_follow_the_roadmap(test::context_t *context)
 static const test::case_t CASES[] = {
     {"built_in_types_have_fixed_handles", built_in_types_have_fixed_handles},
     {"composite_types_are_interned_once", composite_types_are_interned_once},
+    {"distinct_types_are_nominal_over_their_representation", distinct_types_are_nominal_over_their_representation},
     {"features_follow_the_roadmap", features_follow_the_roadmap},
     {"constants_fold_to_03s_values", constants_fold_to_03s_values},
     {"module_level_diagnostics_stand_where_they_must", module_level_diagnostics_stand_where_they_must},
@@ -227,6 +256,8 @@ static const test::case_t CASES[] = {
     {"receivers_and_members_are_checked", receivers_and_members_are_checked},
     {"receivers_are_exclusive", receivers_are_exclusive},
     {"method_warnings_follow_r8", method_warnings_follow_r8},
+    {"aliases_are_their_targets", aliases_are_their_targets},
+    {"distinct_types_are_their_own", distinct_types_are_their_own},
 };
 
 int main(int argument_count, char **arguments)

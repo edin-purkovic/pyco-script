@@ -865,6 +865,10 @@ namespace pyco_script
                 {
                     PYCO_SCRIPT_ASSERT(a < frame && pc[1] < net.memory_size, "a register inside the frame and a slot inside its memory (005/01 R17)");
                 }
+                else if constexpr (F == format_t::memory_field)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && registers[b] != 0, "registers inside the frame, and a reference a slot's address (005/01 R22)");
+                }
                 else if constexpr (F == format_t::memory_copy || F == format_t::memory_zero || F == format_t::memory_constant || F == format_t::memory_compare)
                 {
                     PYCO_SCRIPT_ASSERT(a < frame && (F != format_t::memory_copy || b < frame) && (F != format_t::memory_compare || (b < frame && c < frame)), "registers inside the frame (08 R1's 5)");
@@ -1195,6 +1199,14 @@ namespace pyco_script
         memset(reinterpret_cast<uint8_t *>(registers[_a(word)]), 0, bytecode::record_layout(context->program, pc[1] >> 8).size); \
         pc += _WORDS<format_t::memory_zero, page_t::extended>;                                                                       \
         PYCO_SCRIPT_VM_NEXT();                                                                                                       \
+    }
+// A field's reference: its reference plus the offset, which the verifier holds to begin a record field (005/01 R22a).
+#define PYCO_SCRIPT_VM_BODY_memory_field(format, page, result, operands, evaluation, kind, other)               \
+    {                                                                                                         \
+        _check<format_t::memory_field, page_t::extended, type_class_t::none>(net, pc, registers);              \
+        registers[_a(word)] = registers[_b(word)] + pc[1];                                                     \
+        pc += _WORDS<format_t::memory_field, page_t::extended>;                                               \
+        PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 // `==` and `!=` are one format; the row's own code, the first word's top byte on the extended page, tells them apart.
 #define PYCO_SCRIPT_VM_BODY_memory_compare(format, page, result, operands, evaluation, kind, other)                                                                                 \

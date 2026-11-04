@@ -5,10 +5,10 @@
 # the generator's column), an entry of all of them with the result; and the next table, given that store, builds each
 # row as it always does, makes the entry again, and runs only a row whose entry differs. Nothing here runs a suite.
 #
-# An entry: `key`, `kind`; `harness`, a digest of the code that judges a run (reversions.py, carry.py, compare_code.py);
+# An entry: `key`, `kind`; `harness`, a digest of the code that makes and judges a stored result (JUDGING, below);
 # `edit`, a digest of the row as the harness applies it; `seed` and `arguments`, the suite's command line past its
-# binary; `environment`, the fixed one every suite runs in; `toolchain`, the compiler's, the SDK's and macOS's
-# versions; `link`, a digest of the binary's link line, its roots as tokens; `objects`, each object the
+# binary; `environment`, the fixed one every suite and build runs in; `toolchain`, the compiler's, the SDK's, macOS's and
+# cmake's versions and the toolchain's two header directories; `link`, a digest of the binary's link line, its roots as tokens; `objects`, each object the
 # binary links by its path from the build directory, with compare_code.py's fingerprint of it (every section but the
 # debug information's, every relocation and its target, the external symbols, the roots as tokens); `inputs`, every
 # source-tree path a `-D` of a linked target's build names, hashed (a directory as each file's relative path and bytes,
@@ -16,14 +16,22 @@
 # from). The preflight holds the inputs complete: every file the tests open takes its path from such a macro, a scratch
 # macro into the build directory, an argument or a listed caller (preflight.py's OPEN_SITES). An entry that cannot be
 # made soundly (an unmodelled relocation, a -D path outside both roots, an input missing) raises Uncomparable: the row
-# runs and nothing is recorded for it.
+# runs and nothing is recorded for it. A built row's entry also holds `build` (build_skip.py), by which the next table
+# may carry it without building it.
 #
-# carry.py self-test: the decision on entries made for it, and the inputs read from a flags.make made for it; prints
-# `carry self-test: passed` and exits 0, or names what failed and exits 1.
+# carry.py self-test: the decision on entries made for it, the inputs read from a flags.make made for it, the harness
+# digest on copies of the tools changed for it, and the fixed-length root; prints `carry self-test: passed` and exits 0,
+# or names what failed and exits 1.
+# carry.py restamp <store> <old tools> <out> [alone:<log>]: an older store's entries given the narrowed harness digest
+# (design §9.2), only when the judging code of the old tools and of these is the same; with `alone:`, the entries that
+# log's run alone caught by load marks alone flagged `alone` (AQ78).
+# carry.py root <directory> <name>: the path of a tree at ROOT_LENGTH characters there (AQ76), for a frozen copy.
+import ast
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -42,9 +50,34 @@ COMPARED = ("harness", "edit", "seed", "arguments", "environment", "toolchain", 
 # binary or its runtimes read.
 ENVIRONMENT = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.path.expanduser("~"), "LC_ALL": "C", "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "MallocNanoZone": "0"}
 
-# The code that judges a run: a stored result is the verdict this code made (AQ72's ruling 3c). The rows files are
-# the edit's.
-HARNESS = ("reversions.py", "carry.py", "compare_code.py")
+# The code that makes and judges a stored result (design §9.2, the auditor's ruling at 01-3), by file: the module-level
+# functions and assignments whose AST the harness digest holds. A stored result is the text one run's `running()`
+# returned (`suite`, through run_row's lambda, `fuzz` and `generated`), which `caught` judges; everything else in the
+# harness runs again at every table and stores nothing (which rows go to pass 2, the tallies, the bases, the carry, the
+# store, record mode, build_skip.py), so a change there can only make a row run that could have carried. A ctest row
+# always runs and stores nothing, so `ctest` is not here.
+JUDGING = {"reversions.py": ("suite", "suite_arguments", "row_running", "fuzz", "generated", "reap", "SEED", "FUZZ_ITERATIONS"),
+           "carry.py": ("caught", "CAUGHT", "_GREW", "growth_lines", "ENVIRONMENT")}
+# The module-level names the judging code reaches that shape no result, each with its reason. The self-test holds that
+# every name it reaches is in one list or the other, so a helper `suite` comes to call is classified before it carries.
+NOT_JUDGING = {"reversions.py": {"record_times": "writes the case-times file alone", "TIMES": "the case-times file", "who": "a log line's worker tag",
+                                 "mode": "which process this is", "work": "the worker's tree, set per worker"},
+               "carry.py": {}}
+# Judged code moved into a function of its own since an older harness (AQ79): the name, and where its body was, a
+# function and the one lambda in it, so a restamp compares the body where it now is with where it was.
+MOVED = {"row_running": ("reversions.py", "run_row")}
+# The whole-file digest's files, before §9.2: what a restamp recognises in an older store.
+WHOLE_FILES = ("reversions.py", "carry.py", "compare_code.py")
+
+# Every tree a table or a long fuzz builds sits at a path of this length (AQ76): ASan's global descriptors hold the
+# source path, padded by an amount its length sets, so a sanitize object compares alike across tables only when its
+# tree's root has the same length. The path is the directory and the tree's name, padded with `_`.
+ROOT_LENGTH = 200
+
+# cmake and ctest by their paths, found once from the session's PATH: the builds run in ENVIRONMENT, whose PATH has
+# neither (design §9.1).
+CMAKE = shutil.which("cmake") or "/Applications/CMake.app/Contents/bin/cmake"
+CTEST = shutil.which("ctest") or "/Applications/CMake.app/Contents/bin/ctest"
 
 
 class Uncomparable(Exception):
@@ -53,18 +86,95 @@ class Uncomparable(Exception):
     pass
 
 
-def harness_digest():
-    here = os.path.dirname(os.path.abspath(__file__))
-    return hashlib.sha256(b"".join(hashlib.sha256(open(os.path.join(here, name), "rb").read()).digest() for name in HARNESS)).hexdigest()
+def _top_level(path):
+    # A module's top-level functions and assignments by name, each name's nodes in order; an import is no definition.
+    names = {}
+    for node in ast.parse(open(path, encoding="utf-8").read()).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.setdefault(node.name, []).append(node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                for name in ast.walk(target):
+                    if isinstance(name, ast.Name):
+                        names.setdefault(name.id, []).append(node)
+    return names
+
+
+def harness_digest(here=None):
+    # The judging code's AST, without line numbers, so a comment, a blank line or a function moved leaves it alike.
+    here = here or os.path.dirname(os.path.abspath(__file__))
+    parts = []
+    for name, symbols in sorted(JUDGING.items()):
+        found = _top_level(os.path.join(here, name))
+        for symbol in symbols:
+            parts.append([name, symbol, [ast.dump(node, include_attributes=False) for node in found.get(symbol, [])]])
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def _moved_digest(here=None):
+    # The judging code with every MOVED name's lambda in place of its function: in an older harness that lambda is in
+    # its old host's body; in this one, in the function it moved to. Equal digests mean the same code, moved.
+    here = here or os.path.dirname(os.path.abspath(__file__))
+    parts = []
+    for name, symbols in sorted(JUDGING.items()):
+        found = _top_level(os.path.join(here, name))
+        for symbol in symbols:
+            nodes = found.get(symbol, [])
+            if symbol in MOVED:
+                host_file, host = MOVED[symbol]
+                holder = nodes or _top_level(os.path.join(here, host_file)).get(host, [])
+                nodes = [inner for node in holder for inner in ast.walk(node) if isinstance(inner, ast.Lambda)][:1]
+            parts.append([name, symbol, [ast.dump(node, include_attributes=False) for node in nodes]])
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def whole_file_digest(here):
+    # The harness digest before §9.2: the three files' bytes.
+    return hashlib.sha256(b"".join(hashlib.sha256(open(os.path.join(here, name), "rb").read()).digest() for name in WHOLE_FILES)).hexdigest()
+
+
+def judging_unlisted(here=None):
+    # Every module-level name the judging code reaches, through `carry.X` into carry.py too, that neither list names.
+    here = here or os.path.dirname(os.path.abspath(__file__))
+    modules = {name: _top_level(os.path.join(here, name)) for name in JUDGING}
+    aliases = {"carry": "carry.py"}
+    seen, pending, unlisted = set(), [(name, symbol) for name, symbols in JUDGING.items() for symbol in symbols], []
+    while pending:
+        name, symbol = pending.pop()
+        if (name, symbol) in seen or symbol not in modules[name]:
+            continue
+        seen.add((name, symbol))
+        if symbol not in JUDGING[name] and symbol not in NOT_JUDGING[name]:
+            unlisted.append(f"{name}: {symbol}")
+        if symbol in NOT_JUDGING[name]:
+            continue
+        for node in modules[name][symbol]:
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Attribute) and isinstance(inner.value, ast.Name) and inner.value.id in aliases:
+                    pending.append((aliases[inner.value.id], inner.attr))
+                elif isinstance(inner, ast.Name) and inner.id in modules[name]:
+                    pending.append((name, inner.id))
+    return sorted(set(unlisted))
+
+
+def fixed_root(directory, name):
+    # A tree's root at ROOT_LENGTH characters (AQ76), from the directory's real path, the one the compiler sees.
+    base = os.path.join(os.path.realpath(directory), name)
+    if len(base) > ROOT_LENGTH:
+        raise SystemExit(f"a tree's root must be at most {ROOT_LENGTH} characters (AQ76), and {base} is {len(base)}: give a scratch directory of at most {ROOT_LENGTH - len(name) - 1} characters")
+    return base + "_" * (ROOT_LENGTH - len(base))
 
 
 def toolchain():
-    # What builds and runs every binary: clang's version line, the SDK's version, macOS's version and build. The C++
-    # library is linked dynamically, so an update of the system changes what runs and no object.
+    # What builds and runs every binary: clang's version line, the SDK's version, macOS's version and build, cmake's
+    # version, and the SDK's and the compiler's resource directory, whose headers a depfile lists and build_skip.py
+    # leaves out of its hashes (design §9.1). The C++ library is linked dynamically, so an update of the system changes
+    # what runs and no object.
     def output(command):
-        return subprocess.run(command, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(command, capture_output=True, text=True, env=ENVIRONMENT).stdout.strip()
     return {"clang": output(["xcrun", "clang", "--version"]).split("\n")[0], "sdk": output(["xcrun", "--show-sdk-version"]),
-            "macos": output(["sw_vers", "-productVersion"]) + " " + output(["sw_vers", "-buildVersion"])}
+            "macos": output(["sw_vers", "-productVersion"]) + " " + output(["sw_vers", "-buildVersion"]), "cmake": output([CMAKE, "--version"]).split("\n")[0],
+            "sdk_path": os.path.realpath(output(["xcrun", "--show-sdk-path"])), "resource_dir": os.path.realpath(output(["/usr/bin/c++", "-print-resource-dir"]))}
 
 
 def edit_digest(entry, flag):
@@ -177,6 +287,33 @@ def decide(previous, current):
     return True, f"alike in {', '.join(COMPARED)}"
 
 
+# The marks of a catch that only load can make (CLAUDE.md, the second amendment of 2026-11-03; pass2_alone.py's too):
+# a time limit's, the engine's watchdog, a stop by SIGALRM or SIGKILL, a run that ended without its summary.
+LOAD_MARKS = ("past its", "passed its time limit", "TIMED OUT", "ENDED BY THE ENGINE'S WATCHDOG", "SIGALRM", "SIGKILL", "ENDED WITHOUT ITS SUMMARY")
+
+
+def load_only(result):
+    # Whether a result is a catch whose every mark is a load mark (AQ78): each FAIL the case a time limit ended, every
+    # stop a SIGALRM or a SIGKILL, and no assert, sanitizer report or runtime error. Such a catch reruns alone.
+    found = re.match(r"^CARRIED from .*? \(alike in ([^)]*)\): (.*)$", result, re.S)
+    body = found.group(2) if found else result
+    # A carried result its table recorded alone (`alone: true`, said in its line) was rerun alone already.
+    if found and "recorded alone" in found.group(1):
+        return False
+    if not caught(body) or not any(mark in body for mark in LOAD_MARKS):
+        return False
+    limited = set(re.findall(r"case (\S+) passed its time limit", body)) | set(re.findall(r"case (\S+) [^|]*?past its", body))
+    fails = set(re.findall(r"FAIL (\S+)", body))
+    stops = re.findall(r"stop reason = ([^*(]+)", body)
+    others = (fails - limited) or [stop for stop in stops if "SIGALRM" not in stop and "SIGKILL" not in stop] or any(mark in body for mark in ("PYCO_SCRIPT_ASSERT", "runtime error", "AddressSanitizer"))
+    return not others
+
+
+def recordable(result, alone):
+    # A result the store may keep: any but a catch by load marks alone, unless the run had the machine alone (AQ78).
+    return alone or not load_only(result)
+
+
 # A result's marks of a catch, as reversions.py has always read them.
 CAUGHT = ("FAIL ", "stop reason", "PYCO_SCRIPT_ASSERT", "runtime error", "TIMED OUT", "AddressSanitizer", "ENDED BY THE ENGINE'S WATCHDOG")
 _GREW = re.compile(r": (.*) grew ([0-9.]+) times for 8 times the items \(([0-9.]+) s\)$")
@@ -200,6 +337,53 @@ def load(path):
     # A store, by key and kind: {(key, kind): entry}.
     stored = json.load(open(path, encoding="utf-8"))
     return {(entry["key"], entry["kind"]): entry for entry in stored["entries"]}
+
+
+def alone_results(log):
+    # The rows a table run alone caught by load marks alone, by key and kind, from its log: what a restamp may flag
+    # `alone` (AQ78), citing that log.
+    found = {}
+    for line in open(log, encoding="utf-8", errors="replace"):
+        match = re.match(r"^\S+ \S+ (?:\[\w+ \d+\] )?ROW (\S+) .*? \((pass 1|fuzz)\): (.*)$", line.rstrip("\n"))
+        if match and load_only(match.group(3)):
+            found[(match.group(1), "fuzz@sanitize" if match.group(2) == "fuzz" else "pass1@")] = match.group(3)
+    return found
+
+
+def restamp(store, old_tools, out, alone_log=None):
+    # The switch from the whole-file digest to JUDGING's (design §9.2): each entry stamped with the old tools' whole-file
+    # digest takes the new digest, only when the judging code is the same in both copies, so every verdict the old
+    # tools made is the one these make on the same output. The toolchain's new fields are filled from this machine only
+    # when the entry's clang, SDK and macOS versions are this machine's.
+    if _moved_digest(old_tools) != _moved_digest():
+        print(f"carry restamp: the judging code differs between {old_tools} and these tools, so nothing is restamped")
+        return 1
+    whole = whole_file_digest(old_tools)
+    now = harness_digest()
+    tools = toolchain()
+    data = json.load(open(store, encoding="utf-8"))
+    stamped = filled = 0
+    # The catches a run alone already confirmed (`alone:<its log>`): each entry whose key and kind it ran, caught by
+    # load marks alone there, flagged `alone`, citing the log; nothing else.
+    confirmed = alone_results(alone_log) if alone_log else {}
+    flagged = []
+    for entry in data["entries"]:
+        kind = "fuzz@sanitize" if entry["kind"] == "fuzz@sanitize" else entry["kind"].split("@")[0] + "@"
+        if (entry["key"], kind) in confirmed and load_only(entry.get("result", "")):
+            entry["alone"] = True
+            entry["alone_from"] = os.path.abspath(alone_log)
+            flagged.append(f"{entry['key']} ({entry['kind']})")
+        if entry.get("harness") != whole:
+            continue
+        entry["harness"] = now
+        stamped += 1
+        held = entry.get("toolchain", {})
+        if all(held.get(field) == tools[field] for field in ("clang", "sdk", "macos")) and set(held) == {"clang", "sdk", "macos"}:
+            entry["toolchain"] = tools
+            filled += 1
+    json.dump(data, open(out, "w", encoding="utf-8"))
+    print(f"carry restamp: {stamped} of {len(data['entries'])} entries restamped from {whole[:16]} to {now[:16]} (the judging code alike in both copies), {filled} given this toolchain's new fields; flagged alone from {alone_log or 'no log'}: {', '.join(flagged) or 'none'}; {out}")
+    return 0
 
 
 def self_test():
@@ -257,6 +441,82 @@ def self_test():
         failures.append(f"a catch with its growth lines was judged {caught(with_lines)}")
     if caught("CARRIED from /t (alike in edit): " + passed) or not caught("CARRIED from /t (alike in edit): " + failed):
         failures.append("a carried result was not judged as its stored result")
+    # The narrowed harness digest (design §9.2), on copies of the tools: a judged function's change or SEED's changes it;
+    # a comment, a function moved, or a change to the carry's own code does not; every name the judging code reaches is
+    # listed.
+    import tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    unlisted = judging_unlisted()
+    if unlisted:
+        failures.append(f"names the judging code reaches that neither list names: {', '.join(unlisted)}")
+    copies = tempfile.mkdtemp(prefix="carry_self_test_")
+    for name in WHOLE_FILES:
+        shutil.copyfile(os.path.join(here, name), os.path.join(copies, name))
+    original = harness_digest(copies)
+    if original != harness_digest():
+        failures.append("the copies' digest is not the tools'")
+    text = open(os.path.join(copies, "reversions.py"), encoding="utf-8").read()
+
+    def edited(old, new, name="reversions.py"):
+        source = text if name == "reversions.py" else open(os.path.join(here, name), encoding="utf-8").read()
+        if source.count(old) != 1:
+            failures.append(f"the self-test's edit {old[:40]!r} is not in {name} once")
+            return original
+        open(os.path.join(copies, name), "w", encoding="utf-8").write(source.replace(old, new))
+        digest = harness_digest(copies)
+        shutil.copyfile(os.path.join(here, name), os.path.join(copies, name))
+        return digest
+    if edited('"TIMED OUT at the suite\'s 300 s limit"', '"TIMED OUT at the suite\'s 301 s limit"') == original:
+        failures.append("a change to suite() left the digest alike")
+    if edited("SEED = 20261025\n", "SEED = 20261026\n") == original:
+        failures.append("a change to SEED left the digest alike")
+    if edited("def suite_arguments(", "# a comment\ndef suite_arguments(") != original:
+        failures.append("a comment above suite_arguments changed the digest")
+    if edited("def merge_store():\n", "def merge_store():\n    pass\n") != original:
+        failures.append("a change to merge_store changed the digest")
+    if edited('CAUGHT = ("FAIL' + ' ", ', 'CAUGHT = ("FAIL' + '  ", ', name="carry.py") == original:
+        failures.append("a change to carry.CAUGHT left the digest alike")
+    if edited("def decide(previous, current):\n", "def decide(previous, current):\n    pass\n", name="carry.py") != original:
+        failures.append("a change to carry.decide changed the digest")
+    # AQ79: the row's run, moved from run_row's lambda into row_running, restamps alike: an older harness's form made
+    # from this one (the function gone, its lambda back in run_row) gives the same moved digest, though not the same
+    # harness digest.
+    lambda_text = 'lambda: suite(entry["suite"], preset=entry["preset"], growth=growth, row_key=entry["key"])'
+    definition = 'def row_running(entry, growth):\n    return ' + lambda_text + '\n\n'
+    if text.count(definition) != 1 or text.count("row_running(entry, growth), originals)") != 1:
+        failures.append("the self-test's older form of run_row cannot be made from reversions.py")
+    else:
+        older = text.replace(definition, "").replace("row_running(entry, growth), originals)", lambda_text + ", originals)")
+        open(os.path.join(copies, "reversions.py"), "w", encoding="utf-8").write(older)
+        if _moved_digest(copies) != _moved_digest() or harness_digest(copies) == harness_digest():
+            failures.append("the row's run moved into row_running did not restamp alike, or the harness digest did not see the move")
+        shutil.copyfile(os.path.join(here, "reversions.py"), os.path.join(copies, "reversions.py"))
+    shutil.rmtree(copies)
+    # AQ78: a catch by load marks alone is listed and not recorded; a FAIL catch, a time limit beside another FAIL, an
+    # ASan stop and a pass are not listed.
+    limited = "FAIL each_rule_rejects_what_breaks_it_alone pyco-script-bytecode-tests: case each_rule_rejects_what_breaks_it_alone passed its time limit, so the run ends (--case-seconds=N) (62 s)"
+    killed = "* thread #1, queue = 'com.apple.main-thread', stop reason = signal SIGKILL (31 s)"
+    for name, result, expected in (("a time limit's catch", limited, True), ("a SIGKILL's stop", killed, True), ("a FAIL", failed, False),
+                                   ("a time limit beside another FAIL", "FAIL other_case " + limited, False), ("a pass", passed, False),
+                                   ("an ASan stop", "* thread #1, queue = 'com.apple.main-thread', stop reason = Heap buffer overflow (2 s)", False),
+                                   ("a carried time limit's catch", "CARRIED from /t (alike in edit): " + limited, True)):
+        if load_only(result) != expected:
+            failures.append(f"{name} was {'not ' if expected else ''}taken as load marks alone")
+    if load_only("CARRIED from /t (alike in edit; recorded alone): " + limited):
+        failures.append("a carried catch recorded alone was listed again")
+    if recordable(limited, False) or not recordable(limited, True) or not recordable(failed, False):
+        failures.append("a catch by load marks alone was recorded while sharing, or not when alone, or a FAIL was not")
+    # The fixed-length root (AQ76): two directories of other lengths give roots of one length; one too long is refused,
+    # naming the length it needs.
+    short, longer = fixed_root("/tmp/a", "tree0"), fixed_root("/tmp/" + "b" * 40, "generator0")
+    if len(short) != ROOT_LENGTH or len(longer) != ROOT_LENGTH or not short.startswith(os.path.realpath("/tmp/a") + "/tree0"):
+        failures.append(f"the fixed roots were {len(short)} and {len(longer)} characters")
+    try:
+        fixed_root("/tmp/" + "c" * ROOT_LENGTH, "tree0")
+        failures.append("a directory too long for the fixed root was taken")
+    except SystemExit as refusal:
+        if f"at most {ROOT_LENGTH} characters" not in str(refusal) or f"at most {ROOT_LENGTH - 6} characters" not in str(refusal):
+            failures.append(f"the refusal did not name the length it needs: {refusal}")
     for failure in failures:
         print(f"carry self-test: FAILED: {failure}")
     print("carry self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
@@ -265,3 +525,7 @@ def self_test():
 
 if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
     sys.exit(self_test())
+if __name__ == "__main__" and sys.argv[1:2] == ["restamp"] and len(sys.argv) in (5, 6):
+    sys.exit(restamp(*sys.argv[2:5], *[argument[6:] for argument in sys.argv[5:] if argument.startswith("alone:")]))
+if __name__ == "__main__" and sys.argv[1:2] == ["root"] and len(sys.argv) == 4:
+    print(fixed_root(sys.argv[2], sys.argv[3]))

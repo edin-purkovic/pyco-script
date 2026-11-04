@@ -1,9 +1,10 @@
 // tests/codegen/limit_tests.cpp - the limits codegen meets (plans/003 07 R9, R14), each at its number, at the name
 // diagnostics.md gives it: E9909 for values live at once, a call's window over them, a window above registers freed
-// below it, and a loop's step; E9910 for parameters, and results
-// with write-backs; E9912 and E9913 through the builder's maxima set small; that codegen never reaches a function left
-// unbuilt; and its stack at the nesting limit. Each program at its number is generated and runs alike on bytecode; one
-// past it is limited, and nothing is emitted.
+// below it, and a loop's step; E9910 for parameters, and results with write-backs; E9912 and E9913 through the
+// builder's maxima set small; that codegen never reaches a function left unbuilt; its stack at the nesting limit; and
+// E9916 for frame memory and E9917 for struct values live at once, which a function's length alone never meets
+// (plans/005-data 01 R19, AQ83). Each program at its number is generated and runs alike on bytecode; one past it is
+// limited, and nothing is emitted.
 
 #include "programs.h"
 
@@ -437,4 +438,140 @@ void codegen_stack_at_the_nesting_limit(test::context_t *context)
         }
     }
     printf("pyco-script-codegen-tests: codegen's deepest stack at the nesting limit: %zu bytes (`%.*s`)\n", most, static_cast<int>(strcspn(deepest, "\n")), deepest);
+}
+
+// `wide`, after `point`: `count` struct locals, each built in its own slot by its literal (AQ82) and read only after
+// the last is made, so all are live at once (plans/005-data 01 R19). With `field`, p0 is a line, whose first point is
+// passed on by its reference, one field target more (R22a); its slot is a line's, which no point takes, since each
+// record has its own free list.
+static bool _write_structs_live(core::string_builder_t *out, uint32_t count, bool field)
+{
+    bool written = core::append(out, core::text(field ? "point :: struct { x int }\nline :: struct { from point, to point }\nwide :: function() int {\n    p0 := line{}\n" : "point :: struct { x int }\n\nwide :: function() int {\n"));
+    for (uint32_t index = field ? 1 : 0; index < count && written; index++)
+    {
+        written = _append_number(out, "    p", index, " := point{}\n");
+    }
+    written = written && core::append(out, core::text(field ? "    total := first(p0.from)\n" : "    total := p0.x\n"));
+    for (uint32_t index = 1; index < count && written; index++)
+    {
+        written = _append_number(out, "    total += p", index, ".x\n");
+    }
+    written = written && core::append(out, core::text("    return total\n}\n\n"));
+    written = written && (!field || core::append(out, core::text("first :: function(&spot point) int {\n    return spot.x\n}\n\n")));
+    return written && core::append(out, core::text("main :: function() int {\n    return wide()\n}\n")) && core::append_byte(out, '\0');
+}
+
+static bool _structs_live(core::string_builder_t *out, uint32_t count, uint32_t other, bool field)
+{
+    PYCO_SCRIPT_UNUSED(other);
+    return _write_structs_live(out, count, field);
+}
+
+void e9917_is_met_at_its_number(test::context_t *context)
+{
+    // R19: SLOTS_MAXIMUM struct values live at once, 32,763, compile, verify and run alike at O0 and optimized; one
+    // more is E9917 at the function's name.
+    PYCO_SCRIPT_CHECK(context, _generates(context, _structs_live, bytecode::SLOTS_MAXIMUM, 0, false, codegen::generated_t::generated, "", "32,763 structs live"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _structs_live, bytecode::SLOTS_MAXIMUM + 1, 0, false, codegen::generated_t::limited, "E9917 main.pyco 3:1\n", "32,764 structs live"));
+    // A field target counts as a slot does: a line, 32,761 points and the target compile; one point more is E9917.
+    PYCO_SCRIPT_CHECK(context, _generates(context, _structs_live, bytecode::SLOTS_MAXIMUM - 1, 0, true, codegen::generated_t::generated, "", "a line, 32,761 points and a field target"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _structs_live, bytecode::SLOTS_MAXIMUM, 0, true, codegen::generated_t::limited, "E9917 main.pyco 3:1\n", "a line, 32,762 points and a field target"));
+}
+
+void a_functions_length_alone_never_meets_e9917(test::context_t *context)
+{
+    // R19: a function of 40,000 statements, each making a struct temporary that dies within it, compiles, verifies and
+    // runs alike at O0 and optimized, its frame one point's slot of 4 bytes.
+    constexpr uint32_t STATEMENTS = 40000;
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool written = core::append(&text, core::text("point :: struct { x int }\n\nmake :: function(n int) point {\n    return point { .x = n }\n}\n\nlong :: function() int {\n    total := 0\n"));
+    for (uint32_t index = 0; index < STATEMENTS && written; index++)
+    {
+        written = core::append(&text, core::text("    total += make(1).x\n"));
+    }
+    written = written && core::append(&text, core::text("    return total\n}\n\nmain :: function() int {\n    return long()\n}\n")) && core::append_byte(&text, '\0');
+    PYCO_SCRIPT_REQUIRE(context, written);
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        PYCO_SCRIPT_CHECK(context, generates_as(context, text.bytes.data, true, level == 1, DEFAULTS, codegen::generated_t::generated, "", "40,000 struct temporaries"));
+        built_program_t built = {};
+        const ir_file_t file = {"main.pyco", text.bytes.data};
+        build_program(context->allocator, &file, 1, true, &built);
+        bool held = built.built && (level == 0 || optimize_program(&built));
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bytecode::verified_program_t program = {};
+        held = held && generate_bytecode(context, &built, DEFAULTS, &program, &message) == codegen::generated_t::generated;
+        uint32_t slots = UINT32_MAX;
+        uint32_t memory = UINT32_MAX;
+        for (uint32_t index = 0; held && index < bytecode::function_count(bytecode::program(&program)); index++)
+        {
+            bytecode::function_t function = bytecode::function(bytecode::program(&program), index);
+            if (core::equal(function.name, core::text("long")))
+            {
+                slots = function.slots.count;
+                memory = function.memory_size;
+            }
+        }
+        bool small = held && slots == 1 && memory == 4;
+        if (!small)
+        {
+            printf("40,000 struct temporaries, %s: %u slots, %u bytes of memory\n", level == 1 ? "optimized" : "at O0", slots, memory);
+        }
+        PYCO_SCRIPT_CHECK(context, small);
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+    core::destroy(&text.bytes);
+}
+
+// Structs doubling from `s0`, one int64, to `s27`, 2^30 bytes, then `wide`, on line 30 (AQ83): `shape` 0 one s27 read,
+// 1 two live at once, 2 two one after the other, each in a block of its own.
+static bool _write_frame_memory(core::string_builder_t *out, uint32_t shape)
+{
+    bool written = core::append(out, core::text("s0 :: struct { a int64 }\n"));
+    for (uint32_t index = 1; index < 28 && written; index++)
+    {
+        written = _append_number(out, "s", index, " :: struct { a ") && _append_number(out, "s", index - 1, ", b ") && _append_number(out, "s", index - 1, " }\n");
+    }
+    char path[2 * 28 + 1] = {};
+    for (uint32_t level = 0; level < 28; level++)
+    {
+        path[2 * level] = '.';
+        path[2 * level + 1] = 'a';
+    }
+    written = written && core::append(out, core::text("\nwide :: function() int64 {\n"));
+    if (shape == 0)
+    {
+        written = written && core::append(out, core::text("    x := s27{}\n    return x")) && core::append(out, core::text(path)) && core::append(out, core::text("\n"));
+    }
+    else if (shape == 1)
+    {
+        written = written && core::append(out, core::text("    x := s27{}\n    y := s27{}\n    return x")) && core::append(out, core::text(path)) && core::append(out, core::text(" + y")) && core::append(out, core::text(path)) &&
+                  core::append(out, core::text("\n"));
+    }
+    else
+    {
+        written = written && core::append(out, core::text("    total := int64(0)\n    {\n        x := s27{}\n        total += x")) && core::append(out, core::text(path)) &&
+                  core::append(out, core::text("\n    }\n    {\n        y := s27{}\n        total += y")) && core::append(out, core::text(path)) && core::append(out, core::text("\n    }\n    return total\n"));
+    }
+    return written && core::append(out, core::text("}\n")) && core::append_byte(out, '\0');
+}
+
+void e9916_is_met_at_its_number(test::context_t *context)
+{
+    // AQ83: a struct of 2^30 bytes compiles, its frame 2^30 (a declaration builds in its own slot, AQ82); two live at
+    // once would reach 2^31, E9916 at the function's name; two one after the other share a slot, and compile. At O0
+    // and optimized, generated without an entry, so no frame of 2^30 is run.
+    const char *const names[] = {"one value of 2^30 bytes", "two values of 2^30 bytes live at once", "two values of 2^30 bytes one after the other"};
+    for (uint32_t shape = 0; shape < 3; shape++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, _write_frame_memory(&text, shape));
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            PYCO_SCRIPT_CHECK(context, generates_as(context, text.bytes.data, false, level == 1, DEFAULTS, shape == 1 ? codegen::generated_t::limited : codegen::generated_t::generated, shape == 1 ? "E9916 main.pyco 30:1\n" : "", names[shape]));
+        }
+        core::destroy(&text.bytes);
+    }
 }

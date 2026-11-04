@@ -37,10 +37,23 @@ namespace pyco_script
             uint32_t slot_first;
             uint32_t result_first;
             uint32_t result_count;
+            uint32_t field_first; // its field references' first (R22a), given back at its return
         };
 
         // A struct the entry's caller holds (an address parameter's), the evaluator's own: its record, its first byte
         // in `areas`, written or not, and whether it is a result.
+        // A field reference (plans/005-data 01 R22a): a whole slot's or area's reference, the field's offset in it, and
+        // the field's record. A register holds it as _FIELD_SERIAL's index into the machine's `fields`, so a field of a
+        // field is one entry, from the slot's start.
+        struct _field_t
+        {
+            uint64_t base;
+            uint64_t offset;
+            uint32_t record;
+        };
+
+        constexpr uint32_t _FIELD_SERIAL = UINT32_MAX; // no frame's: serials count up from 0
+
         struct _area_t
         {
             uint32_t record;
@@ -69,6 +82,7 @@ namespace pyco_script
             core::array_t<uint64_t> result_references;
             core::array_t<uint8_t> areas;
             core::array_t<_area_t> area_list;
+            core::array_t<_field_t> fields;
             uint64_t walk[2 * bytecode::RECORD_DEPTH_MAXIMUM]; // (record << 32 | field) and its offset, two words an entry
             uint32_t walk_count;
             uint32_t serials;
@@ -255,7 +269,7 @@ namespace pyco_script
         static bool _is_memory(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
-                   format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare;
+                   format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field;
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -529,12 +543,29 @@ namespace pyco_script
             uint8_t *bytes;
             uint32_t record;
             uint8_t *written;
+            bool field; // a field's, whose slot's written flag it never sets (R22a)
         };
 
         static bool _resolve(_machine_t *machine, uint64_t bits, _referred_t *referred)
         {
             uint32_t serial = static_cast<uint32_t>(bits >> 32);
             uint32_t index = static_cast<uint32_t>(bits);
+            if (serial == _FIELD_SERIAL)
+            {
+                if (index >= machine->fields.count)
+                {
+                    return false;
+                }
+                const _field_t field = machine->fields.data[index];
+                if (!_resolve(machine, field.base, referred))
+                {
+                    return false;
+                }
+                referred->bytes += field.offset;
+                referred->record = field.record;
+                referred->field = true;
+                return true;
+            }
             if (serial == 0)
             {
                 if (index >= machine->area_list.count)
@@ -542,7 +573,7 @@ namespace pyco_script
                     return false;
                 }
                 _area_t &area = machine->area_list.data[index];
-                *referred = {.bytes = machine->areas.data + area.first, .record = area.record, .written = &area.written};
+                *referred = {.bytes = machine->areas.data + area.first, .record = area.record, .written = &area.written, .field = false};
                 return true;
             }
             // Frames' serials increase from the entry's up, so the stack is searched by them.
@@ -571,7 +602,7 @@ namespace pyco_script
                 return false;
             }
             const bytecode::slot_t &slot = function.slots.data[index];
-            *referred = {.bytes = machine->memory.data + frame.memory_first + slot.place, .record = slot.record, .written = machine->written.data + frame.slot_first + index};
+            *referred = {.bytes = machine->memory.data + frame.memory_first + slot.place, .record = slot.record, .written = machine->written.data + frame.slot_first + index, .field = false};
             return true;
         }
 
@@ -601,6 +632,40 @@ namespace pyco_script
         // Whether a struct constant has one form, into `canonical`: each field canonical for its type, and every byte
         // no field covers zero (AQ67), walked on the walk stack (K3), the fields in increasing offset. Always true: the
         // stack is the machine's own.
+        // A struct's scalars in field order from its bytes, appended to `leaves`, each its field's canonical bits: the
+        // records' walk on the machine's stack, at most RECORD_DEPTH_MAXIMUM deep (R21).
+        static bool _leaves_of(_machine_t *machine, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves)
+        {
+            machine->walk_count = 0;
+            _push_walk(machine, uint64_t(record) << 32, 0);
+            while (machine->walk_count > 0)
+            {
+                uint64_t &top = machine->walk[machine->walk_count - 2];
+                uint64_t base = machine->walk[machine->walk_count - 1];
+                uint32_t held = static_cast<uint32_t>(top >> 32);
+                uint32_t field = static_cast<uint32_t>(top);
+                core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
+                if (field == types.count)
+                {
+                    machine->walk_count -= 2;
+                    continue;
+                }
+                top++;
+                uint64_t at = base + machine->offsets.data[machine->field_first.data[held] + field];
+                uint32_t type = types.data[field];
+                if (type < bytecode::TYPE_COUNT)
+                {
+                    if (!core::push(leaves, _field_bits(bytes + at, type)))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                _push_walk(machine, uint64_t(type - bytecode::RECORD_BASE) << 32, at);
+            }
+            return true;
+        }
+
         static bool _constant_canonical(_machine_t *machine, uint32_t record, const uint8_t *bytes, bool *canonical)
         {
             *canonical = true;
@@ -695,7 +760,9 @@ namespace pyco_script
                         .deepest = 0,
                         .broken = assumption_t::none,
                         .areas = {.allocator = allocator},
-                        .area_records = {.allocator = allocator}};
+                        .area_records = {.allocator = allocator},
+                        .area_leaves = {.allocator = allocator},
+                        .area_leaf_first = {.allocator = allocator}};
             _machine_t machine = {.program = program,
                                   .frames = {.allocator = allocator},
                                   .registers = {.allocator = allocator},
@@ -711,6 +778,7 @@ namespace pyco_script
                                   .result_references = {.allocator = allocator},
                                   .areas = {.allocator = allocator},
                                   .area_list = {.allocator = allocator},
+                                  .fields = {.allocator = allocator},
                                   .walk = {},
                                   .walk_count = 0,
                                   .serials = 1};
@@ -735,7 +803,7 @@ namespace pyco_script
                 _trapped(&machine, outcome, bytecode::trap_t::budget_exhausted, function, 0, true);
             }
             else if (!_hold(&machine, 0, entry.frame_size) || !core::resize(&machine.memory, entry.memory_size) || !core::resize(&machine.written, entry.slots.count) ||
-                     !core::push(&machine.frames, _frame_t{.function = function, .base = 0, .at = 0, .call = 0, .since = 0, .serial = machine.serials++, .memory_first = 0, .slot_first = 0, .result_first = 0, .result_count = 0}))
+                     !core::push(&machine.frames, _frame_t{.function = function, .base = 0, .at = 0, .call = 0, .since = 0, .serial = machine.serials++, .memory_first = 0, .slot_first = 0, .result_first = 0, .result_count = 0, .field_first = 0}))
             {
                 ran = ran_t::refused;
             }
@@ -963,7 +1031,7 @@ namespace pyco_script
                         _referred_t referred = {};
                         uint8_t shadow = shadows[instruction.a + slot];
                         held = _assumed(&machine, assumption_t::memory, declared != UINT32_MAX && (!writes || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.a + slot], &referred) &&
-                                                                            referred.record == callee.slots.data[declared].record && (result || *referred.written != 0));
+                                                                            referred.record == callee.slots.data[declared].record && (result || *referred.written != 0) && !(result && referred.field));
                         if (held)
                         {
                             shadows[instruction.a + slot] = writes ? _MUTABLE : _READ_ONLY;
@@ -993,7 +1061,8 @@ namespace pyco_script
                                                               .memory_first = memory_first,
                                                               .slot_first = slot_first,
                                                               .result_first = result_first,
-                                                              .result_count = machine.result_references.count - result_first}))
+                                                              .result_count = machine.result_references.count - result_first,
+                                                              .field_first = machine.fields.count}))
                     {
                         ran = ran_t::refused;
                         break;
@@ -1025,6 +1094,7 @@ namespace pyco_script
                     machine.memory.count = returning.memory_first;
                     machine.written.count = returning.slot_first;
                     machine.result_references.count = returning.result_first;
+                    machine.fields.count = returning.field_first;
                     machine.frames.count--;
                     uint64_t *window = machine.registers.data + returning.base;
                     uint8_t *window_shadows = machine.shadows.data + returning.base;
@@ -1052,6 +1122,7 @@ namespace pyco_script
                                 memset(outcome->areas.data + before, 0, first - before); // the padding between them zero
                                 memcpy(outcome->areas.data + first, machine.areas.data + area.first, static_cast<size_t>(size));
                             }
+                            kept = kept && core::push(&outcome->area_leaf_first, outcome->area_leaves.count) && _leaves_of(&machine, area.record, machine.areas.data + area.first, &outcome->area_leaves);
                             ran = kept ? ran : ran_t::refused;
                         }
                         break;
@@ -1199,11 +1270,21 @@ namespace pyco_script
                         {
                             break;
                         }
+                        if (!_assumed(&machine, assumption_t::memory, !target.field || *target.written != 0))
+                        {
+                            break;
+                        }
                         memcpy(target.bytes, constant.bytes.data, static_cast<size_t>(size));
                         *target.written = 1;
                         break;
                     }
                     if (!_assumed(&machine, assumption_t::memory, bytecode::record_of(instruction) == target.record))
+                    {
+                        break;
+                    }
+                    // A whole write through a field's reference writes the field alone, its slot written already
+                    // (R22a).
+                    if (!_assumed(&machine, assumption_t::memory, !target.field || *target.written != 0))
                     {
                         break;
                     }
@@ -1220,6 +1301,60 @@ namespace pyco_script
                     }
                     memmove(target.bytes, source.bytes, static_cast<size_t>(size));
                     *target.written = 1;
+                    break;
+                }
+                case format_t::memory_field:
+                {
+                    // A field's reference: the shallowest record field of b's record at the offset, mutable as b is
+                    // (R22a), from b's slot's start however b was reached.
+                    _referred_t referred = {};
+                    if (!_assumed(&machine, assumption_t::memory, _is_reference(shadows[instruction.b]) && _resolve(&machine, registers[instruction.b], &referred)))
+                    {
+                        break;
+                    }
+                    uint32_t record = referred.record;
+                    uint64_t offset = instruction.word;
+                    uint32_t found = UINT32_MAX;
+                    for (uint32_t level = 0; level <= bytecode::RECORD_DEPTH_MAXIMUM && found == UINT32_MAX; level++)
+                    {
+                        bytecode::record_t row = bytecode::record(program, record);
+                        uint32_t field = UINT32_MAX;
+                        for (uint32_t index = 0; index < row.fields.count; index++)
+                        {
+                            field = machine.offsets.data[machine.field_first.data[record] + index] <= offset ? index : field;
+                        }
+                        if (field == UINT32_MAX || row.fields.data[field] < bytecode::RECORD_BASE)
+                        {
+                            break;
+                        }
+                        uint64_t start = machine.offsets.data[machine.field_first.data[record] + field];
+                        uint32_t inner = row.fields.data[field] - bytecode::RECORD_BASE;
+                        if (offset >= start + _record_size(&machine, inner))
+                        {
+                            break;
+                        }
+                        found = start == offset ? inner : UINT32_MAX;
+                        record = inner;
+                        offset -= start;
+                    }
+                    if (!_assumed(&machine, assumption_t::memory, found != UINT32_MAX))
+                    {
+                        break;
+                    }
+                    uint64_t base = registers[instruction.b];
+                    uint64_t from = 0;
+                    if (static_cast<uint32_t>(base >> 32) == _FIELD_SERIAL)
+                    {
+                        from = machine.fields.data[static_cast<uint32_t>(base)].offset;
+                        base = machine.fields.data[static_cast<uint32_t>(base)].base;
+                    }
+                    if (!core::push(&machine.fields, _field_t{.base = base, .offset = from + instruction.word, .record = found}))
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
+                    registers[instruction.a] = uint64_t(_FIELD_SERIAL) << 32 | (machine.fields.count - 1);
+                    shadows[instruction.a] = shadows[instruction.b];
                     break;
                 }
                 case format_t::memory_compare:
@@ -1266,6 +1401,7 @@ namespace pyco_script
             core::destroy(&machine.result_references);
             core::destroy(&machine.areas);
             core::destroy(&machine.area_list);
+            core::destroy(&machine.fields);
             return ran;
         }
 
@@ -1275,6 +1411,8 @@ namespace pyco_script
             core::destroy(&outcome->types);
             core::destroy(&outcome->areas);
             core::destroy(&outcome->area_records);
+            core::destroy(&outcome->area_leaves);
+            core::destroy(&outcome->area_leaf_first);
         }
     } // namespace evaluator
 } // namespace pyco_script

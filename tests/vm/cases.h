@@ -31,6 +31,7 @@ void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::cont
 void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
 void narrow_fields_load_as_the_evaluator_loads_them(pyco_script::test::context_t *context);
 void plain_records_compare_every_byte(pyco_script::test::context_t *context);
+void field_references_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 // Each engine's worst cost of a step, `--step-costs` (row_tests.cpp, limit_tests.cpp): the most nanoseconds of this
 // thread's processor time, and what took it.
 struct step_cost_t

@@ -5,9 +5,11 @@
 // an `else if` chain, a loop left by many `break`s, loops in sequence each hoisting a pool constant and carrying values
 // live through all of them (R15's loop rule, R2's hoisting), the same with only their total carried, so that their
 // hoisted constants' loads on the loops' edges are most of the work, and the same with more than 255 values live, which
-// is E9909 at the first loop's header whatever the allocation, so its liveness stays linear too. And the verifier's own
-// (plans/003 08 R7): 250 values live through an `else if` chain, a frame at the registers' top over a block for each
-// arm, generated untimed and `verify` timed alone.
+// is E9909 at the first loop's header whatever the allocation, so its liveness stays linear too. Structs'
+// (plans/005-data 01 R19, R22a): a struct temporary for each statement, which one frame slot serves; struct values all
+// live at once, each a frame slot of its own; and fields written through a path of two in each statement, each a
+// field target. And the verifier's own (plans/003 08 R7): 250 values live through an `else if` chain, a frame at the
+// registers' top over a block for each arm, generated untimed and `verify` timed alone.
 
 #include "programs.h"
 
@@ -93,6 +95,53 @@ static bool _write_loops_past(core::string_builder_t *out, uint32_t count)
     return _write_loops(out, count, 256);
 }
 
+// `count` statements, each reading a field of a struct a call returns, a temporary that dies in its statement.
+static bool _write_struct_temporaries(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n }\n}\n\ntemporaries :: function() int {\n    total := 0\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text("    total += make(total).x\n"));
+    }
+    return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
+// `count` points made first and read last, all live at once.
+static bool _write_structs_live(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("point :: struct { x int, y int }\n\nlive :: function() int {\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = _number(out, "    p", index, " := point{}\n");
+    }
+    written = written && core::append(out, core::text("    total := 0\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = _number(out, "    total += p", index, ".y\n");
+    }
+    return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
+// `count` statements each copying a point into a field of one of 64 outers' inner, a path of two and a field target.
+static bool _write_field_paths(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("point :: struct { x int, y int }\ninner :: struct { z int, spot point }\nouter :: struct { w int, held inner }\n\npaths :: function() int {\n    p := point { .x = 1 }\n"));
+    for (uint32_t index = 0; index < 64 && written; index++)
+    {
+        written = _number(out, "    o", index, " := outer{}\n");
+    }
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = _number(out, "    o", index % 64, ".held.spot = p\n");
+    }
+    written = written && core::append(out, core::text("    total := 0\n"));
+    for (uint32_t index = 0; index < 64 && written; index++)
+    {
+        written = _number(out, "    total += o", index, ".held.spot.x\n");
+    }
+    return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
 // `pick(seed, n)`: 250 int64 values made first and summed last, live through an `else if` chain of `count` arms, so the
 // frame is at the registers' top over a block for each arm (plans/003 08 R7).
 static bool _write_else_ifs_live(core::string_builder_t *out, uint32_t count)
@@ -133,7 +182,7 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
     if (kept)
     {
         build_program(context->allocator, &file, 1, false, &built);
-        kept = built.built && built.ir.functions.count == 1;
+        kept = built.built && built.ir.functions.count >= 1; // the struct temporaries' callee among them
     }
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     diagnostics::list_t list = {.allocator = context->allocator};
@@ -253,4 +302,26 @@ void verifying_a_full_frame_over_many_blocks_scales_linearly(test::context_t *co
     const char *const names[1] = {"verifying a full frame over many blocks"};
     _measured_t measured = {.write = _write_else_ifs_live, .expected = codegen::generated_t::generated};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_verify, &measured, 16000));
+}
+
+void generating_struct_temporaries_scales_linearly(test::context_t *context)
+{
+    const char *const names[1] = {"generating struct temporaries"};
+    _measured_t measured = {.write = _write_struct_temporaries, .expected = codegen::generated_t::generated};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+}
+
+void generating_structs_live_at_once_scales_linearly(test::context_t *context)
+{
+    // Under E9917's 32,763.
+    const char *const names[1] = {"generating structs live at once"};
+    _measured_t measured = {.write = _write_structs_live, .expected = codegen::generated_t::generated};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 16000));
+}
+
+void generating_field_paths_scales_linearly(test::context_t *context)
+{
+    const char *const names[1] = {"generating field paths"};
+    _measured_t measured = {.write = _write_field_paths, .expected = codegen::generated_t::generated};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
 }

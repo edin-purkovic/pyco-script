@@ -1,0 +1,279 @@
+// codegen/structures.cpp - the program's structs in bytecode (plans/005-data 01 R6, R17): each IR struct type's record,
+// made on demand with every record it holds before it, so the records come in containment order; its layout and its
+// fields' offsets by the runtime's one layout routine, which the loader lays the records out with again; a struct
+// constant's bytes, laid out by its record with its padding zero (AQ67); the signatures' bytecode forms (01-2 design
+// §2); and a function's slots, declared in the order the verifier numbers them. Nothing recurses (K3): the records'
+// containment and a constant's leaves are walked with explicit stacks.
+
+#include "generator.h"
+
+namespace pyco_script
+{
+    namespace codegen
+    {
+        static uint32_t _structure_index(ir::type_t type)
+        {
+            return type._value - ir::TYPE_COUNT;
+        }
+
+        static bytecode::layout_t _field_layout(const _function_state_t *state, ir::type_t type)
+        {
+            return ir::is_structure(type) ? state->structure_layouts.data[_structure_index(type)] : bytecode::scalar_layout(type_of(type));
+        }
+
+        bool _record_of(_function_state_t *state, ir::type_t type, uint32_t *record)
+        {
+            const ir::program_t *ir = state->ir;
+            uint32_t index = _structure_index(type);
+            if (state->structure_records.data[index] != _NONE)
+            {
+                *record = state->structure_records.data[index];
+                return true;
+            }
+            // The struct and every struct it holds by value without a record yet, each made once all its fields'
+            // records are: a field's record always comes before its own (R6).
+            core::clear(&state->record_stack);
+            if (!core::push(&state->record_stack, index))
+            {
+                return false;
+            }
+            while (state->record_stack.count > 0)
+            {
+                uint32_t top = state->record_stack.data[state->record_stack.count - 1];
+                if (state->structure_records.data[top] != _NONE)
+                {
+                    state->record_stack.count--;
+                    continue;
+                }
+                const ir::structure_t &row = ir->structures.data[top];
+                bool pending = false;
+                for (uint32_t field = 0; field < row.field_count && !pending; field++)
+                {
+                    ir::type_t field_type = ir->fields.data[row.first_field + field];
+                    if (ir::is_structure(field_type) && state->structure_records.data[_structure_index(field_type)] == _NONE)
+                    {
+                        pending = true;
+                        if (!core::push(&state->record_stack, _structure_index(field_type)))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                if (pending)
+                {
+                    continue;
+                }
+                core::clear(&state->record_words);
+                core::clear(&state->record_layouts);
+                for (uint32_t field = 0; field < row.field_count; field++)
+                {
+                    ir::type_t field_type = ir->fields.data[row.first_field + field];
+                    uint32_t word = ir::is_structure(field_type) ? bytecode::RECORD_BASE + state->structure_records.data[_structure_index(field_type)] : static_cast<uint32_t>(type_of(field_type));
+                    if (!core::push(&state->record_words, word) || !core::push(&state->record_layouts, _field_layout(state, field_type)))
+                    {
+                        return false;
+                    }
+                }
+                uint32_t added = 0;
+                bytecode::built_t built = bytecode::add_record(state->builder, {.data = state->record_words.data, .count = state->record_words.count}, &added);
+                if (built != bytecode::built_t::kept)
+                {
+                    state->records_past = built == bytecode::built_t::limited;
+                    return false;
+                }
+                state->structure_records.data[top] = added;
+                state->structure_layouts.data[top] = bytecode::lay_out({.data = state->record_layouts.data, .count = state->record_layouts.count}, state->field_offsets.data + row.first_field);
+                state->record_stack.count--;
+            }
+            *record = state->structure_records.data[index];
+            return true;
+        }
+
+        bytecode::layout_t _layout_of(const _function_state_t *state, ir::type_t type)
+        {
+            return _field_layout(state, type);
+        }
+
+        uint64_t _path_offset(const _function_state_t *state, const ir::access_t &access)
+        {
+            const ir::program_t *ir = state->ir;
+            ir::type_t type = state->function->slots.data[access.slot].type;
+            uint64_t offset = 0;
+            for (uint32_t index = 0; index < access.index_count; index++)
+            {
+                uint32_t field = ir->structures.data[_structure_index(type)].first_field + state->function->path.data[access.first_index + index];
+                offset += state->field_offsets.data[field];
+                type = ir->fields.data[field];
+            }
+            return offset;
+        }
+
+        void _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached)
+        {
+            const ir::program_t *ir = state->ir;
+            *offset = 0;
+            *reach = level;
+            *reached = from;
+            ir::type_t walked = from;
+            for (uint32_t index = level; index < access.index_count; index++)
+            {
+                uint32_t field = ir->structures.data[_structure_index(walked)].first_field + state->function->path.data[access.first_index + index];
+                *offset += state->field_offsets.data[field];
+                walked = ir->fields.data[field];
+                if (state->field_offsets.data[field] != 0 || index == level)
+                {
+                    *reach = index;
+                    *reached = walked;
+                }
+            }
+        }
+
+        bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index)
+        {
+            if (state->constant_indices.data[constant] != _NONE)
+            {
+                *index = state->constant_indices.data[constant];
+                return true;
+            }
+            const ir::program_t *ir = state->ir;
+            const ir::structure_constant_t &row = ir->constants.data[constant];
+            uint32_t record = 0;
+            if (!_record_of(state, row.type, &record))
+            {
+                return false;
+            }
+            bytecode::layout_t layout = _layout_of(state, row.type);
+            if (!_fill(&state->constant_bytes, static_cast<uint32_t>(layout.size), uint8_t{0}))
+            {
+                return false;
+            }
+            // The leaves in field order, each at its field's offset, little-endian, its padding left zero: a stack of
+            // (struct, its offset, its next field), so nesting takes no recursion.
+            core::clear(&state->record_stack);
+            if (!core::push(&state->record_stack, _structure_index(row.type)) || !core::push(&state->record_stack, 0u) || !core::push(&state->record_stack, 0u))
+            {
+                return false;
+            }
+            uint32_t leaf = row.first_leaf;
+            while (state->record_stack.count > 0)
+            {
+                uint32_t *top = state->record_stack.data + state->record_stack.count - 3;
+                const ir::structure_t &structure = ir->structures.data[top[0]];
+                if (top[2] >= structure.field_count)
+                {
+                    state->record_stack.count -= 3;
+                    continue;
+                }
+                uint32_t field = structure.first_field + top[2]++;
+                ir::type_t field_type = ir->fields.data[field];
+                uint64_t at = top[1] + state->field_offsets.data[field];
+                if (ir::is_structure(field_type))
+                {
+                    if (!core::push(&state->record_stack, _structure_index(field_type)) || !core::push(&state->record_stack, static_cast<uint32_t>(at)) || !core::push(&state->record_stack, 0u))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                uint64_t bits = ir->leaves.data[leaf++];
+                uint64_t size = bytecode::scalar_layout(type_of(field_type)).size;
+                for (uint64_t byte = 0; byte < size; byte++)
+                {
+                    state->constant_bytes.data[at + byte] = static_cast<uint8_t>(bits >> (8 * byte));
+                }
+            }
+            if (!bytecode::add_memory_constant(state->builder, record, {.data = state->constant_bytes.data, .count = state->constant_bytes.count}, index))
+            {
+                return false;
+            }
+            state->constant_indices.data[constant] = *index;
+            return true;
+        }
+
+        bool _has_structures(const ir::program_t *ir, const ir::signature_t &signature)
+        {
+            for (uint32_t index = 0; index < signature.parameter_count + signature.result_count; index++)
+            {
+                if (ir::is_structure(ir->types.data[signature.first_type + index]))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool _signature_of(const ir::program_t *ir, const ir::signature_t &signature, core::array_t<bytecode::type_t> *parameters, core::array_t<bytecode::parameter_mode_t> *modes, core::array_t<bytecode::type_t> *results)
+        {
+            core::clear(parameters);
+            core::clear(modes);
+            core::clear(results);
+            const ir::type_t *types = ir->types.data + signature.first_type;
+            for (uint32_t index = 0; index < signature.parameter_count; index++)
+            {
+                semantic::parameter_mode_t mode = ir->modes.data[signature.first_mode + index];
+                bytecode::parameter_mode_t written = mode == semantic::parameter_mode_t::mutable_reference ? bytecode::parameter_mode_t::mutable_reference
+                                                     : mode == semantic::parameter_mode_t::reference       ? bytecode::parameter_mode_t::reference
+                                                                                                           : bytecode::parameter_mode_t::value;
+                if (!core::push(parameters, ir::is_structure(types[index]) ? bytecode::type_t::address : type_of(types[index])) || !core::push(modes, written))
+                {
+                    return false;
+                }
+            }
+            // A struct result is an address the caller passes after the declared parameters (R5); its slot is the
+            // callee's to write whatever its mode.
+            uint32_t declared = signature.result_count - signature.write_back_count;
+            for (uint32_t index = 0; index < declared; index++)
+            {
+                if (ir::is_structure(types[signature.parameter_count + index]) && (!core::push(parameters, bytecode::type_t::address) || !core::push(modes, bytecode::parameter_mode_t::value)))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t index = 0; index < signature.result_count; index++)
+            {
+                ir::type_t type = types[signature.parameter_count + index];
+                if (!ir::is_structure(type) && !core::push(results, type_of(type)))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool _declare_slots(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            for (uint32_t frame = 0; frame < state->frame_slots.count; frame++)
+            {
+                if (!bytecode::add_slot(state->builder, {.kind = bytecode::slot_kind_t::memory, .record = state->frame_slots.data[frame], .place = state->frame_offsets.data[frame]}))
+                {
+                    return false;
+                }
+            }
+            // The struct parameters' slots by their places, then the results', as the IR numbers them.
+            for (uint32_t pass = 0; pass < 2; pass++)
+            {
+                ir::slot_kind_t kind = pass == 0 ? ir::slot_kind_t::parameter : ir::slot_kind_t::result;
+                for (uint32_t place = 0;; place++)
+                {
+                    uint32_t found = _NONE;
+                    for (uint32_t slot = 1; slot < function->slots.count && found == _NONE; slot++)
+                    {
+                        found = function->slots.data[slot].kind == kind && function->slots.data[slot].index == place ? slot : _NONE;
+                    }
+                    if (found == _NONE)
+                    {
+                        break;
+                    }
+                    uint32_t record = 0;
+                    if (!_record_of(state, function->slots.data[found].type, &record) ||
+                        !bytecode::add_slot(state->builder, {.kind = pass == 0 ? bytecode::slot_kind_t::parameter : bytecode::slot_kind_t::result, .record = record, .place = place}))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+    } // namespace codegen
+} // namespace pyco_script

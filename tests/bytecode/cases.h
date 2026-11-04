@@ -104,6 +104,7 @@ void verifying_scales_linearly_in_the_frame(pyco_script::test::context_t *contex
 void verifying_scales_linearly_in_slots(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_records(pyco_script::test::context_t *context);
 void memory_rules_hold_on_their_own_programs(pyco_script::test::context_t *context);
+void field_references_hold_their_rules(pyco_script::test::context_t *context);
 
 // layout_tests.cpp: the layout routine against C++'s sizeof, alignof and offsetof.
 void layouts_are_cpps(pyco_script::test::context_t *context);

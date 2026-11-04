@@ -390,6 +390,10 @@ PYCO_SCRIPT_OPCODE(copy_constant, memory_constant, extended, none, address, 0, n
 PYCO_SCRIPT_OPCODE(zero, memory_zero, extended, none, address, 0, none, none, none, "a's slot = zeros, the record's bytes")
 PYCO_SCRIPT_OPCODE(equal_records, memory_compare, extended, boolean, address, 0, none, none, none, "a = b's slot == c's slot, field by field")
 PYCO_SCRIPT_OPCODE(not_equal_records, memory_compare, extended, boolean, address, 0, none, none, none, "a = b's slot != c's slot, field by field")
+// A reference to a field of a reference's record (plans/005-data 01 R22, R22a): the field the offset begins, the
+// shallowest record there, its reference mutable only when b's is. It keeps b's slot, so the slot's written bit and its
+// dominance are as they were, and writing the field needs the slot written.
+PYCO_SCRIPT_OPCODE(address_field, memory_field, extended, address, address, 0, none, none, none, "a = the address of the field of b's record that the offset begins")
 
 // Control (R4, 06 R5). `jump_table` is the IR's `switch`; `step` counts V14's step at a loop body's entry; `call`
 // checks the depth, then counts its step, then enters the callee with its window at register a, b arguments in, c

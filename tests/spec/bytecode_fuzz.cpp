@@ -15,7 +15,9 @@
 // allocation of exactly its bytes (R23); and three that keep the program valid, which the verifier must accept: two
 // independent instructions swapped, two registers exchanged over a function, and a call without arguments run twice.
 // Such a mutant must also compute what its unmutated block computes (BF3's oracle): a mutation the verifier can't tell
-// from a valid one, such as a branch moved by one instruction, is caught by what it computes.
+// from a valid one, such as a branch moved by one instruction, is caught by what it computes. With structs, a memory
+// section's word and a memory row's operand, drawn from the blocks with records, and a field reference's offset or a
+// call's window over one, drawn from the blocks with an address_field (plans/005-data 01 R20, R22a).
 
 #include "cases.h"
 
@@ -69,10 +71,11 @@ enum class _mutation_t : uint32_t
     call_duplicated,
     memory_section, // a word of the records, their fields, the slots or the struct constants (plans/005-data 01 R20)
     memory_operand, // a memory row's offset, record or constant index, its type, or a register it names
+    field_reference, // an address_field's offset, or a call's window over a field's reference (plans/005-data 01 R22a)
     count,
 };
 
-static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand"};
+static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
@@ -331,7 +334,17 @@ static bool _is_load(format_t format)
 static bool _is_memory(format_t format)
 {
     return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
-           format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare;
+           format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field;
+}
+
+static bool _is_field(format_t format)
+{
+    return format == format_t::memory_field;
+}
+
+static bool _is_call(format_t format)
+{
+    return format == format_t::call;
 }
 
 static bool _is_trap(format_t format)
@@ -1104,6 +1117,23 @@ static void _mutate(const bytecode::program_t *program, uint8_t *block, test::ra
             return;
         }
         break;
+    case _mutation_t::field_reference:
+        // An address_field's offset set to 0, 4, 8, 16 or 24, another record field's start, a field's inside or a
+        // scalar's, which may make a target past the cap; or a call's window moved down a register, so a field's
+        // reference below it is passed where a whole slot was, as a result's address too (R22a: field_offset,
+        // reference_targets, field_result).
+        if (test::below(random, 2) == 0 && _pick_of_format(program, random, _is_field, &offset, &instruction))
+        {
+            const uint32_t offsets[] = {0, 4, 8, 16, 24};
+            _set_word(block, offset + 4, offsets[test::below(random, 5)], change);
+            return;
+        }
+        if (_pick_of_format(program, random, _is_call, &offset, &instruction) && instruction.a > 0)
+        {
+            _set_byte(block, offset, 1, instruction.a - 1u, change);
+            return;
+        }
+        break;
     case _mutation_t::swapped:
         if (_swap_independent(program, block, random, change))
         {
@@ -1199,8 +1229,8 @@ static uint64_t _canonical(bytecode::type_t type, test::random_t *random)
 // that compiles has (R23): a trap that `main`'s run reaches, two switches in one function, loads of every width with
 // free conversions and class rows on narrow sets, three times two class rows in a loop, the first of a register the
 // loop loads again and the second of the first, whose results alone are read after the loop, so a load's type widened
-// there rises around the loop through both to that read, and, written by _write_spread, values past the first 64
-// registers.
+// there rises around the loop through both to that read, nested field references (005/01 R22), and, written by
+// _write_spread, values past the first 64 registers.
 static const char *const _OWN_PROGRAMS[] = {
     "divide :: function(a int, b int) int {\n"
     "    assert(b != 0)\n"
@@ -1315,6 +1345,37 @@ static const char *const _OWN_PROGRAMS[] = {
     "\n"
     "main :: function() int {\n"
     "    return calls(9) + seven()\n"
+    "}\n",
+    // Field references (plans/005-data 01 R22, R22a): nested fields copied into and passed `&` and `&mutable`, a path
+    // through a record at 0 of another, and a struct returned through a defer chain, so address_field's offsets and
+    // records, and the field targets' rules, are one mutation away.
+    "point :: struct { x int, y int }\n"
+    "inner :: struct { spot point, z int }\n"
+    "outer :: struct { w int, held inner }\n"
+    "\n"
+    "width :: function(&spot point) int {\n"
+    "    return spot.x * 10 + spot.y\n"
+    "}\n"
+    "\n"
+    "grow :: function(&mutable spot point, amount int) {\n"
+    "    spot.x += amount\n"
+    "}\n"
+    "\n"
+    "make :: function(c bool) point {\n"
+    "    defer {\n"
+    "    }\n"
+    "    if c {\n"
+    "        return point { .x = 1 }\n"
+    "    }\n"
+    "    return point { .y = 2 }\n"
+    "}\n"
+    "\n"
+    "main :: function() (int, bool) {\n"
+    "    o := outer{}\n"
+    "    o.held.spot = make(true)\n"
+    "    grow(&mutable o.held.spot, 3)\n"
+    "    o.held.z = width(o.held.spot)\n"
+    "    return o.held.z + width(make(false)), o.held.spot == point { .x = 4 }\n"
     "}\n",
 };
 
@@ -1640,9 +1701,9 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
 // The fuzz's corpus, which the block target's seeds are too: docs/language's examples and the fuzz's own programs,
 // `spread`'s among them, each that compiles at O0 and optimized (_gather), each of the fuzz's own at both levels, which
 // the context checks. False when the docs can't be read or an allocator refused.
-// A corpus block that is no example's: the bytecode suite's hand-built struct program (plans/005-data 01 R20), which
-// no example compiles to while bytecode lacks structs, and the hand-built programs at the memory rules' edges below,
-// each with and without debug info.
+// A corpus block that is no example's: the bytecode suite's hand-built struct program (plans/005-data 01 R20), a seed
+// since 01-2, before codegen compiled structs, and the hand-built programs at the memory rules' edges below, each with
+// and without debug info.
 constexpr uint32_t _STRUCT_SEED = UINT32_MAX;
 
 // Programs at the edge of a rule no other seed's mutant is one step from (AQ71), each accepted as it is:
@@ -1651,7 +1712,12 @@ constexpr uint32_t _STRUCT_SEED = UINT32_MAX;
 // - records doubling from one byte to 2^30, and one holding a record of each size, 2^31 - 1 bytes, so any field grown
 //   reaches 2^31 (record_size); no slot is of either, so nothing is laid out in a frame;
 // - two struct results, each written whole just before the return, so a write moved to the other result, or lost,
-//   leaves one unwritten (result_unwritten).
+//   leaves one unwritten (result_unwritten);
+// - a call passing a whole point as a result's address, a pair's point's reference in the register below its window,
+//   so the window moved down one passes a field target (field_result);
+// - SLOTS_MAXIMUM - 1 slots, a duo {point, size} and points, and one field target, the duo's point, made twice, so the
+//   second's offset moved to 8 makes a target of the size past the cap (reference_targets): a target is a slot and a
+//   record, so a second point of one slot would be the first's.
 constexpr uint32_t _WIDE_DEPTH_FIELDS = 16;
 constexpr uint32_t _DOUBLINGS = 31;
 static uint32_t _deep_fields[bytecode::RECORD_DEPTH_MAXIMUM + _WIDE_DEPTH_FIELDS];
@@ -1668,6 +1734,35 @@ static const bytecode::slot_t _TWO_RESULTS[] = {{bytecode::slot_kind_t::result, 
 static const instruction_t _BOTH_ZEROED[] = {{.opcode = bytecode::opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = bytecode::opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
                                              {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
 static const hand_function_t _RESULTS = {.name = "results", .parameters = {_TWO_ADDRESSES, 2}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {_BOTH_ZEROED, 3}, .name_range = {}, .modes = {_BY_VALUE, 2}, .slots = {_TWO_RESULTS, 2}, .memory_size = 0};
+
+// Point, pair {point, float64, bool} and duo {point, size {int32, int32, int32}}, for the field targets' edges.
+static const uint32_t _PAIR_FIELDS[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(bytecode::type_t::float64), static_cast<uint32_t>(bytecode::type_t::boolean)};
+static const uint32_t _SIZE_FIELDS[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+static const uint32_t _DUO_FIELDS[] = {bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 2};
+static const hand_record_t _FIELD_RECORDS[] = {{{_POINT_FIELDS, 2}}, {{_PAIR_FIELDS, 3}}, {{_SIZE_FIELDS, 3}}, {{_DUO_FIELDS, 2}}};
+static const bytecode::type_t _ONE_ADDRESS[] = {bytecode::type_t::address};
+static const bytecode::slot_t _ONE_RESULT[] = {{bytecode::slot_kind_t::result, 0, 0}};
+static const instruction_t _MADE[] = {{.opcode = bytecode::opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+static const bytecode::slot_t _PAIR_AND_POINT[] = {{bytecode::slot_kind_t::memory, 1, 0}, {bytecode::slot_kind_t::memory, 0, 24}};
+static const instruction_t _WHOLE_FOR_A_RESULT[] = {
+    {.opcode = bytecode::opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},  {.opcode = bytecode::opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+    {.opcode = bytecode::opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = bytecode::opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 24},
+    {.opcode = bytecode::opcode_t::call, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0},          {.opcode = bytecode::opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+    {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+};
+static const hand_function_t _MAKER[] = {
+    {.name = "made", .parameters = {_ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {_MADE, 2}, .name_range = {}, .modes = {}, .slots = {_ONE_RESULT, 1},
+     .memory_size = 0},
+    {.name = "maker", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {_WHOLE_FOR_A_RESULT, 7}, .name_range = {}, .modes = {},
+     .slots = {_PAIR_AND_POINT, 2}, .memory_size = 32},
+};
+static const instruction_t _ONE_TARGET_TWICE[] = {
+    {.opcode = bytecode::opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},  {.opcode = bytecode::opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 3u << 8},
+    {.opcode = bytecode::opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, {.opcode = bytecode::opcode_t::address_field, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+    {.opcode = bytecode::opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},          {.opcode = bytecode::opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+    {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+};
+static bytecode::slot_t _capped_slots[bytecode::SLOTS_MAXIMUM - 1];
 
 static bool _add_seed(core::array_t<_corpus_block_t> *blocks, const hand_function_t *functions, uint32_t count, const hand_memory_t *memory)
 {
@@ -1718,7 +1813,17 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
     _doubling_records[_DOUBLINGS] = {{_doubling_fields + 2 * _DOUBLINGS, _DOUBLINGS}};
     const hand_memory_t doubling = {{_doubling_records, _DOUBLINGS + 1}, {}};
     const hand_memory_t point = {{_POINT, 1}, {}};
-    return _add_seed(blocks, STRUCT_FUNCTIONS, 2, &STRUCT_MEMORY) && _add_seed(blocks, &_LONE, 1, &deep) && _add_seed(blocks, &_LONE, 1, &doubling) && _add_seed(blocks, &_RESULTS, 1, &point);
+    // The field targets' edges: a duo at 0, 20 bytes, then points, SLOTS_MAXIMUM - 1 slots in all.
+    const hand_memory_t fields = {{_FIELD_RECORDS, 4}, {}};
+    _capped_slots[0] = {bytecode::slot_kind_t::memory, 3, 0};
+    for (uint32_t slot = 1; slot < bytecode::SLOTS_MAXIMUM - 1; slot++)
+    {
+        _capped_slots[slot] = {bytecode::slot_kind_t::memory, 0, 20 + 8 * (slot - 1)};
+    }
+    const hand_function_t capped = {.name = "capped", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {_ONE_TARGET_TWICE, 7}, .name_range = {},
+                                    .modes = {}, .slots = {_capped_slots, bytecode::SLOTS_MAXIMUM - 1}, .memory_size = 20 + 8 * (bytecode::SLOTS_MAXIMUM - 2)};
+    return _add_seed(blocks, STRUCT_FUNCTIONS, 2, &STRUCT_MEMORY) && _add_seed(blocks, &_LONE, 1, &deep) && _add_seed(blocks, &_LONE, 1, &doubling) && _add_seed(blocks, &_RESULTS, 1, &point) &&
+           _add_seed(blocks, _MAKER, 2, &fields) && _add_seed(blocks, &capped, 1, &fields);
 }
 
 static bool _corpus(test::context_t *context, spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks, core::string_builder_t *spread)
@@ -1768,15 +1873,21 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::array_t<uint32_t> tabled = {.allocator = context->allocator};
     core::array_t<uint32_t> trapping = {.allocator = context->allocator};
     // And the blocks with records (plans/005-data 01 R20), which the memory mutations are drawn from, and a quarter of
-    // the others, so the memory rules are reached among a corpus of blocks without structs.
+    // the others, so the memory rules are reached among a corpus of blocks without structs; and the blocks with an
+    // address_field, which a field reference's mutation is drawn from (R22a).
     core::array_t<uint32_t> structured = {.allocator = context->allocator};
+    core::array_t<uint32_t> fielded = {.allocator = context->allocator};
     for (uint32_t index = 0; index < blocks.count; index++)
     {
+        test::random_t probe = {.state = index + 1};
+        uint32_t found = 0;
+        bytecode::instruction_t field = {};
+        PYCO_SCRIPT_REQUIRE(context, !_pick_of_format(bytecode::program(&blocks.data[index].program), &probe, _is_field, &found, &field) || core::push(&fielded, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_tables(bytecode::program(&blocks.data[index].program)) || core::push(&tabled, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_trap(bytecode::program(&blocks.data[index].program)) || core::push(&trapping, index));
         PYCO_SCRIPT_REQUIRE(context, bytecode::record_count(bytecode::program(&blocks.data[index].program)) == 0 || core::push(&structured, index));
     }
-    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && structured.count > 0);
+    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && structured.count > 0 && fielded.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     uint32_t count = test::iterations(context, 2000);
@@ -1799,6 +1910,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
                                                : tabling                                ? &tabled
                                                : mutation == _mutation_t::trap_code     ? &trapping
+                                               : mutation == _mutation_t::field_reference ? &fielded
                                                : memory                                 ? &structured
                                                                                         : nullptr;
         bool aimed = drawn != nullptr && drawn->count > 0;
@@ -1868,8 +1980,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
            static_cast<unsigned long long>(tally.unheld), tally.traps_read, static_cast<unsigned long long>(tally.api_reads % 1000));
     printf("pyco-script-spec-tests: the bytecode fuzz's swaps: %u made, %llu independent pairs turned away as both able to trap; its duplicates: %u made, from the %u blocks with a call without arguments\n", applied[static_cast<uint32_t>(_mutation_t::swapped)], static_cast<unsigned long long>(trapping_pairs),
            applied[static_cast<uint32_t>(_mutation_t::call_duplicated)], calling.count);
-    printf("pyco-script-spec-tests: the bytecode fuzz's aimed mutations: table directory entries %u moved, %u of them far past the tables, each rejected by table_extent; switches' indices %u moved past their functions' tables, each rejected by table_index; drawn from the %u blocks with a table, and a trap's code from the %u with a trap\n",
-           applied[static_cast<uint32_t>(_mutation_t::directory_entry)], far_entries, moved_indices, tabled.count, trapping.count);
+    printf("pyco-script-spec-tests: the bytecode fuzz's aimed mutations: table directory entries %u moved, %u of them far past the tables, each rejected by table_extent; switches' indices %u moved past their functions' tables, each rejected by table_index; drawn from the %u blocks with a table, a trap's code from the %u with a trap, and a field reference's from the %u with an address_field\n",
+           applied[static_cast<uint32_t>(_mutation_t::directory_entry)], far_entries, moved_indices, tabled.count, trapping.count, fielded.count);
     printf("pyco-script-spec-tests: the bytecode fuzz's mutations as made:");
     for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
     {
@@ -1908,6 +2020,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::destroy(&rejected);
     core::destroy(&calling);
     core::destroy(&tabled);
+    core::destroy(&fielded);
     core::destroy(&trapping);
     core::destroy(&structured);
     for (uint32_t index = 0; index < blocks.count; index++)

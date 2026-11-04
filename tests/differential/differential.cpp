@@ -8,6 +8,19 @@ namespace pyco_script
 {
     namespace differential
     {
+        static bool _fill_zero(core::array_t<uint64_t> *values, uint32_t count)
+        {
+            if (!core::resize(values, count))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                values->data[index] = 0;
+            }
+            return true;
+        }
+
         static bool _trap(core::string_builder_t *out, uint32_t trap, source::range_t range, uint32_t function)
         {
             return core::append(out, core::text("trap ")) && core::append_unsigned(out, trap) && core::append(out, core::text(" at ")) && core::append_unsigned(out, range.start._value) && core::append(out, core::text("-")) &&
@@ -29,11 +42,30 @@ namespace pyco_script
             }
             if (ir->trap == ir::trap_t::none)
             {
-                alike = ir->results.count == bytecode->results.count;
-                for (uint32_t index = 0; alike && index < ir->results.count; index++)
+                // The IR's results in its declared order, a struct's scalars inline, against bytecode's: its scalar
+                // results and write-backs in order, and its struct results' scalars, each from its area (01-3, R10).
+                uint32_t leaf = 0;
+                uint32_t scalar = 0;
+                uint32_t area = 0;
+                for (uint32_t index = 0; alike && index < ir->types.count; index++)
                 {
-                    alike = ir->results.data[index] == bytecode->results.data[index] && codegen::type_of(ir->types.data[index]) == bytecode->types.data[index];
+                    if (ir::is_structure(ir->types.data[index]))
+                    {
+                        alike = area < bytecode->area_leaf_first.count;
+                        uint32_t first = alike ? bytecode->area_leaf_first.data[area] : 0;
+                        uint32_t end = area + 1 < bytecode->area_leaf_first.count ? bytecode->area_leaf_first.data[area + 1] : bytecode->area_leaves.count;
+                        for (uint32_t at = first; alike && at < end; at++)
+                        {
+                            alike = leaf < ir->results.count && ir->results.data[leaf++] == bytecode->area_leaves.data[at];
+                        }
+                        area++;
+                        continue;
+                    }
+                    alike = leaf < ir->results.count && scalar < bytecode->results.count && ir->results.data[leaf] == bytecode->results.data[scalar] && codegen::type_of(ir->types.data[index]) == bytecode->types.data[scalar];
+                    leaf++;
+                    scalar++;
                 }
+                alike = alike && leaf == ir->results.count && scalar == bytecode->results.count && area == bytecode->area_leaf_first.count;
                 if (!alike)
                 {
                     PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the results differ: the IR's")));
@@ -111,9 +143,92 @@ namespace pyco_script
             return true;
         }
 
+        bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves)
+        {
+            const bytecode::program_t *block = bytecode::program(program);
+            uint32_t records[bytecode::RECORD_DEPTH_MAXIMUM] = {};
+            uint32_t fields[bytecode::RECORD_DEPTH_MAXIMUM] = {};
+            uint64_t bases[bytecode::RECORD_DEPTH_MAXIMUM] = {};
+            uint32_t depth = 1;
+            records[0] = record;
+            while (depth > 0)
+            {
+                uint32_t held = records[depth - 1];
+                core::view_t<const uint32_t> types = bytecode::record(block, held).fields;
+                if (fields[depth - 1] == types.count)
+                {
+                    depth--;
+                    continue;
+                }
+                uint32_t field = fields[depth - 1]++;
+                uint64_t at = bases[depth - 1] + bytecode::field_offset(program, held, field);
+                uint32_t type = types.data[field];
+                if (type >= bytecode::TYPE_COUNT)
+                {
+                    PYCO_SCRIPT_ASSERT(depth < bytecode::RECORD_DEPTH_MAXIMUM, "a verified record at most RECORD_DEPTH_MAXIMUM deep");
+                    records[depth] = type - bytecode::RECORD_BASE;
+                    fields[depth] = 0;
+                    bases[depth] = at;
+                    depth++;
+                    continue;
+                }
+                bytecode::type_t scalar = static_cast<bytecode::type_t>(type);
+                uint32_t width = static_cast<uint32_t>(bytecode::scalar_layout(scalar).size);
+                uint64_t bits = 0;
+                memcpy(&bits, bytes + at, width);
+                if (bytecode::is_signed(scalar) && width < 8 && ((bits >> (8 * width - 1)) & 1) != 0)
+                {
+                    bits |= ~uint64_t{0} << (8 * width);
+                }
+                if (!core::push(leaves, bits))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool entry_arguments(const bytecode::program_t *program, uint32_t entry, core::array_t<uint64_t> *arguments)
+        {
+            return _fill_zero(arguments, bytecode::function(program, entry).parameters.count);
+        }
+
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
                             core::string_builder_t *difference)
         {
+            // Each struct parameter or result of the entry an area of the caller's, zeroed, its address the argument
+            // (01-3, R10): the struct parameters' in order, then the results', as the entry's slots number them.
+            const bytecode::function_t function = bytecode::function(bytecode::program(program), entry);
+            core::array_t<uint64_t> passed = {.allocator = allocator};
+            core::array_t<uint8_t> areas = {.allocator = allocator};
+            core::array_t<uint32_t> area_first = {.allocator = allocator};
+            core::array_t<uint32_t> area_record = {.allocator = allocator};
+            core::array_t<uint64_t> leaves = {.allocator = allocator};
+            uint64_t size = 0;
+            bool ready = core::resize(&passed, function.parameters.count);
+            for (uint32_t index = 0; ready && index < function.parameters.count; index++)
+            {
+                passed.data[index] = index < arguments.count ? arguments.data[index] : 0;
+            }
+            for (uint32_t slot = 0; ready && slot < function.slots.count; slot++)
+            {
+                if (function.slots.data[slot].kind == bytecode::slot_kind_t::memory)
+                {
+                    continue;
+                }
+                size = (size + 7) & ~uint64_t{7};
+                ready = size <= UINT32_MAX && core::push(&area_first, static_cast<uint32_t>(size)) && core::push(&area_record, function.slots.data[slot].record);
+                size += bytecode::record_layout(program, function.slots.data[slot].record).size;
+            }
+            ready = ready && size <= UINT32_MAX && core::resize(&areas, static_cast<uint32_t>(size == 0 ? 8 : size));
+            if (!ready)
+            {
+                core::destroy(&passed);
+                core::destroy(&areas);
+                core::destroy(&area_first);
+                core::destroy(&area_record);
+                return compared_t::refused;
+            }
             if (limits.recursion_limit == 0 || limits.step_budget == 0)
             {
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text("a limit of 0, which the VM reads as its default")));
@@ -123,10 +238,18 @@ namespace pyco_script
             core::array_t<uint64_t> results = {.allocator = allocator};
             if (!core::resize(&results, expected->results.count + 1))
             {
-                return compared_t::refused;
+                compared = compared_t::refused;
             }
             for (uint32_t mode = 0; mode < 2 && compared == compared_t::alike; mode++)
             {
+                memset(areas.data, 0, areas.count);
+                for (uint32_t index = 0, address = 0; index < function.parameters.count; index++)
+                {
+                    if (function.parameters.data[index] == bytecode::type_t::address)
+                    {
+                        passed.data[index] = reinterpret_cast<uint64_t>(areas.data + area_first.data[address++]);
+                    }
+                }
                 vm::context_t context = {};
                 vm::options_t options = {.allocator = allocator, .recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .register_capacity = mode == 1 ? 1u : 0u, .relocate_at_every_call = mode == 1};
                 if (!vm::create(options, &context))
@@ -134,7 +257,7 @@ namespace pyco_script
                     compared = compared_t::refused;
                     break;
                 }
-                vm::ran_t ran = vm::run(&context, program, entry, arguments, results.data);
+                vm::ran_t ran = vm::run(&context, program, entry, {.data = passed.data, .count = passed.count}, results.data);
                 if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory)
                 {
                     compared = compared_t::refused;
@@ -144,9 +267,44 @@ namespace pyco_script
                     PYCO_SCRIPT_UNUSED(core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
                     compared = compared_t::different;
                 }
+                else if (ran != vm::ran_t::trapped)
+                {
+                    // The struct results' scalars, from the VM's areas, against the evaluator's.
+                    core::clear(&leaves);
+                    bool decoded = true;
+                    for (uint32_t slot = 0, area = 0; slot < function.slots.count && decoded; slot++)
+                    {
+                        bytecode::slot_kind_t kind = function.slots.data[slot].kind;
+                        if (kind == bytecode::slot_kind_t::memory)
+                        {
+                            continue;
+                        }
+                        decoded = kind != bytecode::slot_kind_t::result || record_leaves(program, area_record.data[area], areas.data + area_first.data[area], &leaves);
+                        area++;
+                    }
+                    bool alike = decoded && leaves.count == expected->area_leaves.count;
+                    for (uint32_t index = 0; alike && index < leaves.count; index++)
+                    {
+                        alike = leaves.data[index] == expected->area_leaves.data[index];
+                    }
+                    if (!decoded)
+                    {
+                        compared = compared_t::refused;
+                    }
+                    else if (!alike)
+                    {
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the struct results differ: the evaluator's and the VM's")) && core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                        compared = compared_t::different;
+                    }
+                }
                 vm::destroy(&context);
             }
             core::destroy(&results);
+            core::destroy(&passed);
+            core::destroy(&areas);
+            core::destroy(&area_first);
+            core::destroy(&area_record);
+            core::destroy(&leaves);
             return compared;
         }
 
@@ -280,7 +438,14 @@ namespace pyco_script
             {
                 evaluator::outcome_t outcome = {.allocator = allocator};
                 // A verified program, so the evaluator trusts it (09 R8): an assumption broken is the verifier's gap.
-                evaluator::ran_t ran = evaluator::run(bytecode::program(program), entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting);
+                // The entry takes no declared argument; a struct parameter or result is an address its caller gives.
+                core::array_t<uint64_t> arguments = {.allocator = allocator};
+                if (!entry_arguments(bytecode::program(program), entry, &arguments))
+                {
+                    evaluator::destroy(&outcome);
+                    return compared_t::refused;
+                }
+                evaluator::ran_t ran = evaluator::run(bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting);
                 if (ran == evaluator::ran_t::refused)
                 {
                     compared = compared_t::refused;
@@ -297,8 +462,9 @@ namespace pyco_script
                 }
                 else
                 {
-                    compared = vm_alike(allocator, program, entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, difference);
+                    compared = vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, difference);
                 }
+                core::destroy(&arguments);
                 evaluator::destroy(&outcome);
             }
             return compared;

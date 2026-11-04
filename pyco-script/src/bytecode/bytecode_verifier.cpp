@@ -114,6 +114,10 @@ namespace pyco_script
             core::array_t<layout_t> layouts;
             core::array_t<uint64_t> offsets;
             core::array_t<uint64_t> walk;
+            // The function's field targets (plans/005-data 01 R22a): each a slot and the record of a field in it, two
+            // words, interned by the pair, so a reference's state names its record as well as its slot.
+            core::array_t<uint32_t> field_targets;
+            core::hash_map_t<uint64_t, uint32_t> field_target_index;
             // The function being walked: each code word's marks, each instruction's successors from `first_successor`
             // to `end_successor` in `successors`, its in-degree in the graph Kahn's algorithm walks, which the type
             // dataflow then reuses for each leader's block, and the walks' worklist, which a cycle without a step
@@ -1389,6 +1393,7 @@ namespace pyco_script
             case format_t::through_load:
             case format_t::address_of:
             case format_t::memory_compare:
+            case format_t::memory_field:
                 return true;
             default:
                 return false;
@@ -1411,6 +1416,10 @@ namespace pyco_script
             const opcode_info_t &info = opcode_info(instruction.opcode);
             type_t type = type_t::boolean;
             // A load's type is its own, and an address its slot's (plans/005-data 01 R17): none joins its reads.
+            if (info.format == format_t::memory_field)
+            {
+                return 1; // its reference's, whose target it reaches (R22a)
+            }
             if (!_writes_value(info.format) || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
                 info.format == format_t::address_of || _one_type(info.result, &type))
             {
@@ -1464,8 +1473,9 @@ namespace pyco_script
             return _lift(info.result, joined, result);
         }
 
-        // A state: not reached, a set (its type_set_t + 1), unset, or a reference to the function's slot `s`,
-        // _REFERENCE_BASE + 2s, + 1 when it is mutable (plans/005-data 01 R17).
+        // A state: not reached, a set (its type_set_t + 1), unset, or a reference to the function's target `t`,
+        // _REFERENCE_BASE + 2t, + 1 when it is mutable (plans/005-data 01 R17, R22a). A target below the function's
+        // slots' count is that slot, whole; past it, a field target: a slot and the record of a field in it.
         constexpr _state_t _NOT_REACHED = 0;
         constexpr _state_t _UNSET = TYPE_SET_COUNT + 1;
         constexpr _state_t _REFERENCE_BASE = _UNSET + 1;
@@ -1483,9 +1493,27 @@ namespace pyco_script
             return state >= _REFERENCE_BASE;
         }
 
-        static uint32_t _referred_slot(_state_t state)
+        static uint32_t _target_of(_state_t state)
         {
             return (static_cast<uint32_t>(state) - _REFERENCE_BASE) / 2;
+        }
+
+        static bool _is_field_target(const _function_record_t &record, _state_t state)
+        {
+            return _target_of(state) >= record.slots_count;
+        }
+
+        // A reference's slot, whole or the one its field is in, and the record it refers to (R22a).
+        static uint32_t _target_slot(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
+        {
+            uint32_t target = _target_of(state);
+            return target < record.slots_count ? target : verifier->field_targets.data[2 * (target - record.slots_count)];
+        }
+
+        static uint32_t _target_record(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
+        {
+            uint32_t target = _target_of(state);
+            return target < record.slots_count ? verifier->slots[record.slots_first + target].record : verifier->field_targets.data[2 * (target - record.slots_count) + 1];
         }
 
         static bool _is_mutable(_state_t state)
@@ -1521,13 +1549,98 @@ namespace pyco_script
             return _state_of(join_sets(_set_of(first), _set_of(second)));
         }
 
+        // The record of the shallowest field of `record` that begins at `offset` and is a record itself, by the search
+        // of _field_at at each level, or UINT32_MAX for none: an offset inside a field, or at a scalar's (R22a). The
+        // descent stops where a level's field begins at the offset, so a deeper record beginning there takes another
+        // address_field at offset 0.
+        static uint32_t _field_record(const _verifier_t *verifier, uint32_t record, uint64_t offset)
+        {
+            for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM; level++)
+            {
+                core::view_t<const uint32_t> fields = _fields_of(verifier, record);
+                uint32_t low = 0;
+                uint32_t high = fields.count;
+                while (low < high)
+                {
+                    uint32_t middle = low + (high - low) / 2;
+                    if (_offset_of(verifier, record, middle) <= offset)
+                    {
+                        low = middle + 1;
+                    }
+                    else
+                    {
+                        high = middle;
+                    }
+                }
+                if (low == 0 || fields.data[low - 1] < TYPE_COUNT)
+                {
+                    return UINT32_MAX;
+                }
+                uint64_t at = _offset_of(verifier, record, low - 1);
+                uint32_t inner = fields.data[low - 1] - RECORD_BASE;
+                if (offset >= at + verifier->layouts.data[inner].size)
+                {
+                    return UINT32_MAX;
+                }
+                if (at == offset)
+                {
+                    return inner;
+                }
+                record = inner;
+                offset -= at;
+            }
+            return UINT32_MAX;
+        }
+
+        // The target an address_field reaches from the reference `from` (R22a): its slot and the field's record,
+        // interned once per pair. UINT32_MAX for an offset that begins no record field (`*full` false), or when the
+        // slots and the field targets would pass SLOTS_MAXIMUM (`*full` true). Interning a new pair needs room, which
+        // a refusal leaves `refused`.
+        static uint32_t _field_target(_verifier_t *verifier, uint32_t index, _state_t from, uint32_t offset, bool *full)
+        {
+            const _function_record_t &record = verifier->records[index];
+            *full = false;
+            uint32_t inner = _field_record(verifier, _target_record(verifier, record, from), offset);
+            if (inner == UINT32_MAX)
+            {
+                return UINT32_MAX;
+            }
+            uint32_t slot = _target_slot(verifier, record, from);
+            uint64_t key = static_cast<uint64_t>(slot) << 32 | inner;
+            if (const uint32_t *found = core::find(&verifier->field_target_index, key))
+            {
+                return *found;
+            }
+            uint32_t target = record.slots_count + verifier->field_targets.count / 2;
+            if (target >= SLOTS_MAXIMUM)
+            {
+                *full = true;
+                return UINT32_MAX;
+            }
+            if (!core::push(&verifier->field_targets, slot) || !core::push(&verifier->field_targets, inner) || !core::insert(&verifier->field_target_index, key, target))
+            {
+                verifier->refused = true;
+                return UINT32_MAX;
+            }
+            return target;
+        }
+
         // The state an instruction writing one value writes, from the states of its joined reads: result_set on their
         // sets, and unset from an unset read, or a class none of whose sets holds its operands. Each read has a state:
         // the entry's registers all have theirs, and a block is first walked once a predecessor's walk has carried it
         // every register, its last writes, those it left as they entered and its call's range.
-        static _state_t _written(const instruction_t &instruction, const _state_t *states, uint32_t count)
+        static _state_t _written(_verifier_t *verifier, uint32_t index, const instruction_t &instruction, const _state_t *states, uint32_t count)
         {
             type_set_t sets[3] = {};
+            // An address_field's reference: its source's slot and the field's record, mutable as its source is; a
+            // source that is no reference, or an offset that begins no record field, writes nothing a read can rely on,
+            // and the memory rules reject it at the instruction.
+            if (opcode_info(instruction.opcode).format == format_t::memory_field)
+            {
+                bool full = false;
+                uint32_t target = count == 1 && _is_reference(states[0]) ? _field_target(verifier, index, states[0], instruction.word, &full) : UINT32_MAX;
+                return target == UINT32_MAX ? _UNSET : _reference(target, _is_mutable(states[0]));
+            }
             // A move carries a reference as it is; any other row reading one writes nothing a read can rely on, and the
             // reference rule rejects it at the read.
             if (instruction.opcode == opcode_t::move && count == 1 && _is_reference(states[0]))
@@ -1723,7 +1836,7 @@ namespace pyco_script
                     }
                     verifier->node_flags.data[at] = static_cast<uint8_t>(_NODE | (joined > 0 ? _COMPUTED : 0));
                     verifier->node_register.data[at] = instruction.a;
-                    verifier->node_state.data[at] = joined > 0 ? _NOT_REACHED : (format == format_t::address_of ? _address_state(verifier, index, instruction) : _written(instruction, nullptr, 0));
+                    verifier->node_state.data[at] = joined > 0 ? _NOT_REACHED : (format == format_t::address_of ? _address_state(verifier, index, instruction) : _written(verifier, index, instruction, nullptr, 0));
                     definitions[instruction.a] = at;
                 }
                 // The block's reads of entering registers, by register: a count for each, then each placed after the
@@ -1820,7 +1933,7 @@ namespace pyco_script
         }
 
         // The state the node at `at` of `block` writes, from its reads' states now.
-        static _state_t _node_state(const _verifier_t *verifier, uint32_t index, uint32_t block, uint32_t at)
+        static _state_t _node_state(_verifier_t *verifier, uint32_t index, uint32_t block, uint32_t at)
         {
             uint32_t frame_size = verifier->records[index].frame_size;
             instruction_t instruction = {};
@@ -1833,7 +1946,7 @@ namespace pyco_script
                 uint32_t definition = verifier->node_reads.data[3 * at + count];
                 states[count] = (definition & _ENTERING) != 0 ? verifier->in_states.data[static_cast<uint64_t>(block) * frame_size + (definition & ~_ENTERING)] : verifier->node_state.data[definition];
             }
-            return _written(instruction, states, count);
+            return _written(verifier, index, instruction, states, count);
         }
 
         static void _push_node(_verifier_t *verifier, uint32_t at)
@@ -1974,7 +2087,7 @@ namespace pyco_script
         static bool _is_memory_row(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
-                   format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare;
+                   format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field;
         }
 
         // A memory row's reads (plans/005-data 01 R17), in this order: each reference a reference, and each value a
@@ -2013,6 +2126,9 @@ namespace pyco_script
                 references[reference_count++] = instruction.b;
                 references[reference_count++] = instruction.c;
                 break;
+            case format_t::memory_field:
+                references[reference_count++] = instruction.b;
+                break;
             default:
                 break;
             }
@@ -2023,13 +2139,24 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::reference_read, index, at);
                 }
             }
+            // An address_field's offset begins a record field of its reference's record, and its target has room
+            // (R22a); it writes through nothing.
+            if (format == format_t::memory_field)
+            {
+                bool full = false;
+                if (_field_target(verifier, index, frame[instruction.b], instruction.word, &full) == UINT32_MAX)
+                {
+                    return !verifier->refused && _rejected(verifier, full ? rule_t::reference_targets : rule_t::field_offset, index, at);
+                }
+                return true;
+            }
             if (value >= 0 && _is_reference(frame[value]))
             {
                 return _rejected(verifier, rule_t::reference_read, index, at);
             }
             for (uint32_t reference = 0; reference < reference_count; reference++)
             {
-                uint32_t held = verifier->slots[record.slots_first + _referred_slot(frame[references[reference]])].record;
+                uint32_t held = _target_record(verifier, record, frame[references[reference]]);
                 bool fits = false;
                 switch (format)
                 {
@@ -2100,11 +2227,16 @@ namespace pyco_script
                     if (address)
                     {
                         _state_t expected = _parameter_state(verifier, callee, slot, memory_slots, &ordinal);
-                        const slot_t &given = verifier->slots[record.slots_first + _referred_slot(state)];
-                        const slot_t &taken = verifier->slots[callee.slots_first + _referred_slot(expected)];
-                        if (given.record != taken.record || (_is_mutable(expected) && !_is_mutable(state)))
+                        const slot_t &taken = verifier->slots[callee.slots_first + _target_of(expected)];
+                        if (_target_record(verifier, record, state) != taken.record || (_is_mutable(expected) && !_is_mutable(state)))
                         {
                             return _rejected(verifier, rule_t::argument_reference, index, at);
+                        }
+                        // A result's address writes its whole slot, so a field's would mark the rest of it written
+                        // too (R22a).
+                        if (taken.kind == slot_kind_t::result && _is_field_target(record, state))
+                        {
+                            return _rejected(verifier, rule_t::field_result, index, at);
                         }
                         continue;
                     }
@@ -2159,7 +2291,7 @@ namespace pyco_script
 
         // The one transfer applied to a block's walk: a write's state from its joined reads'. A call ends its block, so
         // its range is the propagation's alone: nothing the walk checks follows it.
-        static void _walk(const _verifier_t *verifier, uint32_t index, const instruction_t &instruction, _state_t *frame)
+        static void _walk(_verifier_t *verifier, uint32_t index, const instruction_t &instruction, _state_t *frame)
         {
             format_t format = opcode_info(instruction.opcode).format;
             if (!_writes_value(format))
@@ -2179,7 +2311,7 @@ namespace pyco_script
             {
                 states[read] = frame[registers.reads[read]];
             }
-            frame[instruction.a] = _written(instruction, states, count);
+            frame[instruction.a] = _written(verifier, index, instruction, states, count);
         }
 
         // ---- the slots' dominance (plans/005-data 01 R18) ----------------------------------------------------------
@@ -2210,10 +2342,10 @@ namespace pyco_script
             uint32_t *log;     // the slots set on the path, in order
         };
 
-        // The slot a reference state names, or a frame offset's memory slot.
-        static uint32_t _state_slot(_state_t state)
+        // The slot a reference state names, whole or the one its field is in (R22a).
+        static uint32_t _state_slot(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
         {
-            return _referred_slot(state);
+            return _target_slot(verifier, record, state);
         }
 
         // Records a violation at `at` when it is the first in code order so far.
@@ -2369,19 +2501,35 @@ namespace pyco_script
                             break;
                         case format_t::through_load:
                         case format_t::through_store:
-                            reads[read_count++] = _state_slot(frame[instruction.b]);
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             break;
                         case format_t::memory_copy:
-                            reads[read_count++] = _state_slot(frame[instruction.b]);
-                            writes[write_count++] = _state_slot(frame[instruction.a]);
+                            // A whole write through a field target writes only the field: its slot must be written
+                            // already, and stays as it was (R22a).
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            if (_is_field_target(record, frame[instruction.a]))
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            else
+                            {
+                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
                             break;
                         case format_t::memory_zero:
                         case format_t::memory_constant:
-                            writes[write_count++] = _state_slot(frame[instruction.a]);
+                            if (_is_field_target(record, frame[instruction.a]))
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            else
+                            {
+                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
                             break;
                         case format_t::memory_compare:
-                            reads[read_count++] = _state_slot(frame[instruction.b]);
-                            reads[read_count++] = _state_slot(frame[instruction.c]);
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
                             break;
                         case format_t::call:
                         {
@@ -2395,8 +2543,8 @@ namespace pyco_script
                                     continue;
                                 }
                                 _state_t expected = _parameter_state(verifier, callee, slot, memory_slots, &ordinal);
-                                bool result = verifier->slots[callee.slots_first + _referred_slot(expected)].kind == slot_kind_t::result;
-                                uint32_t given = _state_slot(frame[instruction.a + slot]);
+                                bool result = verifier->slots[callee.slots_first + _target_of(expected)].kind == slot_kind_t::result;
+                                uint32_t given = _state_slot(verifier, record, frame[instruction.a + slot]);
                                 if (result)
                                 {
                                     writes[write_count++] = given;
@@ -2469,6 +2617,8 @@ namespace pyco_script
         // them.
         static bool _check_types(_verifier_t *verifier, uint32_t index)
         {
+            core::clear(&verifier->field_targets);
+            core::clear(&verifier->field_target_index);
             uint32_t blocks = 0;
             if (!_find_blocks(verifier, index, &blocks))
             {
@@ -2605,6 +2755,8 @@ namespace pyco_script
                 .layouts = {.allocator = allocator},
                 .offsets = {.allocator = allocator},
                 .walk = {.allocator = allocator},
+                .field_targets = {.allocator = allocator},
+                .field_target_index = {.allocator = allocator, .seed = 0},
                 .marks = {.allocator = allocator},
                 .first_successor = {.allocator = allocator},
                 .end_successor = {.allocator = allocator},
@@ -2638,6 +2790,8 @@ namespace pyco_script
             core::destroy(&verifier.layouts);
             core::destroy(&verifier.offsets);
             core::destroy(&verifier.walk);
+            core::destroy(&verifier.field_targets);
+            core::destroy(&verifier.field_target_index);
             core::destroy(&verifier.marks);
             core::destroy(&verifier.first_successor);
             core::destroy(&verifier.end_successor);

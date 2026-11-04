@@ -260,6 +260,11 @@ namespace pyco_script
                 selection.shape = _shape_t::fused;
                 return selection;
             }
+            if (info.form == ir::form_t::load || info.form == ir::form_t::store || info.form == ir::form_t::copy || info.form == ir::form_t::copy_constant || info.form == ir::form_t::zero || info.form == ir::form_t::compare)
+            {
+                selection.shape = _shape_t::memory;
+                return selection;
+            }
             PYCO_SCRIPT_ASSERT(info.evaluated && row.operand_count > 0 && row.result_count == 1, "an operation with operands and one result");
             uint32_t first = function->operands.data[row.first_operand]._value;
             ir::type_t operand = _row(state, first).type;

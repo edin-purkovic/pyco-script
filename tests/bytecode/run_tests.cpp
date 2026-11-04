@@ -38,6 +38,7 @@ static const test::case_t CASES[] = {
     {"verifying_scales_linearly_in_slots", verifying_scales_linearly_in_slots, true},
     {"verifying_scales_linearly_in_records", verifying_scales_linearly_in_records, true},
     {"memory_rules_hold_on_their_own_programs", memory_rules_hold_on_their_own_programs},
+    {"field_references_hold_their_rules", field_references_hold_their_rules},
     {"layouts_are_cpps", layouts_are_cpps},
     {"records_lay_out_as_cpp_and_lay_out_do", records_lay_out_as_cpp_and_lay_out_do},
 };

@@ -239,7 +239,9 @@ namespace pyco_script
 
     // The function `name` a host can call, a root module's module-level function (docs/language/20, "Entry points"),
     // when its signature is `signature`, each parameter's mode included; a zero handle for any other name or signature,
-    // so a call is never made with the wrong types. [[nodiscard]]: the handle is the only answer.
+    // so a call is never made with the wrong types. A function whose signature holds a struct is no host's to call
+    // until M5 gives hosts structs' layouts (docs/language/20): find gives it the zero handle under every signature.
+    // [[nodiscard]]: the handle is the only answer.
     [[nodiscard]] function_t find(const program_t *program, text_t name, const signature_t &signature);
 
     struct context_options_t

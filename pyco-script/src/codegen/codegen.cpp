@@ -8,39 +8,6 @@ namespace pyco_script
 {
     namespace codegen
     {
-        // The types of a signature, parameters or results, for the builder.
-        static bool _signature_types(const ir::program_t *ir, uint32_t first, uint32_t count, core::array_t<bytecode::type_t> *types)
-        {
-            core::clear(types);
-            for (uint32_t index = 0; index < count; index++)
-            {
-                if (!core::push(types, type_of(ir->types.data[first + index])))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        // The modes of a signature's parameters, for the builder (plans/003 09 R14): the semantic layer's, numbered as
-        // the bytecode's are.
-        static bool _signature_modes(const ir::program_t *ir, uint32_t first, uint32_t count, core::array_t<bytecode::parameter_mode_t> *modes)
-        {
-            core::clear(modes);
-            for (uint32_t index = 0; index < count; index++)
-            {
-                semantic::parameter_mode_t mode = ir->modes.data[first + index];
-                bytecode::parameter_mode_t written = mode == semantic::parameter_mode_t::mutable_reference ? bytecode::parameter_mode_t::mutable_reference
-                                                     : mode == semantic::parameter_mode_t::reference       ? bytecode::parameter_mode_t::reference
-                                                                                                           : bytecode::parameter_mode_t::value;
-                if (!core::push(modes, written))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
         void _destroy_state(_function_state_t *state)
         {
             core::destroy(&state->order);
@@ -97,6 +64,31 @@ namespace pyco_script
             core::destroy(&state->state);
             core::destroy(&state->reached);
             core::destroy(&state->rename_at);
+            core::destroy(&state->access_feeds);
+            core::destroy(&state->slot_bytecode);
+            core::destroy(&state->slot_offset);
+            core::destroy(&state->slot_address);
+            core::destroy(&state->slot_first);
+            core::destroy(&state->slot_last);
+            core::destroy(&state->slot_starting);
+            core::destroy(&state->slot_next);
+            core::destroy(&state->frame_slots);
+            core::destroy(&state->frame_offsets);
+            core::destroy(&state->frame_types);
+            core::destroy(&state->slot_ending);
+            core::destroy(&state->slot_end_next);
+            core::destroy(&state->parameter_slots);
+            core::destroy(&state->frame_next);
+            core::destroy(&state->free_head);
+            core::destroy(&state->entry_values);
+            core::destroy(&state->structure_records);
+            core::destroy(&state->structure_layouts);
+            core::destroy(&state->field_offsets);
+            core::destroy(&state->constant_indices);
+            core::destroy(&state->record_stack);
+            core::destroy(&state->record_words);
+            core::destroy(&state->record_layouts);
+            core::destroy(&state->constant_bytes);
         }
 
         _function_state_t _make_state(const allocator_t *allocator, uint64_t map_seed)
@@ -172,7 +164,35 @@ namespace pyco_script
                     .holdings = {.allocator = allocator},
                     .state = {.allocator = allocator},
                     .reached = {.allocator = allocator},
-                    .rename_at = {.allocator = allocator}};
+                    .rename_at = {.allocator = allocator},
+                    .access_feeds = {.allocator = allocator},
+                    .slot_bytecode = {.allocator = allocator},
+                    .slot_offset = {.allocator = allocator},
+                    .slot_address = {.allocator = allocator},
+                    .slot_first = {.allocator = allocator},
+                    .slot_last = {.allocator = allocator},
+                    .slot_starting = {.allocator = allocator},
+                    .slot_next = {.allocator = allocator},
+                    .frame_slots = {.allocator = allocator},
+                    .frame_offsets = {.allocator = allocator},
+                    .frame_types = {.allocator = allocator},
+                    .slot_ending = {.allocator = allocator},
+                    .slot_end_next = {.allocator = allocator},
+                    .parameter_slots = {.allocator = allocator},
+                    .frame_next = {.allocator = allocator},
+                    .free_head = {.allocator = allocator},
+                    .entry_values = {.allocator = allocator},
+                    .slots_past = false,
+                    .memory_past = false,
+                    .structure_records = {.allocator = allocator},
+                    .structure_layouts = {.allocator = allocator},
+                    .field_offsets = {.allocator = allocator},
+                    .constant_indices = {.allocator = allocator},
+                    .records_past = false,
+                    .record_stack = {.allocator = allocator},
+                    .record_words = {.allocator = allocator},
+                    .record_layouts = {.allocator = allocator},
+                    .constant_bytes = {.allocator = allocator}};
         }
 
         // What one function gave.
@@ -190,11 +210,13 @@ namespace pyco_script
             const ir::program_t *ir = state->ir;
             const ir::function_t *function = state->function;
             const ir::signature_t &signature = function->signature;
-            if (!_signature_types(ir, signature.first_type, signature.parameter_count, parameters) || !_signature_modes(ir, signature.first_mode, signature.parameter_count, modes) ||
-                !_signature_types(ir, signature.first_type + signature.parameter_count, signature.result_count, results))
+            if (!_signature_of(ir, signature, parameters, modes, results))
             {
                 return _function_result_t::refused;
             }
+            // A function whose signature holds a struct is no host's to call in stage 01 (R10): `find` gives the zero
+            // handle.
+            bool callable = function->callable && !_has_structures(ir, signature);
             // A root module's function is named as written, which a host finds it by (20); any other has its module's
             // path before its name, and no host finds it.
             core::clear(name);
@@ -205,7 +227,7 @@ namespace pyco_script
                 return _function_result_t::refused;
             }
             bytecode::built_t begun = bytecode::begin_function(state->builder, core::view(name), function->name, {.data = parameters->data, .count = parameters->count}, {.data = modes->data, .count = modes->count}, {.data = results->data, .count = results->count},
-                                                               signature.write_back_count, function->callable);
+                                                               signature.write_back_count, callable);
             if (begun == bytecode::built_t::refused)
             {
                 return _function_result_t::refused;
@@ -221,7 +243,18 @@ namespace pyco_script
             state->hoisting = true;
             if (!_allocate(state) || state->refused)
             {
+                if (state->records_past)
+                {
+                    diagnostics::report(diagnostics, diagnostics::code_t::e9913, function->name);
+                    return _function_result_t::limited;
+                }
                 return _function_result_t::refused;
+            }
+            // R19's limits, at the function's name: its struct values live at once, and its frame's memory.
+            if (state->slots_past || state->memory_past)
+            {
+                diagnostics::report(diagnostics, state->slots_past ? diagnostics::code_t::e9917 : diagnostics::code_t::e9916, function->name);
+                return _function_result_t::limited;
             }
             if (state->out_of_registers && !state->live_past_registers)
             {
@@ -235,6 +268,10 @@ namespace pyco_script
             {
                 diagnostics::report(diagnostics, diagnostics::code_t::e9909, function->name);
                 return _function_result_t::limited;
+            }
+            if (!_declare_slots(state))
+            {
+                return _function_result_t::refused;
             }
             if (!_emit(state))
             {
@@ -309,6 +346,15 @@ namespace pyco_script
             core::string_builder_t name = {.bytes = {.allocator = allocator}};
             state.ir = ir;
             state.lookup = &lookup;
+            // The program's records and struct constants, each made once, on first use.
+            if (!_fill(&state.structure_records, ir->structures.count, _NONE) || !_fill(&state.structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state.field_offsets, ir->fields.count, uint64_t{0}) ||
+                !_fill(&state.constant_indices, ir->constants.count, _NONE))
+            {
+                _destroy_state(&state);
+                core::destroy(&lookup.rows);
+                bytecode::destroy(&builder);
+                return generated_t::refused;
+            }
             state.builder = &builder;
             state.message = message;
             state.moves = _make_moves(allocator);

@@ -115,7 +115,8 @@ namespace pyco_script
         }
 
         static const char *const _CONSTRUCT_NAMES[] = {"functions", "by-value parameters", "& parameters", "&mutable parameters", "several results", "calls", "nested calls", "module calls", "recursions", "ifs", "elses", "whiles", "endless loops", "fors", "labels", "breaks", "continues", "early returns",
-                                                       "defers", "constants", "ternaries", "asserts", "compound assignments", "multiple assignments", "discards", "modules", "pressure functions"};
+                                                       "defers", "constants", "ternaries", "asserts", "compound assignments", "multiple assignments", "discards", "modules", "pressure functions",
+                                                       "structs", "struct values", "struct results", "field reads", "field writes", "copies changed", "struct comparisons", "field references", "NaN fields"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -166,6 +167,32 @@ namespace pyco_script
             opaque,  // each leaf through `_opaque_T`, which the runs compute
         };
 
+        // The root's structs (plans/005-data 01 R13): at most three, each of at most four fields, a field a scalar
+        // or an earlier struct, so a struct nests at most three deep and a field path is at most three fields.
+        constexpr uint32_t _STRUCTURES_MOST = 3;
+        constexpr uint32_t _FIELDS_MOST = 4;
+        constexpr uint32_t _PATH_MOST = _STRUCTURES_MOST;
+
+        // A struct the root declares; its type is ir::TYPE_COUNT past the scalars plus its index among them.
+        struct _structure_t
+        {
+            uint32_t number;
+            uint32_t field_count;
+            type_t fields[_FIELDS_MOST];
+            uint32_t field_numbers[_FIELDS_MOST];
+        };
+
+        // A field path from a struct variable: each field's index into the struct the path has reached, and the type
+        // it ends at.
+        struct _path_t
+        {
+            uint32_t root;
+            type_t root_type;
+            uint32_t count;
+            uint32_t fields[_PATH_MOST];
+            type_t type;
+        };
+
         // A module constant: untyped, an integer from 0 to 100 or a float, adapting to the operand beside it.
         struct _constant_t
         {
@@ -187,7 +214,8 @@ namespace pyco_script
             core::array_t<_variable_t> scope;
             core::array_t<_function_t> functions;
             core::array_t<_constant_t> constants;
-            core::array_t<uint32_t> labels; // each enclosing loop's label, 0 for none
+            core::array_t<_structure_t> structures; // the root's, with FEATURE_STRUCTS
+            core::array_t<uint32_t> labels;         // each enclosing loop's label, 0 for none
             uint32_t next_name;
             uint32_t loop_depth;
             bool in_defer;
@@ -337,6 +365,59 @@ namespace pyco_script
             return choices[_below(state, count)];
         }
 
+        static bool _is_structure(type_t type)
+        {
+            return type._value >= ir::TYPE_COUNT;
+        }
+
+        static const _structure_t &_structure_of(const _state_t *state, type_t type)
+        {
+            return state->structures.data[type._value - ir::TYPE_COUNT];
+        }
+
+        static type_t _structure_type(_state_t *state)
+        {
+            return {ir::TYPE_COUNT + _below(state, state->structures.count)};
+        }
+
+        // Whether the root's structs may be drawn where the generator is: in the root's file, outside a twin.
+        static bool _structures_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_STRUCTS) && state->module == 0 && state->structures.count > 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // A value's type: one of the root's structs one time in four where they may be drawn, else a scalar as _type
+        // draws it. Without FEATURE_STRUCTS it draws as _type does, so a program without the feature is as it was.
+        static type_t _value_type(_state_t *state)
+        {
+            if (_structures_here(state) && _below(state, 4) == 0)
+            {
+                return _structure_type(state);
+            }
+            return _type(state, true);
+        }
+
+        static void _write_type(_state_t *state, type_t type)
+        {
+            if (_is_structure(type))
+            {
+                _write_name(state, "s_", _structure_of(state, type).number);
+                return;
+            }
+            _write(state, _type_name(state, type));
+        }
+
+        // A value declared, in the census: a scalar by its type, a struct as a struct value.
+        static void _count_type(_state_t *state, type_t type)
+        {
+            if (_is_structure(type))
+            {
+                state->program->constructs[static_cast<uint32_t>(construct_t::structure_value)]++;
+                return;
+            }
+            state->program->types[type._value]++;
+        }
+
         // The smallest and largest values of an integer type, as the literals that spell them.
         static const char *const _SMALLEST[] = {"", "", "-128", "-32768", "-2147483648", "-9223372036854775808", "0", "0", "0", "0"};
         static const char *const _LARGEST[] = {"", "", "127", "32767", "2147483647", "9223372036854775807", "255", "65535", "4294967295", "18446744073709551615"};
@@ -345,6 +426,12 @@ namespace pyco_script
         // A literal of `type`, typed (`int8(5)`), so it never meets an untyped constant's exact arithmetic.
         static void _literal(_state_t *state, type_t type)
         {
+            if (_is_structure(type))
+            {
+                _write_type(state, type);
+                _write(state, "{}");
+                return;
+            }
             if (ir::same(type, ir::TYPE_BOOL))
             {
                 _write(state, _below(state, 2) == 0 ? "true" : "false");
@@ -397,7 +484,7 @@ namespace pyco_script
             uint32_t number = _name(state);
             _variable_t variable = {.number = number, .type = type, .assignable = assignable};
             state->kept = state->kept && core::push(&state->scope, variable);
-            state->program->types[type._value]++;
+            _count_type(state, type);
             return number;
         }
 
@@ -425,6 +512,86 @@ namespace pyco_script
                 }
             }
             return false;
+        }
+
+        // The field paths of struct `variable` that end at `type`, or at any scalar for TYPE_NONE, counted; the one
+        // numbered `chosen` among them into `path`. A struct nests at most _PATH_MOST deep, so the walk is an explicit
+        // stack of that depth, each level the struct reached and its next field (K3).
+        static uint32_t _paths_of(const _state_t *state, const _variable_t &variable, type_t type, uint32_t chosen, _path_t *path)
+        {
+            uint32_t found = 0;
+            type_t reached[_PATH_MOST] = {variable.type};
+            uint32_t next[_PATH_MOST] = {};
+            uint32_t level = 0;
+            while (true)
+            {
+                const _structure_t &structure = _structure_of(state, reached[level]);
+                if (next[level] >= structure.field_count)
+                {
+                    if (level == 0)
+                    {
+                        return found;
+                    }
+                    level--;
+                    continue;
+                }
+                type_t field = structure.fields[next[level]++];
+                bool matches = ir::same(type, ir::TYPE_NONE) ? !_is_structure(field) : ir::same(field, type);
+                if (matches && found++ == chosen)
+                {
+                    *path = {.root = variable.number, .root_type = variable.type, .count = level + 1, .fields = {}, .type = field};
+                    for (uint32_t step = 0; step <= level; step++)
+                    {
+                        path->fields[step] = next[step] - 1;
+                    }
+                }
+                if (_is_structure(field) && level + 1 < _PATH_MOST)
+                {
+                    reached[++level] = field;
+                    next[level] = 0;
+                }
+            }
+        }
+
+        // A field path of `type` (any scalar for TYPE_NONE) from a struct variable in scope, assignable when asked,
+        // picked at random among every such path; false when there is none.
+        static bool _pick_path(_state_t *state, type_t type, bool assignable, _path_t *path)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->scope.count; index++)
+            {
+                const _variable_t &variable = state->scope.data[index];
+                count += _is_structure(variable.type) && (!assignable || variable.assignable) ? _paths_of(state, variable, type, UINT32_MAX, path) : 0;
+            }
+            if (count == 0)
+            {
+                return false;
+            }
+            uint32_t chosen = _below(state, count);
+            for (uint32_t index = 0; index < state->scope.count; index++)
+            {
+                const _variable_t &variable = state->scope.data[index];
+                uint32_t paths = _is_structure(variable.type) && (!assignable || variable.assignable) ? _paths_of(state, variable, type, UINT32_MAX, path) : 0;
+                if (chosen < paths)
+                {
+                    _paths_of(state, variable, type, chosen, path);
+                    return true;
+                }
+                chosen -= paths;
+            }
+            return false;
+        }
+
+        static void _write_path(_state_t *state, const _path_t &path)
+        {
+            _write_name(state, "v_", path.root);
+            type_t type = path.root_type;
+            for (uint32_t step = 0; step < path.count; step++)
+            {
+                const _structure_t &structure = _structure_of(state, type);
+                _write_name(state, ".a_", structure.field_numbers[path.fields[step]]);
+                type = structure.fields[path.fields[step]];
+            }
         }
 
         // ---- expressions --------------------------------------------------------------------------------------------
@@ -502,6 +669,33 @@ namespace pyco_script
             _write(state, ")");
         }
 
+        // A call of a function drawn before, of one result of `type`, as an expression; false when there is none.
+        static bool _call(_state_t *state, type_t type, uint32_t depth)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->functions.count; index++)
+            {
+                count += _callable_in_expression(state, state->functions.data[index], type) ? 1 : 0;
+            }
+            if (count == 0)
+            {
+                return false;
+            }
+            uint32_t chosen = _below(state, count);
+            for (uint32_t index = 0; index < state->functions.count; index++)
+            {
+                const _function_t &function = state->functions.data[index];
+                if (_callable_in_expression(state, function, type) && chosen-- == 0)
+                {
+                    _write_callee(state, function);
+                    _arguments(state, function, depth - 1);
+                    _count(state, construct_t::call);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // A leaf of `type`: a variable, a literal or a call. True when it may vary at run time, so a planted trap
         // beside it is a run's, not a constant's that the checker reports (E0304, E0306).
         static bool _leaf(_state_t *state, type_t type, uint32_t depth)
@@ -533,28 +727,17 @@ namespace pyco_script
                 _write_name(state, "v_", variable.number);
                 return true;
             }
-            if (pick < 7 && depth > 0 && !state->options.literal_leaves && _has(state, FEATURE_CALLS))
+            // A struct's field, where the root's structs are drawn: a program without them draws as it did.
+            _path_t path = {};
+            if (pick < 6 && !state->options.literal_leaves && _structures_here(state) && _pick_path(state, type, false, &path))
             {
-                uint32_t count = 0;
-                for (uint32_t index = 0; index < state->functions.count; index++)
-                {
-                    count += _callable_in_expression(state, state->functions.data[index], type) ? 1 : 0;
-                }
-                if (count > 0)
-                {
-                    uint32_t chosen = _below(state, count);
-                    for (uint32_t index = 0; index < state->functions.count; index++)
-                    {
-                        const _function_t &function = state->functions.data[index];
-                        if (_callable_in_expression(state, function, type) && chosen-- == 0)
-                        {
-                            _write_callee(state, function);
-                            _arguments(state, function, depth - 1);
-                            _count(state, construct_t::call);
-                            return true;
-                        }
-                    }
-                }
+                _write_path(state, path);
+                _count(state, construct_t::field_read);
+                return true;
+            }
+            if (pick < 7 && depth > 0 && !state->options.literal_leaves && _has(state, FEATURE_CALLS) && _call(state, type, depth))
+            {
+                return true;
             }
             _literal(state, type);
             return false;
@@ -990,8 +1173,79 @@ namespace pyco_script
             return varying;
         }
 
+        // `s_k { .a_m = e, ... }`, each field given one time in two, in its order, or `s_k{}`. True when a field's
+        // value may vary.
+        static bool _structure_literal(_state_t *state, type_t type, uint32_t depth)
+        {
+            const _structure_t structure = _structure_of(state, type);
+            _write_type(state, type);
+            bool varying = false;
+            bool given = false;
+            for (uint32_t field = 0; field < structure.field_count; field++)
+            {
+                if (_below(state, 2) != 0)
+                {
+                    continue;
+                }
+                _write(state, given ? ", ." : " { .");
+                _write_name(state, "a_", structure.field_numbers[field]);
+                _write(state, " = ");
+                varying = _expression(state, structure.fields[field], depth > 0 ? depth - 1 : 0) || varying;
+                given = true;
+            }
+            _write(state, given ? " }" : "{}");
+            return varying;
+        }
+
+        // An expression of struct `type` (R13): a variable, a field path of the type, a call, a ternary or a literal.
+        // True when it may vary.
+        static bool _structure_expression(_state_t *state, type_t type, uint32_t depth)
+        {
+            uint32_t pick = _below(state, 10);
+            _variable_t variable = {};
+            if (pick < 3 && !state->options.literal_leaves && _pick_variable(state, type, false, &variable))
+            {
+                _write_name(state, "v_", variable.number);
+                return true;
+            }
+            _path_t path = {};
+            if (pick < 4 && !state->options.literal_leaves && _pick_path(state, type, false, &path))
+            {
+                _write_path(state, path);
+                _count(state, construct_t::field_read);
+                return true;
+            }
+            if (pick < 6 && depth > 0 && !_spent(state) && !state->options.literal_leaves && _has(state, FEATURE_CALLS) && _call(state, type, depth))
+            {
+                return true;
+            }
+            if (pick < 7 && depth > 0 && !_spent(state) && _has(state, FEATURE_TERNARY))
+            {
+                return _ternary(state, type, depth);
+            }
+            return _structure_literal(state, type, _spent(state) ? 0 : depth);
+        }
+
+        // `(a == b)` or `(a != b)` of two values of one of the root's structs, field by field, so a NaN field makes a
+        // struct unequal to itself.
+        static bool _structure_comparison(_state_t *state, uint32_t depth)
+        {
+            type_t type = _structure_type(state);
+            _write(state, "(");
+            bool varying = _structure_expression(state, type, depth - 1);
+            _write(state, _below(state, 2) == 0 ? " == " : " != ");
+            varying = _structure_expression(state, type, depth - 1) || varying;
+            _write(state, ")");
+            _count(state, construct_t::structure_comparison);
+            return varying;
+        }
+
         static bool _expression(_state_t *state, type_t type, uint32_t depth)
         {
+            if (_is_structure(type))
+            {
+                return _structure_expression(state, type, depth);
+            }
             if (depth == 0 || _spent(state) || _below(state, 4) == 0)
             {
                 return _leaf(state, type, depth);
@@ -1001,6 +1255,10 @@ namespace pyco_script
             if (_has(state, FEATURE_TERNARY) && _below(state, 12) == 0)
             {
                 varying = _ternary(state, type, depth);
+            }
+            else if (ir::same(type, ir::TYPE_BOOL) && _structures_here(state) && _below(state, 6) == 0)
+            {
+                varying = _structure_comparison(state, depth);
             }
             else if (ir::same(type, ir::TYPE_BOOL) && _below(state, 4) == 0)
             {
@@ -1045,10 +1303,11 @@ namespace pyco_script
             state->scope.count = marked;
         }
 
-        // `v := e`: a new local of a type the mask allows.
+        // `v := e`: a new local of a type the mask allows. A struct one time in three is a copy of a variable of its
+        // type, a field of the copy then assigned, so the copy and its source must differ (R13).
         static void _declaration(_state_t *state, uint32_t depth)
         {
-            type_t type = _type(state, true);
+            type_t type = _value_type(state);
             uint32_t mark = _here(state);
             _write(state, "v_");
             uint32_t number = state->next_name + 1;
@@ -1057,15 +1316,85 @@ namespace pyco_script
             PYCO_SCRIPT_UNUSED(mark);
             // Declared after its value, which may not read it.
             state->next_name++;
-            _expression(state, type, state->options.expression_depth);
+            _variable_t source = {};
+            bool copied = _is_structure(type) && _below(state, 3) == 0 && !state->options.literal_leaves && _pick_variable(state, type, false, &source);
+            if (copied)
+            {
+                _write_name(state, "v_", source.number);
+            }
+            else
+            {
+                _expression(state, type, state->options.expression_depth);
+            }
             _variable_t variable = {.number = number, .type = type, .assignable = true};
             state->kept = state->kept && core::push(&state->scope, variable);
-            state->program->types[type._value]++;
+            _count_type(state, type);
+            _path_t path = {};
+            uint32_t fields = copied ? _paths_of(state, variable, ir::TYPE_NONE, UINT32_MAX, &path) : 0;
+            if (fields > 0)
+            {
+                _paths_of(state, variable, ir::TYPE_NONE, _below(state, fields), &path);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_path(state, path);
+                _write(state, " = ");
+                _expression(state, path.type, 2);
+                _count(state, construct_t::copy_changed);
+            }
             PYCO_SCRIPT_UNUSED(depth);
+        }
+
+        // A struct's assignment (R13): the whole of an assignable struct variable, or one of its scalar fields, a
+        // float field one time in two a NaN made from the field itself, a run's value, so no constant folds it. False
+        // when there is no such variable.
+        static bool _structure_assignment(_state_t *state)
+        {
+            if (_below(state, 3) == 0)
+            {
+                type_t type = _structure_type(state);
+                _variable_t target = {};
+                if (!_pick_variable(state, type, true, &target))
+                {
+                    return false;
+                }
+                _write_name(state, "v_", target.number);
+                _write(state, " = ");
+                _structure_expression(state, type, state->options.expression_depth);
+                return true;
+            }
+            // A float field first one time in three, where floats are drawn, so NaN fields are met.
+            _path_t path = {};
+            type_t wanted = _has(state, FEATURE_FLOATS) && _below(state, 3) == 0 ? (_below(state, 2) == 0 ? ir::TYPE_FLOAT32 : ir::TYPE_FLOAT64) : ir::TYPE_NONE;
+            if (!_pick_path(state, wanted, true, &path) && (ir::same(wanted, ir::TYPE_NONE) || !_pick_path(state, ir::TYPE_NONE, true, &path)))
+            {
+                return false;
+            }
+            _write_path(state, path);
+            _write(state, " = ");
+            if (ir::is_float(path.type) && _below(state, 2) == 0)
+            {
+                // (x - x) / (x - x): 0/0 for a finite x, an infinity's difference for an infinite one: NaN either way.
+                const char *const between[] = {"((", " - ", ") / (", " - ", "))"};
+                for (uint32_t part = 0; part < 4; part++)
+                {
+                    _write(state, between[part]);
+                    _write_path(state, path);
+                }
+                _write(state, between[4]);
+                _count(state, construct_t::not_a_number);
+                return true;
+            }
+            _expression(state, path.type, state->options.expression_depth);
+            _count(state, construct_t::field_write);
+            return true;
         }
 
         static void _assignment(_state_t *state)
         {
+            if (_structures_here(state) && _below(state, 3) == 0 && _structure_assignment(state))
+            {
+                return;
+            }
             type_t type = _type(state, true);
             _variable_t target = {};
             if (!_pick_variable(state, type, true, &target))
@@ -1163,6 +1492,8 @@ namespace pyco_script
             }
             // The `&mutable` arguments first, each a distinct assignable variable of its type.
             uint32_t mutable_variables[_PARAMETERS_MOST] = {};
+            _path_t paths[_PARAMETERS_MOST] = {};
+            bool pathed[_PARAMETERS_MOST] = {};
             bool mutating = false;
             for (uint32_t parameter = 0; parameter < callee->parameter_count; parameter++)
             {
@@ -1172,6 +1503,18 @@ namespace pyco_script
                 }
                 mutating = true;
                 uint32_t found = 0;
+                // A field path of the parameter's type one time in two, its root no other `&mutable` argument's
+                // (E0511), so its reference is a field's (R22).
+                if (_structures_here(state) && _below(state, 2) == 0 && _pick_path(state, callee->parameters[parameter], true, &paths[parameter]))
+                {
+                    bool taken = false;
+                    for (uint32_t earlier = 0; earlier < parameter; earlier++)
+                    {
+                        taken = taken || mutable_variables[earlier] == paths[parameter].root;
+                    }
+                    found = taken ? 0 : paths[parameter].root;
+                    pathed[parameter] = !taken;
+                }
                 for (uint32_t index = 0; index < state->scope.count && found == 0; index++)
                 {
                     const _variable_t &variable = state->scope.data[index];
@@ -1226,7 +1569,13 @@ namespace pyco_script
             for (uint32_t parameter = 0; parameter < callee->parameter_count; parameter++)
             {
                 _write(state, parameter > 0 ? ", " : "");
-                if (callee->modes[parameter] == _mode_t::mutable_reference)
+                if (callee->modes[parameter] == _mode_t::mutable_reference && pathed[parameter])
+                {
+                    _write(state, "&mutable ");
+                    _write_path(state, paths[parameter]);
+                    _count(state, construct_t::field_reference);
+                }
+                else if (callee->modes[parameter] == _mode_t::mutable_reference)
                 {
                     _write(state, "&mutable ");
                     _write_name(state, "v_", mutable_variables[parameter]);
@@ -1248,7 +1597,7 @@ namespace pyco_script
                 {
                     _variable_t variable = {.number = declared[result], .type = callee->results[result], .assignable = true};
                     state->kept = state->kept && core::push(&state->scope, variable);
-                    state->program->types[callee->results[result]._value]++;
+                    _count_type(state, callee->results[result]);
                 }
             }
             _count(state, construct_t::call);
@@ -1591,13 +1940,13 @@ namespace pyco_script
                 uint32_t number = _declare(state, function.parameters[parameter], function.modes[parameter] == _mode_t::mutable_reference);
                 _write_name(state, "v_", number);
                 _write(state, " ");
-                _write(state, _type_name(state, function.parameters[parameter]));
+                _write_type(state, function.parameters[parameter]);
             }
             _write(state, ")");
             if (function.result_count == 1)
             {
                 _write(state, " ");
-                _write(state, _type_name(state, function.results[0]));
+                _write_type(state, function.results[0]);
             }
             else if (function.result_count > 1)
             {
@@ -1605,7 +1954,7 @@ namespace pyco_script
                 for (uint32_t result = 0; result < function.result_count; result++)
                 {
                     _write(state, result > 0 ? ", " : "");
-                    _write(state, _type_name(state, function.results[result]));
+                    _write_type(state, function.results[result]);
                 }
                 _write(state, ")");
             }
@@ -1616,16 +1965,27 @@ namespace pyco_script
             *function = {.number = _name(state), .module = module, .exported = module != 0 && _below(state, 4) != 0, .recursive = false, .parameter_count = _below(state, _PARAMETERS_MOST + 1), .parameters = {}, .modes = {}, .result_count = _below(state, _RESULTS_MOST + 1), .results = {}};
             for (uint32_t parameter = 0; parameter < function->parameter_count; parameter++)
             {
-                function->parameters[parameter] = _type(state, true);
+                function->parameters[parameter] = _value_type(state);
                 uint32_t mode = _has(state, FEATURE_MODES) ? _below(state, 4) : 0;
                 function->modes[parameter] = mode == 1 ? _mode_t::reference : mode == 2 ? _mode_t::mutable_reference
                                                                                         : _mode_t::value;
+                // A `&mutable` parameter of a root struct's field's type one time in two, so a call may pass it that
+                // field (R22).
+                if (function->modes[parameter] == _mode_t::mutable_reference && _structures_here(state) && _below(state, 2) == 0)
+                {
+                    const _structure_t &structure = _structure_of(state, _structure_type(state));
+                    function->parameters[parameter] = structure.field_count > 0 ? structure.fields[_below(state, structure.field_count)] : function->parameters[parameter];
+                }
                 _count(state, function->modes[parameter] == _mode_t::mutable_reference ? construct_t::mutable_parameter : function->modes[parameter] == _mode_t::reference ? construct_t::reference_parameter
                                                                                                                                                                            : construct_t::by_value_parameter);
             }
             for (uint32_t result = 0; result < function->result_count; result++)
             {
-                function->results[result] = _type(state, true);
+                function->results[result] = _value_type(state);
+                if (_is_structure(function->results[result]))
+                {
+                    _count(state, construct_t::structure_result);
+                }
             }
             _count(state, construct_t::function);
         }
@@ -1894,6 +2254,42 @@ namespace pyco_script
             _count(state, construct_t::module);
         }
 
+        // The root's structs (R13), before anything names them: one to three, each of none to four fields, a field a
+        // scalar, some with a default, or one time in three an earlier struct, so they nest.
+        static void _write_structures(_state_t *state)
+        {
+            if (!_has(state, FEATURE_STRUCTS))
+            {
+                return;
+            }
+            uint32_t count = 1 + _below(state, _STRUCTURES_MOST);
+            for (uint32_t index = 0; index < count && state->kept; index++)
+            {
+                _structure_t structure = {.number = _name(state), .field_count = _below(state, _FIELDS_MOST + 1), .fields = {}, .field_numbers = {}};
+                _write_name(state, "s_", structure.number);
+                _write(state, " :: struct {");
+                for (uint32_t field = 0; field < structure.field_count; field++)
+                {
+                    bool nested = state->structures.count > 0 && _below(state, 3) == 0;
+                    structure.fields[field] = nested ? _structure_type(state) : _type(state, true);
+                    structure.field_numbers[field] = _name(state);
+                    _write(state, field > 0 ? ", " : " ");
+                    _write_name(state, "a_", structure.field_numbers[field]);
+                    _write(state, " ");
+                    _write_type(state, structure.fields[field]);
+                    if (!nested && _below(state, 4) == 0)
+                    {
+                        _write(state, " = ");
+                        _literal(state, structure.fields[field]);
+                    }
+                }
+                _write(state, structure.field_count > 0 ? " }\n" : "}\n");
+                state->kept = state->kept && core::push(&state->structures, structure);
+                _count(state, construct_t::structure);
+            }
+            _write(state, "\n");
+        }
+
         static void _write_root(_state_t *state, uint32_t modules, uint32_t file_index)
         {
             state->module = 0;
@@ -1905,6 +2301,7 @@ namespace pyco_script
             }
             _write(state, modules > 0 ? "\n" : "");
             _write_constants(state, 0);
+            _write_structures(state);
             uint32_t count = _has(state, FEATURE_CALLS) ? _below(state, state->options.function_most + 1) : 0;
             for (uint32_t index = 0; index < count && state->kept && !_spent(state); index++)
             {
@@ -2178,6 +2575,7 @@ namespace pyco_script
                               .scope = {.allocator = allocator},
                               .functions = {.allocator = allocator},
                               .constants = {.allocator = allocator},
+                              .structures = {.allocator = allocator},
                               .labels = {.allocator = allocator},
                               .next_name = 0,
                               .loop_depth = 0,
@@ -2229,6 +2627,7 @@ namespace pyco_script
             core::destroy(&state.scope);
             core::destroy(&state.functions);
             core::destroy(&state.constants);
+            core::destroy(&state.structures);
             core::destroy(&state.labels);
             return state.kept;
         }

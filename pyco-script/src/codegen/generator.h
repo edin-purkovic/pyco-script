@@ -34,6 +34,7 @@ namespace pyco_script
             fused,     // a comparison fused into its block's branch, emitted there
             step,
             call,
+            memory, // a slot operation (plans/005-data 01 R17), emitted by its form
         };
 
         struct _selection_t
@@ -83,13 +84,26 @@ namespace pyco_script
             uint32_t value; // whose range it is
         };
 
+        // What a register of an allocated value past the IR's holds (plans/005-data 01 R17): a constant loaded for its
+        // uses, a memory slot's reference taken for the one instruction that reads it, or a struct parameter's or
+        // result's address, in its window register from the entry on.
+        enum class _load_kind_t : uint32_t
+        {
+            constant = 0,
+            address,
+            parameter,
+        };
+
         // A constant loaded into a register of its own: before the one use it serves, or, hoisted, on the edges
-        // entering a loop's header from outside it, for every use of the constant in that loop (R2, AQ4).
+        // entering a loop's header from outside it, for every use of the constant in that loop (R2, AQ4). A memory
+        // slot's reference is loaded as a constant is, right before its use; a parameter's address is no load at all.
         struct _load_t
         {
-            uint32_t constant; // the IR constant value
+            uint32_t constant; // the IR constant value; for an address, its access
             uint32_t loop;     // the loop region it is hoisted before, or _NONE: loaded right before `use`
             uint32_t use;      // the instruction it is loaded for, when not hoisted
+            _load_kind_t kind;
+            uint32_t slot; // the IR slot an address's is
         };
 
         // An emitted instruction's note for the check: the registers it reads, with the IR value each must hold, and
@@ -230,6 +244,41 @@ namespace pyco_script
             uint32_t memory_size; // the frame's memory, bytes: its slots laid out (plans/005-data 01 R17)
             bool limited;         // the builder limited the function's code (E9912)
 
+            // Slots (plans/005-data 01 R17, R19): each IR local and temporary given a frame slot by its live interval,
+            // one free list for each record, so two structs live at once never share one, and a struct parameter's
+            // or result's slot its address in its window register.
+            core::array_t<uint32_t> access_feeds;   // an access's reference or address value, or _NONE for a frame field
+            core::array_t<uint32_t> slot_bytecode;  // an IR slot's index among the bytecode's slots, or _NONE
+            core::array_t<uint32_t> slot_offset;    // a memory slot's byte offset in the frame's memory
+            core::array_t<uint32_t> slot_address;   // a parameter's or result's slot's address value, or _NONE
+            core::array_t<uint32_t> slot_first;     // an IR slot's interval over the layout's positions
+            core::array_t<uint32_t> slot_last;
+            core::array_t<uint32_t> slot_starting;  // the first IR slot whose interval starts at each position
+            core::array_t<uint32_t> slot_next;
+            core::array_t<uint32_t> frame_slots;    // each frame slot's record, in the order the scan made them
+            core::array_t<uint32_t> frame_offsets;  // each frame slot's byte offset, increasing
+            core::array_t<uint32_t> frame_types;    // each frame slot's IR struct type, for its layout
+            core::array_t<uint32_t> slot_ending;    // the first IR slot whose interval ends at each position
+            core::array_t<uint32_t> slot_end_next;
+            core::array_t<uint32_t> parameter_slots; // a struct parameter's IR slot by its place, then a result's
+            core::array_t<uint32_t> frame_next;     // a free frame slot's next in its record's free list
+            core::array_t<uint32_t> free_head;      // each record's free list
+            core::array_t<uint32_t> entry_values;   // the value each parameter register holds at the entry
+            bool slots_past; // more slots than SLOTS_MAXIMUM (E9917)
+            bool memory_past; // a frame's memory past MEMORY_BYTES_MAXIMUM (E9916)
+
+            // The program's structs as bytecode records, made once, on demand, in containment order (R6), and its
+            // struct constants as the program's, each once.
+            core::array_t<uint32_t> structure_records; // an IR struct's record, or _NONE
+            core::array_t<bytecode::layout_t> structure_layouts;
+            core::array_t<uint64_t> field_offsets;     // each IR field's offset in its struct, by the IR's field index
+            core::array_t<uint32_t> constant_indices;  // an IR struct constant's index among the program's, or _NONE
+            bool records_past;                         // more records than the encoding names (RECORDS_MAXIMUM)
+            core::array_t<uint32_t> record_stack;      // the records' and a constant's walks
+            core::array_t<uint32_t> record_words;
+            core::array_t<bytecode::layout_t> record_layouts;
+            core::array_t<uint8_t> constant_bytes;
+
             // The check's scratch.
             core::array_t<bytecode::instruction_t> decoded;
             core::array_t<uint32_t> decoded_offsets;
@@ -254,6 +303,29 @@ namespace pyco_script
         // Whether a `switch` is a jump table: its cases dense, at most four entries for each, the table from the
         // lowest case's bits (R4). A defer chain's codes, 0, 1, 2 + 2k and 3 + 2k, always are.
         bool _switch_is_dense(const _function_state_t *state, uint32_t terminator, uint64_t *low, uint32_t *count);
+
+        // ---- structs (structures.cpp) -------------------------------------------------------------------------------
+
+        // The bytecode record of an IR struct type, added with every record it holds first; false when the builder
+        // refused, and `records_past` when the encoding names no more.
+        [[nodiscard]] bool _record_of(_function_state_t *state, ir::type_t type, uint32_t *record);
+        // A struct's layout and an access's byte offset in its slot, by the records' layouts.
+        bytecode::layout_t _layout_of(const _function_state_t *state, ir::type_t type);
+        uint64_t _path_offset(const _function_state_t *state, const ir::access_t &access);
+        // One `address_field` of a reference's field path from `level` on, its fields' offsets' sum (R22a): the
+        // verifier's descent stops at the last level whose field begins past zero, the shallowest record there,
+        // `reach`; its struct, `reached`. Each step after it is a level at offset 0.
+        void _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached);
+        // The program's struct constant of an IR one, its bytes laid out by its record; false when refused.
+        [[nodiscard]] bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index);
+        // The signature's bytecode parameters and results (01-2 design §2): each declared parameter, a struct's an
+        // address, then an address for each struct result; the scalar results and the write-backs. Their modes.
+        [[nodiscard]] bool _signature_of(const ir::program_t *ir, const ir::signature_t &signature, core::array_t<bytecode::type_t> *parameters, core::array_t<bytecode::parameter_mode_t> *modes, core::array_t<bytecode::type_t> *results);
+        // Whether a signature holds a struct, so no host calls its function (R10).
+        bool _has_structures(const ir::program_t *ir, const ir::signature_t &signature);
+        // Declares the open function's slots: its frame slots in their offsets' order, then its struct parameters'
+        // and its results' (01-2 design, "Changed while building"). False when refused.
+        [[nodiscard]] bool _declare_slots(_function_state_t *state);
 
         // ---- allocation (allocation.cpp) ----------------------------------------------------------------------------
 

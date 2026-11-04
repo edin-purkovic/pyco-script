@@ -98,9 +98,13 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
     {
         _tamper(&expected);
     }
-    alike = alike && evaluator::run(bytecode::program(program), entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
+    // The entry's bytecode parameters each a zero, a struct parameter's or result's an address its caller gives (R10).
+    core::array_t<uint64_t> arguments = {.allocator = allocator};
+    alike = alike && differential::entry_arguments(bytecode::program(program), entry, &arguments);
+    alike = alike && evaluator::run(bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
     alike = alike && differential::same(&expected, &outcome, &difference);
-    alike = alike && differential::vm_alike(allocator, program, entry, {.data = nullptr, .count = 0}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, &difference) == differential::compared_t::alike;
+    alike = alike && differential::vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, &difference) == differential::compared_t::alike;
+    core::destroy(&arguments);
     report->runs += 4;
     if (!alike)
     {

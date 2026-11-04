@@ -289,3 +289,65 @@ void plain_records_compare_every_byte(test::context_t *context)
     vm::destroy(&machine);
     bytecode::destroy(&program);
 }
+
+void field_references_run_as_the_evaluator_runs_them(test::context_t *context)
+{
+    // R22 and R22a: a frame {int32, line {point, point}} zeroed; its line's reference at 4 and the line's second
+    // point's at 8 past it, 12 in the frame; 7 stored through the point's y, 16, and 9 through the line's first x, 4;
+    // the point passed to bump's `&mutable point`, which zeroes it. (7, 0, 9): y before the call, y after it, and the
+    // x bump leaves alone, each read from the frame.
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::type_t;
+    constexpr uint8_t INT32 = static_cast<uint8_t>(type_t::int32);
+    const uint32_t POINT[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const uint32_t LINE[] = {bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 0};
+    const uint32_t FRAME[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + 1};
+    const hand_record_t records[] = {{{POINT, 2}}, {{LINE, 2}}, {{FRAME, 2}}};
+    const hand_memory_t memory = {{records, 3}, {}};
+    const instruction_t bump_code[] = {
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    const instruction_t code[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::address_field, .a = 6, .b = 1, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = INT32, .c = 0, .d = 0, .word = 7},
+        {.opcode = opcode_t::store_through, .a = 2, .b = 6, .c = INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = INT32, .c = 0, .d = 0, .word = 9},
+        {.opcode = opcode_t::store_through, .a = 2, .b = 1, .c = INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 3, .b = INT32, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::call, .a = 6, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::load_frame, .a = 5, .b = INT32, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::return_values, .a = 3, .b = 3, .c = 0, .d = 0, .word = 0},
+    };
+    const type_t ADDRESS[] = {type_t::address};
+    const bytecode::parameter_mode_t MUTABLE[] = {bytecode::parameter_mode_t::mutable_reference};
+    const bytecode::slot_t bump_slots[] = {{bytecode::slot_kind_t::parameter, 0, 0}};
+    const type_t RESULTS[] = {type_t::int32, type_t::int32, type_t::int32};
+    const bytecode::slot_t slots[] = {{bytecode::slot_kind_t::memory, 2, 0}};
+    const hand_function_t functions[] = {
+        {.name = "bump", .parameters = {ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {bump_code, PYCO_SCRIPT_COUNT_OF(bump_code)},
+         .name_range = {}, .modes = {MUTABLE, 1}, .slots = {bump_slots, 1}, .memory_size = 0},
+        {.name = "fields", .parameters = {}, .results = {RESULTS, 3}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, PYCO_SCRIPT_COUNT_OF(code)},
+         .name_range = {}, .modes = {}, .slots = {slots, 1}, .memory_size = 20},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, functions, 2, false, &program, &memory));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 1, {}, limits, "field references"));
+    vm::context_t machine = {};
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    uint64_t results[3] = {};
+    bool reached = vm::run(&machine, &program, 1, {}, results) == vm::ran_t::returned && results[0] == 7 && results[1] == 0 && results[2] == 9;
+    if (!reached)
+    {
+        printf("field references: %llu, %llu, %llu\n", static_cast<unsigned long long>(results[0]), static_cast<unsigned long long>(results[1]), static_cast<unsigned long long>(results[2]));
+    }
+    PYCO_SCRIPT_CHECK(context, reached);
+    vm::destroy(&machine);
+    bytecode::destroy(&program);
+}

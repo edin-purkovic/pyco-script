@@ -135,9 +135,15 @@ static bool _sweep(test::context_t *context, const char *text)
     return clean && refused >= 2 && refused < 100000;
 }
 
+// Field paths of two and three fields, read, written and returned (005/01): a refusal of the paths' first push leaves
+// a place counting a field that was never pushed, which the next field must not read (AQ81).
+static const char FIELD_PATHS[] = "point :: struct { x int, y int }\ninner :: struct { spot point, z int }\nouter :: struct { w int, held inner }\n\n"
+                                  "main :: function() int {\n    o := outer{}\n    o.held.spot.y = 4\n    o.held.z = o.held.spot.y + 1\n    return o.held.spot.y + o.held.z\n}\n";
+
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
     PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, FIELD_PATHS));
     // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
     // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).
     bool clean = true;

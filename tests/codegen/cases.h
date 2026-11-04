@@ -8,6 +8,7 @@
 
 // codegen/differential_tests.cpp: programs run on bytecode and on the IR, at O0 and optimized, alike, and the rule.
 void every_family_runs_alike_on_bytecode(pyco_script::test::context_t *context);
+void structs_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void a_branch_with_both_edges_to_one_block_runs_alike(pyco_script::test::context_t *context);
 void a_bytecode_run_is_alike_only_whole(pyco_script::test::context_t *context);
 
@@ -22,6 +23,9 @@ void immediates_are_taken_on_the_sides_r2_allows(pyco_script::test::context_t *c
 // codegen/limit_tests.cpp: the limits codegen meets, each at its number.
 void e9909_is_met_at_its_number(pyco_script::test::context_t *context);
 void e9910_is_met_at_its_number(pyco_script::test::context_t *context);
+void e9916_is_met_at_its_number(pyco_script::test::context_t *context);
+void e9917_is_met_at_its_number(pyco_script::test::context_t *context);
+void a_functions_length_alone_never_meets_e9917(pyco_script::test::context_t *context);
 void a_return_needs_no_register_past_its_values(pyco_script::test::context_t *context);
 void e9912_and_e9913_are_met_at_small_maxima(pyco_script::test::context_t *context);
 void a_function_left_unbuilt_is_never_generated(pyco_script::test::context_t *context);
@@ -45,6 +49,9 @@ void generating_loops_with_values_live_scales_linearly(pyco_script::test::contex
 void generating_loops_carrying_one_value_scales_linearly(pyco_script::test::context_t *context);
 void generating_loops_past_the_registers_scales_linearly(pyco_script::test::context_t *context);
 void verifying_a_full_frame_over_many_blocks_scales_linearly(pyco_script::test::context_t *context);
+void generating_struct_temporaries_scales_linearly(pyco_script::test::context_t *context);
+void generating_structs_live_at_once_scales_linearly(pyco_script::test::context_t *context);
+void generating_field_paths_scales_linearly(pyco_script::test::context_t *context);
 
 // codegen/check_tests.cpp: R5's structural check against wrong code.
 void the_check_finds_wrong_code(pyco_script::test::context_t *context);

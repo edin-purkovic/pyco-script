@@ -84,6 +84,11 @@ PYCO_SCRIPT_RULE(reference_mutable, "an instruction writes through a reference t
 PYCO_SCRIPT_RULE(slot_unwritten, "an instruction reads, compares, copies from or stores a field of a slot that some path to it does not write whole")
 PYCO_SCRIPT_RULE(argument_reference, "a call passes as an address an argument that refers to a slot of another record than its parameter's, a read-only one for a `&mutable` parameter or a result, or an unwritten one but for a result")
 PYCO_SCRIPT_RULE(result_unwritten, "a return leaves a struct result that some path to it does not write")
+// A reference to a field path (R22, R22a): a target is a slot and a record, so slots and field targets share the
+// states' 16 bits.
+PYCO_SCRIPT_RULE(field_offset, "an address_field's offset begins no field of its reference's record that is a record")
+PYCO_SCRIPT_RULE(reference_targets, "a function's slots and the field targets its references reach are more than SLOTS_MAXIMUM")
+PYCO_SCRIPT_RULE(field_result, "a call passes a reference to a field as a result's address, which would mark its whole slot written")
 
 // ---- each function's debug entries, with the block's flag (R12) -----------------------------------------------------
 PYCO_SCRIPT_RULE(debug_order, "a function's debug entries are not in strictly increasing order of their offsets")

@@ -1,8 +1,11 @@
 // codegen/allocation.cpp - register allocation (plans/003 07 R2, R5, R15, L10): a function's layout in a reverse
 // postorder of its own with each loop's blocks contiguous, the plan of each operand (its value's register, an
 // immediate, or a constant loaded into a register of its own), live ranges with holes from one backward pass with the
-// loop rule as R15 states it, and a linear scan that takes the lowest free register, a hint's when it is free. Nothing
-// recurses (R11): the walks, the pass and the scan use explicit worklists. emission.cpp emits by what this decides.
+// loop rule as R15 states it, and a linear scan that takes the lowest free register, a hint's when it is free. A
+// function's struct slots get frame slots by a linear scan of their intervals, one free list for each record
+// (plans/005-data 01 R19), and each instruction that reads a memory slot's reference a register for it, loaded as a
+// constant is. Nothing recurses (R11): the walks, the pass and the scan use explicit worklists. emission.cpp emits by
+// what this decides.
 
 #include "generator.h"
 
@@ -272,6 +275,231 @@ namespace pyco_script
             return true;
         }
 
+        // ---- frame slots (plans/005-data 01 R19) --------------------------------------------------------------------
+
+        static bool _is_memory_slot(const ir::function_t *function, uint32_t slot)
+        {
+            ir::slot_kind_t kind = function->slots.data[slot].kind;
+            return kind == ir::slot_kind_t::local || kind == ir::slot_kind_t::temporary;
+        }
+
+        // Whether an operation reads a memory slot of its accesses by a reference in a register: a copy's, a constant's
+        // copy, a zero, a comparison and a call do; a load and a store name a memory slot by its offset.
+        static bool _takes_references(ir::form_t form)
+        {
+            return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || form == ir::form_t::call;
+        }
+
+        // Each IR local's and temporary's interval over the layout's positions, from its first access to its last, and
+        // to a loop's end when an access is inside a loop its first access is outside, since the back edge brings
+        // control round again (R15's loop rule, as R19 states it for slots). The intervals are scanned in their starts'
+        // order, each taking a free frame slot of its record or a new one, and freeing it once the starts at its end
+        // are served, so a slot read last where another is first written never shares that one's frame slot. The
+        // frame slots are laid out in the order the scan made them, each at its record's alignment.
+        static bool _frame_slots(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t slots = function->slots.count;
+            uint32_t positions = state->positions;
+            state->slots_past = false;
+            state->memory_past = false;
+            state->memory_size = 0;
+            core::clear(&state->frame_slots);
+            core::clear(&state->frame_offsets);
+            core::clear(&state->frame_types);
+            core::clear(&state->frame_next);
+            core::clear(&state->parameter_slots);
+            if (!_fill(&state->slot_first, slots, _NONE) || !_fill(&state->slot_last, slots, uint32_t{0}) || !_fill(&state->slot_bytecode, slots, _NONE) || !_fill(&state->slot_offset, slots, uint32_t{0}) ||
+                !_fill(&state->slot_starting, positions + 1, _NONE) || !_fill(&state->slot_ending, positions + 1, _NONE) || !_fill(&state->slot_next, slots, _NONE) || !_fill(&state->slot_end_next, slots, _NONE))
+            {
+                return false;
+            }
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                const ir::block_t &block = function->blocks.data[state->order.data[place]];
+                for (uint32_t index = 0; index < block.instruction_count; index++)
+                {
+                    const ir::instruction_t &row = _instruction(state, block.first_instruction + index);
+                    uint32_t position = state->position.data[block.first_instruction + index];
+                    for (uint32_t access = 0; access < row.access_count; access++)
+                    {
+                        uint32_t slot = function->accesses.data[row.first_access + access].slot;
+                        if (!_is_memory_slot(function, slot))
+                        {
+                            continue;
+                        }
+                        state->slot_first.data[slot] = state->slot_first.data[slot] == _NONE || position < state->slot_first.data[slot] ? position : state->slot_first.data[slot];
+                        state->slot_last.data[slot] = position > state->slot_last.data[slot] ? position : state->slot_last.data[slot];
+                    }
+                }
+            }
+            // The loop rule: every loop holding an access but not the slot's first, from the access's innermost loop
+            // out, its chain at most the nesting's depth.
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                uint32_t block_index = state->order.data[place];
+                const ir::block_t &block = function->blocks.data[block_index];
+                for (uint32_t index = 0; index < block.instruction_count; index++)
+                {
+                    const ir::instruction_t &row = _instruction(state, block.first_instruction + index);
+                    for (uint32_t access = 0; access < row.access_count; access++)
+                    {
+                        uint32_t slot = function->accesses.data[row.first_access + access].slot;
+                        if (!_is_memory_slot(function, slot))
+                        {
+                            continue;
+                        }
+                        for (uint32_t loop = state->innermost_loop.data[block_index]; loop != _NONE; loop = state->innermost_loop.data[function->blocks.count + loop])
+                        {
+                            if (state->block_start.data[function->regions.data[loop].header] > state->slot_first.data[slot] && state->region_last.data[loop] > state->slot_last.data[slot])
+                            {
+                                state->slot_last.data[slot] = state->region_last.data[loop];
+                            }
+                        }
+                    }
+                }
+            }
+            // The scan, by position: the intervals starting there take a frame slot, then those ending there free
+            // theirs.
+            uint32_t records = 0;
+            for (uint32_t slot = slots; slot > 1; slot--)
+            {
+                uint32_t at = slot - 1;
+                if (state->slot_first.data[at] == _NONE)
+                {
+                    continue;
+                }
+                uint32_t record = 0;
+                if (!_record_of(state, function->slots.data[at].type, &record))
+                {
+                    return false;
+                }
+                records = record + 1 > records ? record + 1 : records;
+                state->slot_next.data[at] = state->slot_starting.data[state->slot_first.data[at]];
+                state->slot_starting.data[state->slot_first.data[at]] = at;
+                state->slot_end_next.data[at] = state->slot_ending.data[state->slot_last.data[at]];
+                state->slot_ending.data[state->slot_last.data[at]] = at;
+            }
+            if (!_fill(&state->free_head, records, _NONE))
+            {
+                return false;
+            }
+            for (uint32_t position = 0; position <= positions; position++)
+            {
+                for (uint32_t slot = state->slot_starting.data[position]; slot != _NONE; slot = state->slot_next.data[slot])
+                {
+                    uint32_t record = state->structure_records.data[function->slots.data[slot].type._value - ir::TYPE_COUNT];
+                    uint32_t frame = state->free_head.data[record];
+                    if (frame != _NONE)
+                    {
+                        state->free_head.data[record] = state->frame_next.data[frame];
+                    }
+                    else
+                    {
+                        frame = state->frame_slots.count;
+                        if (!core::push(&state->frame_slots, record) || !core::push(&state->frame_types, function->slots.data[slot].type._value) || !core::push(&state->frame_next, _NONE))
+                        {
+                            return false;
+                        }
+                    }
+                    state->slot_bytecode.data[slot] = frame;
+                }
+                for (uint32_t slot = state->slot_ending.data[position]; slot != _NONE; slot = state->slot_end_next.data[slot])
+                {
+                    uint32_t record = state->structure_records.data[function->slots.data[slot].type._value - ir::TYPE_COUNT];
+                    uint32_t frame = state->slot_bytecode.data[slot];
+                    state->frame_next.data[frame] = state->free_head.data[record];
+                    state->free_head.data[record] = frame;
+                }
+            }
+            uint64_t cursor = 0;
+            for (uint32_t frame = 0; frame < state->frame_slots.count; frame++)
+            {
+                bytecode::layout_t layout = _layout_of(state, ir::type_t{state->frame_types.data[frame]});
+                uint64_t offset = (cursor + layout.alignment - 1) / layout.alignment * layout.alignment;
+                cursor = offset + layout.size;
+                if (cursor > bytecode::MEMORY_BYTES_MAXIMUM)
+                {
+                    state->memory_past = true;
+                    return true;
+                }
+                if (!core::push(&state->frame_offsets, static_cast<uint32_t>(offset)))
+                {
+                    return false;
+                }
+            }
+            state->memory_size = static_cast<uint32_t>(cursor);
+            // The bytecode's slots: the frame slots, then the struct parameters' by place, then the results'.
+            uint32_t parameters = 0;
+            uint32_t results = 0;
+            for (uint32_t slot = 1; slot < slots; slot++)
+            {
+                parameters += function->slots.data[slot].kind == ir::slot_kind_t::parameter ? 1 : 0;
+                results += function->slots.data[slot].kind == ir::slot_kind_t::result ? 1 : 0;
+            }
+            if (!_fill(&state->parameter_slots, parameters + results, _NONE))
+            {
+                return false;
+            }
+            uint32_t frames = state->frame_slots.count;
+            for (uint32_t slot = 1; slot < slots; slot++)
+            {
+                const ir::slot_t &row = function->slots.data[slot];
+                if (_is_memory_slot(function, slot))
+                {
+                    state->slot_offset.data[slot] = state->slot_bytecode.data[slot] == _NONE ? 0 : state->frame_offsets.data[state->slot_bytecode.data[slot]];
+                    continue;
+                }
+                uint32_t place = row.kind == ir::slot_kind_t::parameter ? row.index : parameters + row.index;
+                state->slot_bytecode.data[slot] = frames + place;
+                state->parameter_slots.data[place] = slot;
+            }
+            // And each field target a reference's path makes (R22a): a (bytecode slot, record) pair, counted once, so
+            // temporaries sharing a frame slot share their targets.
+            core::clear(&state->hoisted);
+            uint32_t targets = 0;
+            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            {
+                const ir::instruction_t &row = _instruction(state, instruction);
+                if (!_takes_references(ir::operation_info(row.opcode).form) || state->rank.data[row.block] == _NONE)
+                {
+                    continue;
+                }
+                for (uint32_t access = 0; access < row.access_count; access++)
+                {
+                    const ir::access_t &taken = function->accesses.data[row.first_access + access];
+                    ir::type_t type = function->slots.data[taken.slot].type;
+                    for (uint32_t level = 0; level < taken.index_count;)
+                    {
+                        uint64_t offset = 0;
+                        uint32_t reach = level;
+                        ir::type_t reached = type;
+                        _field_step(state, taken, type, level, &offset, &reach, &reached);
+                        uint32_t record = 0;
+                        if (!_record_of(state, reached, &record))
+                        {
+                            return false;
+                        }
+                        uint64_t key = static_cast<uint64_t>(state->slot_bytecode.data[taken.slot]) << 32 | record;
+                        if (core::find(&state->hoisted, key) == nullptr)
+                        {
+                            if (!core::insert(&state->hoisted, key, 0u))
+                            {
+                                return false;
+                            }
+                            targets++;
+                        }
+                        type = reached;
+                        level = reach + 1;
+                    }
+                }
+            }
+            core::clear(&state->hoisted);
+            uint64_t total = static_cast<uint64_t>(frames) + parameters + results + targets;
+            state->slots_past = total > bytecode::SLOTS_MAXIMUM;
+            return true;
+        }
+
         // ---- the plan of each operand -------------------------------------------------------------------------------
 
         // A register of its own for a constant an instruction reads, in `load`: hoisted before its outermost loop when
@@ -312,12 +540,94 @@ namespace pyco_script
             return true;
         }
 
+        // An instruction's accesses' feeds: a memory slot's reference loaded right before it, when its operation takes
+        // references, or a parameter's or result's address.
+        [[nodiscard]] static bool _plan_accesses(_function_state_t *state, uint32_t instruction)
+        {
+            const ir::function_t *function = state->function;
+            const ir::instruction_t &row = _instruction(state, instruction);
+            bool references = _takes_references(ir::operation_info(row.opcode).form);
+            uint32_t values = function->values.count;
+            for (uint32_t access = 0; access < row.access_count; access++)
+            {
+                const ir::access_t &taken = function->accesses.data[row.first_access + access];
+                uint32_t slot = taken.slot;
+                if (references && taken.index_count > 0)
+                {
+                    // A field path's reference (R22): a register of its own, the slot's reference or address and then
+                    // `address_field` to the field.
+                    state->access_feeds.data[row.first_access + access] = values + state->loads.count;
+                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot}))
+                    {
+                        return false;
+                    }
+                }
+                else if (!_is_memory_slot(function, slot))
+                {
+                    state->access_feeds.data[row.first_access + access] = state->slot_address.data[slot];
+                }
+                else if (references)
+                {
+                    state->access_feeds.data[row.first_access + access] = values + state->loads.count;
+                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot}))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // The entry's registers: each bytecode parameter's, in its window place, a scalar parameter the entry block's,
+        // a struct parameter's or a result's its address (01-2 design §2).
+        static bool _entry_values(_function_state_t *state)
+        {
+            const ir::function_t *function = state->function;
+            const ir::signature_t &signature = function->signature;
+            const ir::type_t *types = state->ir->types.data + signature.first_type;
+            const ir::block_t &entry = function->blocks.data[0];
+            core::clear(&state->entry_values);
+            uint32_t scalar = 0;
+            uint32_t structure = 0;
+            for (uint32_t index = 0; index < signature.parameter_count; index++)
+            {
+                uint32_t value = ir::is_structure(types[index]) ? state->slot_address.data[state->parameter_slots.data[structure++]] : (scalar < entry.parameter_count ? entry.first_parameter + scalar++ : _NONE);
+                if (!core::push(&state->entry_values, value))
+                {
+                    return false;
+                }
+            }
+            uint32_t declared = signature.result_count - signature.write_back_count;
+            for (uint32_t index = 0; index < declared; index++)
+            {
+                if (ir::is_structure(types[signature.parameter_count + index]) && !core::push(&state->entry_values, state->slot_address.data[state->parameter_slots.data[structure++]]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         static bool _plan(_function_state_t *state)
         {
             const ir::function_t *function = state->function;
             core::clear(&state->loads);
             core::clear(&state->hoisted);
-            if (!_fill(&state->feeds, function->operands.count, _NONE))
+            if (!_fill(&state->feeds, function->operands.count, _NONE) || !_fill(&state->access_feeds, function->accesses.count, _NONE) || !_fill(&state->slot_address, function->slots.count, _NONE))
+            {
+                return false;
+            }
+            // Every struct parameter's and result's address, in its window register from the entry on, read or not.
+            for (uint32_t place = 0; place < state->parameter_slots.count; place++)
+            {
+                uint32_t slot = state->parameter_slots.data[place];
+                state->slot_address.data[slot] = function->values.count + state->loads.count;
+                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = _NONE, .kind = _load_kind_t::parameter, .slot = slot}))
+                {
+                    return false;
+                }
+            }
+            if (!_entry_values(state))
             {
                 return false;
             }
@@ -330,6 +640,10 @@ namespace pyco_script
                     const ir::instruction_t &row = _instruction(state, instruction);
                     const ir::operation_info_t &info = ir::operation_info(row.opcode);
                     uint32_t first = row.first_operand;
+                    if (!_plan_accesses(state, instruction))
+                    {
+                        return false;
+                    }
                     switch (info.form)
                     {
                     case ir::form_t::call:
@@ -339,6 +653,19 @@ namespace pyco_script
                         {
                             state->feeds.data[first + slot] = function->operands.data[first + slot]._value;
                         }
+                        break;
+                    case ir::form_t::store:
+                        // The stored value in a register, a constant loaded into one.
+                        if (!_register_feed(state, function->operands.data[first]._value, instruction, &state->feeds.data[first]))
+                        {
+                            return false;
+                        }
+                        break;
+                    case ir::form_t::load:
+                    case ir::form_t::copy:
+                    case ir::form_t::copy_constant:
+                    case ir::form_t::zero:
+                    case ir::form_t::compare:
                         break;
                     case ir::form_t::branch:
                     {
@@ -678,6 +1005,15 @@ namespace pyco_script
             for (uint32_t load = 0; load < state->loads.count; load++)
             {
                 const _load_t &row = state->loads.data[load];
+                // A parameter's address lives from the entry to the function's end, in its window register.
+                if (row.kind == _load_kind_t::parameter)
+                {
+                    if (!_add_range(state, values + load, state->block_start.data[0], state->positions))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
                 uint32_t from = row.loop == _NONE ? state->position.data[row.use] - 1 : state->block_start.data[function->regions.data[row.loop].header];
                 uint32_t to = row.loop == _NONE ? state->position.data[row.use] : state->region_last.data[row.loop] + 2;
                 if (!_add_range(state, values + load, from, to))
@@ -856,6 +1192,15 @@ namespace pyco_script
             }
             _registers_t registers = {};
             state->highest = _NONE;
+            // The entry's values in their window registers, as a caller's window puts them (Q2), taken at the entry.
+            for (uint32_t place = 0; place < state->entry_values.count; place++)
+            {
+                uint32_t value = state->entry_values.data[place];
+                if (value != _NONE)
+                {
+                    state->registers.data[value] = place;
+                }
+            }
             for (uint32_t position = 0; position <= positions && !state->out_of_registers; position++)
             {
                 for (uint32_t range = state->ending.data[position]; range != _NONE; range = state->next_end.data[range])
@@ -874,7 +1219,8 @@ namespace pyco_script
                     // lie in it, since one parallel move puts the arguments in place (Q2, R13).
                     const ir::instruction_t &row = _instruction(state, instruction);
                     uint32_t window = _past_highest(&registers);
-                    uint32_t width = row.operand_count > row.result_count ? row.operand_count : row.result_count;
+                    uint32_t arguments = row.operand_count + row.access_count; // the struct arguments' and results' addresses too
+                    uint32_t width = arguments > row.result_count ? arguments : row.result_count;
                     if (window + width > _VALUE_REGISTERS)
                     {
                         state->out_of_registers = true;
@@ -900,6 +1246,12 @@ namespace pyco_script
                         PYCO_SCRIPT_ASSERT(_is_free(&registers, state->registers.data[value]), "a value's register is free in its hole");
                         _take(&registers, state->registers.data[value]);
                     }
+                    else if (position == state->block_start.data[0] && state->registers.data[value] != _NONE)
+                    {
+                        // An entry value, pinned to its parameter's register.
+                        _take(&registers, state->registers.data[value]);
+                        state->highest = state->highest == _NONE || state->registers.data[value] > state->highest ? state->registers.data[value] : state->highest;
+                    }
                 }
                 for (uint32_t pass = 0; pass < 2; pass++)
                 {
@@ -921,7 +1273,15 @@ namespace pyco_script
             state->out_of_registers = false;
             state->live_past_registers = false;
             state->temporary_used = false;
-            if (!_lay_out(state) || !_count_uses(state) || !_number(state) || !_loops(state) || !_plan(state) || !_live_ranges(state))
+            if (!_lay_out(state) || !_count_uses(state) || !_number(state) || !_loops(state) || !_frame_slots(state))
+            {
+                return false;
+            }
+            if (state->slots_past || state->memory_past)
+            {
+                return true; // E9917 or E9916, which no register allocation changes
+            }
+            if (!_plan(state) || !_live_ranges(state))
             {
                 return false;
             }

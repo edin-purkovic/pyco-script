@@ -386,6 +386,8 @@ what the fix does, and which kind it is.
 | E9913 | A program whose bytecode would pass 4 GiB. Reported at the entry's name, or at the first function's when there is no entry. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9914 | A struct with more than 65,535 fields. Reported at the struct's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9915 | A struct whose size, as 06 lays it out, would reach 2^31 bytes. Reported at the name of the first struct, in containment order, that reaches it: the structs that hold it are not reported again. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9916 | A function whose places for its struct values, as E9917 counts them, would need 2^31 bytes or more of its frame's memory, each laid out at its alignment. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9917 | A function needing more than 32,763 places for its struct values: for each struct type, the most of its values live at once; then one for each struct parameter and result; and one for each struct a reference reaches through a field path. Two values of one struct type whose lives do not meet share a place, so a function's length alone never reaches it. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9918 | A struct that nests more than 64 deep: a struct of scalar fields alone, or of none, is 1 deep, and any other is 1 more than its deepest struct field. Reported at the name of the first struct, in containment order, that reaches 65: the structs that hold it are not reported again. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
@@ -420,6 +422,12 @@ size is computed in 64 bits, saturating, and the first struct past the limit is 
 most 64 deep, so that reading or comparing a field takes at most 64 steps however the structs are written, and no
 program's loader does more than that for each of its accesses. No value's size causes E9909 (a struct lives in memory,
 D19).
+
+E9916 and E9917 are a function's limits on its structs: its frame's memory is addressed by 31 bits, as a struct's
+size is, and the compiled program names each struct value a function holds, and each it reaches by reference, in 16
+bits. A struct value lives from its first use to its last, over a whole loop when it is live into one, and two of one
+struct type whose lives do not meet share their place in the frame, as two values share a register (E9909). Values of
+different struct types never share one, so each type needs as many places as the most of its values live at once.
 
 A compiler has other limits, each of which will be an `E99xx` error rather than a crash, whatever the input: the cases
 of an enum, the type parameters of a generic, the length of a fixed array and of a string literal. The stages of

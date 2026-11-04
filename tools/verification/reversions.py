@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # tools/verification/reversions.py: the reversion table (CLAUDE.md, "Test time goes only where it can tell something"
-# and its amendments). Every row of rows/ (rows_005_01_2.py and the chain it reads) takes one rule out of the tree's
+# and its amendments). Every row of rows/ (rows_005_01_3.py and the chain it reads) takes one rule out of the tree's
 # code, builds in a scratch tree, and runs what must catch it; a row is caught or it is a finding.
 #
 # Usage, from anywhere: python3 -I tools/verification/reversions.py <source tree> <scratch directory> [option...]
@@ -8,7 +8,7 @@
 #   the log, reversions.log, and the case times, times.jsonl, go to the scratch directory too;
 # - `rows:<keys>` runs the named rows alone (each by its own edit); `trial` runs pass 1 alone, and the named rows on
 #   another preset after it without their growth cases; `select:<file>` chooses
-#   the passes' rows by the carrying rules (below); `nofuzz` and `nogenerator` carry the two columns; `noquiet` and
+#   the passes' rows by the carrying rules (below); `nofuzz` and `nogenerator` carry the two columns; `alone` as said below; and
 #   `suites:` as said below; `choose` and `dump` print the selection or the named rows' entries and run nothing.
 # - **A selection** (`select:<file>`, a JSON object; the workers are given it too): `whole_suites`, the suites whose
 #   binaries changed beyond the test framework, whose rows all run; every row whose edit is in tests/test/; `new_rows`,
@@ -61,6 +61,7 @@ import builtins, json, os, random, re, shutil, signal, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build_skip  # noqa: E402
 import carry  # noqa: E402
 
 # `reversions.py self-test`: the carry's decision on entries made for it (carry.py), nothing built or run.
@@ -80,9 +81,9 @@ resume = "resume" in sys.argv[3:]
 nofuzz = "nofuzz" in sys.argv[3:]
 # `nogenerator`: the generator's column carries, its binary and the column's rows unchanged since its last run.
 nogenerator = "nogenerator" in sys.argv[3:]
-# `noquiet`: pass 2 runs without waiting for a quiet machine, for a table whose suites have no growth case, which is
-# what the wait protects; each line still gives the load it ran under.
-noquiet = "noquiet" in sys.argv[3:]
+# `alone`: the machine is this run's alone (the other sessions holding), so a catch by load marks alone is recorded in
+# the store; otherwise such a catch is listed to rerun alone and not recorded (AQ78).
+alone = "alone" in sys.argv[3:]
 # `suites:<names>`: the passes and the sanitize rows run only those suites' rows, and the build rows carry; the column
 # still runs every verifier row, since it runs the spec binary.
 suites = next((argument[7:].split(",") for argument in sys.argv[3:] if argument.startswith("suites:")), None)
@@ -94,7 +95,7 @@ BUILT_FROM = next((argument[5:] for argument in sys.argv[3:] if argument.startsw
 store_path = next((argument[6:] for argument in sys.argv[3:] if argument.startswith("store:")), None)
 record_from = next((argument[7:] for argument in sys.argv[3:] if argument.startswith("record:")), None)
 against = next((argument[8:] for argument in sys.argv[3:] if argument.startswith("against:")), None)
-PASSED_ON = [argument for argument in sys.argv[3:] if argument.startswith(("carry:", "from:", "record:"))]
+PASSED_ON = [argument for argument in sys.argv[3:] if argument.startswith(("carry:", "from:", "record:"))] + (["alone"] if "alone" in sys.argv[3:] else [])
 
 # `select:<file>`: the passes' rows chosen by the carrying rules, as the usage above says.
 selection_path = next((argument[7:] for argument in sys.argv[3:] if argument.startswith("select:")), None)
@@ -182,6 +183,63 @@ def say(line):
     print(line, flush=True)
     os.write(log_fd, (line + "\n").encode())
 
+# Up to WORKERS workers share a pass or a column while the machine's memory pressure is normal (design §10; CLAUDE.md,
+# the second amendment of 2026-11-03). Worker 0 always runs. Another joins once the level is 1 and swap has not grown
+# across two readings a minute apart, and before each row waits while the level is not 1, each wait said. The rows are
+# claimed one at a time, so a worker that waits leaves its rows to the others, and stops waiting once none is left.
+def _pressure():
+    level = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
+    used = re.search(r"used = ([0-9.]+)M", subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout)
+    return level, float(used.group(1)) if used else 0.0
+
+def _claims(phase):
+    return os.path.join(scratch, f"claims_{phase}")
+
+def claimed(phase, key):
+    os.makedirs(_claims(phase), exist_ok=True)
+    try:
+        os.close(os.open(os.path.join(_claims(phase), key), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        return False
+
+def _left(phase, keys):
+    return any(not os.path.exists(os.path.join(_claims(phase), key)) for key in keys)
+
+def joined(k, phase, keys):
+    # Whether worker k may take rows now: at once for worker 0; for another, once the machine allows it, or never when
+    # the others have claimed every row.
+    if k == 0:
+        return True
+    level, before = _pressure()
+    waited = 0
+    while _left(phase, keys):
+        time.sleep(60)
+        waited += 1
+        level, now = _pressure()
+        if level == "1" and now <= before:
+            say(f"joins: pressure level {level}, swap {before:.0f} then {now:.0f} MB")
+            return True
+        if waited % 5 == 1:
+            say(f"waits to join: pressure level {level}, swap {before:.0f} then {now:.0f} MB")
+        before = now
+    return False
+
+def steady(k, phase, keys):
+    # Before a row: worker 0 goes on; another waits while the level is not 1, or until no row is left.
+    waited = 0
+    while k != 0 and _left(phase, keys):
+        level, used = _pressure()
+        if level == "1":
+            if waited:
+                say(f"goes on: pressure level 1, swap {used:.0f} MB, after {waited * 30} s")
+            return True
+        if waited % 10 == 0:
+            say(f"waits before its next row: pressure level {level}, swap {used:.0f} MB")
+        waited += 1
+        time.sleep(30)
+    return k == 0 or _left(phase, keys)
+
 # Rows a growth case catches, by the cost each puts back: pass 2 runs each of them whatever pass 1 found.
 COST = {"N4", "N5", "N6", "N7", "N9", "N10", "N11", "N12", "N13", "N14", "N15", "N16", "N17", "N18", "N31", "N32", "V6", "V7", "CF8", "EM12", "DV11"}
 # Rows no test can catch, retired with their reasons (003-06-2).
@@ -204,8 +262,11 @@ WITHDRAWN = {
     "DG1": "wrongly written: it changed E9909's message, and diagnostics.md gives a code's meaning, never its wording, so nothing specified could catch it",
 }
 
+# A build's or a configure's command, in carry.py's fixed environment, as every suite runs (design §9.1), so a variable
+# of the session (CPATH, SDKROOT, MACOSX_DEPLOYMENT_TARGET) changes no compile unseen; cmake by its path.
 def run(command, timeout=900):
-    return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    command = [carry.CMAKE if command[0] == "cmake" else command[0]] + command[1:]
+    return subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=carry.ENVIRONMENT)
 
 # Our crash reports alone, by our binaries' exact names, as the other tools count them: another project's pyco-*
 # binaries write reports here too (004-00: this harness's count of any name holding "pyco" read 2, ours 0).
@@ -306,25 +367,11 @@ def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=
         return " ".join(fails + [f"ENDED BY ITS OWN EXIT, status {status}, no summary: not a catch", elapsed])
     return " ".join(fails + summary + stops + [elapsed])
 
-# Pass 2 times things, so it wants a quiet machine, which other projects' jobs share: before its base and each row it
-# waits until the one-minute load average is under QUIET, saying so each minute. Once a wait has lasted 10 minutes the
-# load is the machine's for now, and no later wait is long: each line says the load it ran under. The growth cases'
-# least of three interleaved runs, at the performance cores' QoS, is what keeps a loaded row's result (the load check
-# passed beside 10 busy loops at a load average of 36).
-QUIET = 6.0
-_gave_up = False
-
-def quiet():
-    global _gave_up
-    waited = 0
-    while os.getloadavg()[0] >= QUIET and not _gave_up and not noquiet:
-        if waited % 60 == 0:
-            say(f"waiting for a quiet machine: load average {os.getloadavg()[0]:.1f}")
-        time.sleep(10)
-        waited += 10
-        _gave_up = waited >= 600
-    load = os.getloadavg()[0]
-    return "" if load < QUIET else f" LOADED: load average {load:.1f}"
+# Pass 2 shares the machine (CLAUDE.md, the second amendment of 2026-11-03): its catches are judged by the floor rule,
+# its base's highest growth ratio in each suite, so it waits for no quiet machine (the auditor's cut at 01-3); each
+# line gives the load it ran under.
+def load_shown():
+    return f" (load average {os.getloadavg()[0]:.1f})"
 
 # Whether a row's result is a catch: carry.py's, so its self-test holds it.
 caught = carry.caught
@@ -334,7 +381,7 @@ caught = carry.caught
 def ctest(pattern, preset="debug"):
     started = time.time()
     try:
-        result = subprocess.run(["ctest", "--preset", preset, "-R", pattern], capture_output=True, text=True, errors="replace", timeout=600, start_new_session=True)
+        result = subprocess.run([carry.CTEST, "--preset", preset, "-R", pattern], capture_output=True, text=True, errors="replace", timeout=600, start_new_session=True, env=carry.ENVIRONMENT)
         output = result.stdout + result.stderr
     except subprocess.TimeoutExpired:
         return f"ctest {pattern}: TIMED OUT at 600 s"
@@ -363,24 +410,76 @@ def _record(entry, result, table, built_from):
     with open(os.path.join(scratch, f"carry_{name}.jsonl"), "a", encoding="utf-8") as file:
         file.write(json.dumps(dict(entry, result=result, table=table, built_from=built_from)) + "\n")
 
-def carried_run(entry, kind, preset, suite_name, arguments, running):
+# The base of each preset this process built, as built, before any row (build_skip.py's snapshot, design §9): what a
+# row's skip is judged against, since a built row leaves its objects in the build directory until the next build.
+BASES = {}
+
+def snapshot(preset):
+    try:
+        BASES[preset] = build_skip.snapshot(os.path.join(work, "build", preset), _tools())
+    except (build_skip.Unknown, carry.Uncomparable) as why:
+        BASES.pop(preset, None)
+        say(f"no snapshot of {preset}'s base, so its rows build: {why}")
+
+def _alone_of(previous):
+    # A stored entry's `alone` flag, and where it came from, kept when it carries (AQ78).
+    return {field: previous[field] for field in ("alone", "alone_from") if field in previous}
+
+def _alone_said(previous):
+    return "; recorded alone" if previous.get("alone") else ""
+
+def unbuilt_run(entry, kind, preset, suite_name, arguments):
+    # The row carried without its build or its edit, when the store's entry has a build record that the base's
+    # snapshot shows unchanged and every other field is alike (design §9); otherwise None, and the row builds, its line
+    # BUILT saying why when the store held it.
+    previous = PREVIOUS.get((entry["key"], kind)) if PREVIOUS is not None else None
+    if previous is None or preset not in BASES:
+        return None
+    binary = f"pyco-script-{suite_name}-tests"
+    alike, why = build_skip.unbuilt(previous, entry, BASES[preset], binary)
+    if alike:
+        base = BASES[preset]
+        objects = sorted(item for item, users in base["linked"].items() if binary in users)
+        try:
+            current = {"key": entry["key"], "kind": kind, "harness": carry.harness_digest(), "edit": carry.edit_digest(entry, FLAG), "seed": SEED, "arguments": list(arguments), "environment": carry.ENVIRONMENT,
+                       "toolchain": _tools(), "link": base["links"].get(binary), "inputs": carry.run_inputs(base["build"], work, objects), "objects": previous["objects"], "build": previous["build"]}
+        except carry.Uncomparable as found:
+            alike, why = False, str(found)
+        else:
+            alike, why = carry.decide(previous, current)
+    if not alike:
+        say(f"BUILT {entry['key']} ({kind}): {why}")
+        return None
+    _record(dict(current, **_alone_of(previous)), previous["result"], previous["table"], previous["built_from"])
+    return f"CARRIED from {previous['table']} ({why}; unbuilt{_alone_said(previous)}): {previous['result']}"
+
+def carried_run(entry, kind, preset, suite_name, arguments, running, originals=None):
     # The row built, its entry made from this tree's build; its stored result when the store's entry is alike in
-    # every field, else `running()`'s. Either way its entry is recorded.
+    # every field, else `running()`'s. Either way its entry is recorded, with its build record (build_skip.py) when the
+    # base's snapshot and the edited files' bytes before the edit (`originals`) give one.
     try:
         current = carry.make_entry(entry, kind, FLAG, SEED, arguments, os.path.join(work, "build", preset), work, f"pyco-script-{suite_name}-tests", _tools())
     except carry.Uncomparable as why:
         # Nothing may carry on it, nor be recorded for it: the row runs.
         say(f"RERUN {entry['key']} ({kind}): {why}")
         return running()
+    if originals is not None and preset in BASES:
+        try:
+            current["build"] = build_skip.record(entry, BASES[preset], {path: text.encode() for path, text in originals.items()}, f"pyco-script-{suite_name}-tests")
+        except build_skip.Unknown as why:
+            say(f"no build record for {entry['key']} ({kind}), so its next table builds it: {why}")
     previous = PREVIOUS.get((entry["key"], kind)) if PREVIOUS is not None else None
     alike, why = carry.decide(previous, current) if PREVIOUS is not None else (False, None)
     if alike:
-        _record(current, previous["result"], previous["table"], previous["built_from"])
-        return f"CARRIED from {previous['table']} ({why}): {previous['result']}"
+        _record(dict(current, **_alone_of(previous)), previous["result"], previous["table"], previous["built_from"])
+        return f"CARRIED from {previous['table']} ({why}{_alone_said(previous)}): {previous['result']}"
     if why:
         say(f"RERUN {entry['key']} ({kind}): {why}")
     result = running()
-    _record(current, result, TABLE, BUILT_FROM)
+    if carry.recordable(result, alone):
+        _record(dict(current, alone=True) if alone else current, result, TABLE, BUILT_FROM)
+    else:
+        say(f"NOT RECORDED {entry['key']} ({kind}): a catch by load marks alone, to rerun alone (AQ78)")
     return result
 
 def merge_store():
@@ -446,7 +545,17 @@ def _stopped(number, frame):
 
 signal.signal(signal.SIGTERM, _stopped)
 
+# A row's run of its suite, what its stored result is the text of (AQ79: named, so carry.JUDGING holds it).
+def row_running(entry, growth):
+    return lambda: suite(entry["suite"], preset=entry["preset"], growth=growth, row_key=entry["key"])
+
 def run_row(entry, growth):
+    # Carried unbuilt when the store and the base's snapshot allow it (design §9); a ctest row always runs.
+    kind = f"{'pass2' if growth else 'pass1'}@{entry['preset']}"
+    if not entry.get("ctest"):
+        shown = unbuilt_run(entry, kind, entry["preset"], entry["suite"], suite_arguments(growth))
+        if shown:
+            return shown
     # Every edit of the row, the main one first, each to apply exactly once; a path edited twice takes both in turn.
     edits = [(entry["path"], entry["old"], entry["new"])] + entry.get("also", [])
     originals = {}
@@ -469,8 +578,7 @@ def run_row(entry, growth):
             return failed
         if entry.get("ctest"):
             return ctest(entry["ctest"], entry["preset"])
-        kind = f"{'pass2' if growth else 'pass1'}@{entry['preset']}"
-        return carried_run(entry, kind, entry["preset"], entry["suite"], suite_arguments(growth), lambda: suite(entry["suite"], preset=entry["preset"], growth=growth, row_key=entry["key"]))
+        return carried_run(entry, kind, entry["preset"], entry["suite"], suite_arguments(growth), row_running(entry, growth), originals)
     finally:
         time.sleep(1)
         for path, text in originals.items():
@@ -492,7 +600,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_01_2.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_01_3.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -556,9 +664,25 @@ def open_times():
     global TIMES
     TIMES = open(os.path.join(scratch, "times.jsonl"), "a")
 
+def _row_keys(chosen):
+    # The keys of the rows a phase runs, read from the source tree, before this worker's own is made.
+    here = os.getcwd()
+    os.chdir(source)
+    define_rows()
+    keys = [entry["key"] for entry in ROWS if chosen(entry)]
+    ROWS.clear()
+    CARRIED.clear()
+    os.chdir(here)
+    return keys
+
 def worker(k, n):
     open_times()
-    failed = prepare(os.path.join(scratch, f"tree{k}"))
+    keys = _row_keys(lambda entry: entry["preset"] == "debug" and in_passes(entry))
+    if not joined(k, "pass1", keys):
+        open(os.path.join(scratch, f"pass1_{k}.jsonl"), "w").close()
+        return 0
+    failed = prepare(carry.fixed_root(scratch, f"tree{k}"))
+    snapshot("debug")
     shown = base(growth=False)
     say(f"pass 1 base build: {failed or 'passed'}; base suites without growth: {shown}")
     results = open(os.path.join(scratch, f"pass1_{k}.jsonl"), "w")
@@ -567,8 +691,8 @@ def worker(k, n):
         results.write(json.dumps({"base": "failed"}) + "\n")
         return 1
     define_rows()
-    for index, entry in enumerate(entry for entry in ROWS if entry["preset"] == "debug" and in_passes(entry)):
-        if index % n != k:
+    for entry in (entry for entry in ROWS if entry["preset"] == "debug" and in_passes(entry)):
+        if not steady(k, "pass1", keys) or not claimed("pass1", entry["key"]):
             continue
         result = run_row(entry, growth=False)
         say(f"ROW {entry['name']} (pass 1): {result}")
@@ -592,11 +716,16 @@ def generated():
 
 def generator_worker(k, n):
     global work
-    work = os.path.join(scratch, f"generator{k}")
+    keys = _row_keys(generator_row)
+    if not joined(k, "generator", keys):
+        open(os.path.join(scratch, f"generator_{k}.jsonl"), "w").close()
+        return 0
+    work = carry.fixed_root(scratch, f"generator{k}")
     subprocess.run(["rsync", "-rl", "--checksum", "--delete", "--exclude", "build", "--exclude", "snapshots", "--exclude", "audit", "--exclude", ".git", source + "/", work + "/"], check=True)
     os.chdir(work)
     run(["cmake", "--preset", "sanitize"])
     failed = build("pyco-script-generator-tests", "sanitize")
+    snapshot("sanitize")
     shown = "" if failed else generated()
     say(f"generator base build: {failed or 'passed'}; base generator fuzz: {shown}")
     results = open(os.path.join(scratch, f"generator_{k}.jsonl"), "w")
@@ -605,12 +734,16 @@ def generator_worker(k, n):
         results.write(json.dumps({"base": "failed"}) + "\n")
         return 1
     define_rows()
-    for index, entry in enumerate(entry for entry in ROWS if generator_row(entry)):
-        if index % n != k:
+    for entry in (entry for entry in ROWS if generator_row(entry)):
+        if not steady(k, "generator", keys) or not claimed("generator", entry["key"]):
             continue
         original = open(entry["path"], encoding="utf-8").read()
+        arguments = suite_arguments(True, True, ("generated_programs_run_alike",))
+        shown = None if entry.get("also") else unbuilt_run(entry, "generator@sanitize", "sanitize", "generator", arguments)
         if entry.get("also"):
             result = "A ROW OF SEVERAL EDITS, which this column does not run, so the row is not shown"
+        elif shown:
+            result = shown
         elif original.count(entry["old"]) != 1:
             result = f"EDIT DID NOT APPLY ({original.count(entry['old'])} matches), so the row is not shown"
         else:
@@ -620,7 +753,7 @@ def generator_worker(k, n):
             open(entry["path"], "w", encoding="utf-8").write(edited)
             try:
                 failed = build("pyco-script-generator-tests", "sanitize")
-                result = failed if failed else carried_run(entry, "generator@sanitize", "sanitize", "generator", suite_arguments(True, True, ("generated_programs_run_alike",)), generated)
+                result = failed if failed else carried_run(entry, "generator@sanitize", "sanitize", "generator", arguments, generated, {entry["path"]: original})
             finally:
                 time.sleep(1)
                 open(entry["path"], "w", encoding="utf-8").write(original)
@@ -631,11 +764,16 @@ def generator_worker(k, n):
 
 def fuzz_worker(k, n):
     global work
-    work = os.path.join(scratch, f"fuzz{k}")
+    keys = _row_keys(verifier_row)
+    if not joined(k, "fuzz", keys):
+        open(os.path.join(scratch, f"fuzz_{k}.jsonl"), "w").close()
+        return 0
+    work = carry.fixed_root(scratch, f"fuzz{k}")
     subprocess.run(["rsync", "-rl", "--checksum", "--delete", "--exclude", "build", "--exclude", "snapshots", "--exclude", "audit", "--exclude", ".git", source + "/", work + "/"], check=True)
     os.chdir(work)
     run(["cmake", "--preset", "sanitize"])
     failed = build("pyco-script-spec-tests", "sanitize")
+    snapshot("sanitize")
     shown = "" if failed else fuzz()
     say(f"fuzz base build: {failed or 'passed'}; base fuzz: {shown}")
     results = open(os.path.join(scratch, f"fuzz_{k}.jsonl"), "w")
@@ -645,8 +783,8 @@ def fuzz_worker(k, n):
         return 1
     results.write(json.dumps({"base": shown}) + "\n")
     define_rows()
-    for index, entry in enumerate(entry for entry in ROWS if verifier_row(entry)):
-        if index % n != k:
+    for entry in (entry for entry in ROWS if verifier_row(entry)):
+        if not steady(k, "fuzz", keys) or not claimed("fuzz", entry["key"]):
             continue
         result = run_fuzz_row(entry)
         say(f"ROW {entry['name']} (fuzz): {result}")
@@ -657,6 +795,10 @@ def fuzz_worker(k, n):
 def run_fuzz_row(entry):
     if entry.get("also"):
         return "A ROW OF SEVERAL EDITS, which this column does not run, so the row is not shown"
+    arguments = suite_arguments(True, True, (f"--iterations={FUZZ_ITERATIONS}", "bytecode_survives_mutated_programs"))
+    shown = unbuilt_run(entry, "fuzz@sanitize", "sanitize", "spec", arguments)
+    if shown:
+        return shown
     original = open(entry["path"], encoding="utf-8").read()
     if original.count(entry["old"]) != 1:
         return f"EDIT DID NOT APPLY ({original.count(entry['old'])} matches), so the row is not shown"
@@ -667,10 +809,28 @@ def run_fuzz_row(entry):
     open(entry["path"], "w", encoding="utf-8").write(edited)
     try:
         failed = build("pyco-script-spec-tests", "sanitize")
-        return failed if failed else carried_run(entry, "fuzz@sanitize", "sanitize", "spec", suite_arguments(True, True, (f"--iterations={FUZZ_ITERATIONS}", "bytecode_survives_mutated_programs")), fuzz)
+        return failed if failed else carried_run(entry, "fuzz@sanitize", "sanitize", "spec", arguments, fuzz, {entry["path"]: original})
     finally:
         time.sleep(1)
         open(entry["path"], "w", encoding="utf-8").write(original)
+
+def _carried(results):
+    # How many of a phase's results its store gave, and how many of those without a build; and the catches by load
+    # marks alone (AQ78), by key, to rerun alone.
+    results = dict(results)
+    carried = [result for result in results.values() if result.startswith("CARRIED from ")]
+    loaded = sorted(key for key, result in results.items() if carry.load_only(result))
+    return f"{len(carried)} carried, {sum(1 for result in carried if '; unbuilt): ' in result)} of them unbuilt; load marks alone: {', '.join(loaded) or 'none'}"
+
+def load_only_rows():
+    # Every row of this table whose catch has load marks alone (AQ78), from the log, run or carried from a run that was
+    # not alone: to rerun alone.
+    found = []
+    for line in open(log_path, encoding="utf-8", errors="replace"):
+        match = re.match(r"^\S+ \S+ (?:\[\w+ \d+\] )?ROW (\S+) .*?: (.*)$", line.rstrip("\n"))
+        if match and carry.load_only(match.group(2)):
+            found.append(match.group(1))
+    return sorted(set(found))
 
 def main():
     # The preflight on the source tree before anything copies it (pyco-62's guard after table102c): the column check,
@@ -715,6 +875,9 @@ def main():
     os.chdir(here)
     ROWS.clear()
     CARRIED.clear()
+    # Each phase's claims start empty (a resumed table keeps pass 1's, whose workers do not run again).
+    for phase in ("fuzz", "generator") if resume else ("pass1", "fuzz", "generator"):
+        shutil.rmtree(_claims(phase), ignore_errors=True)
     workers = []
     for k in range(0 if resume else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"worker:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
@@ -739,24 +902,28 @@ def main():
                 say(f"worker {k}'s base failed: pass 1 is not whole")
                 continue
             first[record["key"]] = record["result"]
-    say(f"pass 1 ended: {len(first)} rows, {sum(1 for result in first.values() if caught(result))} caught" + (" (as its workers wrote them before the resume)" if resume else ""))
+    say(f"pass 1 ended: {len(first)} rows, {sum(1 for result in first.values() if caught(result))} caught; {_carried(first.items())}" + (" (as its workers wrote them before the resume)" if resume else ""))
     # The rows files read some trees' files by relative paths: the source tree's, read alone.
     os.chdir(source)
     define_rows()
-    say(f"carried: {sum(1 for entry in ROWS if not in_passes(entry))} rows of the passes, each as its last table gave it")
+    if SELECTION:
+        say(f"not in the passes: {sum(1 for entry in ROWS if not in_passes(entry))} rows, each as its last table gave it (the selection's rule)")
     if trial:
         # The named rows on another preset, results only, without the growth cases, in a tree of their own (005/01 R20
         # as amended: a verifier row the debug net caught runs on release, where its case alone must catch it).
         others = [entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)]
         if others:
-            prepare(os.path.join(scratch, "tree"), debug=False)
+            prepare(carry.fixed_root(scratch, "tree"), debug=False)
             for entry in others:
                 run(["cmake", "--preset", entry["preset"]])
                 failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
+                snapshot(entry["preset"])
                 say(f"{entry['preset']} base build: {failed or 'passed'}; base {entry['suite']} suite: {suite(entry['suite'], preset=entry['preset'], growth=False)}")
                 say(f"ROW {entry['name']} (pass 1, on {entry['preset']}): {run_row(entry, growth=False)}")
             os.chdir(source)
         not_run()
+        loaded = load_only_rows()
+        say(f"catches by load marks alone, to rerun alone (AQ78): {', '.join(loaded) if loaded else 'none'}")
         merge_store()
         say(f"crash reports after: {reports()}")
         say("RUN ENDED")
@@ -781,7 +948,7 @@ def main():
                 column[record["key"]] = record["result"]
             elif record.get("base") == "failed":
                 say(f"fuzz worker {k}'s base failed: the column is not whole")
-    say("the fuzz column carries: its spec binary is unchanged since its last run" if nofuzz else f"the fuzz column ended: {len(column)} rows, {sum(1 for result in column.values() if caught(result))} caught")
+    say("the fuzz column carries: its spec binary is unchanged since its last run" if nofuzz else f"the fuzz column ended: {len(column)} rows, {sum(1 for result in column.values() if caught(result))} caught; {_carried(column.items())}")
     # The generator's column (10 R11), on 3 workers.
     generators = []
     for k in range(0 if nogenerator else WORKERS):
@@ -802,11 +969,12 @@ def main():
                 generator_column[record["key"]] = record["result"]
             elif record.get("base") == "failed":
                 say(f"generator worker {k}'s base failed: the column is not whole")
-    say("the generator's column carries" if nogenerator else f"the generator's column ended: {len(generator_column)} rows, {sum(1 for result in generator_column.values() if caught(result))} caught")
+    say("the generator's column carries" if nogenerator else f"the generator's column ended: {len(generator_column)} rows, {sum(1 for result in generator_column.values() if caught(result))} caught; {_carried(generator_column.items())}")
     # Pass 2, one row at a time: every cost row, and every row pass 1 ran and did not catch.
     ROWS.clear()
-    failed = prepare(os.path.join(scratch, "tree"))
-    loaded = quiet()
+    failed = prepare(carry.fixed_root(scratch, "tree"))
+    snapshot("debug")
+    loaded = load_shown()
     shown = base(growth=True)
     say(f"pass 2 base build: {failed or 'passed'}; base suites: {shown}{loaded}")
     if failed or caught(shown):
@@ -817,7 +985,7 @@ def main():
             result = first.get(entry["key"])
             shown_first = result is not None and not result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED"))
             if entry["key"] in COST or (shown_first and not caught(result)):
-                loaded = quiet()
+                loaded = load_shown()
                 say(f"ROW {entry['name']} (pass 2): {run_row(entry, growth=True)}{loaded}")
         if build_row_runs("RU5"):
             build_row("RU5 the interpreter linked into the library", "CMakeLists.txt", "    pyco-script/src/ir/ir_dump.cpp)\n", "    pyco-script/src/ir/ir_dump.cpp\n    tests/interpreter/interpreter.cpp)\n", "a test's, which the library never holds")
@@ -964,6 +1132,7 @@ def main():
         for entry in (entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)):
             run(["cmake", "--preset", entry["preset"]])
             failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
+            snapshot(entry["preset"])
             say(f"{entry['preset']} base build: {failed or 'passed'}; base {entry['suite']} suite: {suite(entry['suite'], preset=entry['preset'])}")
             say(f"ROW {entry['name']}: {run_row(entry, growth=True)}")
         carried_build = [key for key in BUILD_ROWS if not build_row_runs(key)]
@@ -973,6 +1142,7 @@ def main():
             # NM7 where ASan sees the shared array freed under the made function, whatever debug's allocator shows.
             run(["cmake", "--preset", "sanitize"])
             failed = build("pyco-script-ir-tests", "sanitize")
+            snapshot("sanitize")
             say(f"sanitize base build: {failed or 'passed'}; base IR suite: {suite('ir', preset='sanitize')}")
             entry = {"name": "NM7s a body array left out of _empty_body, on sanitize", "key": "NM7s", "path": "pyco-script/src/ir/ir.cpp", "old": "            function->regions = {.allocator = allocator};\n", "new": "", "flagged": False, "suite": "ir", "preset": "sanitize"}
             say(f"ROW {entry['name']}: {run_row(entry, growth=True)}")
@@ -980,10 +1150,13 @@ def main():
             # C6 where the undefined behavior is seen: on arm64 the hardware gives MIN % -1 as 0, so only UBSan finds it.
             run(["cmake", "--preset", "sanitize"])
             failed = build("pyco-script-core-tests", "sanitize")
+            snapshot("sanitize")
             say(f"sanitize base build: {failed or 'passed'}; base core suite: {suite('core', preset='sanitize')}")
             entry = {"name": "C6s MIN % -1 left to C, on sanitize", "key": "C6s", "path": "pyco-script/src/core/scalars.h", "old": "                    if (divisor == -1)\n", "new": "                    if (false)\n", "flagged": False, "suite": "core", "preset": "sanitize"}
             say(f"ROW {entry['name']}: {run_row(entry, growth=True)}")
     not_run()
+    loaded = load_only_rows()
+    say(f"catches by load marks alone, to rerun alone (AQ78): {', '.join(loaded) if loaded else 'none'}")
     merge_store()
     say(f"crash reports after: {reports()}")
     say("RUN ENDED")
@@ -1064,7 +1237,7 @@ def _kind_arguments(kind):
 def recorder(k, n):
     # This worker's share of the rows, each built once per preset and suite its kinds need, each kind's entry made.
     global work
-    failed = prepare(os.path.join(scratch, f"tree{k}"))
+    failed = prepare(carry.fixed_root(scratch, f"tree{k}"))
     if failed:
         say(f"recorder base build: {failed}")
         return 1

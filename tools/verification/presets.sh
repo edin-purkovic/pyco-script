@@ -7,6 +7,10 @@
 # One preset at a time, alone (CLAUDE.md: they time things).
 # Usage: bash tools/verification/presets.sh <log directory> <title> [suite argument...], e.g. --case-seconds=0.
 # SUITES="api ..." runs those suites alone, without the stacks, and CTEST_REGEX limits ctest to its entries.
+# PRESETS="debug" or PRESETS="dev ... coverage" runs those presets alone, in the order above (verify.sh's two parts:
+# the debug preset is the table's gate, the others run beside the table, design §10). PRESETS_GATE=1 starts each
+# preset's build only at memory pressure level 1 with swap not grown across two readings a minute apart, as the
+# table's workers join (the auditor's cut at 01-3), each wait said.
 # The log directory holds every log, the summary as presets.log; build/<preset> is the repository's own. Crash reports
 # are counted by our binaries' exact names.
 set -u
@@ -30,9 +34,29 @@ reap() {
 }
 # The summary, each line stamped, to stdout and to presets.log in the log directory, so its figures are in a file.
 exec > >(stamp | tee -a "$LOGS/presets.log") 2>&1
-echo "RUN BEGINS: the presets, $TITLE, this log; $(tail -1 "$LOGS/preflight.log"); suites given --case-times ${extra[*]:-}"
+chosen=" ${PRESETS:-debug dev release sanitize debug-switch fuzz coverage} "
+echo "RUN BEGINS: the presets,$chosen$TITLE, this log; $(tail -1 "$LOGS/preflight.log"); suites given --case-times ${extra[*]:-}"
 echo "crash reports before: $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')"
+swap_used() { sysctl -n vm.swapusage | sed -E 's/.*used = ([0-9.]+)M.*/\1/'; }
+gate() {
+    [ -n "${PRESETS_GATE:-}" ] || return 0
+    before=$(swap_used)
+    waited=0
+    while :; do
+        sleep 60
+        level=$(sysctl -n kern.memorystatus_vm_pressure_level)
+        now=$(swap_used)
+        if [ "$level" = 1 ] && awk -v now="$now" -v before="$before" 'BEGIN { exit !(now <= before) }'; then
+            return 0
+        fi
+        [ $((waited % 5)) = 0 ] && echo "$1 waits: pressure level $level, swap $before then $now MB"
+        waited=$((waited + 1))
+        before=$now
+    done
+}
 for preset in debug dev release sanitize debug-switch fuzz; do
+    [[ "$chosen" == *" $preset "* ]] || continue
+    gate "$preset"
     rm -rf "build/$preset"
     if ! cmake --preset "$preset" > "$LOGS/$preset-configure.log" 2>&1; then
         echo "$preset: configure failed"
@@ -81,8 +105,9 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     echo "  ctest: $(ctest --preset "$preset" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
 done
 # The coverage preset's one entry (plans/003 10 R5), from an empty build directory too.
-rm -rf build/coverage
-if cmake --preset coverage > "$LOGS/coverage-configure.log" 2>&1 && cmake --build --preset coverage -j 4 > "$LOGS/coverage-build.log" 2>&1; then
+if [[ "$chosen" != *" coverage "* ]]; then
+    :
+elif gate coverage && rm -rf build/coverage && cmake --preset coverage > "$LOGS/coverage-configure.log" 2>&1 && cmake --build --preset coverage -j 4 > "$LOGS/coverage-build.log" 2>&1; then
     ctest --preset coverage > "$LOGS/coverage-ctest.log" 2>&1
     grep -E "pyco_script coverage|pyco-script-coverage-codes|tests passed|tests failed" "$LOGS/coverage-ctest.log" | sed 's/^[0-9]*: //; s/^-- //; s/^/  coverage: /'
 else

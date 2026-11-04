@@ -300,22 +300,73 @@ namespace pyco_script
         }
 
         // The entry's bytecode at O0 on the VM as a host runs it, under the runner's limits: the run the tags are
-        // judged by. The differential has held it to the evaluator's, and that to the interpreter's. False when an
-        // allocator refused, the VM's room for a frame included.
+        // judged by. The differential has held it to the evaluator's, and that to the interpreter's. A struct
+        // parameter or result of the entry is an area of the runner's, zeroed, its address the argument, and the
+        // results are kept in the interpreter's order, a struct's scalars inline (01-3, R10). False when an allocator
+        // refused, the VM's room for a frame included.
         static bool _run_vm(compiled_t *compiled)
         {
             const bytecode::program_t *program = bytecode::program(&compiled->bytecode);
             uint32_t entry = static_cast<uint32_t>(compiled->ir.entry);
+            const bytecode::function_t function = bytecode::function(program, entry);
             vm::context_t machine = {};
             if (!vm::create({.allocator = compiled->allocator, .recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
             {
                 return false;
             }
-            bool kept = core::resize(&compiled->vm_results, bytecode::function(program, entry).results.count);
-            vm::ran_t ran = kept ? vm::run(&machine, &compiled->bytecode, entry, {.data = nullptr, .count = 0}, compiled->vm_results.data) : vm::ran_t::returned;
+            core::array_t<uint64_t> arguments = {.allocator = compiled->allocator};
+            core::array_t<uint64_t> raw = {.allocator = compiled->allocator};
+            core::array_t<uint8_t> areas = {.allocator = compiled->allocator};
+            core::array_t<uint32_t> area_first = {.allocator = compiled->allocator};
+            core::array_t<uint32_t> area_record = {.allocator = compiled->allocator};
+            uint64_t size = 0;
+            bool kept = differential::entry_arguments(program, entry, &arguments) && core::resize(&raw, function.results.count + 1);
+            for (uint32_t slot = 0; kept && slot < function.slots.count; slot++)
+            {
+                if (function.slots.data[slot].kind != bytecode::slot_kind_t::memory)
+                {
+                    size = (size + 7) & ~uint64_t{7};
+                    kept = size <= UINT32_MAX && core::push(&area_first, static_cast<uint32_t>(size)) && core::push(&area_record, function.slots.data[slot].record);
+                    size += bytecode::record_layout(&compiled->bytecode, function.slots.data[slot].record).size;
+                }
+            }
+            kept = kept && size <= UINT32_MAX && core::resize(&areas, static_cast<uint32_t>(size == 0 ? 8 : size));
+            if (kept)
+            {
+                memset(areas.data, 0, areas.count);
+                for (uint32_t index = 0, address = 0; index < function.parameters.count; index++)
+                {
+                    if (function.parameters.data[index] == bytecode::type_t::address)
+                    {
+                        arguments.data[index] = reinterpret_cast<uint64_t>(areas.data + area_first.data[address++]);
+                    }
+                }
+            }
+            vm::ran_t ran = kept ? vm::run(&machine, &compiled->bytecode, entry, {.data = arguments.data, .count = arguments.count}, raw.data) : vm::ran_t::returned;
             kept = kept && !(ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory);
             compiled->vm_trap = ran == vm::ran_t::trapped ? machine.trap : bytecode::trap_t::none;
             compiled->vm_range = machine.trap_range;
+            // The results as the interpreter lists them: each declared result in order, a struct's scalars from its
+            // area (the struct results' areas follow the struct parameters'), then the write-backs.
+            core::clear(&compiled->vm_results);
+            uint32_t parameters = 0;
+            for (uint32_t slot = 0; slot < function.slots.count; slot++)
+            {
+                parameters += function.slots.data[slot].kind == bytecode::slot_kind_t::parameter ? 1 : 0;
+            }
+            for (uint32_t index = 0, scalar = 0, result = 0; kept && ran != vm::ran_t::trapped && index < compiled->outcome.types.count; index++)
+            {
+                kept = ir::is_structure(compiled->outcome.types.data[index])
+                           ? parameters + result < area_first.count && differential::record_leaves(&compiled->bytecode, area_record.data[parameters + result], areas.data + area_first.data[parameters + result], &compiled->vm_results)
+                           : scalar < function.results.count && core::push(&compiled->vm_results, raw.data[scalar]);
+                result += ir::is_structure(compiled->outcome.types.data[index]) ? 1 : 0;
+                scalar += ir::is_structure(compiled->outcome.types.data[index]) ? 0 : 1;
+            }
+            core::destroy(&arguments);
+            core::destroy(&raw);
+            core::destroy(&areas);
+            core::destroy(&area_first);
+            core::destroy(&area_record);
             vm::destroy(&machine);
             return kept;
         }

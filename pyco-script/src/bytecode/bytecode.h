@@ -167,6 +167,7 @@ namespace pyco_script
             memory_constant, // extended: a a mutable reference, read; the second word a struct constant's index
             memory_zero,     // extended: a a mutable reference, read; the record above the low byte
             memory_compare,  // extended: a written, a bool; b and c references read, c the low byte; the record above it
+            memory_field,    // extended: a written, a reference; b a reference read; the second word an offset in b's record
         };
 
         enum class page_t : uint8_t
@@ -350,6 +351,8 @@ namespace pyco_script
                 return {.a = true, .b = false, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
             case format_t::memory_compare:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
+            case format_t::memory_field:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             }
             return {};
         }

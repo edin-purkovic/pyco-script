@@ -35,6 +35,7 @@ void a_host_compiles_a_program_of_its_files(pyco_script::test::context_t *contex
 void one_text_compiles_as_its_files_do(pyco_script::test::context_t *context);
 void diagnostics_read_back_as_structs_text_and_json(pyco_script::test::context_t *context);
 void an_unsupported_construct_is_named(pyco_script::test::context_t *context);
+void a_function_with_a_struct_is_found_by_no_host(pyco_script::test::context_t *context);
 void compiling_runs_in_pycos_float_environment(pyco_script::test::context_t *context);
 
 // call_tests.cpp: lookup and calls, the boundary, write-backs, traps with their stacks and positions (R15), the

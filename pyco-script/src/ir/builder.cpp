@@ -341,6 +341,10 @@ namespace pyco_script
             uint32_t region;
             uint32_t declared_results;
             uint32_t scalar_results; // the declared results a return carries as values: the scalars
+            // A return passes a defer chain (the pre-walk's), so each struct result is zeroed at the entry (AQ80).
+            bool returns_through_chain;
+            // A declaration's slot, which the next call takes as its one struct result's address, and clears (AQ82).
+            _place_t destination;
             // Variables: by symbol, each one's type, the depth of the block that declares it, and its current value.
             core::hash_map_t<uint32_t, uint32_t> variables;
             core::array_t<type_t> variable_types;
@@ -371,6 +375,7 @@ namespace pyco_script
             // (0 for a scalar's), each parameter's variable (_NO_VARIABLE for a struct's), and the places being built's
             // paths, used as a stack.
             core::hash_map_t<uint32_t, uint32_t> structure_slots;
+            core::hash_map_t<uint32_t, uint32_t> zero_values; // a struct value's: 1 when all its bits are zero (R7)
             core::array_t<uint32_t> result_slots;
             core::array_t<uint32_t> parameter_variables;
             core::array_t<uint32_t> path;
@@ -762,6 +767,7 @@ namespace pyco_script
                 }
                 if (_walk_passes_chain(builder, UINT32_MAX))
                 {
+                    builder->returns_through_chain = true;
                     _write(builder, _SELECTOR_VARIABLE);
                     for (uint32_t index = 0; index < builder->scalar_results; index++)
                     {
@@ -1479,19 +1485,93 @@ namespace pyco_script
             return index;
         }
 
-        // A struct's default value, `T{}`, as the program's constant: the model keeps it on the struct's symbol.
-        static uint32_t _default_constant(_builder_t *builder, type_t type)
+        // A struct's default value, `T{}`: the model keeps it on the struct's symbol.
+        static semantic::value_t _default_value(const _builder_t *builder, type_t type)
         {
-            return _structure_constant(builder, semantic::symbol(builder->model, structure(builder->ir, type).symbol).value);
+            return semantic::symbol(builder->model, structure(builder->ir, type).symbol).value;
         }
 
-        // A place's path grown by a field's index, on the top of the builder's paths.
+        // Whether every bit of a struct value is zero, so `zero` writes it (R7): each distinct value of the model
+        // decided once, by a stack of the values open and their next member (K3), so a struct whose members share one
+        // value costs its distinct values, not its leaves. A float's -0.0 is not zero.
+        static bool _is_zero_value(_builder_t *builder, semantic::value_t value)
+        {
+            const semantic::model_t *model = builder->model;
+            if (const uint32_t *known = core::find(&builder->zero_values, value._value))
+            {
+                return *known != 0;
+            }
+            struct open_t
+            {
+                semantic::value_t value;
+                uint32_t next;
+                bool zero;
+            };
+            core::array_t<open_t> open = {.allocator = builder->allocator};
+            _push(builder, &open, open_t{.value = value, .next = 0, .zero = true});
+            bool zero = false;
+            while (open.count > 0 && !_stopped(builder))
+            {
+                open_t &top = open.data[open.count - 1];
+                const semantic::constant_t &held = semantic::constant(model, top.value);
+                uint32_t fields = semantic::symbol(model, {semantic::structure_symbol(&model->types, held.type)}).field_count;
+                if (!top.zero || top.next == fields)
+                {
+                    zero = top.zero;
+                    if (!core::insert(&builder->zero_values, top.value._value, zero ? 1u : 0u))
+                    {
+                        _refused(builder);
+                    }
+                    open.count--;
+                    if (open.count > 0)
+                    {
+                        open.data[open.count - 1].zero = open.data[open.count - 1].zero && zero;
+                    }
+                    continue;
+                }
+                semantic::value_t field = semantic::member(model, top.value, top.next++);
+                const semantic::constant_t &member = semantic::constant(model, field);
+                if (!semantic::is_structure(&model->types, member.type))
+                {
+                    top.zero = member.bits == 0;
+                }
+                else if (const uint32_t *known = core::find(&builder->zero_values, field._value))
+                {
+                    top.zero = *known != 0;
+                }
+                else
+                {
+                    _push(builder, &open, open_t{.value = field, .next = 0, .zero = true});
+                }
+            }
+            core::destroy(&open);
+            return zero && !_stopped(builder);
+        }
+
+        // A struct value written whole into `place`: `zero` when every bit of it is zero, else a copy of it as the
+        // program's constant (R7).
+        static void _constant_into(_builder_t *builder, semantic::value_t value, _place_t place, source::range_t range)
+        {
+            if (_is_zero_value(builder, value))
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &place, 1);
+                return;
+            }
+            _emit_places(builder, opcode_t::copy_constant, nullptr, 0, nullptr, 0, _structure_constant(builder, value), range, &place, 1);
+        }
+
+        // A place's path grown by a field's index, on the top of the builder's paths. Past a refusal a place may count
+        // more of the path than was pushed, so nothing is read from it (AQ81, AQ32's class).
         static _place_t _field_of(_builder_t *builder, _place_t place, uint32_t index)
         {
+            if (_stopped(builder))
+            {
+                return place;
+            }
             if (place.first + place.count != builder->path.count)
             {
                 uint32_t first = builder->path.count;
-                for (uint32_t at = 0; at < place.count; at++)
+                for (uint32_t at = 0; at < place.count && !_stopped(builder); at++)
                 {
                     _push(builder, &builder->path, core::at(&builder->path, place.first + at));
                 }
@@ -1525,10 +1605,10 @@ namespace pyco_script
         }
 
         // A struct constant of the program's in a new temporary.
-        static _place_t _constant_place(_builder_t *builder, type_t type, uint32_t constant, source::range_t range)
+        static _place_t _constant_place(_builder_t *builder, type_t type, semantic::value_t value, source::range_t range)
         {
             _place_t place = _temporary(builder, type);
-            _emit_places(builder, opcode_t::copy_constant, nullptr, 0, nullptr, 0, constant, range, &place, 1);
+            _constant_into(builder, value, place, range);
             return place;
         }
 
@@ -1545,12 +1625,12 @@ namespace pyco_script
             return copy;
         }
 
-        // `point { .x = 1 }` (06): its type's default value in a temporary, then each value it gives, in the order
-        // written, into its field (R7).
-        PYCO_SCRIPT_NOINLINE static _place_t _literal(_builder_t *builder, uint32_t node, type_t type)
+        // `point { .x = 1 }` (06): its type's default value in `place`, then each value it gives, in the order written,
+        // into its field (R7).
+        PYCO_SCRIPT_NOINLINE static _place_t _literal_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
         {
             source::range_t range = _range(builder, node);
-            _place_t place = _constant_place(builder, type, _default_constant(builder, type), range);
+            _constant_into(builder, _default_value(builder, type), place, range);
             for (uint32_t index = 1; index < _count(builder, node) && !_stopped(builder); index++)
             {
                 uint32_t part = _child(builder, node, index);
@@ -1569,6 +1649,12 @@ namespace pyco_script
                 }
             }
             return place;
+        }
+
+        // A literal in a temporary of its own.
+        static _place_t _literal(_builder_t *builder, uint32_t node, type_t type)
+        {
+            return _literal_into(builder, node, type, _temporary(builder, type));
         }
 
         // The suffix a postfix's trailing field reads start at: its count when it ends in none.
@@ -1610,11 +1696,10 @@ namespace pyco_script
 
         // A struct `if c then a else b` (04): a temporary each arm is copied into, zeroed before the first condition,
         // so a whole write of it dominates its read after the merge (005/01 R18).
-        PYCO_SCRIPT_NOINLINE static _place_t _ternary_place(_builder_t *builder, uint32_t node, type_t type)
+        PYCO_SCRIPT_NOINLINE static _place_t _ternary_into(_builder_t *builder, uint32_t node, _place_t result)
         {
             uint32_t count = _count(builder, node);
             source::range_t range = _range(builder, node);
-            _place_t result = _temporary(builder, type);
             _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &result, 1);
             _range_t variables = _written(builder, node);
             uint32_t merge = _join(builder, builder->region, variables, 0, TYPE_NONE, 0);
@@ -1647,6 +1732,12 @@ namespace pyco_script
             return result;
         }
 
+        // A struct ternary in a temporary of its own.
+        static _place_t _ternary_place(_builder_t *builder, uint32_t node, type_t type)
+        {
+            return _ternary_into(builder, node, _temporary(builder, type));
+        }
+
         // Where a struct-typed expression's value is: a variable's own place, read in place, or a temporary that holds
         // it. A folded one is its constant, copied.
         static _place_t _place(_builder_t *builder, uint32_t node)
@@ -1659,7 +1750,7 @@ namespace pyco_script
             semantic::value_t folded = semantic::value_of(builder->model, builder->file, node);
             if (folded._value != 0)
             {
-                return _constant_place(builder, type, _structure_constant(builder, folded), _range(builder, node));
+                return _constant_place(builder, type, folded, _range(builder, node));
             }
             switch (_kind(builder, node))
             {
@@ -1684,6 +1775,54 @@ namespace pyco_script
             default:
                 return _no_place(builder); // nothing a compiled program holds: the verifier names the slot it lacks
             }
+        }
+
+        // A struct declaration's value built straight into its new slot (AQ82): nothing can reference the slot yet, its
+        // name not in scope in its own value (02), so a literal, a constant, a ternary or a call's one struct result is
+        // written there whole, and no second place of its size is live beside it; any other value is copied in.
+        static void _place_into(_builder_t *builder, uint32_t node, _place_t destination)
+        {
+            while (!_stopped(builder) && builder->current != NO_BLOCK && _kind(builder, node) == node_kind_t::parenthesized && semantic::value_of(builder->model, builder->file, node)._value == 0)
+            {
+                node = _child(builder, node, 0);
+            }
+            if (_stopped(builder) || builder->current == NO_BLOCK)
+            {
+                return;
+            }
+            type_t type = _type(builder, node);
+            source::range_t range = _range(builder, node);
+            semantic::value_t folded = semantic::value_of(builder->model, builder->file, node);
+            if (folded._value != 0)
+            {
+                _constant_into(builder, folded, destination, range);
+                return;
+            }
+            switch (_kind(builder, node))
+            {
+            case node_kind_t::struct_literal:
+                _literal_into(builder, node, type, destination);
+                return;
+            case node_kind_t::ternary:
+                _ternary_into(builder, node, destination);
+                return;
+            case node_kind_t::postfix:
+                if (_fields_from(builder, node) == _count(builder, node))
+                {
+                    builder->destination = destination;
+                    _values_t results = _postfix_until(builder, node, _count(builder, node));
+                    builder->destination = _no_place(builder);
+                    if (results.first_slot != destination.slot)
+                    {
+                        _copy(builder, destination, {.slot = results.first_slot, .first = builder->path.count, .count = 0}, range);
+                    }
+                    return;
+                }
+                break;
+            default:
+                break;
+            }
+            _copy(builder, destination, _place(builder, node), range);
         }
 
         static opcode_t _arithmetic_opcode(token_kind_t written, type_t type)
@@ -2063,6 +2202,10 @@ namespace pyco_script
             const signature_t signature = core::at(&builder->ir->functions, index).signature;
             const type_t *types = builder->ir->types.data + signature.first_type;
             const semantic::parameter_mode_t *modes = builder->ir->modes.data + signature.first_mode;
+            // A declaration's slot for the one struct result, taken before the arguments, so no call among them has it
+            // (AQ82).
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
             uint32_t base = builder->scratch.count;
             uint32_t variables = builder->write_backs.count;
             uint32_t places = builder->places.count;
@@ -2110,13 +2253,19 @@ namespace pyco_script
             // The results: the scalars' types, then the write-backs', and a temporary for each struct's.
             uint32_t declared = signature.result_count - signature.write_back_count;
             uint32_t scalars = 0;
-            uint32_t first_slot = builder->function->slots.count;
+            uint32_t structures = 0;
+            for (uint32_t result = 0; result < declared; result++)
+            {
+                structures += is_structure(types[signature.parameter_count + result]) ? 1 : 0;
+            }
+            bool directed = destination.slot != 0 && structures == 1;
+            uint32_t first_slot = directed ? destination.slot : builder->function->slots.count;
             for (uint32_t result = 0; result < signature.result_count && !_stopped(builder); result++)
             {
                 type_t type = types[signature.parameter_count + result];
                 if (result < declared && is_structure(type))
                 {
-                    _push(builder, &builder->places, _temporary(builder, type));
+                    _push(builder, &builder->places, directed ? destination : _temporary(builder, type));
                     continue;
                 }
                 _push(builder, &builder->call_types, type);
@@ -2389,6 +2538,23 @@ namespace pyco_script
             }
             builder->scratch.count = base;
             builder->places.count = places;
+        }
+
+        // `name := value` of a struct: its value built in the name's own slot (AQ82); any other declaration as an
+        // assignment is.
+        static void _declaration(_builder_t *builder, uint32_t names, uint32_t expressions)
+        {
+            uint32_t slot = 0;
+            if (_count(builder, names) == 1 && _count(builder, expressions) == 1 && _kind(builder, _child(builder, names, 0)) == node_kind_t::name)
+            {
+                slot = _structure_slot(builder, _symbol(builder, _child(builder, names, 0)));
+            }
+            if (slot == 0)
+            {
+                _assignment(builder, names, expressions);
+                return;
+            }
+            _place_into(builder, _child(builder, expressions, 0), {.slot = slot, .first = builder->path.count, .count = 0});
         }
 
         // `target op= value` (04): the target read, the value, the operation at the operator's token, then the write;
@@ -2765,7 +2931,7 @@ namespace pyco_script
             switch (_kind(builder, node))
             {
             case node_kind_t::declaration:
-                _assignment(builder, _child(builder, node, 0), _child(builder, node, 1));
+                _declaration(builder, _child(builder, node, 0), _child(builder, node, 1));
                 break;
             case node_kind_t::assignment:
                 _assignment(builder, _child(builder, node, 0), _child(builder, node, 1));
@@ -2865,6 +3031,7 @@ namespace pyco_script
             core::destroy(&builder->write_backs);
             core::destroy(&builder->positions);
             core::destroy(&builder->structure_slots);
+            core::destroy(&builder->zero_values);
             core::destroy(&builder->result_slots);
             core::destroy(&builder->parameter_variables);
             core::destroy(&builder->path);
@@ -2969,6 +3136,18 @@ namespace pyco_script
             }
             uint32_t entry = _new_block(builder, 0, 0);
             _start(builder, entry);
+            // A return through a defer chain writes its struct results, then enters the chain, whose exit to the
+            // function's return another exit reaches too (a `break`, a `continue`, a block's end, another return), so
+            // no write a return makes dominates it. Each struct result is zeroed here, which dominates every return,
+            // as R18 zeroes a struct ternary's temporary (AQ80).
+            for (uint32_t index = 0; index < builder->result_slots.count && builder->returns_through_chain && !_stopped(builder); index++)
+            {
+                _place_t result = {.slot = core::at(&builder->result_slots, index), .first = builder->path.count, .count = 0};
+                if (result.slot != 0)
+                {
+                    _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, block), &result, 1);
+                }
+            }
             for (uint32_t parameter = 0; parameter < builder->parameter_variables.count && !_stopped(builder); parameter++)
             {
                 uint32_t variable = core::at(&builder->parameter_variables, parameter);
@@ -3026,6 +3205,8 @@ namespace pyco_script
                 .region = 0,
                 .declared_results = function->signature.result_count - function->signature.write_back_count,
                 .scalar_results = 0,
+                .returns_through_chain = false,
+                .destination = {.slot = 0, .first = 0, .count = 0},
                 .variables = {.allocator = allocator, .seed = ir->map_seed},
                 .variable_types = {.allocator = allocator},
                 .variable_depths = {.allocator = allocator},
@@ -3050,6 +3231,7 @@ namespace pyco_script
                 .return_join = _NO_JOIN,
                 .extra = {0},
                 .structure_slots = {.allocator = allocator, .seed = ir->map_seed},
+                .zero_values = {.allocator = allocator, .seed = ir->map_seed},
                 .result_slots = {.allocator = allocator},
                 .parameter_variables = {.allocator = allocator},
                 .path = {.allocator = allocator},

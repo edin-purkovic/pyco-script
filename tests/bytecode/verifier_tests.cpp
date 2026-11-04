@@ -893,9 +893,10 @@ static void _result_never_written(bytecode::program_t *program)
     _set_byte(&_code(program, 0)[4], 1, 1);
 }
 
-// The rules the memory programs below break, which no patch of a base reaches: a record's size, an argument's reference
-// and R18's dominance, each on a program built for it.
-static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record_size, bytecode::rule_t::record_depth, bytecode::rule_t::argument_reference, bytecode::rule_t::slot_unwritten, bytecode::rule_t::result_unwritten};
+// The rules the memory programs below break, which no patch of a base reaches: a record's size, an argument's
+// reference, R18's dominance and R22a's field references, each on a program built for it.
+static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record_size,      bytecode::rule_t::record_depth, bytecode::rule_t::argument_reference, bytecode::rule_t::slot_unwritten,
+                                                        bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result};
 
 static const _rule_case_t STRUCT_CASES[] = {
     {"a record's fields not where the previous ended", bytecode::rule_t::record_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_fields_shifted},
@@ -2013,8 +2014,8 @@ void memory_rules_hold_on_their_own_programs(test::context_t *context)
     }
     // A constant whose size is not its record's, the program's one constant, so no later constant's place and no end
     // of the section refuses it, and its size alone does (AQ74): a point's 16 bytes, all zero, where the record's
-    // walk finds every field canonical; and a point's none, at the block's end, whose walk would read past the block,
-    // which only ASan sees (VQ7s).
+    // walk finds every field canonical; and a point's none, at the block's end, which the size check refuses before
+    // any read (its walk, without the check, stays inside the allocation's slack, where ASan sees nothing: AQ75).
     {
         const uint32_t TWO_INT32S[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
         const hand_record_t point_record[] = {{{TWO_INT32S, 2}}};
@@ -2121,6 +2122,239 @@ void memory_rules_hold_on_their_own_programs(test::context_t *context)
         }
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&many_program);
+    }
+    core::destroy(&slots);
+}
+
+namespace
+{
+    // R22a's memory: STRUCT_MEMORY's point and pair, then a holder {pair, int32}, whose pair and the pair's point both
+    // begin at 0.
+    const uint32_t FIELD_POINT[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const uint32_t FIELD_PAIR[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::float64), static_cast<uint32_t>(type_t::boolean)};
+    const uint32_t FIELD_HOLDER[] = {bytecode::RECORD_BASE + 1, static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t FIELD_RECORDS[] = {{{FIELD_POINT, 2}}, {{FIELD_PAIR, 3}}, {{FIELD_HOLDER, 2}}};
+    const hand_memory_t FIELD_MEMORY = {{FIELD_RECORDS, 3}, {}};
+
+    const bytecode::slot_t ONE_HOLDER[] = {{slot_kind_t::memory, 2, 0}};
+    const bytecode::slot_t PAIR_PARAMETER[] = {{slot_kind_t::parameter, 1, 0}};
+    // A pair zeroed, its point's second int32 stored through the point's reference and read back.
+    const instruction_t FIELD_READ_BACK[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::load_immediate, 2, INT32_TYPE, 0, 7),
+                                             _i(opcode_t::store_through, 2, 1, INT32_TYPE, 4), _i(opcode_t::load_through, 3, 1, INT32_TYPE, 4), _i(opcode_t::return_values, 3, 1, 0, 0)};
+    // A pair zeroed, its point passed to bump's `&mutable point`.
+    const instruction_t FIELD_TO_MUTABLE[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::call, 1, 1, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    const instruction_t INSIDE_A_FIELD[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 4), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    const instruction_t AT_A_SCALAR[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 8), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    const instruction_t POINT_ZEROED_AS_A_PAIR[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 1u << 8),
+                                                    _i(opcode_t::return_values, 0, 0, 0, 0)};
+    // A holder's field at 0 is its pair, the shallowest record there, not the pair's point: zeroed as a pair, accepted;
+    // as a point, reference_record.
+    const instruction_t HOLDER_AS_A_PAIR[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 2u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 1u << 8),
+                                              _i(opcode_t::return_values, 0, 0, 0, 0)};
+    const instruction_t HOLDER_AS_A_POINT[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 2u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 0u << 8),
+                                               _i(opcode_t::return_values, 0, 0, 0, 0)};
+    // A read-only pair parameter's point zeroed.
+    const instruction_t READ_ONLY_FIELD[] = {_i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    // A pair's point passed as made's result address.
+    const instruction_t MADE[] = {_i(opcode_t::zero, 0, 0, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    const instruction_t FIELD_FOR_A_RESULT[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::call, 1, 1, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    // A pair's point zeroed before the pair is written.
+    const instruction_t FIELD_BEFORE_ITS_SLOT[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    // A written point copied into an unwritten pair's point.
+    const bytecode::slot_t PAIR_AND_POINT[] = {{slot_kind_t::memory, 1, 0}, {slot_kind_t::memory, 0, 24}};
+    const instruction_t COPY_BEFORE_ITS_SLOT[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::address_of, 2, 0, 0, 24), _i(opcode_t::zero, 2, 0, 0, 0), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::copy, 1, 2, 0, 0),
+                                                  _i(opcode_t::return_values, 0, 0, 0, 0)};
+} // namespace
+
+void field_references_hold_their_rules(test::context_t *context)
+{
+    // R22a (plans/005-data 01): a field's reference written through and read back, and passed for a `&mutable`; then
+    // each of its rules broken alone, at its function and offset; then a path 64 deep; then the slots and field targets
+    // at SLOTS_MAXIMUM and one past it.
+    const hand_function_t bump = {.name = "bump", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                  .code = {BUMP, 2}, .name_range = {}, .modes = {MUTABLE_MODE, 1}, .slots = {ONE_PARAMETER, 1}, .memory_size = 0};
+    auto pair_function = [](const char *name, const instruction_t *code, uint32_t count, uint32_t frame_size) -> hand_function_t {
+        return {.name = name, .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = frame_size, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count}, .name_range = {}, .modes = {},
+                .slots = {ONE_PAIR, 1}, .memory_size = 24};
+    };
+    auto holder_function = [](const char *name, const instruction_t *code, uint32_t count) -> hand_function_t {
+        return {.name = name, .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count}, .name_range = {}, .modes = {},
+                .slots = {ONE_HOLDER, 1}, .memory_size = 32};
+    };
+    const memory_case_t CASES_HERE[] = {
+        {"a field written and read back",
+         {{.name = "read", .parameters = {}, .results = {INT32_RESULT, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {FIELD_READ_BACK, 7}, .name_range = {}, .modes = {},
+           .slots = {ONE_PAIR, 1}, .memory_size = 24}},
+         1,
+         true,
+         bytecode::rule_t::block_size,
+         0,
+         0},
+        {"a field for a `&mutable`", {bump, pair_function("given", FIELD_TO_MUTABLE, 5, 2)}, 2, true, bytecode::rule_t::block_size, 0, 0},
+        {"a field's offset inside a field", {pair_function("inside", INSIDE_A_FIELD, 4, 2)}, 1, false, bytecode::rule_t::field_offset, 0, 4},
+        {"a field's offset at a scalar", {pair_function("scalar", AT_A_SCALAR, 4, 2)}, 1, false, bytecode::rule_t::field_offset, 0, 4},
+        {"a field's point zeroed as a pair", {pair_function("zeroed", POINT_ZEROED_AS_A_PAIR, 5, 2)}, 1, false, bytecode::rule_t::reference_record, 0, 6},
+        {"a holder's field at 0 zeroed as its pair", {holder_function("pair", HOLDER_AS_A_PAIR, 5)}, 1, true, bytecode::rule_t::block_size, 0, 0},
+        {"a holder's field at 0 zeroed as the pair's point", {holder_function("point", HOLDER_AS_A_POINT, 5)}, 1, false, bytecode::rule_t::reference_record, 0, 6},
+        {"a field of a read-only reference zeroed",
+         {{.name = "read_only", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {READ_ONLY_FIELD, 3}, .name_range = {},
+           .modes = {READ_ONLY_MODE, 1}, .slots = {PAIR_PARAMETER, 1}, .memory_size = 0}},
+         1,
+         false,
+         bytecode::rule_t::reference_mutable,
+         0,
+         2},
+        {"a field for a result's address",
+         {{.name = "made", .parameters = {ONE_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {MADE, 2}, .name_range = {}, .modes = {},
+           .slots = {RESULT_SLOT, 1}, .memory_size = 0},
+          pair_function("maker", FIELD_FOR_A_RESULT, 5, 2)},
+         2,
+         false,
+         bytecode::rule_t::field_result,
+         1,
+         6},
+        {"a field zeroed before its slot is written", {pair_function("early", FIELD_BEFORE_ITS_SLOT, 4, 2)}, 1, false, bytecode::rule_t::slot_unwritten, 0, 4},
+        {"a field copied into before its slot is written",
+         {{.name = "copied", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {COPY_BEFORE_ITS_SLOT, 6}, .name_range = {}, .modes = {},
+           .slots = {PAIR_AND_POINT, 2}, .memory_size = 32}},
+         1,
+         false,
+         bytecode::rule_t::slot_unwritten,
+         0,
+         8},
+    };
+    for (const memory_case_t &memory_case : CASES_HERE)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, memory_case.functions, memory_case.count, false, &program, &FIELD_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool held = memory_case.accepted ? verified == bytecode::verified_t::accepted
+                                         : verified == bytecode::verified_t::rejected && rejection.rule == memory_case.rule && rejection.function == memory_case.function && rejection.offset == memory_case.offset;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at function %u, offset %u\n", memory_case.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+    // A path 64 deep: records nested RECORD_DEPTH_MAXIMUM deep, each holding the one before at 0, the first an int32;
+    // the deepest's slot zeroed, an address_field at 0 per level, each to the next record down, and the int32 stored
+    // and read through the last: accepted.
+    {
+        constexpr uint32_t DEPTH = bytecode::RECORD_DEPTH_MAXIMUM;
+        uint32_t nested[DEPTH] = {};
+        hand_record_t nesting[DEPTH] = {};
+        for (uint32_t index = 0; index < DEPTH; index++)
+        {
+            nested[index] = index == 0 ? static_cast<uint32_t>(type_t::int32) : bytecode::RECORD_BASE + index - 1;
+            nesting[index] = {{nested + index, 1}};
+        }
+        const hand_memory_t deep = {{nesting, DEPTH}, {}};
+        // address_of and zero, DEPTH - 1 address_fields, then the store, the load and the return.
+        instruction_t code[2 + (DEPTH - 1) + 4] = {};
+        uint32_t count = 0;
+        code[count++] = _i(opcode_t::address_of, 0, 0, 0, 0);
+        code[count++] = _i(opcode_t::zero, 0, 0, 0, (DEPTH - 1) << 8);
+        for (uint32_t level = 0; level + 1 < DEPTH; level++)
+        {
+            code[count++] = _i(opcode_t::address_field, static_cast<uint8_t>((level + 1) % 2), static_cast<uint8_t>(level % 2), 0, 0);
+        }
+        uint8_t last = (DEPTH - 1) % 2;
+        code[count++] = _i(opcode_t::load_immediate, 2, INT32_TYPE, 0, 7);
+        code[count++] = _i(opcode_t::store_through, 2, last, INT32_TYPE, 0);
+        code[count++] = _i(opcode_t::load_through, 2, last, INT32_TYPE, 0);
+        code[count++] = _i(opcode_t::return_values, 2, 1, 0, 0);
+        const bytecode::slot_t deepest[] = {{slot_kind_t::memory, DEPTH - 1, 0}};
+        const hand_function_t path = {.name = "path", .parameters = {}, .results = {INT32_RESULT, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count},
+                                      .name_range = {}, .modes = {}, .slots = {deepest, 1}, .memory_size = 4};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &path, 1, false, &program, &deep));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        if (verified != bytecode::verified_t::accepted)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a path %u deep: verified %u, %.*s at offset %u\n", DEPTH, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, verified == bytecode::verified_t::accepted);
+        bytecode::destroy(&program);
+    }
+    // The cap covers slots and field targets together: a pair, then points to `count` slots, and the pair's point's
+    // reference made and written through. SLOTS_MAXIMUM - 1 slots and the one target: accepted; SLOTS_MAXIMUM slots
+    // and it, reference_targets at the address_field.
+    core::array_t<bytecode::slot_t> slots = {.allocator = context->allocator};
+    bool pushed = core::push(&slots, bytecode::slot_t{slot_kind_t::memory, 1, 0});
+    for (uint32_t slot = 1; slot < bytecode::SLOTS_MAXIMUM && pushed; slot++)
+    {
+        pushed = core::push(&slots, bytecode::slot_t{slot_kind_t::memory, 0, 24 + 8 * (slot - 1)});
+    }
+    PYCO_SCRIPT_REQUIRE(context, pushed);
+    const instruction_t one_target[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, 1u << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::zero, 1, 0, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
+    for (uint32_t count = bytecode::SLOTS_MAXIMUM - 1; count <= bytecode::SLOTS_MAXIMUM; count++)
+    {
+        const hand_function_t many = {.name = "many", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {one_target, 5}, .name_range = {},
+                                      .modes = {}, .slots = {slots.data, count}, .memory_size = 24 + 8 * (count - 1)};
+        bytecode::program_t many_program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &many, 1, false, &many_program, &FIELD_MEMORY));
+        bytecode::rejection_t refused = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &many_program, &refused);
+        bool held = count == bytecode::SLOTS_MAXIMUM ? verified == bytecode::verified_t::rejected && refused.rule == bytecode::rule_t::reference_targets && refused.function == 0 && refused.offset == 4
+                                                     : verified == bytecode::verified_t::accepted;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(refused.rule);
+            printf("%u slots and a field target: verified %u, %.*s at offset %u\n", count, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, refused.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&many_program);
+    }
+    // The bytecode fuzz's seed at the cap, mutated (R22a): SLOTS_MAXIMUM - 1 slots, a duo {point, size} first, and its
+    // point's reference made twice. A target is a slot and a record, not an offset: a line's second point is the
+    // first's target, and accepted; the duo's size beside its point is a new one, past the cap, reference_targets at
+    // the second address_field.
+    {
+        const uint32_t SIZE[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+        const uint32_t LINE[] = {bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 0};
+        const uint32_t DUO[] = {bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 1};
+        const hand_record_t records[] = {{{FIELD_POINT, 2}}, {{SIZE, 3}}, {{LINE, 2}}, {{DUO, 2}}};
+        const hand_memory_t memory = {{records, 4}, {}};
+        struct capped_case_t
+        {
+            uint32_t record;
+            uint32_t size;
+            uint32_t second;
+            bool accepted;
+        };
+        const capped_case_t CAPPED[] = {{2, 16, 0, true}, {2, 16, 8, true}, {3, 20, 0, true}, {3, 20, 8, false}};
+        for (const capped_case_t &capped_case : CAPPED)
+        {
+            core::array_t<bytecode::slot_t> capped = {.allocator = context->allocator};
+            bool held = core::push(&capped, bytecode::slot_t{slot_kind_t::memory, capped_case.record, 0});
+            for (uint32_t slot = 1; slot < bytecode::SLOTS_MAXIMUM - 1 && held; slot++)
+            {
+                held = core::push(&capped, bytecode::slot_t{slot_kind_t::memory, 0, capped_case.size + 8 * (slot - 1)});
+            }
+            PYCO_SCRIPT_REQUIRE(context, held);
+            const instruction_t twice[] = {_i(opcode_t::address_of, 0, 0, 0, 0), _i(opcode_t::zero, 0, 0, 0, capped_case.record << 8), _i(opcode_t::address_field, 1, 0, 0, 0), _i(opcode_t::address_field, 2, 0, 0, capped_case.second),
+                                           _i(opcode_t::zero, 1, 0, 0, 0), _i(opcode_t::return_values, 0, 0, 0, 0)};
+            const hand_function_t function = {.name = "capped", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {twice, 6}, .name_range = {},
+                                              .modes = {}, .slots = {capped.data, capped.count}, .memory_size = capped_case.size + 8 * (bytecode::SLOTS_MAXIMUM - 2)};
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &program, &memory));
+            bytecode::rejection_t refused = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &refused);
+            bool ok = capped_case.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && refused.rule == bytecode::rule_t::reference_targets && refused.offset == 6;
+            if (!ok)
+            {
+                core::string_view_t name = bytecode::rule_name(refused.rule);
+                printf("the capped seed, record %u, its second at %u: verified %u, %.*s at offset %u\n", capped_case.record, capped_case.second, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, refused.offset);
+            }
+            PYCO_SCRIPT_CHECK(context, ok);
+            bytecode::destroy(&program);
+            core::destroy(&capped);
+        }
     }
     core::destroy(&slots);
 }

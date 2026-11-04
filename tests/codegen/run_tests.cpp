@@ -8,6 +8,7 @@ using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"every_family_runs_alike_on_bytecode", every_family_runs_alike_on_bytecode},
+    {"structs_run_alike_on_bytecode", structs_run_alike_on_bytecode},
     {"a_branch_with_both_edges_to_one_block_runs_alike", a_branch_with_both_edges_to_one_block_runs_alike},
     {"a_bytecode_run_is_alike_only_whole", a_bytecode_run_is_alike_only_whole},
     {"codegen_emits_the_goldens", codegen_emits_the_goldens},
@@ -22,6 +23,9 @@ static const test::case_t CASES[] = {
     {"a_hint_past_r127_is_taken_only_when_free", a_hint_past_r127_is_taken_only_when_free},
     {"e9909_is_met_at_its_number", e9909_is_met_at_its_number},
     {"e9910_is_met_at_its_number", e9910_is_met_at_its_number},
+    {"e9916_is_met_at_its_number", e9916_is_met_at_its_number},
+    {"e9917_is_met_at_its_number", e9917_is_met_at_its_number},
+    {"a_functions_length_alone_never_meets_e9917", a_functions_length_alone_never_meets_e9917},
     {"a_return_needs_no_register_past_its_values", a_return_needs_no_register_past_its_values},
     {"e9912_and_e9913_are_met_at_small_maxima", e9912_and_e9913_are_met_at_small_maxima},
     {"a_function_left_unbuilt_is_never_generated", a_function_left_unbuilt_is_never_generated},
@@ -34,6 +38,9 @@ static const test::case_t CASES[] = {
     {"generating_loops_carrying_one_value_scales_linearly", generating_loops_carrying_one_value_scales_linearly, true},
     {"generating_loops_past_the_registers_scales_linearly", generating_loops_past_the_registers_scales_linearly, true},
     {"verifying_a_full_frame_over_many_blocks_scales_linearly", verifying_a_full_frame_over_many_blocks_scales_linearly, true},
+    {"generating_struct_temporaries_scales_linearly", generating_struct_temporaries_scales_linearly, true},
+    {"generating_structs_live_at_once_scales_linearly", generating_structs_live_at_once_scales_linearly, true},
+    {"generating_field_paths_scales_linearly", generating_field_paths_scales_linearly, true},
 };
 
 int main(int argument_count, char **arguments)

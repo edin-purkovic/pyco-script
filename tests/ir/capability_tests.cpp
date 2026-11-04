@@ -43,13 +43,17 @@ static uint32_t _without(uint32_t capability)
     return ir::CAPABILITIES_BYTECODE & ~capability;
 }
 
+// M3's capabilities, every one but structs' (005/01).
+static const uint32_t M3_CAPABILITIES = ir::CAPABILITIES_BYTECODE & ~ir::CAPABILITY_STRUCTURES;
+
 void capabilities_are_read_from_the_ir(test::context_t *context)
 {
     // Each of M3's: 64-bit integers and float64 in a signature, a subtraction and a conversion that may trap, a step
-    // and calls, a function that calls itself, and a `return` inside an `if`. Bytecode declares them all.
+    // and calls, a function that calls itself, and a `return` inside an `if`. Bytecode declares them all, and structs'
+    // since 005/01's compiler.
     const char *everything = "deeper :: function(depth int64) float64 {\n    if depth == 0 {\n        return 0.5\n    }\n    return deeper(depth - 1)\n}\n\n"
                              "main :: function() int {\n    count := 0\n    while count < 2 {\n        count = wrapping_add(count, 1)\n    }\n    return int(deeper(3)) + count\n}\n";
-    PYCO_SCRIPT_CHECK(context, _checks_as(context, everything, ir::CAPABILITIES_BYTECODE, ir::CAPABILITIES_BYTECODE, "none", "every capability"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, everything, ir::CAPABILITIES_BYTECODE, M3_CAPABILITIES, "none", "every capability"));
     PYCO_SCRIPT_CHECK(context, _checks_as(context, "main :: function() int {\n    return 1\n}\n", ir::CAPABILITIES_BYTECODE, 0, "none", "no capability"));
     // Mutual recursion is one component of the call graph; a chain of calls with no cycle is none.
     const char *mutual = "even :: function(n int) bool {\n    if n == 0 {\n        return true\n    }\n    return odd(wrapping_sub(n, 1))\n}\n\n"
@@ -82,7 +86,7 @@ void capabilities_are_read_from_the_ir(test::context_t *context)
         tracking.fail_at = core::allocation_count(&tracking) + refused;
         bool whole = checked.built && ir::check_capabilities(&checked.ir, ir::CAPABILITIES_BYTECODE, &found);
         tracking.fail_at = 0;
-        clean = checked.built && (!whole || (found.used == ir::CAPABILITIES_BYTECODE && found.lacking == 0));
+        clean = checked.built && (!whole || (found.used == M3_CAPABILITIES && found.lacking == 0));
         destroy(&checked);
         clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
         core::destroy(&tracking);
@@ -152,9 +156,11 @@ void a_target_lacking_a_capability_is_told_where(test::context_t *context)
     // A 64-bit value only ever passed between blocks, as a loop's slot no instruction reads.
     const char *carried = "main :: function() int {\n    wide := int64(0)\n    count := 0\n    while count < 2 {\n        count = wrapping_add(count, 1)\n        wide = int64(1)\n    }\n    return count\n}\n";
     PYCO_SCRIPT_CHECK(context, _checks_as(context, carried, _without(ir::CAPABILITY_INT64), ir::CAPABILITY_INT64 | ir::CAPABILITY_COUNTS, "int64 in function 0 at 4:5", "int64 in edges' arguments lacked"));
-    // A struct only in a function's slots, never its signature: at the first instruction that reaches a slot.
+    // A struct only in a function's slots, never its signature: at the first instruction that reaches a slot. Bytecode
+    // has structs, so a target without them is made for the case.
     const char *spot = "point :: struct { x int }\n\nmain :: function() int {\n    base := 2\n    spot := point { .x = base }\n    return spot.x\n}\n";
-    PYCO_SCRIPT_CHECK(context, _checks_as(context, spot, ir::CAPABILITIES_BYTECODE, ir::CAPABILITY_STRUCTURES, "structs in function 0 at 5:13", "structs lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, spot, _without(ir::CAPABILITY_STRUCTURES), ir::CAPABILITY_STRUCTURES, "structs in function 0 at 5:13", "structs lacked"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, spot, ir::CAPABILITIES_BYTECODE, ir::CAPABILITY_STRUCTURES, "none", "structs on bytecode"));
     // A target lacking only what the program does not use finds nothing.
     PYCO_SCRIPT_CHECK(context, _checks_as(context, loop, _without(ir::CAPABILITY_FLOAT64), ir::CAPABILITY_COUNTS, "none", "a lack the program does not meet"));
 }

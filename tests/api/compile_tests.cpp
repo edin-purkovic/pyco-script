@@ -84,9 +84,9 @@ void diagnostics_read_back_as_structs_text_and_json(test::context_t *context)
 
 void an_unsupported_construct_is_named(test::context_t *context)
 {
-    // A construct beyond the checker's subset, an enum, is neither an error nor a program: the compile names it. So is
-    // a struct a function uses, which the checker has and bytecode does not until 005/01's second half (R16), at O0
-    // and optimized alike; a struct nothing uses compiles, as bytecode holds nothing of it.
+    // A construct beyond the checker's subset, an enum, is neither an error nor a program: the compile names it. A
+    // struct compiles since 005/01's compiler (R20's 01-3), at O0 and optimized alike, whether a function uses it or
+    // not.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     struct case_t
@@ -97,8 +97,8 @@ void an_unsupported_construct_is_named(test::context_t *context)
     };
     const case_t CASES[] = {
         {"color :: enum { red }\n\nmain :: function() int {\n    return 0\n}\n", false, "enums"},
-        {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", false, "structs"},
-        {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", true, "structs"},
+        {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", false, nullptr},
+        {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", true, nullptr},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n", false, nullptr},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)
@@ -117,6 +117,39 @@ void an_unsupported_construct_is_named(test::context_t *context)
         }
         destroy(program);
     }
+    destroy(compiler);
+}
+
+void a_function_with_a_struct_is_found_by_no_host(test::context_t *context)
+{
+    // R10 (005/01): a root function whose signature holds a struct, a parameter or a result, compiles but is no
+    // host's to call in stage 01: find gives the zero handle under every signature a host can write, `none` and int32
+    // alike, while main beside it, all scalars, is found and runs.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    const char *text = "point :: struct {\n    x int\n}\n\nmade :: function() point {\n    return point { .x = 4 }\n}\n\nread :: function(spot point) int {\n    return spot.x\n}\n\n"
+                       "main :: function() int {\n    return read(made())\n}\n";
+    program_t *program = nullptr;
+    const api_file_t file = {"main.pyco", text};
+    const api_files_t files = {&file, 1};
+    compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
+    const value_type_t NONE[] = {value_type_t::none};
+    const parameter_t TAKES_INT32[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
+    const parameter_t TAKES_NONE[] = {{.type = value_type_t::none, .mode = parameter_mode_t::value}};
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1})._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = nullptr, .parameter_count = 0, .results = NONE, .result_count = 1})._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("made"), {.parameters = TAKES_NONE, .parameter_count = 1, .results = nullptr, .result_count = 0})._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("read"), {.parameters = TAKES_INT32, .parameter_count = 1, .results = INT32, .result_count = 1})._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("read"), {.parameters = TAKES_NONE, .parameter_count = 1, .results = INT32, .result_count = 1})._program == nullptr);
+    function_t main = find(program, text_of("main"), {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1});
+    PYCO_SCRIPT_CHECK(context, main._program == program);
+    context_t *machine = create_context({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
+    value_t result = {};
+    PYCO_SCRIPT_CHECK(context, call(machine, main, nullptr, 0, &result, 1) == call_status_t::returned && result.type == value_type_t::int32 && result.as.int32 == 4);
+    destroy(machine);
+    destroy(program);
     destroy(compiler);
 }
 

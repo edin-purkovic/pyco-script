@@ -297,6 +297,14 @@ namespace pyco_script
                 _register(disassembly, instruction.c);
                 _record_of(disassembly, instruction);
                 return;
+            case format_t::memory_field:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(" + "));
+                _unsigned(disassembly, instruction.word);
+                return;
             case format_t::return_values:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);

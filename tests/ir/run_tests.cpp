@@ -17,6 +17,7 @@ static const test::case_t CASES[] = {
     {"the_verifier_refuses_a_struct_result_never_written", the_verifier_refuses_a_struct_result_never_written},
     {"the_verifier_refuses_a_field_copied_before_a_whole_write", the_verifier_refuses_a_field_copied_before_a_whole_write},
     {"the_verifier_refuses_a_struct_ternary_unzeroed", the_verifier_refuses_a_struct_ternary_unzeroed},
+    {"a_default_of_zeros_is_a_zero", a_default_of_zeros_is_a_zero},
     {"the_interpreter_runs_what_the_builder_makes", the_interpreter_runs_what_the_builder_makes},
     {"the_limits_count_as_the_source_writes", the_limits_count_as_the_source_writes},
     {"two_runs_are_alike_only_whole", two_runs_are_alike_only_whole},

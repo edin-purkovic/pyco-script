@@ -18,6 +18,7 @@ void the_verifier_holds_slots_and_accesses(pyco_script::test::context_t *context
 void the_verifier_refuses_a_struct_result_never_written(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_field_copied_before_a_whole_write(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_struct_ternary_unzeroed(pyco_script::test::context_t *context);
+void a_default_of_zeros_is_a_zero(pyco_script::test::context_t *context);
 
 // ir/interpreter_tests.cpp: the builder's IR run, the host's limits, and two runs compared.
 void the_interpreter_runs_what_the_builder_makes(pyco_script::test::context_t *context);

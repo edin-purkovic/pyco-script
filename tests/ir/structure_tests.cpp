@@ -12,10 +12,10 @@ using namespace pyco_script;
 void the_dump_shows_slots_and_their_operations(test::context_t *context)
 {
     // A literal is its type's default copied, then each field it gives stored (R7), so its field is not constant
-    // here; a field read a load; a copy between locals; `==` of two structs, its left kept in a temporary of its own
-    // (R5); a struct argument by value copied into a temporary, by `&mutable` the caller's own slot, and a struct
-    // result written into a fresh temporary, the callee's result slot before its parameters; a scalar `&mutable` field
-    // read before the call and stored after it.
+    // here; a declaration's value built in its own slot, the literal's and the call's result alike (AQ82); a field
+    // read a load; a copy between locals; `==` of two structs, its left kept in a temporary of its own (R5); a struct
+    // argument by value copied into a temporary, by `&mutable` the caller's own slot, the callee's result slot before
+    // its parameters; a scalar `&mutable` field read before the call and stored after it.
     built_program_t built = {};
     build_text(context->allocator,
                "point :: struct { x int, y int = 5 }\n\n"
@@ -40,20 +40,16 @@ function 1 main () -> (bool, int32) @9:1
   slot s3 local point
   slot s4 temporary point
   slot s5 temporary point
-  slot s6 temporary point
-  slot s7 temporary point
   b0 in 0:
-    copy_constant s4, constant 0
-    store s4.0, int32 1
-    copy s1, s4
+    copy_constant s1, constant 0
+    store s1.0, int32 1
     copy s2, s1
-    copy s5, s1
+    copy s4, s1
     %2 int32 = load s1.1
-    %3 int32 = call 0 shift(%2; s5, s2, s6) @13:14
+    %3 int32 = call 0 shift(%2; s4, s2, s3) @13:14
     store s1.1, %3
-    copy s3, s6
-    copy s7, s1
-    %4 bool = equal_structures s7, s3
+    copy s5, s1
+    %4 bool = equal_structures s5, s3
     %5 int32 = load s2.0
     return %4, %5
 )dump",
@@ -110,6 +106,11 @@ void structs_run_as_values(test::context_t *context)
         {"a local from a ternary",
          "point :: struct { x int }\n\nmain :: function() int {\n    flag := false\n    spot := if flag then point { .x = 6 } else point { .x = 7 }\n    spot.x += 1\n    return spot.x\n}\n",
          "returned 8"},
+        // AQ80: a struct result returned twice through a defer chain, zeroed at the entry so a whole write of it
+        // dominates the chain's one return.
+        {"a struct returned twice through a defer chain",
+         "point :: struct { x int }\n\nmake :: function(c bool) point {\n    defer {\n    }\n    if c {\n        return point { .x = 1 }\n    }\n    return point { .x = 2 }\n}\n\nmain :: function() int {\n    return make(true).x * 10 + make(false).x\n}\n",
+         "returned 12"},
         // 05 "Returns": a struct's value is taken before the deferred blocks run.
         {"a return before its defers", "point :: struct { x int }\n\nmain :: function() point {\n    spot := point { .x = 1 }\n    {\n        defer { spot.x = 100 }\n        return spot\n    }\n}\n",
          "returned point { 1 }"},
@@ -133,8 +134,9 @@ void structs_run_as_values(test::context_t *context)
 }
 
 // Two struct types, one inside the other: a callee with a struct parameter of each mode and a struct result, and a
-// caller whose literals, copies, loads, stores, comparison and call each take slots.
-static const char SLOTS_PROGRAM[] = "point :: struct { x int, y int }\npair :: struct { a point, flag bool }\n\n"
+// caller whose literals, copies, loads, stores, comparison and call each take slots. The point's y defaults to 2, so
+// its literal copies its default constant, not a `zero` (R7).
+static const char SLOTS_PROGRAM[] = "point :: struct { x int, y int = 2 }\npair :: struct { a point, flag bool }\n\n"
                                     "shift :: function(spot point, &mutable moved point) point {\n    moved.x = spot.y\n    return spot\n}\n\n"
                                     "main :: function() (bool, int) {\n    base := 1\n    first := point { .x = base }\n    second := first\n    third := shift(first, &mutable second)\n"
                                     "    both := pair { .a = third, .flag = base > 0 }\n    return first == third, both.a.x\n}\n";
@@ -569,6 +571,40 @@ void the_verifier_holds_slots_and_accesses(test::context_t *context)
         }
         PYCO_SCRIPT_CHECK(context, broken && named);
         core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+void a_default_of_zeros_is_a_zero(test::context_t *context)
+{
+    // R7: a literal whose default is all zero bits is a `zero` of its slot, not a copy of a constant, so no constant
+    // of its size is made, a struct of 2^30 bytes among them (AQ82); a default that holds -0.0, whose bits are not
+    // zero, a nested struct's or a field's set to one, is copied.
+    struct row_t
+    {
+        const char *text;
+        bool zeroed;
+    };
+    const row_t ROWS[] = {
+        {"point :: struct { x int, y float64 }\n\nmain :: function() int {\n    p := point{}\n    return p.x\n}\n", true},
+        {"inner :: struct { flag bool }\npoint :: struct { x int, held inner }\n\nmain :: function() int {\n    p := point { .x = 0 }\n    return p.x\n}\n", true},
+        {"point :: struct { x int, y float64 = -0.0 }\n\nmain :: function() int {\n    p := point{}\n    return p.x\n}\n", false},
+        {"inner :: struct { flag bool = true }\npoint :: struct { x int, held inner }\n\nmain :: function() int {\n    p := point{}\n    return p.x\n}\n", false},
+    };
+    for (const row_t &row : ROWS)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, row.text, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1);
+        const ir::function_t *main = &built.ir.functions.data[0];
+        bool zeroed = _instruction(main, ir::opcode_t::zero) != UINT32_MAX && _instruction(main, ir::opcode_t::copy_constant) == UINT32_MAX;
+        bool copied = _instruction(main, ir::opcode_t::zero) == UINT32_MAX && _instruction(main, ir::opcode_t::copy_constant) != UINT32_MAX;
+        bool held = row.zeroed ? zeroed && built.ir.constants.count == 0 : copied;
+        if (!held)
+        {
+            printf("%s: %s expected\n", row.text, row.zeroed ? "a zero" : "a copied constant");
+        }
+        PYCO_SCRIPT_CHECK(context, held);
         destroy(&built);
     }
 }

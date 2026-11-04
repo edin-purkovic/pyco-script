@@ -71,6 +71,10 @@ namespace pyco_script
             // record, one after another, each at a multiple of 8, and each one's record.
             core::array_t<uint8_t> areas;
             core::array_t<uint32_t> area_records;
+            // Each struct result's scalars in field order, as the IR's interpreter gives them (01-3, R10): the results
+            // one after another, each from its `area_leaf_first` entry on, which the differential holds to the IR's.
+            core::array_t<uint64_t> area_leaves;
+            core::array_t<uint32_t> area_leaf_first;
         };
 
         enum class mode_t : uint8_t

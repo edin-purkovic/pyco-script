@@ -12,7 +12,9 @@
 // only to functions drawn before, so recursion is only the planted, bounded kind. A pressure function keeps up to
 // `pressure_most` values live across a call, so its program may meet E9909, the one diagnostic the oracle allows, and
 // only at that function's name (R12). With FEATURE_TWINS, folded twins are drawn beside the program, after it, each an
-// expression of typed literals written twice, for the oracle to judge as side programs of their own (R15).
+// expression of typed literals written twice, for the oracle to judge as side programs of their own (R15). With
+// FEATURE_STRUCTS the root declares structs, nested and with defaults, which its functions take in each mode and
+// return, and whose fields are read, assigned, passed `&mutable` and compared (plans/005-data 01 R13).
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -47,7 +49,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_PRESSURE = 1u << 17;       // a function keeping many values live across a call
         constexpr uint32_t FEATURE_TRAPS = 1u << 18;          // traps planted where a guard would be
         constexpr uint32_t FEATURE_TWINS = 1u << 19;          // folded twins beside the program (R15)
-        constexpr uint32_t FEATURE_ALL = (1u << 20) - 1;
+        constexpr uint32_t FEATURE_STRUCTS = 1u << 20;        // the root's structs and their fields (plans/005-data 01 R13)
+        constexpr uint32_t FEATURE_ALL = (1u << 21) - 1;
 
         struct options_t
         {
@@ -178,6 +181,15 @@ namespace pyco_script
             discard,
             module,
             pressure,
+            structure,            // a struct declared
+            structure_value,      // a struct local, parameter or call result declared
+            structure_result,     // a function's struct result
+            field_read,           // a field path read
+            field_write,          // a field path assigned
+            copy_changed,         // a struct copied, then a field of the copy assigned
+            structure_comparison, // `==` or `!=` of two structs
+            field_reference,      // a field path passed `&mutable`
+            not_a_number,         // a float field assigned a NaN, which `==` holds unequal to itself
             count,
         };
 

@@ -496,10 +496,9 @@ namespace pyco_script
         constexpr uint32_t CAPABILITY_EXITS = 1u << 5;      // an exit R2's merge-block model has no form for
         constexpr uint32_t CAPABILITY_STRUCTURES = 1u << 6; // a struct: a slot, or a type of the signature (005/01 R3)
         constexpr uint32_t CAPABILITY_COUNT = 7;
-        // Bytecode, the one target built, declares every capability but structs, which stage 01's second half brings:
-        // until then a program with a struct runs on the IR's interpreter alone, and a host's compile of one ends
-        // `unsupported`, naming `structs` (005/01 R16).
-        constexpr uint32_t CAPABILITIES_BYTECODE = ((1u << CAPABILITY_COUNT) - 1) & ~CAPABILITY_STRUCTURES;
+        // Bytecode, the one target built, declares every capability, structs' since stage 01's compiler (005/01 R20's
+        // 01-3): a struct's slots are frame memory and references (R17, R19, R22).
+        constexpr uint32_t CAPABILITIES_BYTECODE = (1u << CAPABILITY_COUNT) - 1;
         // The feature of the checker's a capability a target lacks stands for: structs' for structs, none for M3's.
         semantic::feature_t capability_feature(uint32_t capability);
 

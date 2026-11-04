@@ -211,11 +211,12 @@ namespace pyco_script
             {
                 state->rename_at.data[state->renames.data[rename - 1].at] = rename - 1;
             }
-            // The entry: the parameters in r0 up, as a caller's window puts them (Q2).
-            const ir::block_t &entry = state->function->blocks.data[0];
+            // The entry: the parameters in r0 up, as a caller's window puts them (Q2), a struct parameter's or result's
+            // address among them (plans/005-data 01 R17).
             for (uint32_t index = 0; index < frame; index++)
             {
-                state->state.data[index] = index < entry.parameter_count ? _canonical(state, entry.first_parameter + index) : _UNKNOWN;
+                uint32_t value = index < state->entry_values.count ? state->entry_values.data[index] : _NONE;
+                state->state.data[index] = value != _NONE ? _canonical(state, value) : _UNKNOWN;
             }
             state->reached.data[0] = 1;
             uint32_t *holdings = state->holdings.data;

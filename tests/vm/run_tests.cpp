@@ -18,6 +18,7 @@ static const test::case_t CASES[] = {
     {"frames_memory_crosses_chunks_and_comes_back", frames_memory_crosses_chunks_and_comes_back},
     {"narrow_fields_load_as_the_evaluator_loads_them", narrow_fields_load_as_the_evaluator_loads_them},
     {"plain_records_compare_every_byte", plain_records_compare_every_byte},
+    {"field_references_run_as_the_evaluator_runs_them", field_references_run_as_the_evaluator_runs_them},
     {"calls_and_limits_run_as_the_evaluator_runs_them", calls_and_limits_run_as_the_evaluator_runs_them},
     {"a_zero_budget_is_no_budget", a_zero_budget_is_no_budget},
     {"an_interrupt_stops_the_next_step_or_call", an_interrupt_stops_the_next_step_or_call},

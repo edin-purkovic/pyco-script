@@ -91,6 +91,15 @@ namespace pyco_script
         // as many steps and at the same depth. Else the first difference is appended to `difference`.
         bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference);
 
+        // A struct's scalars in field order from its bytes, laid out by its record in `program`, appended to `leaves`,
+        // each its field's canonical bits, as the IR's interpreter holds them: the records' walk on a stack of
+        // RECORD_DEPTH_MAXIMUM levels (R21, K3). False when the allocator refused.
+        [[nodiscard]] bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves);
+        // The entry's arguments as a host gives them when it passes none: a zero for each of its bytecode parameters,
+        // a struct parameter's or result's address among them, which the runs replace with an area of their own (01-3,
+        // R10). False when the allocator refused.
+        [[nodiscard]] bool entry_arguments(const bytecode::program_t *program, uint32_t entry, core::array_t<uint64_t> *arguments);
+
         // `entry` of `program` run by the VM with `arguments`, under `limits`, each at least 1, which the VM reads as
         // the evaluator does, and held to `expected`, the evaluator's run of it: once as a host would run it, and once
         // with both stacks moved at every call (09 R2's test mode), so a pointer one kept past a call is a use after

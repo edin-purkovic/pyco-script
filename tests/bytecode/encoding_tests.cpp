@@ -101,6 +101,11 @@ static instruction_t _sample(opcode_t opcode)
         instruction.c = 3;
         instruction.word = 0x00FEDC00; // a record above c's byte
         break;
+    case format_t::memory_field:
+        instruction.a = 254;
+        instruction.b = 3;
+        instruction.word = 0x7FFFFFF8; // an offset in b's record (R22a)
+        break;
     }
     return instruction;
 }
@@ -205,6 +210,8 @@ static _layout_t _layout(opcode_t opcode)
         return {true, false, false, 2, 0xFFFFFF00};
     case format_t::memory_compare:
         return {true, true, false, 2, UINT32_MAX}; // c the second word's low byte, the record above it
+    case format_t::memory_field:
+        return {true, true, false, 2, UINT32_MAX};
     }
     return {};
 }
@@ -332,6 +339,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
         {{.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 3u << 8}, "1", "", -1},
         {{.opcode = opcode_t::equal_records, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::address_field, .a = 1, .b = 2, .c = 0, .d = 0, .word = 8}, "2", "1", -1},
     };
     bytecode::registers_t registers = {};
     uint32_t reads[32] = {};

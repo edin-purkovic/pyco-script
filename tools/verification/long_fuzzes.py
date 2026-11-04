@@ -14,12 +14,23 @@
 # builds are the repository's own: build/sanitize, build/release and build/fuzz, as the presets left them.
 # `limit:N` lowers the 10 to N, so N = 4 runs one target's four processes at a time, each with its full count
 # (004-01's long fuzzes, at the auditor's word, while other projects shared the machine).
-# Usage: python3 -I tools/verification/long_fuzzes.py <scratch directory> [standing] [release] [long] [limit:N]
+# Usage: python3 -I tools/verification/long_fuzzes.py <scratch directory> [standing] [release] [long] [limit:N], from a
+# tree at carry.ROOT_LENGTH characters (AQ76; below).
 # Logs go to <scratch directory>/long (start.log, one per process); the watchdog's list of logs in flight is
 # <scratch directory>/runs_in_flight.txt.
 import os, re, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True  # no __pycache__ in the tree
+sys.path.insert(0, HERE)
+import carry  # noqa: E402
+
+# The builds' tree at carry.ROOT_LENGTH characters (AQ76): a long fuzz's result carries by its binaries' objects, and a
+# sanitize object compares alike across runs only when its tree's root has one length. A frozen copy is made at
+# `python3 -I tools/verification/carry.py root <directory> <name>`.
+TREE = os.path.realpath(os.path.join(HERE, "..", ".."))
+if len(TREE) != carry.ROOT_LENGTH:
+    raise SystemExit(f"long_fuzzes.py: the builds' tree {TREE} is {len(TREE)} characters, and must be {carry.ROOT_LENGTH} (AQ76): run it from a copy made at `carry.py root <directory> <name>`")
 S = os.path.abspath(sys.argv[1])
 RUNNER = os.path.join(HERE, "fuzz_run.py")
 LONG_RUNS = os.path.join(HERE, "coverage_long_runs.sh")

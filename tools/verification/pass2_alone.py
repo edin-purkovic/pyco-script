@@ -68,10 +68,8 @@ def run_suite(name, every_growth_line, preset="debug"):
     return fails + carry.growth_lines(lines) + grew + summary + stops + ended + [f"({time.time() - started:.0f} s)"]
 
 
-# The marks of a catch that only load can make (the auditor's ruling; CLAUDE.md, the second amendment of 2026-11-03):
-# the runner's own per-case limit, the harness's TIMED OUT, the engine's watchdog, lldb's stop when perl's alarm ends
-# it, a SIGKILL (jetsam's, under memory pressure), and a run that ended with no summary.
-TIME_MARKS = ("past its", "passed its time limit", "TIMED OUT", "ENDED BY THE ENGINE'S WATCHDOG", "SIGALRM", "SIGKILL", "ENDED WITHOUT ITS SUMMARY")
+# The marks of a catch that only load can make: carry.py's one list (AQ78).
+TIME_MARKS = carry.LOAD_MARKS
 
 
 _GREW = re.compile(r" grew ([0-9.]+) times for 8 times the items")

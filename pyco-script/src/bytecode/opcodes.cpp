@@ -157,7 +157,7 @@ namespace pyco_script
         static constexpr bool _extended_format(format_t format)
         {
             return format == format_t::ab || format == format_t::abc || format == format_t::abc_count || format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero ||
-                   format == format_t::memory_compare;
+                   format == format_t::memory_compare || format == format_t::memory_field;
         }
 
         static constexpr _pages_t _layout()
@@ -348,6 +348,10 @@ namespace pyco_script
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = instruction.c;
+                break;
+            case format_t::memory_field:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
                 break;
             }
         }

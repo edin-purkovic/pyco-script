@@ -114,7 +114,53 @@ namespace pyco_script
             return !state->refused;
         }
 
-        // The loads an instruction's operands need right before it.
+        // A reference into `feed`'s register: a memory slot's by `address_of`, then, for a field path, `address_field`
+        // from it or from the parameter's address (plans/005-data 01 R22). One `address_field` reaches the path's field
+        // when it is the shallowest record beginning at the path's offset, the verifier's rule; where nested records
+        // begin where it does, each deeper one takes one more at offset 0.
+        static bool _address(_function_state_t *state, uint32_t feed)
+        {
+            const ir::function_t *function = state->function;
+            const _load_t &load = state->loads.data[feed - function->values.count];
+            const ir::access_t &access = function->accesses.data[load.constant];
+            uint8_t target = _register(state, feed);
+            uint32_t source = feed;
+            if (function->slots.data[load.slot].kind == ir::slot_kind_t::local || function->slots.data[load.slot].kind == ir::slot_kind_t::temporary)
+            {
+                if (!_put(state, {.opcode = bytecode::opcode_t::address_of, .a = target, .b = 0, .c = 0, .d = 0, .word = state->slot_offset.data[load.slot]}, {}))
+                {
+                    return false;
+                }
+                _write(state, target, feed);
+            }
+            else
+            {
+                source = state->slot_address.data[load.slot];
+            }
+            // The path, a step at a time, each the shallowest record at its offset (R22a).
+            ir::type_t type = function->slots.data[load.slot].type;
+            uint32_t level = 0;
+            while (level < access.index_count)
+            {
+                uint64_t offset = 0;
+                uint32_t reach = level;
+                ir::type_t reached = type;
+                _field_step(state, access, type, level, &offset, &reach, &reached);
+                if (!_put(state, {.opcode = bytecode::opcode_t::address_field, .a = target, .b = _register(state, source), .c = 0, .d = 0, .word = static_cast<uint32_t>(offset)}, {}))
+                {
+                    return false;
+                }
+                _read(state, _register(state, source), source);
+                _write(state, target, feed);
+                source = feed;
+                type = reached;
+                level = reach + 1;
+            }
+            return !state->refused;
+        }
+
+        // The loads an instruction's operands need right before it: its constants', and its memory slots' references
+        // (plans/005-data 01 R17), each `address_of` its slot's offset.
         static bool _loads_for(_function_state_t *state, uint32_t instruction)
         {
             const ir::instruction_t &row = _instruction(state, instruction);
@@ -123,7 +169,20 @@ namespace pyco_script
             for (uint32_t slot = 0; slot < row.operand_count; slot++)
             {
                 uint32_t feed = state->feeds.data[row.first_operand + slot];
-                if (feed != _IMMEDIATE && feed != _NONE && feed >= values && state->loads.data[feed - values].loop == _NONE && !_load_constant(state, state->loads.data[feed - values].constant, _register(state, feed), feed))
+                if (feed != _IMMEDIATE && feed != _NONE && feed >= values && state->loads.data[feed - values].kind == _load_kind_t::constant && state->loads.data[feed - values].loop == _NONE &&
+                    !_load_constant(state, state->loads.data[feed - values].constant, _register(state, feed), feed))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t access = 0; access < row.access_count; access++)
+            {
+                uint32_t feed = state->access_feeds.data[row.first_access + access];
+                if (feed == _NONE || feed < values || state->loads.data[feed - values].kind != _load_kind_t::address)
+                {
+                    continue;
+                }
+                if (!_address(state, feed))
                 {
                     return false;
                 }
@@ -371,19 +430,42 @@ namespace pyco_script
             return state->feeds.data[row.first_operand + slot];
         }
 
+        // What a call's window place holds, in its callee's bytecode parameters' order (01-2 design §2): each declared
+        // parameter, a scalar its operand and a struct its access's reference, then each struct result's slot's.
+        static uint32_t _argument(const _function_state_t *state, const ir::instruction_t &row, uint32_t place)
+        {
+            const ir::program_t *ir = state->ir;
+            const ir::signature_t &signature = ir->functions.data[row.immediate].signature;
+            const ir::type_t *types = ir->types.data + signature.first_type;
+            uint32_t scalar = 0;
+            uint32_t structure = 0;
+            for (uint32_t index = 0; index < signature.parameter_count; index++)
+            {
+                bool is_structure = ir::is_structure(types[index]);
+                if (index == place)
+                {
+                    return is_structure ? state->access_feeds.data[row.first_access + structure] : state->function->operands.data[row.first_operand + scalar]._value;
+                }
+                scalar += is_structure ? 0 : 1;
+                structure += is_structure ? 1 : 0;
+            }
+            return state->access_feeds.data[row.first_access + structure + (place - signature.parameter_count)];
+        }
+
         static bool _call(_function_state_t *state, uint32_t instruction)
         {
-            const ir::function_t *function = state->function;
             const ir::instruction_t &row = _instruction(state, instruction);
             uint32_t window = state->windows.data[instruction];
+            uint32_t arguments = row.operand_count + row.access_count;
             // The arguments into the window by one parallel move: an argument dying at the call may sit in the window
-            // already, or in another's slot (Q2).
+            // already, or in another's slot (Q2). A struct's is its reference, loaded before the call, or its own
+            // parameter's address.
             _moves_t *moves = state->moves;
             moves->move_count = 0;
             moves->load_count = 0;
-            for (uint32_t slot = 0; slot < row.operand_count; slot++)
+            for (uint32_t slot = 0; slot < arguments; slot++)
             {
-                uint32_t value = function->operands.data[row.first_operand + slot]._value;
+                uint32_t value = _argument(state, row, slot);
                 if (_value_is_constant(state, value))
                 {
                     moves->loads[moves->load_count++] = {.to = window + slot, .constant = value, .to_value = value};
@@ -397,14 +479,14 @@ namespace pyco_script
             {
                 return false;
             }
-            bytecode::instruction_t call = {.opcode = bytecode::opcode_t::call, .a = static_cast<uint8_t>(window), .b = static_cast<uint8_t>(row.operand_count), .c = static_cast<uint8_t>(row.result_count), .d = 0, .word = row.immediate};
+            bytecode::instruction_t call = {.opcode = bytecode::opcode_t::call, .a = static_cast<uint8_t>(window), .b = static_cast<uint8_t>(arguments), .c = static_cast<uint8_t>(row.result_count), .d = 0, .word = row.immediate};
             if (!_put(state, call, row.range))
             {
                 return false;
             }
-            for (uint32_t slot = 0; slot < row.operand_count; slot++)
+            for (uint32_t slot = 0; slot < arguments; slot++)
             {
-                _read(state, window + slot, function->operands.data[row.first_operand + slot]._value);
+                _read(state, window + slot, _argument(state, row, slot));
             }
             state->notes.data[state->notes.count - 1].clobber = window;
             for (uint32_t result = 0; result < row.result_count; result++)
@@ -412,6 +494,114 @@ namespace pyco_script
                 _write(state, window + result, row.first_result + result);
             }
             return !state->refused;
+        }
+
+        // A slot operation (plans/005-data 01 R4, R17): a memory slot's field by its frame offset, a parameter's or a
+        // result's through its address, and the whole-slot rows through references.
+        static bool _memory(_function_state_t *state, uint32_t instruction)
+        {
+            const ir::function_t *function = state->function;
+            const ir::instruction_t &row = _instruction(state, instruction);
+            const ir::access_t &access = function->accesses.data[row.first_access];
+            uint32_t feed = state->access_feeds.data[row.first_access];
+            uint32_t offset = static_cast<uint32_t>(_path_offset(state, access));
+            bytecode::instruction_t emitted = {.opcode = bytecode::opcode_t::extended, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+            uint32_t record = 0;
+            switch (ir::operation_info(row.opcode).form)
+            {
+            case ir::form_t::load:
+            {
+                uint8_t type = static_cast<uint8_t>(type_of(function->values.data[row.first_result].type));
+                emitted = feed == _NONE ? bytecode::instruction_t{.opcode = bytecode::opcode_t::load_frame, .a = _register(state, row.first_result), .b = type, .c = 0, .d = 0, .word = state->slot_offset.data[access.slot] + offset}
+                                        : bytecode::instruction_t{.opcode = bytecode::opcode_t::load_through, .a = _register(state, row.first_result), .b = _register(state, feed), .c = type, .d = 0, .word = offset};
+                if (!_put(state, emitted, row.range))
+                {
+                    return false;
+                }
+                if (feed != _NONE)
+                {
+                    _read(state, emitted.b, feed);
+                }
+                _write(state, emitted.a, row.first_result);
+                return !state->refused;
+            }
+            case ir::form_t::store:
+            {
+                uint32_t value = _feed(state, row, 0);
+                uint8_t type = static_cast<uint8_t>(type_of(function->values.data[function->operands.data[row.first_operand]._value].type));
+                emitted = feed == _NONE ? bytecode::instruction_t{.opcode = bytecode::opcode_t::store_frame, .a = _register(state, value), .b = type, .c = 0, .d = 0, .word = state->slot_offset.data[access.slot] + offset}
+                                        : bytecode::instruction_t{.opcode = bytecode::opcode_t::store_through, .a = _register(state, value), .b = _register(state, feed), .c = type, .d = 0, .word = offset};
+                if (!_put(state, emitted, row.range))
+                {
+                    return false;
+                }
+                _read(state, emitted.a, value);
+                if (feed != _NONE)
+                {
+                    _read(state, emitted.b, feed);
+                }
+                return !state->refused;
+            }
+            case ir::form_t::copy_constant:
+            {
+                uint32_t constant = 0;
+                if (!_constant_of(state, row.immediate, &constant))
+                {
+                    state->refused = true;
+                    return false;
+                }
+                if (!_put(state, {.opcode = bytecode::opcode_t::copy_constant, .a = _register(state, feed), .b = 0, .c = 0, .d = 0, .word = constant}, row.range))
+                {
+                    return false;
+                }
+                _read(state, _register(state, feed), feed);
+                return !state->refused;
+            }
+            default:
+                break;
+            }
+            if (!_record_of(state, ir::access_type(state->ir, function, access, &record), &record))
+            {
+                state->refused = true;
+                return false;
+            }
+            switch (ir::operation_info(row.opcode).form)
+            {
+            case ir::form_t::zero:
+                if (!_put(state, {.opcode = bytecode::opcode_t::zero, .a = _register(state, feed), .b = 0, .c = 0, .d = 0, .word = record << 8}, row.range))
+                {
+                    return false;
+                }
+                _read(state, _register(state, feed), feed);
+                return !state->refused;
+            case ir::form_t::copy:
+            {
+                uint32_t source = state->access_feeds.data[row.first_access + 1];
+                if (!_put(state, {.opcode = bytecode::opcode_t::copy, .a = _register(state, feed), .b = _register(state, source), .c = 0, .d = 0, .word = record << 8}, row.range))
+                {
+                    return false;
+                }
+                _read(state, _register(state, feed), feed);
+                _read(state, _register(state, source), source);
+                return !state->refused;
+            }
+            case ir::form_t::compare:
+            {
+                uint32_t other = state->access_feeds.data[row.first_access + 1];
+                bytecode::opcode_t opcode = row.opcode == ir::opcode_t::equal_structures ? bytecode::opcode_t::equal_records : bytecode::opcode_t::not_equal_records;
+                if (!_put(state, {.opcode = opcode, .a = _register(state, row.first_result), .b = _register(state, feed), .c = _register(state, other), .d = 0, .word = record << 8}, row.range))
+                {
+                    return false;
+                }
+                _read(state, _register(state, feed), feed);
+                _read(state, _register(state, other), other);
+                _write(state, _register(state, row.first_result), row.first_result);
+                return !state->refused;
+            }
+            default:
+                PYCO_SCRIPT_ASSERT(false, "a slot operation");
+                return false;
+            }
         }
 
         static bool _operation(_function_state_t *state, uint32_t instruction)
@@ -427,6 +617,8 @@ namespace pyco_script
                 return _put(state, {.opcode = bytecode::opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, row.range);
             case _shape_t::call:
                 return _call(state, instruction);
+            case _shape_t::memory:
+                return _memory(state, instruction);
             case _shape_t::free:
             {
                 uint32_t operand = _feed(state, row, 0);
@@ -871,10 +1063,18 @@ namespace pyco_script
                 PYCO_SCRIPT_ASSERT(added == index, "tables in their switches' order");
             }
             // A frame holds its parameters and its results, though no instruction uses them, as a function that never
-            // returns uses no result's register (AQ9): every frame holds its call's window.
+            // returns uses no result's register (AQ9): every frame holds its call's window, by the bytecode signature,
+            // where a struct result is an address parameter and no result (01-2 design §2).
             const ir::signature_t &signature = state->function->signature;
+            uint32_t structure_results = 0;
+            for (uint32_t index = 0; index < signature.result_count; index++)
+            {
+                structure_results += ir::is_structure(state->ir->types.data[signature.first_type + signature.parameter_count + index]) ? 1 : 0;
+            }
+            uint32_t parameters = signature.parameter_count + structure_results;
+            uint32_t results = signature.result_count - structure_results;
             uint32_t used = state->temporary_used ? state->temporary + 1 : (highest == _NONE ? 0 : highest + 1);
-            uint32_t window = signature.parameter_count > signature.result_count ? signature.parameter_count : signature.result_count;
+            uint32_t window = parameters > results ? parameters : results;
             state->frame_size = used > window ? used : window;
             return !state->refused;
         }

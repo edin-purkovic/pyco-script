@@ -263,7 +263,7 @@ void the_pages_hold_their_rows(test::context_t *context)
         held = held && info.code == counts[page] && bytecode::opcode_at(info.page, info.code, &found) && found == opcode;
         counts[page]++;
         held = held && (info.page == bytecode::page_t::primary || info.format == format_t::ab || info.format == format_t::abc || info.format == format_t::abc_count || info.format == format_t::memory_copy ||
-                        info.format == format_t::memory_constant || info.format == format_t::memory_zero || info.format == format_t::memory_compare);
+                        info.format == format_t::memory_constant || info.format == format_t::memory_zero || info.format == format_t::memory_compare || info.format == format_t::memory_field);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));
@@ -333,7 +333,8 @@ void class_rows_are_closed_on_their_sets(test::context_t *context)
         const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
         const bytecode::instruction_t instruction = {.opcode = opcode, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
         uint32_t count = bytecode::joined_reads(instruction);
-        if (count == 0)
+        // address_field joins its reference's target, not a set (plans/005-data 01 R22a): the verifier's cases hold it.
+        if (count == 0 || info.format == format_t::memory_field)
         {
             continue;
         }

@@ -69,6 +69,86 @@ void every_family_runs_alike_on_bytecode(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, runs_as(context, spinning, limits, "trapped with budget_exhausted at 2:5", "a call that never returns") && runs_alike(context, spinning, limits, "a call that never returns"));
 }
 
+void structs_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 01 R18 and R19, on bytecode three ways at O0 and optimized: the interpreter, the evaluator and the
+    // VM. R18's compiled forms, each struct ternary's slot zeroed before its first condition so a whole write dominates
+    // its read after the merge; then R19's slots reused by live range, each case's value read after the temporaries
+    // that could have taken its slot: a local's interval ends at its last read, a loop's at the loop's end, and each
+    // record has its own free list.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"a ternary of structs", "point :: struct { x int }\n\npick :: function(left bool) point {\n    return if left then point { .x = 1 } else point { .x = 2 }\n}\n\nmain :: function() (point, point) {\n    return pick(true), pick(false)\n}\n"},
+        {"nested ternaries",
+         "point :: struct { x int }\n\npick :: function(a bool, b bool) point {\n    return if a then (if b then point { .x = 1 } else point { .x = 2 }) else point { .x = 3 }\n}\n\n"
+         "main :: function() (point, point, point) {\n    return pick(true, true), pick(true, false), pick(false, true)\n}\n"},
+        {"an else-if chain of structs",
+         "point :: struct { x int }\n\npick :: function(n int) point {\n    return if n == 0 then point { .x = 10 } else if n == 1 then point { .x = 11 } else point { .x = 12 }\n}\n\n"
+         "main :: function() (point, point, point) {\n    return pick(0), pick(1), pick(2)\n}\n"},
+        {"a ternary as an argument",
+         "point :: struct { x int }\n\nwidth :: function(spot point) int {\n    return spot.x\n}\n\nmain :: function() int {\n    flag := true\n    return width(if flag then point { .x = 4 } else point { .x = 5 })\n}\n"},
+        {"a local from a ternary", "point :: struct { x int }\n\nmain :: function() int {\n    flag := false\n    spot := if flag then point { .x = 6 } else point { .x = 7 }\n    spot.x += 1\n    return spot.x\n}\n"},
+        {"a struct result from a ternary of locals",
+         "point :: struct { x int }\n\nmake :: function(n int) point {\n    p := point { .x = n }\n    q := point { .x = n * 2 }\n    return if q.x > 4 then p else q\n}\n\nmain :: function() (int, int) {\n    return make(1).x, make(3).x\n}\n"},
+        {"locals read after temporaries",
+         "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n + 1 }\n}\n\n"
+         "main :: function() (int, int, int) {\n    flag := true\n    a := if flag then point { .x = 1 } else point { .x = 2 }\n    b := make(10)\n    c := point { .x = 3, .y = 4 }\n"
+         "    t := make(20).x + make(30).y\n    t += make(40).x\n    return a.x + t, b.y, c.y\n}\n"},
+        {"a local read in a loop around temporaries",
+         "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n + 1 }\n}\n\n"
+         "main :: function() int {\n    keep := point { .x = 5, .y = 6 }\n    total := 0\n    for index in 0 ..< 3 {\n        total += make(index).x\n        total += keep.x\n        total += make(index).y\n    }\n    return total\n}\n"},
+        {"a loop's temporaries and a local after it",
+         "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n + 1 }\n}\n\n"
+         "main :: function() int {\n    total := 0\n    for index in 0 ..< 3 {\n        total += make(index).x\n    }\n    after := point { .x = 100 }\n    total += make(7).y\n    return total + after.x\n}\n"},
+        {"structs of one shape and of others",
+         "point :: struct { x int, y int }\nsize :: struct { x int, y int }\nline :: struct { from point, to point }\n\n"
+         "make :: function(n int) point {\n    return point { .x = n, .y = n + 1 }\n}\n\ngrow :: function(n int) size {\n    return size { .x = n, .y = n * 2 }\n}\n\n"
+         "join :: function(n int) line {\n    return line { .from = point { .x = n }, .to = point { .y = n } }\n}\n\n"
+         "main :: function() int {\n    total := make(1).x\n    total += join(2).to.y\n    total += grow(3).y\n    total += make(4).y + join(5).from.x + grow(6).x\n    return total\n}\n"},
+        // A struct result after a scalar parameter the body never reads, from a ternary of literals: the frame is the
+        // larger of the parameters, the result's address among them, and the registers the code names.
+        // AQ80: a struct result returned through a defer chain, whose exit to the function's return another exit
+        // reaches too, so the builder zeroes the result at the entry: R18's whole write that dominates each return.
+        {"a struct returned twice through a defer chain", "point :: struct { x int }\n\nmake :: function(c bool) point {\n    defer {\n    }\n    if c {\n        return point { .x = 1 }\n    }\n    return point { .x = 2 }\n}\n\nmain :: function() int {\n    return make(true).x * 10 + make(false).x\n}\n"},
+        {"a struct returned three times through a defer chain, once in a loop", "point :: struct { x int }\n\nmake :: function(n int) point {\n    total := 0\n    defer {\n        total += 1\n    }\n    if n == 0 {\n        return point { .x = 100 }\n    }\n    for index in 0 ..< 5 {\n        if index == n {\n            return point { .x = index }\n        }\n    }\n    return point { .x = 9 }\n}\n\nmain :: function() (int, int, int) {\n    return make(0).x, make(3).x, make(7).x\n}\n"},
+        {"a struct returned through nested defer chains", "point :: struct { x int }\n\nmake :: function(n int) point {\n    defer {\n    }\n    {\n        defer {\n        }\n        if n == 1 {\n            return point { .x = 1 }\n        }\n        {\n            defer {\n            }\n            if n == 2 {\n                return point { .x = 2 }\n            }\n        }\n    }\n    return point { .x = 3 }\n}\n\nmain :: function() (int, int, int) {\n    return make(1).x, make(2).x, make(3).x\n}\n"},
+        {"two struct results returned through a defer chain", "point :: struct { x int }\nsize :: struct { w int, h int }\n\nmake :: function(c bool) (point, int, size) {\n    defer {\n    }\n    if c {\n        return point { .x = 1 }, 5, size { .w = 2, .h = 3 }\n    }\n    return point { .x = 4 }, 6, size { .h = 7 }\n}\n\nmain :: function() (int, int, int) {\n    a, b, c := make(true)\n    d, e, f := make(false)\n    return a.x + d.x, b + e, c.w + c.h * 10 + f.w * 100 + f.h * 1000\n}\n"},
+        {"a struct returned through a chain a break enters too", "point :: struct { x int }\n\nmake :: function(n int) point {\n    for index in 0 ..< 3 {\n        defer {\n        }\n        if index == n {\n            return point { .x = index }\n        }\n        if index == 2 {\n            break\n        }\n    }\n    return point { .x = 9 }\n}\n\nmain :: function() int {\n    return make(1).x * 10 + make(5).x\n}\n"},
+        {"a struct returned through a chain its block's end enters too", "point :: struct { x int }\n\nmake :: function(c bool) point {\n    {\n        defer {\n        }\n        if c {\n            return point { .x = 1 }\n        }\n    }\n    return point { .x = 2 }\n}\n\nmain :: function() int {\n    return make(true).x * 10 + make(false).x\n}\n"},
+        // AQ82: a declaration's value built in its own slot, which nothing can reference yet: from a call taking
+        // another's reference, from a literal reading another, in a nested block reading an outer one, from a call of
+        // a call's result (the outer call alone takes the slot), and in a loop.
+        {"a declaration from a call taking another's reference", "point :: struct { x int, y int }\n\nmirror :: function(&spot point) point {\n    return point { .x = spot.y, .y = spot.x }\n}\n\nmain :: function() (int, int) {\n    y := point { .x = 1, .y = 2 }\n    x := mirror(y)\n    return x.x * 10 + x.y, y.x * 10 + y.y\n}\n"},
+        {"a declaration from a literal reading another", "point :: struct { x int, y int }\n\nmain :: function() (int, int) {\n    y := point { .x = 3, .y = 4 }\n    x := point { .x = y.y, .y = y.x + 1 }\n    return x.x * 10 + x.y, y.x * 10 + y.y\n}\n"},
+        {"a declaration in a nested block reading an outer one", "point :: struct { x int }\n\nmain :: function() int {\n    p := point { .x = 1 }\n    total := 0\n    {\n        q := point { .x = p.x + 1 }\n        total = q.x * 10 + p.x\n    }\n    return total\n}\n"},
+        {"a declaration from a call of a call's result", "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n * 2 }\n}\n\nwrap :: function(spot point) point {\n    return point { .x = spot.y, .y = spot.x + 100 }\n}\n\nmain :: function() (int, int) {\n    x := wrap(make(3))\n    return x.x, x.y\n}\n"},
+        {"a declaration from a call in a loop", "point :: struct { x int }\n\nmake :: function(n int) point {\n    return point { .x = n * n }\n}\n\nmain :: function() int {\n    total := 0\n    for index in 0 ..< 4 {\n        p := make(index)\n        total += p.x\n    }\n    return total\n}\n"},
+        // A struct result beside two scalars: the frame's window is the bytecode signature's, one address parameter
+        // and two results, not the IR's three results.
+        {"a struct result beside two scalar results", "point :: struct { x float }\n\nmake :: function() (point, float64, bool) {\n    return point { .x = 2.5 }, float64(0.1), false\n}\n\nmain :: function() (float, float64, bool) {\n    spot, wide, flag := make()\n    return spot.x, wide, flag\n}\n"},
+        {"a struct result past an unread parameter",
+         "point :: struct { x uint32 }\n\nmake :: function(unused float) point {\n    return if false then point { .x = 1 } else point{}\n}\n\n"
+         "main :: function() uint32 {\n    return make(0.5).x\n}\n"},
+        // R22: a field's reference by address_field, a copy into a nested field at 8 and at 0, each passed on.
+        {"nested fields copied and passed",
+         "point :: struct { x int, y int }\nline :: struct { from point, to point }\n\nwidth :: function(spot point) int {\n    return spot.x * 10 + spot.y\n}\n\n"
+         "main :: function() (int, int, line) {\n    l := line{}\n    p := point { .x = 3, .y = 4 }\n    l.to = p\n    l.from = point { .x = 1, .y = 2 }\n    return width(l.to), width(l.from), l\n}\n"},
+        // R22a: inner's spot begins at 0 of held, at 4 of outer, so the path takes two steps, each the shallowest
+        // record at its offset.
+        {"a path through a record at 0",
+         "point :: struct { x int, y int }\ninner :: struct { spot point, z int }\nouter :: struct { w int, held inner }\n\nwidth :: function(spot point) int {\n    return spot.x + spot.y * 100\n}\n\n"
+         "main :: function() (int, outer) {\n    o := outer{}\n    o.held.spot = point { .x = 5, .y = 6 }\n    o.held.z = 7\n    return width(o.held.spot), o\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
 // A branch whose two edges go to one block: the IR's rules allow it, though no M3 source makes one, so its body is
 // built by hand over SHARED_TEXT's `shared`, whose signature, types and name it keeps. On `c`, values 2 and 3 being `a`
 // and `b`, the true edge passes `first` and the false edge `second` to a block of `count` int32 parameters, which

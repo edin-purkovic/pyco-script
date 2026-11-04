@@ -220,6 +220,42 @@ void distinct_types_run_as_values(test::context_t *context)
     }
 }
 
+void enums_and_matches_run_as_values(test::context_t *context)
+{
+    // plans/005-data 03 R3, R9 by the interpreter, each result held to its value, which the differential runs cannot
+    // tell from a wrong IR: an enum as its underlying integer, `priority(n)` checked against a sparse set and a dense
+    // one, trapping where no case has it; a match on an enum, on integers by values and ranges at their ends, `int64`'s
+    // whole range, and its statement's writes; `is`.
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        const char *expected;
+    };
+    const row_t ROWS[] = {
+        {"07's priority", "priority :: enum { low = 1, normal = 5, high = 10 }\n\nmain :: function() (int, priority, priority) {\n    level := priority(5)\n    return int(priority.high), level, priority{}\n}\n",
+         "returned 10, 5, 1"},
+        {"a sparse set's trap", "priority :: enum { low = 1, normal = 5, high = 10 }\n\nmain :: function() priority {\n    value := 7\n    return priority(value)\n}\n", "trapped with conversion_out_of_range at 5:12"},
+        {"a dense set, and its trap past it",
+         "layer :: enum uint8 { ground, water, air }\n\nlift :: function(n int) layer {\n    return layer(n)\n}\n\nmain :: function() (layer, layer) {\n    return lift(2), lift(3)\n}\n", "trapped with conversion_out_of_range at 4:12"},
+        {"values and ranges at their ends",
+         "classify :: function(value int) int {\n    return match value {\n        -1 => 10\n        0 => 20\n        1 ..= 3 => 30\n        'a' ..= 'z' => 40\n        _ => 50\n    }\n}\n\n"
+         "half :: function(value uint8) int {\n    return match value {\n        0 ..< 128 => 1\n        128 ..= 255 => 2\n    }\n}\n\n"
+         "wide :: function(value int64) int {\n    return match value {\n        -9223372036854775808 ..= -1 => -1\n        0 => 0\n        1 ..= 9223372036854775807 => 1\n    }\n}\n\n"
+         "main :: function() (int, int, int, int, int) {\n    return classify(-1) + classify(0) + classify(3) + classify('q') + classify(4), half(uint8(127)) * 10 + half(uint8(128)), wide(int64.MINIMUM), wide(int64(0)), wide(int64.MAXIMUM)\n}\n",
+         "returned 150, 12, -1, 0, 1"},
+        {"a match on an enum, and its statement's writes",
+         "step :: enum { north, east = 7, south, west = 9 }\n\nturn :: function(s step) step {\n    return match s {\n        .north => step.east\n        .east => step.south\n        .south => step.west\n        .west => step.north\n    }\n}\n\n"
+         "main :: function() (int, step) {\n    s := step.north\n    total := 0\n    for index in 0 ..< 5 {\n        s = turn(s)\n        match s {\n            .west => total += 100\n            _ => total += int(s)\n        }\n    }\n    return total, s\n}\n",
+         "returned 116, 7"},
+        {"is", "priority :: enum { low, normal, high }\n\nmain :: function() (bool, bool, bool) {\n    p := priority.normal\n    count := 3\n    return p is .normal, p is .high, count is 1 ..= 3\n}\n", "returned true, false, true"},
+    };
+    for (const row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+}
+
 // Two struct types, one inside the other: a callee with a struct parameter of each mode and a struct result, and a
 // caller whose literals, copies, loads, stores, comparison and call each take slots. The point's y defaults to 2, so
 // its literal copies its default constant, not a `zero` (R7).

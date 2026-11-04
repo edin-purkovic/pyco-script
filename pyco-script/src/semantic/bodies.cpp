@@ -393,7 +393,7 @@ namespace pyco_script
             core::string_view_t written_type = _text(checker, _range(context, type_node));
             core::string_view_t written_value = valued ? _text(checker, _range(context, syntax::child(context.tree, node, 2))) : core::string_view_t{};
             bool already = valued && !untyped && same(value.type, type) && !same(type, TYPE_ERROR);
-            bool certain = !valued || already || (is_scalar(&checker->model->types, representation(&checker->model->types, type)) && untyped);
+            bool certain = !valued || already || (is_scalar(&checker->model->types, operand_representation(&checker->model->types, type)) && untyped);
             core::string_builder_t *replacement = _scratch(checker);
             bool built = core::append(replacement, written_name) && core::append(replacement, core::text(" := "));
             if (!valued)
@@ -430,7 +430,7 @@ namespace pyco_script
                 uint32_t value_node = syntax::child(context.tree, node, 2);
                 value = _expression(checker, context, value_node, type);
                 untyped = is_untyped(&checker->model->types, value.type);
-                if (untyped && is_scalar(&checker->model->types, representation(&checker->model->types, type)))
+                if (untyped && is_scalar(&checker->model->types, operand_representation(&checker->model->types, type)))
                 {
                     _operand_t converted = _convert(checker, type, value, _range(context, value_node), _range(context, value_node));
                     if (!same(converted.type, TYPE_ERROR))
@@ -480,10 +480,8 @@ namespace pyco_script
             case syntax::node_kind_t::method_definition:
                 return; // E0212 alone: a method belongs to its type's module level (06), and its body is no one's
             case syntax::node_kind_t::struct_definition:
-                break; // E0212 alone: its fields are no one's
             case syntax::node_kind_t::enum_definition:
-                feature = feature_t::enums;
-                break;
+                break; // E0212 alone: its fields or cases are no one's (005/03 R1)
             case syntax::node_kind_t::interface_definition:
                 feature = feature_t::interfaces;
                 break;
@@ -881,7 +879,7 @@ namespace pyco_script
             {
                 return;
             }
-            if (!is_numeric(&checker->model->types, representation(&checker->model->types, type))) // a distinct number's too
+            if (!is_numeric(&checker->model->types, operand_representation(&checker->model->types, type))) // a distinct number's too
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, _range(context, node));
                 return;
@@ -1017,18 +1015,11 @@ namespace pyco_script
             return runs;
         }
 
-        // `if value is .case(names) { }`, and a `while` whose whole condition is one (07), whose pattern's names exist
-        // in the block: M4's. The names are declared in error, so their uses are quiet, and the value is checked.
-        PYCO_SCRIPT_NOINLINE static bool _pattern_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
+        // A pattern's names, declared in the open block in error, so their uses are quiet: a pattern binds only a
+        // payload's fields, which are 03-2's (005/03 R14), so here one that names any is in error already, by E0705 or
+        // its subject's error.
+        static void _bind_in_error(_checker_t *checker, const _context_t &context, uint32_t pattern)
         {
-            _unsupported(checker, feature_t::match, context.file, _range(context, condition));
-            _expression(checker, context, syntax::child(context.tree, condition, 0), TYPE_NONE);
-            _open_block(checker, context, block);
-            if (checker->refused)
-            {
-                return true;
-            }
-            uint32_t pattern = syntax::child(context.tree, condition, 1);
             uint32_t count = _kind(context, pattern) == syntax::node_kind_t::case_pattern ? syntax::child_count(context.tree, pattern) : 0;
             for (uint32_t index = 0; index < count; index++)
             {
@@ -1044,9 +1035,72 @@ namespace pyco_script
                     _refused(checker);
                 }
             }
+        }
+
+        // `if value is .case(names) { }`, and a `while` whose whole condition is one (07), whose pattern's names exist
+        // in the block (_bind_in_error).
+        PYCO_SCRIPT_NOINLINE static bool _pattern_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
+        {
+            _condition(checker, context, condition);
+            _open_block(checker, context, block);
+            if (checker->refused)
+            {
+                return true;
+            }
+            _bind_in_error(checker, context, syntax::child(context.tree, condition, 1));
             bool runs = _statements(checker, context, block);
             _close_block(checker, context);
             return runs;
+        }
+
+        void _open_arm(_checker_t *checker, const _context_t &context, uint32_t arm)
+        {
+            if (context.body == nullptr)
+            {
+                return; // a constant's match, whose arms declare nothing
+            }
+            _open_block(checker, context, arm);
+            if (!checker->refused)
+            {
+                _bind_in_error(checker, context, syntax::child(context.tree, arm, 0));
+            }
+        }
+
+        void _close_arm(_checker_t *checker, const _context_t &context)
+        {
+            if (context.body != nullptr)
+            {
+                _close_block(checker, context);
+            }
+        }
+
+        // A `match` statement (07, 005/03 R5, R6): its subject once, then each arm's pattern and its statement or
+        // block, in a block of the arm's own, so a declaration there ends with it. Its end is reached exactly when some
+        // arm's is, since every match is exhaustive (E0704); one in error claims nothing, ending what follows quietly,
+        // as its module's warnings are dropped.
+        PYCO_SCRIPT_NOINLINE static bool _match_statement(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            _match_t match = {};
+            _match_open(checker, context, node, &match, _expression(checker, context, syntax::child(context.tree, node, 0), TYPE_NONE));
+            bool runs = false;
+            for (uint32_t index = 1; index < count && !checker->refused; index++)
+            {
+                uint32_t arm = syntax::child(context.tree, node, index);
+                if (_kind(context, arm) != syntax::node_kind_t::match_arm)
+                {
+                    match.failed = true; // an arm the parser could not read, which it reported
+                    continue;
+                }
+                _match_pattern(checker, context, &match, index, syntax::child(context.tree, arm, 0));
+                uint32_t result = syntax::child(context.tree, arm, 1);
+                _open_arm(checker, context, arm);
+                bool block = _kind(context, result) == syntax::node_kind_t::block;
+                runs = (checker->refused || (block ? _block(checker, context, result) : _statement(checker, context, result))) || runs;
+                _close_arm(checker, context);
+            }
+            bool whole = _match_close(checker, context, &match, TYPE_NONE, true);
+            return whole && runs;
         }
 
         // `if`, its `else if`s and its `else` (04): a condition and its block, in turn, then the last block alone. It
@@ -1195,10 +1249,11 @@ namespace pyco_script
             {
                 return TYPE_ERROR;
             }
-            // A range's bounds are of the integer family, which a distinct type is not one of (005/02 R4a).
+            // A range's bounds are of the integer family, which a distinct type is not one of (005/02 R4a), nor an enum
+            // (005/03 R3: its integer is by its conversion).
             const type_table_t *types = &checker->model->types;
-            bool integers = ((!is_distinct(types, left.operand.type) && is_integer(types, left.operand.type)) || same(left.operand.type, TYPE_UNTYPED_INTEGER)) &&
-                            ((!is_distinct(types, right.operand.type) && is_integer(types, right.operand.type)) || same(right.operand.type, TYPE_UNTYPED_INTEGER));
+            bool integers = (is_integer(types, operand_representation(types, left.operand.type)) && same(operand_representation(types, left.operand.type), left.operand.type)) || same(left.operand.type, TYPE_UNTYPED_INTEGER);
+            integers = integers && ((is_integer(types, operand_representation(types, right.operand.type)) && same(operand_representation(types, right.operand.type), right.operand.type)) || same(right.operand.type, TYPE_UNTYPED_INTEGER));
             if (!integers)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0409, _range(context, range));
@@ -1504,8 +1559,12 @@ namespace pyco_script
                 _increment(checker, context, node);
                 break;
             case syntax::node_kind_t::expression_statement:
+                if (_kind(context, syntax::child(context.tree, node, 0)) == syntax::node_kind_t::match)
+                {
+                    return _match_statement(checker, context, syntax::child(context.tree, node, 0));
+                }
                 _expression_statement(checker, context, node);
-                return _kind(context, syntax::child(context.tree, node, 0)) != syntax::node_kind_t::match;
+                return true;
             case syntax::node_kind_t::if_statement:
                 return _if(checker, context, node);
             case syntax::node_kind_t::while_statement:

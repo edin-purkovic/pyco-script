@@ -132,6 +132,7 @@ pyco_script_add_module(semantic
     pyco-script/src/semantic/constants.cpp
     pyco-script/src/semantic/expressions.cpp
     pyco-script/src/semantic/semantic_calls.cpp
+    pyco-script/src/semantic/patterns.cpp
     pyco-script/src/semantic/folding.cpp
     pyco-script/src/semantic/semantic_dump.cpp)
 pyco_script_add_module(ir

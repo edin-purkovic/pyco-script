@@ -206,6 +206,7 @@ namespace pyco_script
             case type_kind_t::results:
             case type_kind_t::structure:
             case type_kind_t::distinct:
+            case type_kind_t::enumeration:
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "folding is of scalar types, a distinct type's on its representation");

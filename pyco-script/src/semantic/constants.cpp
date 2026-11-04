@@ -12,6 +12,9 @@
 // **A struct's fields' defaults are members of the same walk** (06, 005/01 R2): a literal, and `T{}`, depend on the
 // default of each field they leave out, a field without a default on its struct type's fields, and a default on what
 // its expression names, so a cycle through defaults and constants, or defaults alone, is one E0210 like any other.
+//
+// **So are an enum's cases' values** (07, 18, 005/03 R1): a case depends on what its value names, and a name of a case,
+// `priority.high`, and an enum's `T{}`, its first case, depend on that case.
 
 #include "checker.h"
 
@@ -27,10 +30,35 @@ namespace pyco_script
             return syntax::child(context.tree, definition, syntax::child_count(context.tree, definition) - 1);
         }
 
+        // A case's value after `=`: its last child when that is none of its annotations, its name and its payload
+        // fields; 0 for a case without one (07).
+        static uint32_t _case_value_node(const _context_t &context, uint32_t node)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            if (count < 2)
+            {
+                return 0;
+            }
+            uint32_t last = syntax::child(context.tree, node, count - 1);
+            syntax::node_kind_t kind = _kind(context, last);
+            bool annotated = _kind(context, syntax::child(context.tree, node, count - 2)) == syntax::node_kind_t::annotation;
+            return kind == syntax::node_kind_t::payload_field || kind == syntax::node_kind_t::annotation || (annotated && kind == syntax::node_kind_t::name) ? 0 : last;
+        }
+
+        // A dependency on what `symbol` names: a constant, a field's default, a case, or every case of an enum, by the
+        // enum, which an alias or a distinct type over one names too, resolved before the constants are.
         static void _depend(_checker_t *checker, symbol_t symbol)
         {
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
-            if ((kind == symbol_kind_t::constant || kind == symbol_kind_t::field) && !core::push(&checker->dependencies, symbol))
+            if ((kind == symbol_kind_t::alias || kind == symbol_kind_t::distinct_type) && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS))
+            {
+                const type_table_t *types = &checker->model->types;
+                type_t type = representation(types, _row(checker, symbol).type);
+                symbol = is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : symbol_t{0};
+                kind = symbol._value != 0 ? symbol_kind_t::enumeration : symbol_kind_t::none;
+            }
+            bool member = kind == symbol_kind_t::constant || kind == symbol_kind_t::field || kind == symbol_kind_t::enum_case || (kind == symbol_kind_t::enumeration && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS));
+            if (member && !core::push(&checker->dependencies, symbol))
             {
                 _refused(checker);
             }
@@ -46,8 +74,8 @@ namespace pyco_script
             }
         }
 
-        // The struct a literal's type names, by a name or a qualified name; 0 for any other.
-        static symbol_t _literal_structure(_checker_t *checker, const _context_t &context, uint32_t type_node)
+        // The definition a type's name names, by a name or a qualified name; 0 for any other.
+        static symbol_t _named_definition(_checker_t *checker, const _context_t &context, uint32_t type_node)
         {
             symbol_t symbol = {0};
             symbol_t module = {0};
@@ -59,10 +87,63 @@ namespace pyco_script
             {
                 symbol = _export(checker, context, type_node, module, false);
             }
+            return symbol;
+        }
+
+        // The struct a literal's type names; 0 for any other.
+        static symbol_t _literal_structure(_checker_t *checker, const _context_t &context, uint32_t type_node)
+        {
+            symbol_t symbol = _named_definition(checker, context, type_node);
             return symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::structure ? symbol : symbol_t{0};
         }
 
-        // A literal of a struct depends on the default of each field it leaves out (06).
+        // The enum a type's name names, through an alias or a distinct type, resolved before the constants are; 0 for
+        // any other.
+        static symbol_t _named_enumeration(_checker_t *checker, const _context_t &context, uint32_t type_node)
+        {
+            symbol_t symbol = _named_definition(checker, context, type_node);
+            if (symbol._value == 0 || (_row(checker, symbol).flags & SYMBOL_ERRONEOUS) || !(_row(checker, symbol).flags & SYMBOL_TYPE))
+            {
+                return {0};
+            }
+            const type_table_t *types = &checker->model->types;
+            type_t type = representation(types, _row(checker, symbol).type);
+            return is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : symbol_t{0};
+        }
+
+        // The case a postfix names, `priority.high` or `shapes.kind.square`, and the suffix after its selector; 0 for
+        // any other postfix.
+        static symbol_t _named_case(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t *after)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            symbol_t module = {0};
+            uint32_t at = _is_qualified(checker, context, node, &module) ? 2 : 1;
+            symbol_t enumeration = {0};
+            if (at == 2 && count >= 3)
+            {
+                symbol_t reached = _export(checker, context, node, module, false);
+                const type_table_t *types = &checker->model->types;
+                bool enumerated = reached._value != 0 && !(_row(checker, reached).flags & SYMBOL_ERRONEOUS) && (_row(checker, reached).flags & SYMBOL_TYPE) &&
+                                  is_enumeration(types, representation(types, _row(checker, reached).type));
+                enumeration = enumerated ? symbol_t{enumeration_symbol(types, representation(types, _row(checker, reached).type))} : symbol_t{0};
+            }
+            else if (at == 1 && count >= 2)
+            {
+                enumeration = _named_enumeration(checker, context, syntax::child(context.tree, node, 0));
+            }
+            uint32_t selector = at < count ? syntax::child(context.tree, node, at) : 0;
+            if (enumeration._value == 0 || selector == 0 || _kind(context, selector) != syntax::node_kind_t::selector)
+            {
+                return {0};
+            }
+            core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, selector).last_token).payload};
+            symbol_t member = _member(checker, enumeration, name);
+            *after = at + 1;
+            return member._value != 0 && _row(checker, member).kind == symbol_kind_t::enum_case ? member : symbol_t{0};
+        }
+
+        // A literal of a struct depends on the default of each field it leaves out (06); an enum's `T{}` on its enum,
+        // by its type's name, as every name of an enum does.
         static void _gather_literal(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             symbol_t structure = _literal_structure(checker, context, syntax::child(context.tree, node, 0));
@@ -105,6 +186,19 @@ namespace pyco_script
                 return;
             }
             symbol_t module = {0};
+            uint32_t after = 0;
+            symbol_t named = kind == syntax::node_kind_t::postfix ? _named_case(checker, context, node, &after) : symbol_t{0};
+            if (named._value != 0)
+            {
+                // A case by its name depends on its enum, every case of it, as anything that may compare or fold its
+                // value does; in a case's own value, on that case alone, so a case may name another of its enum.
+                _depend(checker, _row(checker, named).target._value == checker->gathered_enumeration._value ? named : _row(checker, named).target);
+                for (uint32_t index = after; index < syntax::child_count(context.tree, node); index++)
+                {
+                    _gather(checker, context, syntax::child(context.tree, node, index));
+                }
+                return;
+            }
             if (kind == syntax::node_kind_t::postfix && _is_qualified(checker, context, node, &module))
             {
                 _depend(checker, _export(checker, context, node, module, false));
@@ -145,6 +239,30 @@ namespace pyco_script
                 {
                     _depend_on_fields(checker, _structure_of(checker, representation(&checker->model->types, row.type)));
                 }
+                else if (!quiet && is_enumeration(&checker->model->types, representation(&checker->model->types, row.type)))
+                {
+                    _depend(checker, {enumeration_symbol(&checker->model->types, representation(&checker->model->types, row.type))});
+                }
+            }
+            else if (row.kind == symbol_kind_t::enumeration)
+            {
+                for (uint32_t index = 0; index < row.field_count; index++)
+                {
+                    if (!core::push(&checker->dependencies, symbol_t{constant._value + 1 + index}))
+                    {
+                        _refused(checker);
+                    }
+                }
+            }
+            else if (row.kind == symbol_kind_t::enum_case)
+            {
+                uint32_t value = _case_value_node(context, row.node);
+                checker->gathered_enumeration = row.target;
+                if (value != 0)
+                {
+                    _gather(checker, context, value);
+                }
+                checker->gathered_enumeration = {0};
             }
             else
             {
@@ -176,7 +294,7 @@ namespace pyco_script
             {
                 _refused(checker);
             }
-            bool certain = is_scalar(&checker->model->types, representation(&checker->model->types, type)) && is_untyped(&checker->model->types, value.type);
+            bool certain = is_scalar(&checker->model->types, operand_representation(&checker->model->types, type)) && is_untyped(&checker->model->types, value.type);
             diagnostics::fix(checker->diagnostics, certain ? diagnostics::applicability_t::machine : diagnostics::applicability_t::manual, core::text("convert the value"));
             diagnostics::edit(checker->diagnostics, range, core::view(converted));
         }
@@ -194,7 +312,7 @@ namespace pyco_script
                 source::range_t range = _span(_range(context, type_node), _range(context, value_node));
                 diagnostics::report(checker->diagnostics, code_t::e0211, range);
                 _typed_definition_fix(checker, context, type_node, value_node, written, operand, range);
-                if (is_untyped(&checker->model->types, operand.type) && is_numeric(&checker->model->types, representation(&checker->model->types, written)))
+                if (is_untyped(&checker->model->types, operand.type) && is_numeric(&checker->model->types, operand_representation(&checker->model->types, written)))
                 {
                     operand = _convert(checker, written, operand, _range(context, value_node), _range(context, value_node));
                 }
@@ -214,6 +332,13 @@ namespace pyco_script
         {
             // A distinct type's is its representation's, a value of the representation's type (005/02 R4).
             type = representation(&checker->model->types, type);
+            if (is_enumeration(&checker->model->types, type))
+            {
+                // Its first case (07), resolved already: `T{}` and a field without a default depend on its enum.
+                symbol_t enumeration = {enumeration_symbol(&checker->model->types, type)};
+                symbol_t first = {enumeration._value + 1};
+                return _row(checker, enumeration).field_count > 0 && !(_row(checker, first).flags & SYMBOL_ERRONEOUS) ? _row(checker, first).value : value_t{0};
+            }
             if (is_scalar(&checker->model->types, type))
             {
                 return _typed_value(checker, type, 0);
@@ -296,6 +421,62 @@ namespace pyco_script
             resolved.flags |= value._value == 0 ? SYMBOL_ERRONEOUS : 0u;
         }
 
+        // A case's value (07): its position from 0, or the constant integer after its `=`, of its enum's underlying
+        // type, an untyped constant taking it. E0703 at the value for one that is not constant, not an integer of that
+        // type, or does not fit it, and at the case's name for a position that does not fit. Whether the values differ
+        // is checked once every case is resolved (_check_case_values).
+        static void _check_case(_checker_t *checker, symbol_t member)
+        {
+            const symbol_row_t row = _row(checker, member);
+            const symbol_row_t &enumeration = _row(checker, row.target);
+            const type_table_t *types = &checker->model->types;
+            if ((row.flags & SYMBOL_ERRONEOUS) || (enumeration.flags & SYMBOL_ERRONEOUS) || !is_enumeration(types, enumeration.type))
+            {
+                _row(checker, member).flags |= SYMBOL_ERRONEOUS;
+                return;
+            }
+            type_t underlying = enumeration_underlying(types, enumeration.type);
+            _context_t context = _context(checker, row.file);
+            uint32_t node = _case_value_node(context, row.node);
+            uint64_t bits = 0;
+            bool fits = false;
+            if (node == 0)
+            {
+                fits = core::fits(core::exact_from_unsigned(member._value - row.target._value - 1), bit_width(types, underlying), is_signed(types, underlying), &bits);
+                if (!fits)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0703, _range(context, row.name_node));
+                }
+            }
+            else
+            {
+                context.requires_constant = true;
+                symbol_t owner = checker->owner;
+                checker->owner = row.target;
+                _operand_t operand = _expression(checker, context, node, underlying);
+                checker->owner = owner;
+                if (!same(operand.type, TYPE_ERROR))
+                {
+                    if (operand.value._value != 0 && same(operand.type, TYPE_UNTYPED_INTEGER))
+                    {
+                        fits = core::fits(_constant(checker, operand.value).integer, bit_width(types, underlying), is_signed(types, underlying), &bits);
+                    }
+                    else if (operand.value._value != 0 && same(operand.type, underlying))
+                    {
+                        fits = true;
+                        bits = _constant(checker, operand.value).bits;
+                    }
+                    if (!fits)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0703, _range(context, node));
+                    }
+                }
+            }
+            symbol_row_t &resolved = _row(checker, member);
+            resolved.value = fits ? _typed_value(checker, underlying, bits) : value_t{0};
+            resolved.flags |= resolved.value._value == 0 ? SYMBOL_ERRONEOUS : 0u;
+        }
+
         // Checks one constant's expression, every constant it names already resolved or erroneous, and every use in it
         // the constant's, even when a body's use started its resolution.
         static void _check_constant(_checker_t *checker, symbol_t constant)
@@ -304,6 +485,15 @@ namespace pyco_script
             {
                 _check_default(checker, constant);
                 return;
+            }
+            if (_row(checker, constant).kind == symbol_kind_t::enum_case)
+            {
+                _check_case(checker, constant);
+                return;
+            }
+            if (_row(checker, constant).kind == symbol_kind_t::enumeration)
+            {
+                return; // its cases are its members
             }
             const symbol_row_t row = _row(checker, constant);
             _context_t context = _context(checker, row.file);
@@ -358,29 +548,43 @@ namespace pyco_script
                 _refused(checker);
             }
             bool cycle = members > 1 || core::at(&checker->declared, root._value).self_dependent;
+            // An enum is a member only for its cases: the report is at the first constant, default or case, and the
+            // enum itself stays as it is, its other cases' uses its own (005/03 R1).
+            uint32_t first = 0;
+            while (first < members && _row(checker, component.data[first]).kind == symbol_kind_t::enumeration)
+            {
+                first++;
+            }
+            cycle = cycle && first < members;
             if (cycle)
             {
-                const symbol_row_t &head = _row(checker, component.data[0]);
+                const symbol_row_t &head = _row(checker, component.data[first]);
                 source::range_t range = _range(_context(checker, head.file), head.name_node);
-                // A field is written with its struct, `b_type.x` (06).
+                // A field is written with its struct, `b_type.x` (06), and a case with its enum, `priority.low` (07).
+                bool qualified = head.kind == symbol_kind_t::field || head.kind == symbol_kind_t::enum_case;
                 core::string_builder_t *named = _scratch(checker);
-                bool written = head.kind != symbol_kind_t::field ||
-                               (core::append(named, core::text_of(checker->interner, _row(checker, head.target).name)) && core::append(named, core::text(".")) && core::append(named, _text(checker, range)));
+                bool written = !qualified || (core::append(named, core::text_of(checker->interner, _row(checker, head.target).name)) && core::append(named, core::text(".")) && core::append(named, _text(checker, range)));
                 if (!written)
                 {
                     _refused(checker);
                 }
-                diagnostics::report(checker->diagnostics, code_t::e0210, range, head.kind == symbol_kind_t::field ? core::view(named) : _text(checker, range));
-                for (uint32_t index = 1; index < members; index++)
+                diagnostics::report(checker->diagnostics, code_t::e0210, range, qualified ? core::view(named) : _text(checker, range));
+                for (uint32_t index = first + 1; index < members; index++)
                 {
                     const symbol_row_t &other = _row(checker, component.data[index]);
-                    diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("in the cycle"));
+                    if (other.kind != symbol_kind_t::enumeration)
+                    {
+                        diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("in the cycle"));
+                    }
                 }
-                for (uint32_t index = 0; index < members; index++)
+                for (uint32_t index = first; index < members; index++)
                 {
                     symbol_row_t &member = _row(checker, component.data[index]);
-                    member.flags |= SYMBOL_ERRONEOUS;
-                    member.type = TYPE_ERROR;
+                    if (member.kind != symbol_kind_t::enumeration)
+                    {
+                        member.flags |= SYMBOL_ERRONEOUS;
+                        member.type = member.kind == symbol_kind_t::enum_case ? member.type : TYPE_ERROR;
+                    }
                 }
             }
             for (uint32_t index = 0; index < members; index++)
@@ -441,6 +645,37 @@ namespace pyco_script
                 checker->frames.count = base;
                 checker->components.count = components;
             }
+        }
+
+        void _check_case_values(_checker_t *checker, symbol_t enumeration)
+        {
+            uint32_t count = _row(checker, enumeration).field_count;
+            core::hash_map_t<uint64_t, uint32_t> seen = {.allocator = checker->allocator, .seed = checker->options->map_seed};
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                symbol_t member = {enumeration._value + 1 + index};
+                const symbol_row_t &row = _row(checker, member);
+                if (row.flags & SYMBOL_ERRONEOUS)
+                {
+                    continue;
+                }
+                uint64_t bits = _constant(checker, row.value).bits;
+                const uint32_t *earlier = core::find(&seen, bits);
+                if (!earlier)
+                {
+                    if (!core::insert(&seen, bits, member._value))
+                    {
+                        _refused(checker);
+                    }
+                    continue;
+                }
+                _context_t context = _context(checker, row.file);
+                uint32_t node = _case_value_node(context, row.node);
+                diagnostics::report(checker->diagnostics, code_t::e0703, _range(context, node != 0 ? node : row.name_node));
+                const symbol_row_t &other = _row(checker, {*earlier});
+                diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("this case has the value first"));
+            }
+            core::destroy(&seen);
         }
 
         void _finish_untyped_floats(_checker_t *checker)

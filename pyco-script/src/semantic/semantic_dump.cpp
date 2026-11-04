@@ -169,6 +169,10 @@ namespace pyco_script
                 return core::text("alias");
             case symbol_kind_t::distinct_type:
                 return core::text("distinct");
+            case symbol_kind_t::enumeration:
+                return core::text("enum");
+            case symbol_kind_t::enum_case:
+                return core::text("case");
             case symbol_kind_t::built_in_type:
                 return core::text("built_in_type");
             case symbol_kind_t::built_in_function:

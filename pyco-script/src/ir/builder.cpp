@@ -36,11 +36,38 @@ namespace pyco_script
 
         // ---- declaring ----------------------------------------------------------------------------------------------
 
-        // The IR's type of a checker's type: a distinct type lowered to its representation first (005/02 R6), so the
-        // IR, codegen and the VM see scalars and structs alone, and a distinct struct uses its base's record.
+        // The IR's type of a checker's type: a distinct type lowered to its representation first (005/02 R6), and an
+        // enum to its underlying integer (005/03 R9), so the IR, codegen and the VM see scalars and structs alone, and
+        // a distinct struct uses its base's record.
         static type_t _lowered(const semantic::model_t *model, const program_t *ir, semantic::type_t type)
         {
-            return type_in(ir, semantic::representation(&model->types, type));
+            return type_in(ir, semantic::lowered(&model->types, type));
+        }
+
+        // Whether a signature holds an enum, a distinct enum's included, which no host calls until M5 (005/03 R10).
+        static bool _holds_enumeration(const semantic::type_table_t *types, semantic::type_t signature)
+        {
+            uint32_t parameters = semantic::parameter_count(types, signature);
+            for (uint32_t index = 0; index < parameters; index++)
+            {
+                if (semantic::is_enumeration(types, semantic::representation(types, semantic::parameter_type(types, signature, index))))
+                {
+                    return true;
+                }
+            }
+            semantic::type_t result = semantic::result_type(types, signature);
+            if (semantic::kind_of(types, result) != semantic::type_kind_t::results)
+            {
+                return semantic::is_enumeration(types, semantic::representation(types, result));
+            }
+            for (uint32_t index = 0; index < semantic::result_count(types, result); index++)
+            {
+                if (semantic::is_enumeration(types, semantic::representation(types, semantic::result_at(types, result, index))))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, its fields'
@@ -164,7 +191,7 @@ namespace pyco_script
                     .symbol = {symbol},
                     .file = row.file,
                     .name = name,
-                    .callable = module == 0 && !method, // a method is never a host's to call (005/02 R1)
+                    .callable = module == 0 && !method && !_holds_enumeration(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10)
                     .module_path_first = module < path_first.count ? path_first.data[module] : 0,
                     .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
                     .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
@@ -656,7 +683,7 @@ namespace pyco_script
                 _write(builder, _variable(builder, _symbol(builder, _child(builder, node, 0))));
                 return;
             }
-            bool construct = kind == node_kind_t::ternary || kind == node_kind_t::logic_and || kind == node_kind_t::logic_or;
+            bool construct = kind == node_kind_t::ternary || kind == node_kind_t::logic_and || kind == node_kind_t::logic_or || kind == node_kind_t::match;
             if (construct)
             {
                 _walk_open(builder, node, false, depth);
@@ -723,6 +750,28 @@ namespace pyco_script
                 _walk_target(builder, _child(builder, node, 0));
                 break;
             case node_kind_t::expression_statement:
+                if (_kind(builder, _child(builder, node, 0)) == node_kind_t::match)
+                {
+                    // A `match` statement (07): its subject, then each arm's statement or block, a block's locals its
+                    // own and an arm's statement's ending with it.
+                    uint32_t match = _child(builder, node, 0);
+                    _walk_open(builder, match, false, depth);
+                    _walk_expression(builder, _child(builder, match, 0), depth);
+                    for (uint32_t index = 1; index < _count(builder, match); index++)
+                    {
+                        uint32_t result = _child(builder, _child(builder, match, index), 1);
+                        if (_kind(builder, result) == node_kind_t::block)
+                        {
+                            _walk_block(builder, result, depth + 1);
+                        }
+                        else
+                        {
+                            _walk_statement(builder, result, depth + 1);
+                        }
+                    }
+                    _walk_close(builder, true);
+                    break;
+                }
                 _walk_expression(builder, _child(builder, node, 0), depth);
                 break;
             case node_kind_t::if_statement:
@@ -2122,6 +2171,228 @@ namespace pyco_script
             return builder->extra;
         }
 
+        // ---- `match` and `is` (07, 005/03 R9) -----------------------------------------------------------------------
+
+        static void _statement(_builder_t *builder, uint32_t node);
+        static value_t _in_range(_builder_t *builder, value_t value, type_t type, uint64_t low, uint64_t high, source::range_t range);
+
+        // What an arm's pattern asks of the subject, from what the checker recorded: every value, one value, a range of
+        // integers (closed, canonical bits), or none at all, an empty range's.
+        enum class _test_kind_t : uint32_t
+        {
+            every = 0,
+            point,
+            range,
+            never,
+        };
+
+        struct _test_t
+        {
+            _test_kind_t kind;
+            uint64_t low;
+            uint64_t high;
+        };
+
+        static bool _ordered_before(type_t type, uint64_t first, uint64_t second)
+        {
+            return is_signed(type) ? static_cast<int64_t>(first) < static_cast<int64_t>(second) : first < second;
+        }
+
+        static _test_t _test(const _builder_t *builder, uint32_t pattern, type_t type)
+        {
+            switch (_kind(builder, pattern))
+            {
+            case node_kind_t::blank:
+                return {_test_kind_t::every, 0, 0};
+            case node_kind_t::range_pattern:
+            {
+                uint64_t low = semantic::constant(builder->model, semantic::value_of(builder->model, builder->file, _child(builder, pattern, 0))).bits;
+                uint64_t high = semantic::constant(builder->model, semantic::value_of(builder->model, builder->file, _child(builder, pattern, 1))).bits;
+                if (!(_node(builder, pattern).flags & syntax::NODE_INCLUSIVE))
+                {
+                    // `a ..< b`: empty when `b` is no greater than `a`, so `b - 1` never passes a bound.
+                    if (!_ordered_before(type, low, high))
+                    {
+                        return {_test_kind_t::never, 0, 0};
+                    }
+                    uint32_t width = bit_width(type);
+                    uint64_t mask = width == 64 ? UINT64_MAX : (1ull << width) - 1;
+                    high = is_signed(type) ? static_cast<uint64_t>(static_cast<int64_t>(high) - 1) : ((high - 1) & mask);
+                }
+                return _ordered_before(type, high, low) ? _test_t{_test_kind_t::never, 0, 0} : _test_t{_test_kind_t::range, low, high};
+            }
+            default:
+            {
+                // A case, recorded at its pattern, or a constant.
+                uint64_t bits = semantic::constant(builder->model, semantic::value_of(builder->model, builder->file, pattern)).bits;
+                return {_test_kind_t::point, bits, bits};
+            }
+            }
+        }
+
+        // Whether the subject passes a test, as one `bool`.
+        static value_t _passes(_builder_t *builder, value_t subject, type_t type, const _test_t &test, source::range_t range)
+        {
+            switch (test.kind)
+            {
+            case _test_kind_t::every:
+                return _constant(builder, TYPE_BOOL, 1);
+            case _test_kind_t::never:
+                return _constant(builder, TYPE_BOOL, 0);
+            case _test_kind_t::point:
+                return _binary_operation(builder, opcode_t::equal, subject, _constant(builder, type, test.low), TYPE_BOOL, range);
+            case _test_kind_t::range:
+                return _in_range(builder, subject, type, test.low, test.high, range);
+            }
+            return {0};
+        }
+
+        // One arm's result, then its jump to the merge: an expression's value, or a statement or a block.
+        static void _arm_result(_builder_t *builder, uint32_t arm, uint32_t merge, bool expression)
+        {
+            uint32_t result = _child(builder, arm, 1);
+            value_t value = {0};
+            if (expression)
+            {
+                value = _value(builder, _child(builder, result, 0));
+            }
+            else if (_kind(builder, result) == node_kind_t::block)
+            {
+                _block(builder, result);
+            }
+            else
+            {
+                _statement(builder, result);
+            }
+            uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, _range(builder, result));
+            _edge_to_join(builder, edge, merge, value);
+        }
+
+        // A `match`, its subject once (005/03 R5), then its arms: a `switch` when every arm before the default tests
+        // one value of an integer subject, an enum's or a constant's, else each arm's test in turn, as an `if` chain.
+        // The default is the first arm that matches every value, or the last arm, since every match is exhaustive (R9).
+        // An arm no value reaches, after the default or a repeated value, or an empty range, is left out.
+        PYCO_SCRIPT_NOINLINE static value_t _match(_builder_t *builder, uint32_t node, bool expression)
+        {
+            uint32_t count = _count(builder, node);
+            source::range_t range = _range(builder, node);
+            _range_t variables = _written(builder, node);
+            uint32_t merge = _join(builder, builder->region, variables, expression ? 1 : 0, expression ? _type(builder, node) : TYPE_NONE, 0);
+            uint32_t subject_node = _child(builder, node, 0);
+            value_t subject = _value(builder, subject_node);
+            type_t type = _type(builder, subject_node);
+            // The arms reached, in order, each with its test: up to the default.
+            uint32_t base = builder->scratch.count;
+            bool switched = is_integer(type);
+            uint32_t default_arm = count - 1;
+            uint32_t tested = 0;
+            for (uint32_t index = 1; index < count; index++)
+            {
+                _test_t test = _test(builder, _child(builder, _child(builder, node, index), 0), type);
+                if (test.kind == _test_kind_t::every || index + 1 == count)
+                {
+                    default_arm = index;
+                    break;
+                }
+                if (test.kind == _test_kind_t::never)
+                {
+                    continue;
+                }
+                switched = switched && test.kind == _test_kind_t::point;
+                _push(builder, &builder->scratch, value_t{index});
+                tested++;
+            }
+            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            if (_stopped(builder))
+            {
+                builder->scratch.count = base;
+                return {0};
+            }
+            if (switched && tested > 0)
+            {
+                // The selector, then each tested arm's value once, at its first arm, by its interned constant; then
+                // the arm of each case's edge; the default edge last.
+                core::hash_map_t<uint32_t, bool> seen = {.allocator = builder->allocator, .seed = builder->ir->map_seed};
+                uint32_t operands = builder->scratch.count;
+                _push(builder, &builder->scratch, subject);
+                for (uint32_t index = 0; index < tested && !_stopped(builder); index++)
+                {
+                    uint32_t arm = core::at(&builder->scratch, base + index)._value;
+                    value_t value = _constant(builder, type, _test(builder, _child(builder, _child(builder, node, arm), 0), type).low);
+                    if (core::find(&seen, value._value))
+                    {
+                        core::at(&builder->scratch, base + index) = value_t{0}; // a value an earlier arm has: never reached
+                        continue;
+                    }
+                    if (!core::insert(&seen, value._value, true))
+                    {
+                        _refused(builder);
+                    }
+                    _push(builder, &builder->scratch, value);
+                }
+                core::destroy(&seen);
+                uint32_t cases = builder->scratch.count - operands - 1;
+                uint32_t edge = _terminate(builder, opcode_t::switch_branch, builder->scratch.data + operands, cases + 1, cases + 1, 0, range);
+                // Each edge to a join of its own, every one taking the variables as the switch has them, so each arm
+                // starts from them whatever the arm before it wrote.
+                uint32_t joins = builder->scratch.count;
+                for (uint32_t index = 0; index <= cases && edge != UINT32_MAX && !_stopped(builder); index++)
+                {
+                    uint32_t join = _join(builder, selection, variables, 0, TYPE_NONE, 0);
+                    _edge_to_join(builder, edge + index, join, value_t{0});
+                    _push(builder, &builder->scratch, value_t{join});
+                }
+                uint32_t at = base;
+                for (uint32_t index = 0; index <= cases && edge != UINT32_MAX && !_stopped(builder); index++)
+                {
+                    while (index < cases && core::at(&builder->scratch, at)._value == 0)
+                    {
+                        at++;
+                    }
+                    uint32_t arm = index < cases ? core::at(&builder->scratch, at++)._value : default_arm;
+                    if (_start_join(builder, core::at(&builder->scratch, joins + index)._value))
+                    {
+                        _arm_result(builder, _child(builder, node, arm), merge, expression);
+                    }
+                }
+            }
+            else
+            {
+                for (uint32_t index = 0; index < tested && !_stopped(builder) && builder->current != NO_BLOCK; index++)
+                {
+                    uint32_t arm = core::at(&builder->scratch, base + index)._value;
+                    uint32_t pattern = _child(builder, _child(builder, node, arm), 0);
+                    value_t condition = _passes(builder, subject, type, _test(builder, pattern, type), _range(builder, pattern));
+                    uint32_t otherwise = _join(builder, selection, variables, 0, TYPE_NONE, 0);
+                    _branch(builder, condition, otherwise, false, value_t{0}, _range(builder, pattern));
+                    _arm_result(builder, _child(builder, node, arm), merge, expression);
+                    _start_join(builder, otherwise);
+                }
+                if (!_stopped(builder) && builder->current != NO_BLOCK)
+                {
+                    _arm_result(builder, _child(builder, node, default_arm), merge, expression);
+                }
+            }
+            builder->scratch.count = base;
+            _close_region(builder, selection, NO_BLOCK);
+            if (!_start_join(builder, merge))
+            {
+                return {0};
+            }
+            core::at(&builder->function->regions, selection).merge = builder->current;
+            return expression ? builder->extra : value_t{0};
+        }
+
+        // `value is pattern` (07): its test as a `bool`.
+        PYCO_SCRIPT_NOINLINE static value_t _is(_builder_t *builder, uint32_t node)
+        {
+            uint32_t subject_node = _child(builder, node, 0);
+            value_t subject = _value(builder, subject_node);
+            type_t type = _type(builder, subject_node);
+            uint32_t pattern = _child(builder, node, 1);
+            return _passes(builder, subject, type, _test(builder, pattern, type), _range(builder, node));
+        }
+
         // `T(x)` (03 "Conversions"): nothing for the same type, `convert` where every value fits or rounds, and
         // `convert_checked` where one may not.
         // The type a call's or a conversion's suffix gives in postfix `node`: the one the checker records at its
@@ -2132,18 +2403,141 @@ namespace pyco_script
             return recorded._value != 0 ? _lowered(builder->model, builder->ir, recorded) : _type(builder, node);
         }
 
+        // ---- enums (005/03 R3, R9) ----------------------------------------------------------------------------------
+
+        // An integer type's unsigned type of its width.
+        static type_t _unsigned_of(type_t type)
+        {
+            return is_signed(type) ? type_t{type._value + (TYPE_UINT8._value - TYPE_INT8._value)} : type;
+        }
+
+        // Whether `value` of the integer `type` lies in `low ..= high`, its canonical bits, as one `bool`: its distance
+        // from `low`, modulo the width and unsigned, no more than the range's width, so no comparison is past a bound.
+        static value_t _in_range(_builder_t *builder, value_t value, type_t type, uint64_t low, uint64_t high, source::range_t range)
+        {
+            uint32_t width = bit_width(type);
+            uint64_t mask = width == 64 ? UINT64_MAX : (1ull << width) - 1;
+            type_t unsigned_type = _unsigned_of(type);
+            value_t distance = _binary_operation(builder, opcode_t::wrapping_subtract, value, _constant(builder, type, low), type, range);
+            if (!same(unsigned_type, type))
+            {
+                distance = _unary_operation(builder, opcode_t::wrapping_convert, distance, unsigned_type, range);
+            }
+            return _binary_operation(builder, opcode_t::less_equal, distance, _constant(builder, unsigned_type, (high - low) & mask), TYPE_BOOL, range);
+        }
+
+        // A block that holds only `trap`, reached when `condition` is false, its region a selection's (R4), as an
+        // `assert`'s is.
+        static void _trap_unless(_builder_t *builder, value_t condition, trap_t trap, source::range_t range)
+        {
+            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            if (_stopped(builder))
+            {
+                return;
+            }
+            uint32_t failed = _new_block(builder, selection, 0);
+            uint32_t passed = _new_block(builder, core::at(&builder->function->regions, selection).parent, 0);
+            uint32_t edge = _terminate(builder, opcode_t::branch, &condition, 1, 2, 0, range);
+            _edge_to_block(builder, edge, passed, nullptr, 0);
+            _edge_to_block(builder, edge == UINT32_MAX ? edge : edge + 1, failed, nullptr, 0);
+            _start(builder, failed);
+            _terminate(builder, opcode_t::trap, nullptr, 0, 0, static_cast<uint32_t>(trap), range);
+            _close_region(builder, selection, passed);
+            _start(builder, passed);
+        }
+
+        static bool _bits_before(const uint64_t &first, const uint64_t &second, void *user_data)
+        {
+            bool signed_type = *static_cast<const bool *>(user_data);
+            return signed_type ? static_cast<int64_t>(first) < static_cast<int64_t>(second) : first < second;
+        }
+
+        // `priority(n)` at run time (07): `conversion_out_of_range` unless some case has `value`, the integer in the
+        // enum's underlying type already. A dense set of values is one range check; a sparse one a `switch` whose every
+        // case goes on and whose default traps.
+        static void _enumeration_check(_builder_t *builder, value_t value, semantic::type_t enumeration, source::range_t range)
+        {
+            const semantic::model_t *model = builder->model;
+            const semantic::type_table_t *types = &model->types;
+            semantic::symbol_t symbol = {semantic::enumeration_symbol(types, enumeration)};
+            uint32_t cases = semantic::symbol(model, symbol).field_count;
+            type_t type = _lowered(model, builder->ir, enumeration);
+            core::array_t<uint64_t> values = {.allocator = builder->allocator};
+            bool kept = core::resize(&values, cases);
+            for (uint32_t index = 0; index < cases && kept; index++)
+            {
+                values.data[index] = semantic::constant(model, semantic::symbol(model, {symbol._value + 1 + index}).value).bits;
+            }
+            bool signed_type = is_signed(type);
+            kept = kept && core::stable_sort(core::view_t<uint64_t>{.data = values.data, .count = values.count}, _bits_before, &signed_type, builder->allocator);
+            if (!kept)
+            {
+                core::destroy(&values);
+                _refused(builder);
+                return;
+            }
+            // The values differ (E0703), so they are dense when their span is their count.
+            uint64_t span = values.data[cases - 1] - values.data[0];
+            if (span == cases - 1)
+            {
+                _trap_unless(builder, _in_range(builder, value, type, values.data[0], values.data[cases - 1], range), trap_t::conversion_out_of_range, range);
+                core::destroy(&values);
+                return;
+            }
+            uint32_t base = builder->scratch.count;
+            _push(builder, &builder->scratch, value);
+            for (uint32_t index = 0; index < cases; index++)
+            {
+                _push(builder, &builder->scratch, _constant(builder, type, values.data[index]));
+            }
+            core::destroy(&values);
+            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            if (_stopped(builder))
+            {
+                builder->scratch.count = base;
+                return;
+            }
+            uint32_t failed = _new_block(builder, selection, 0);
+            uint32_t passed = _new_block(builder, core::at(&builder->function->regions, selection).parent, 0);
+            uint32_t edge = _terminate(builder, opcode_t::switch_branch, builder->scratch.data + base, cases + 1, cases + 1, 0, range);
+            builder->scratch.count = base;
+            for (uint32_t index = 0; index < cases && edge != UINT32_MAX; index++)
+            {
+                _edge_to_block(builder, edge + index, passed, nullptr, 0);
+            }
+            _edge_to_block(builder, edge == UINT32_MAX ? edge : edge + cases, failed, nullptr, 0);
+            _start(builder, failed);
+            _terminate(builder, opcode_t::trap, nullptr, 0, 0, static_cast<uint32_t>(trap_t::conversion_out_of_range), range);
+            _close_region(builder, selection, passed);
+            _start(builder, passed);
+        }
+
+        // The checker's type of a conversion's suffix: the one recorded at its arguments, else the postfix's.
+        static semantic::type_t _suffix_semantic_type(const _builder_t *builder, uint32_t node, uint32_t arguments)
+        {
+            semantic::type_t recorded = semantic::type_of(builder->model, builder->file, arguments);
+            return recorded._value != 0 ? recorded : semantic::type_of(builder->model, builder->file, node);
+        }
+
         static value_t _conversion(_builder_t *builder, uint32_t node, uint32_t arguments)
         {
             uint32_t argument = _child(builder, arguments, 0);
             value_t value = _value(builder, argument);
             type_t from = _type(builder, argument);
             type_t to = _suffix_type(builder, node, arguments);
-            if (same(from, to))
+            if (!same(from, to))
             {
-                return value;
+                opcode_t opcode = converts(opcode_t::convert, from, to) ? opcode_t::convert : opcode_t::convert_checked;
+                value = _unary_operation(builder, opcode, value, to, _range(builder, node));
             }
-            opcode_t opcode = converts(opcode_t::convert, from, to) ? opcode_t::convert : opcode_t::convert_checked;
-            return _unary_operation(builder, opcode, value, to, _range(builder, node));
+            // An integer to an enum: in its underlying type first, then one of its cases' values (005/03 R3).
+            const semantic::type_table_t *types = &builder->model->types;
+            semantic::type_t target = semantic::representation(types, _suffix_semantic_type(builder, node, arguments));
+            if (semantic::is_enumeration(types, target) && !semantic::is_enumeration(types, semantic::representation(types, semantic::type_of(builder->model, builder->file, argument))))
+            {
+                _enumeration_check(builder, value, target, _range(builder, node));
+            }
+            return value;
         }
 
         static uint32_t _argument_node(const _builder_t *builder, uint32_t argument)
@@ -2564,6 +2958,10 @@ namespace pyco_script
                 return _comparison(builder, node);
             case node_kind_t::ternary:
                 return _ternary(builder, node);
+            case node_kind_t::match:
+                return _match(builder, node, true);
+            case node_kind_t::is_test:
+                return _is(builder, node);
             case node_kind_t::postfix:
             {
                 uint32_t from = _fields_from(builder, node, _count(builder, node));
@@ -3078,6 +3476,11 @@ namespace pyco_script
                 _increment(builder, node);
                 break;
             case node_kind_t::expression_statement:
+                if (_kind(builder, _child(builder, node, 0)) == node_kind_t::match)
+                {
+                    _match(builder, _child(builder, node, 0), false);
+                    break;
+                }
                 _values(builder, _child(builder, node, 0));
                 break;
             case node_kind_t::if_statement:

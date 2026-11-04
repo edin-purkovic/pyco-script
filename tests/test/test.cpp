@@ -904,6 +904,7 @@ namespace pyco_script
             uint64_t iterations = 0;
             uint64_t input = NO_INPUT;
             uint64_t case_seconds = CASE_SECONDS;
+            uint64_t case_bytes = CASE_BYTES;
             bool case_times = false;
             for (int32_t argument = 1; argument < argument_count; argument++)
             {
@@ -925,7 +926,7 @@ namespace pyco_script
                         continue;
                     }
                     if (_number_option(text, "--break-at=", 1, UINT64_MAX, &break_at) || _number_option(text, "--iterations=", 1, UINT32_MAX, &iterations) || _number_option(text, "--input=", 0, NO_INPUT - 1, &input) ||
-                        _number_option(text, "--case-seconds=", 0, UINT32_MAX, &case_seconds))
+                        _number_option(text, "--case-seconds=", 0, UINT32_MAX, &case_seconds) || _number_option(text, "--case-bytes=", 0, SIZE_MAX, &case_bytes))
                     {
                         continue;
                     }
@@ -992,11 +993,19 @@ namespace pyco_script
                     _tell_watchdog(&watchdog, entry.name, false);
                 }
                 uint64_t started = _milliseconds();
-                core::tracking_allocator_t tracking = {.break_at = break_at};
+                core::tracking_allocator_t tracking = {.break_at = break_at, .limit_bytes = static_cast<size_t>(case_bytes)};
                 const allocator_t *tracked = core::allocator_of(&tracking);
                 context_t context = {.allocator = tracked, ._case_name = entry.name, ._output = output, ._seed = seed, ._iterations = static_cast<uint32_t>(iterations), ._input = static_cast<uint32_t>(input), ._program = program};
                 entry.run(&context);
                 _report_memory(&context, &tracking);
+                if (core::past_limit(&tracking) > 0)
+                {
+                    snprintf(line, sizeof(line), "FAIL %s: past its %llu bytes (--case-bytes=N), %llu allocations refused", entry.name, static_cast<unsigned long long>(case_bytes),
+                             static_cast<unsigned long long>(core::past_limit(&tracking)));
+                    _write(output, line);
+                    context._failure_count++;
+                }
+                size_t case_peak = core::peak_bytes(&tracking);
                 core::destroy(&tracking);
                 if (case_seconds > 0)
                 {
@@ -1005,7 +1014,8 @@ namespace pyco_script
                 if (case_times)
                 {
                     uint64_t taken = _milliseconds() - started;
-                    snprintf(line, sizeof(line), "%s: case %s took %llu.%03llu s", program, entry.name, static_cast<unsigned long long>(taken / 1000), static_cast<unsigned long long>(taken % 1000));
+                    snprintf(line, sizeof(line), "%s: case %s took %llu.%03llu s, its peak %llu bytes", program, entry.name, static_cast<unsigned long long>(taken / 1000), static_cast<unsigned long long>(taken % 1000),
+                             static_cast<unsigned long long>(case_peak));
                     _write(output, line);
                 }
                 cases_run++;

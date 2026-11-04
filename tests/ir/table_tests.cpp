@@ -201,8 +201,10 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
         if (!info.evaluated)
         {
             // An operation no evaluator runs raises none of 03's kinds: a step, a call and `trap` raise the limits'
-            // and `assert`'s, and the other terminators none.
-            PYCO_SCRIPT_CHECK(context, (info.traps & EVALUATED_TRAPS) == 0);
+            // and `assert`'s, and the other terminators none; `trap` raises an enum's conversion's too, whose
+            // check the IR makes of comparisons (005/03 R3, U2).
+            uint32_t own = opcode == ir::opcode_t::trap ? ir::TRAP_CONVERSION_OUT_OF_RANGE : 0;
+            PYCO_SCRIPT_CHECK(context, (info.traps & EVALUATED_TRAPS & ~own) == 0);
             continue;
         }
         _table_check_t check = {.random = random, .reported = 0, .foreign = false, .evaluations = 0};

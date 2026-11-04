@@ -42,7 +42,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 96u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 106u);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));

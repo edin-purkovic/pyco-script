@@ -176,6 +176,7 @@ static const test::case_t CASES[] = {
     {"tracking_records_misuse_without_passing_it_on", tracking_records_misuse_without_passing_it_on},
     {"tracking_check_finds_damage_on_live_blocks", tracking_check_finds_damage_on_live_blocks},
     {"tracking_fail_at_fails_that_allocation", tracking_fail_at_fails_that_allocation},
+    {"tracking_limit_bytes_refuses_past_it", tracking_limit_bytes_refuses_past_it},
     {"tracking_survives_churn", tracking_survives_churn},
     {"tracking_fills_freed_memory", tracking_fills_freed_memory},
     {"case_allocator_is_tracked", case_allocator_is_tracked},

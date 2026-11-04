@@ -240,6 +240,7 @@ namespace pyco_script
                 moves->reading[moves->moves[index].from]++;
             }
             uint32_t pending = moves->move_count;
+            uint32_t breaks = 0;
             while (pending > 0)
             {
                 bool progressed = false;
@@ -262,7 +263,15 @@ namespace pyco_script
                 if (!progressed)
                 {
                     // Every pending move is in a cycle: the first one's source goes to the temporary, and it reads
-                    // that.
+                    // that. Each break ends a cycle, so there are at most as many as moves; one more is a temporary
+                    // a pending move holds, which would break for ever (AQ101: EM9's, 11 GB of moves).
+                    if (++breaks > moves->move_count)
+                    {
+                        PYCO_SCRIPT_UNUSED(core::append(state->message, core::text("function ")) && core::append_unsigned(state->message, state->index) &&
+                                           core::append(state->message, core::text(": a parallel move whose cycles never end, its temporary held by a move")));
+                        state->faulted = true;
+                        return false;
+                    }
                     _move_t *move = &moves->moves[0];
                     if (!_move(state, state->temporary, move->from, move->from_value, move->from_value))
                     {

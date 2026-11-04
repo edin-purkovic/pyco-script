@@ -22,7 +22,8 @@ the braces are a literal's.
   value.
 
 **A value is built by naming its enum and its case:** `shape.circle(2.0)`, `shape.empty`. The payload's values are
-positional and all required, like a call's arguments (E0505, E0506). A case without its enum's name in an expression
+positional and all required, like a call's arguments (E0505, E0506), and a case without a payload is written without
+parentheses, as its pattern is: `shape.empty()` is an error (E0505). A case without its enum's name in an expression
 (`.circle(2.0)`) is an error (E0702) whose fix adds it: the leading-dot form is for patterns only.
 
 ```pyco
@@ -142,7 +143,8 @@ is a block, so each arm stands on a line of its own ([01](01-lexical.md#how-stat
 - **A constant** (an integer, character, string or bool) matches an equal value, and **a range of integer constants**
   (`1 ..= 3`) matches every value in it.
 - **`_`** matches anything.
-- A pattern that is not a case of the value's enum, or a constant of another type, is an error (E0706).
+- A pattern that is not a case of the value's enum, or a constant of another type, is an error (E0706). An integer
+  constant takes the value's type, as beside an operator, so one it can't hold (`300` against a `uint8`) is E0304.
 - A result is taken apart as any enum is, by `.ok(value)` and `.failed(error)`, and an optional is not: a `match` on
   one is an error (E0806) whose fix writes `if value := maybe` ([08](08-optionals-and-results.md#optionals)).
 
@@ -150,7 +152,7 @@ is a block, so each arm stands on a line of its own ([01](01-lexical.md#how-stat
 `bool`, and the whole range of an integer type, which its constants and ranges may cover without a `_`; a match on
 strings needs a `_` arm. One that does not is an error (E0704) that lists what is
 missing, with a fix that adds those arms. An arm that can never be reached, because an earlier arm or `_` already
-covers everything it matches, is a warning (W0701).
+covers everything it matches, or because its range is empty (`5 ..= 3`), is a warning (W0701).
 
 On an enum that will grow, prefer listing every case to writing `_`: when a case is added, every `match` without `_`
 reports it until it is handled, where a `_` would take the new case silently.
@@ -367,7 +369,8 @@ comparison = fallback [ comparison_operator fallback | "is" pattern ] .
 `if event is .key_pressed(code) { handle(code) }`.
 
 - Its patterns are `match`'s, every payload field listed (E0705), with `_` where one is unused, and a pattern that
-  can't match the value's type is an error (E0706). On an optional it is an error (E0806), as `match` is.
+  can't match the value's type is an error (E0706). On an optional it is an error (E0806), as `match` is. A pattern
+  that matches every value (`value is _`) makes it always true, a warning (W0701).
 - **Its bindings exist only where `is` is the whole condition of an `if` or a `while`**, in the block that condition
   guards: an `if`'s first block, or a `while`'s body. Anywhere else (`pressed := event is .key_pressed(code)`, or
   inside `&&`), a pattern that binds a name is an error (E0711) whose fix writes `_` for it.

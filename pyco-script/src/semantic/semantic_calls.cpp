@@ -92,6 +92,57 @@ namespace pyco_script
             return ERROR_OPERAND;
         }
 
+        // An enum's conversion (07, 005/03 R3): to an integer type, its underlying integer's, checked as that one is;
+        // from an integer, `priority(n)`, a constant to its case or E0304 when no case has it, and anything else at run
+        // time, trapping there (the IR's). Any other pairing, a float's, a `bool`'s or another enum's, is E0310.
+        static _operand_t _convert_enumeration(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (same(operand.type, target))
+            {
+                return operand;
+            }
+            if (is_enumeration(types, operand.type))
+            {
+                if (is_enumeration(types, target) || !is_integer(types, target))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                    return ERROR_OPERAND;
+                }
+                return _convert(checker, target, {.type = enumeration_underlying(types, operand.type), .value = operand.value}, argument, call);
+            }
+            bool integer = same(operand.type, TYPE_UNTYPED_INTEGER) || (!is_enumeration(types, operand.type) && is_integer(types, operand.type));
+            if (!integer)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                return ERROR_OPERAND;
+            }
+            if (operand.value._value == 0)
+            {
+                return {.type = target, .value = {0}};
+            }
+            // A constant: in the underlying type first, then the case that has it.
+            type_t underlying = enumeration_underlying(types, target);
+            _operand_t based = _convert(checker, underlying, operand, argument, call);
+            if (same(based.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            uint64_t bits = _constant(checker, based.value).bits;
+            symbol_t enumeration = {enumeration_symbol(types, target)};
+            uint32_t cases = _row(checker, enumeration).field_count;
+            for (uint32_t index = 0; index < cases; index++)
+            {
+                const symbol_row_t &member = _row(checker, {enumeration._value + 1 + index});
+                if (!(member.flags & SYMBOL_ERRONEOUS) && member.value._value != 0 && _constant(checker, member.value).bits == bits)
+                {
+                    return {.type = target, .value = member.value};
+                }
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0304, call);
+            return ERROR_OPERAND;
+        }
+
         PYCO_SCRIPT_NOINLINE _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call)
         {
             if (same(operand.type, TYPE_ERROR) || same(target, TYPE_ERROR))
@@ -101,6 +152,10 @@ namespace pyco_script
             if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
             {
                 return _convert_distinct(checker, target, operand, argument, call);
+            }
+            if (is_enumeration(&checker->model->types, target) || is_enumeration(&checker->model->types, operand.type))
+            {
+                return _convert_enumeration(checker, target, operand, argument, call);
             }
             if (same(target, TYPE_BOOL))
             {
@@ -367,7 +422,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < shared; index++)
             {
                 type_t written = operands[index].type;
-                type_t scalar = representation(types, written);
+                type_t scalar = operand_representation(types, written);
                 any_float = any_float || is_float(types, scalar) || same(written, TYPE_UNTYPED_FLOAT);
                 if (is_untyped(types, written))
                 {
@@ -412,7 +467,7 @@ namespace pyco_script
                     diagnostics::report(checker->diagnostics, code_t::e0301, call);
                     return ERROR_OPERAND;
                 }
-                if (!is_integer(types, representation(types, count_type)) && !same(operands[1].type, TYPE_UNTYPED_INTEGER))
+                if (!is_integer(types, operand_representation(types, count_type)) && !same(operands[1].type, TYPE_UNTYPED_INTEGER))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0302, call);
                     return ERROR_OPERAND;
@@ -439,8 +494,8 @@ namespace pyco_script
                 return {.type = type, .value = {0}};
             }
             uint64_t result = 0;
-            type_t scalar = representation(types, type);
-            if (_fold_built_in(built_in, scalar, {.data = bits, .count = arity}, representation(types, count_type), &result) != core::scalar_trap_t::none)
+            type_t scalar = operand_representation(types, type);
+            if (_fold_built_in(built_in, scalar, {.data = bits, .count = arity}, operand_representation(types, count_type), &result) != core::scalar_trap_t::none)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0308, call);
                 return ERROR_OPERAND;
@@ -527,6 +582,12 @@ namespace pyco_script
             if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
             {
                 return _convert_distinct(checker, target, operand, value_range, call);
+            }
+            if (is_enumeration(&checker->model->types, target) || is_enumeration(&checker->model->types, operand.type))
+            {
+                // An enum converts by `T(x)` alone, where no case is lost (005/03 R3).
+                diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                return ERROR_OPERAND;
             }
             if (built_in == built_in_t::bit_cast)
             {
@@ -1040,6 +1101,96 @@ namespace pyco_script
             return ERROR_OPERAND;
         }
 
+        static void _suffix_parts(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t first);
+
+        // A postfix whose callee names the enum type `type`, an alias's or a distinct enum's included (07, 005/03 R1,
+        // R8): `priority(n)`, its conversion; `priority.high`, a case, recorded at its selector too, since a method's
+        // receiver there is no node of its own; or E0505 for a case given a payload it has not, E0607 for a method
+        // named through the type, and E0604, naming the nearest case or method, for any other name.
+        PYCO_SCRIPT_NOINLINE static _operand_t _enum_postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t type, uint32_t callee, uint32_t callee_node, uint32_t *next)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t first_suffix = syntax::child(context.tree, node, callee);
+            syntax::node_kind_t suffix_kind = _kind(context, first_suffix);
+            _record(context, callee_node, type, {0});
+            *next = callee + 1;
+            if (suffix_kind == syntax::node_kind_t::arguments)
+            {
+                return _conversion(checker, context, type, first_suffix, _through(context, node, callee));
+            }
+            if (suffix_kind != syntax::node_kind_t::selector)
+            {
+                _unsupported(checker, feature_t::generics, context.file, _through(context, node, callee));
+                return ERROR_OPERAND;
+            }
+            const syntax::node_t &selector = _node(context, first_suffix);
+            if (syntax::kind(core::at(&context.tree->tokens.tokens, selector.first_token)) == syntax::token_kind_t::question_dot)
+            {
+                _unsupported(checker, feature_t::optionals, context.file, _range(context, first_suffix));
+                return ERROR_OPERAND;
+            }
+            const type_table_t *types = &checker->model->types;
+            core::name_t name = {core::at(&context.tree->tokens.tokens, selector.last_token).payload};
+            source::range_t written = _token_range(context, selector.last_token);
+            // A case is its base enum's, and a method the type's own: a distinct enum has its base's cases and only its
+            // own methods (16, 005/03 R8).
+            symbol_t found = _member(checker, {enumeration_symbol(types, representation(types, type))}, name);
+            symbol_t own = is_distinct(types, type) ? _member(checker, {distinct_symbol(types, type)}, name) : found;
+            bool called = callee + 1 < count && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments;
+            if (found._value != 0 && _row(checker, found).kind == symbol_kind_t::enum_case)
+            {
+                _record_symbol(context, first_suffix, found);
+                const symbol_row_t &member = _row(checker, found);
+                if (called)
+                {
+                    // A case without a payload is written without parentheses, as its pattern is (005/03 R1).
+                    uint32_t arguments = syntax::child(context.tree, node, callee + 1);
+                    diagnostics::report(checker->diagnostics, code_t::e0505, _through(context, node, callee + 1));
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, member.file), member.name_node), core::text("the case is declared here"));
+                    core::string_builder_t *note = _scratch(checker);
+                    if (!core::append(note, core::text("the case `")) || !core::append(note, core::text_of(checker->interner, name)) || !core::append(note, core::text("` takes no payload")))
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                    for (uint32_t index = 0; index < syntax::child_count(context.tree, arguments); index++)
+                    {
+                        _argument(checker, context, syntax::child(context.tree, arguments, index), TYPE_NONE);
+                    }
+                    *next = callee + 2;
+                    return ERROR_OPERAND;
+                }
+                if (core::at(&checker->declared, found._value).state == _resolution_state_t::unresolved)
+                {
+                    // A constant expression's cases were resolved first, by the dependency walk, as its constants are;
+                    // this is a use outside any resolution (_symbol_operand's rule).
+                    PYCO_SCRIPT_ASSERT(checker->frames.count == 0 && checker->components.count == 0, "a case resolved outside another's resolution");
+                    _resolve_constant(checker, found);
+                }
+                const symbol_row_t &resolved = _row(checker, found);
+                if (checker->refused || (resolved.flags & SYMBOL_ERRONEOUS) || resolved.value._value == 0)
+                {
+                    return ERROR_OPERAND; // its value's error, reported at the case
+                }
+                _operand_t value = {.type = type, .value = resolved.value};
+                _record(context, first_suffix, value.type, value.value);
+                return value;
+            }
+            if (own._value != 0 && _row(checker, own).kind == symbol_kind_t::method)
+            {
+                // `priority.label()`: a function of a type, which this version has not (06, 02 R1), as for a struct.
+                diagnostics::report(checker->diagnostics, code_t::e0607, _range(context, syntax::child(context.tree, node, callee - 1)));
+                diagnostics::note(checker->diagnostics, core::text("a type has no functions of its own in this version: a plain function does that"));
+                _suffix_parts(checker, context, node, callee);
+                *next = count;
+                return ERROR_OPERAND;
+            }
+            _no_member(checker, context.file, type, core::text_of(checker->interner, name), written);
+            _suffix_parts(checker, context, node, callee + 1);
+            *next = count;
+            return ERROR_OPERAND;
+        }
+
         // A postfix whose callee is `function`, of the script or built in (`built_in`, none for the script's): a call,
         // a deliberate conversion with its type argument, or what M3 does not have of the rest.
         PYCO_SCRIPT_NOINLINE static _operand_t _function_postfix(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t function, built_in_t built_in, uint32_t callee, uint32_t callee_node, uint32_t *next)
@@ -1261,7 +1412,8 @@ namespace pyco_script
         // then what its suffixes make. Its frame, live across the arguments' checking, keeps the callee alone (K3).
         _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
-            PYCO_SCRIPT_UNUSED(expected); // a postfix's value has its own type: a conversion's, a limit's or a function's
+            // A postfix's value has its own type, a conversion's, a limit's or a function's: `expected` is given only
+            // to a case without its enum's name, `.circle(2.0)`, for E0702's fix (005/03 R1).
             uint32_t operand_node = syntax::child(context.tree, node, 0);
             uint32_t callee = 1; // the first suffix after the callee
             uint32_t callee_node = operand_node;
@@ -1302,11 +1454,24 @@ namespace pyco_script
             // converting a distinct struct over it and otherwise a type where a value goes; any other is its type's
             // conversion or limit, the type's own.
             bool defined_type = (kind == symbol_kind_t::alias || kind == symbol_kind_t::distinct_type) && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS);
+            // An enum by its name, an alias's or a distinct enum's (005/03 R1, R8): its cases, conversion and methods.
+            bool enumerated = ((kind == symbol_kind_t::enumeration && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS)) || defined_type) &&
+                              is_enumeration(&checker->model->types, representation(&checker->model->types, _row(checker, symbol).type)) && callee < syntax::child_count(context.tree, node);
             bool type_call = callee + 1 < syntax::child_count(context.tree, node) && _kind(context, syntax::child(context.tree, node, callee)) == syntax::node_kind_t::selector &&
                              _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments;
             // A struct by its name or an alias's, which is its target's handle, its conversion too (R5; AQ99).
             bool structure = kind == symbol_kind_t::structure || (defined_type && kind == symbol_kind_t::alias && is_structure(&checker->model->types, _row(checker, symbol).type));
-            if (defined_type && !type_call && !structure)
+            if (enumerated)
+            {
+                if (found._value != 0 && found._value != symbol._value)
+                {
+                    _use(checker, found); // the import's own use
+                }
+                _use(checker, symbol);
+                _record_symbol(context, callee_node, symbol);
+                value = _enum_postfix(checker, context, node, _row(checker, symbol).type, callee, callee_node, &next);
+            }
+            else if (defined_type && !type_call && !structure)
             {
                 if (found._value != 0 && found._value != symbol._value)
                 {
@@ -1375,7 +1540,12 @@ namespace pyco_script
             }
             else
             {
-                value = _expression(checker, context, operand_node, TYPE_NONE);
+                bool implicit = _kind(context, operand_node) == syntax::node_kind_t::implicit_case;
+                value = _expression(checker, context, operand_node, implicit ? expected : TYPE_NONE);
+                if (implicit)
+                {
+                    _suffix_parts(checker, context, node, 1); // its payload's values, checked in their own right
+                }
             }
             return _value_suffixes(checker, context, node, next, value);
         }

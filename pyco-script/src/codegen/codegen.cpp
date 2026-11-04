@@ -101,6 +101,7 @@ namespace pyco_script
                     .builder = nullptr,
                     .message = nullptr,
                     .refused = false,
+                    .faulted = false,
                     .hoisting = true,
                     .order = {.allocator = allocator},
                     .rank = {.allocator = allocator},
@@ -275,6 +276,10 @@ namespace pyco_script
             }
             if (!_emit(state))
             {
+                if (state->faulted)
+                {
+                    return _function_result_t::faulted;
+                }
                 if (state->limited)
                 {
                     diagnostics::report(diagnostics, diagnostics::code_t::e9912, function->name);

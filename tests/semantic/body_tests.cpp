@@ -354,7 +354,7 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    if value := find() {\n        return value\n    }\n    return 0\n}\n", "optionals", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() {\n    step := square\n}\n", "function_values", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int](2)\n}\n", "generics", ""},
-        {"f :: function() {\n    color :: enum { red }\n    spot := color\n}\n", "enums", "E0212 main.pyco:2 `color`\n"},
+        {"f :: function() {\n    shape :: interface { area :: function() int }\n    spot := shape\n}\n", "interfaces", "E0212 main.pyco:2 `shape`\n"},
         {"f :: function() int {\n    count := 1\n    return count?.size\n}\n", "optionals", ""},
         {"point :: struct { x int }\n\nf :: function() int {\n    spot := point{}\n    return spot?.size(missing)\n}\n", "optionals", "E0202 main.pyco:5 `missing`\n"},
         {"f :: function() int {\n    count := 1\n    return count[missing]\n}\n", "arrays", "E0202 main.pyco:3 `missing`\n"},
@@ -382,10 +382,11 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int or problem](2)\n}\n", "generics", ""},
         {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    shape, count := find() else {\n        return 0\n    }\n    return shape + count + missing\n}\n", "optionals", "E0202 main.pyco:9 `missing`\n"},
         {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    if _, size := find() {\n        return size + missing\n    }\n    return 0\n}\n", "optionals", "E0202 main.pyco:7 `missing`\n"},
-        {"f :: function(value int) int {\n    if value is .key_pressed(code, _) {\n        return code\n    }\n    return 0\n}\n", "match", ""},
-        {"f :: function(value int) int {\n    while value is .key_pressed(code) {\n        return code + missing\n    }\n    return 0\n}\n", "match", "E0202 main.pyco:3 `missing`\n"},
-        {"f :: function(value int) bool {\n    return value is 1 ..= 3 && missing\n}\n", "match", "E0202 main.pyco:2 `missing`\n"},
-        {"f :: function(value int) bool {\n    return value is _\n}\n", "match", ""},
+        // 005/03 R14: a payload's bindings are 03-2's, so the subject is an enum with a payload, unsupported.
+        {"event :: enum { key_pressed(code int, other int) }\n\nf :: function(value event) int {\n    if value is .key_pressed(code, _) {\n        return code\n    }\n    return 0\n}\n", "enums", ""},
+        {"event :: enum { key_pressed(code int) }\n\nf :: function(value event) int {\n    while value is .key_pressed(code) {\n        return code + missing\n    }\n    return 0\n}\n", "enums", "E0202 main.pyco:5 `missing`\n"},
+        {"event :: enum { key_pressed(code int) }\n\nf :: function(value event) bool {\n    return value is .key_pressed(_) && missing\n}\n", "enums", "E0202 main.pyco:4 `missing`\n"},
+        {"event :: enum { key_pressed(code int) }\n\nf :: function(value event) bool {\n    return value is _\n}\n", "enums", ""},
         // The earliest construct, a body's before a later definition's.
         {"f :: function() {\n    name := \"ana\"\n}\n\npoint :: struct { x int }\n", "strings", ""},
         // A slice is 09's, after any value and as any target or argument, its bounds checked (AQ89: it ended in an

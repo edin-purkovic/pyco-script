@@ -1,0 +1,739 @@
+// semantic/patterns.cpp - `match` and `is` (07, plans/005-data/03 R4-R7): a subject's patterns, what each covers of
+// its values, and from that whether a `match` covers every value (E0704) and which arms can never be reached (W0701).
+//
+// **A subject's values are an ordered space of 64-bit points:** an enum's cases by position, a `bool`'s `false` and
+// `true`, an integer type's whole range in order (a signed value with its sign bit flipped), and one point for any
+// other type, which only `_` covers. A pattern covers one closed interval of it, so `int64`'s and `uint64`'s whole
+// ranges are exact at both ends, and nothing computes a bound past them.
+//
+// **The cover is offline, O(k log k) for k arms:** the intervals' ends cut the space into at most 2k + 1 segments,
+// and the arms, in order, take the segments no earlier arm took, each skipping those taken by a union-find's next
+// pointer, so each segment is taken once. An arm that takes none is never reached (W0701), and a segment no arm takes
+// is a value no arm matches (E0704).
+
+#include "checker.h"
+
+namespace pyco_script
+{
+    namespace semantic
+    {
+        using code_t = diagnostics::code_t;
+
+        // ---- the subject's space ------------------------------------------------------------------------------------
+
+        static constexpr uint64_t _SIGN = 1ull << 63;
+
+        // A subject's kind and its space, from its type: an enum's base and its cases, a distinct type's
+        // representation.
+        static void _space(_checker_t *checker, _match_t *match, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t base = representation(types, type);
+            match->type = type;
+            match->lowest = 0;
+            match->highest = 0;
+            if (same(type, TYPE_ERROR))
+            {
+                match->kind = _subject_kind_t::error;
+            }
+            else if (is_enumeration(types, base))
+            {
+                match->kind = _subject_kind_t::enumeration;
+                match->enumeration = {enumeration_symbol(types, base)};
+                uint32_t cases = _row(checker, match->enumeration).field_count;
+                match->highest = cases > 0 ? cases - 1 : 0;
+                match->empty = cases == 0;
+            }
+            else if (same(base, TYPE_BOOL))
+            {
+                match->kind = _subject_kind_t::boolean;
+                match->highest = 1;
+            }
+            else if (is_integer(types, operand_representation(types, type)))
+            {
+                match->kind = _subject_kind_t::integer;
+                match->scalar = base;
+                uint32_t width = bit_width(types, base);
+                if (is_signed(types, base))
+                {
+                    match->signed_integer = true;
+                    match->lowest = _SIGN - (1ull << (width - 1));
+                    match->highest = _SIGN + ((1ull << (width - 1)) - 1);
+                }
+                else
+                {
+                    match->highest = width == 64 ? UINT64_MAX : (1ull << width) - 1;
+                }
+            }
+            else
+            {
+                match->kind = _subject_kind_t::other;
+            }
+        }
+
+        // A constant's point in an integer subject's space: its bits, the sign bit flipped for a signed type, so the
+        // points' order is the values'.
+        static uint64_t _point(const _match_t *match, uint64_t bits)
+        {
+            return match->signed_integer ? bits ^ _SIGN : bits;
+        }
+
+        void _match_open(_checker_t *checker, const _context_t &context, uint32_t node, _match_t *match, _operand_t subject)
+        {
+            // An untyped constant takes its default type, as where nothing gives it one (03).
+            if (is_untyped(&checker->model->types, subject.type))
+            {
+                uint32_t subject_node = syntax::child(context.tree, node, 0);
+                type_t taken = same(subject.type, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : TYPE_INT32;
+                if (_adapt(checker, context, subject_node, _range(context, subject_node), &subject, taken) != _adapted_t::adapted)
+                {
+                    subject = ERROR_OPERAND;
+                }
+            }
+            match->node = node;
+            match->subject = subject;
+            match->failed = same(subject.type, TYPE_ERROR);
+            match->signed_integer = false;
+            match->empty = false;
+            match->enumeration = {0};
+            match->scalar = TYPE_NONE;
+            match->covers.allocator = checker->allocator;
+            _space(checker, match, subject.type);
+        }
+
+        // E0706 at a pattern that can't match the subject (07).
+        static void _not_of_subject(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t pattern)
+        {
+            diagnostics::report(checker->diagnostics, code_t::e0706, _range(context, pattern));
+            match->failed = true;
+        }
+
+        // A constant of a pattern in an integer subject's type, or of a `bool` subject, as its point; false once it is
+        // reported: E0706 for one of another kind, E0304 for an integer that does not fit (005/03 R4).
+        static bool _constant_point(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t node, uint32_t pattern, uint64_t *point)
+        {
+            if (_kind(context, node) == syntax::node_kind_t::string)
+            {
+                // A string's pattern is stage 05's, with strings.
+                _unsupported(checker, feature_t::strings, context.file, _range(context, node));
+                match->failed = true;
+                return false;
+            }
+            _operand_t operand = _expression(checker, context, node, TYPE_NONE);
+            if (same(operand.type, TYPE_ERROR))
+            {
+                match->failed = true;
+                return false;
+            }
+            bool truth = same(operand.type, TYPE_BOOL);
+            if (match->kind == _subject_kind_t::boolean && truth)
+            {
+                _record(context, node, match->type, operand.value);
+                *point = _constant(checker, operand.value).bits;
+                return true;
+            }
+            if (match->kind != _subject_kind_t::integer || truth)
+            {
+                _not_of_subject(checker, context, match, pattern);
+                return false;
+            }
+            // An untyped integer constant, which takes the subject's type as beside any typed operand (02's R4).
+            if (_adapt(checker, context, node, _range(context, node), &operand, match->type) != _adapted_t::adapted)
+            {
+                match->failed = true;
+                return false;
+            }
+            *point = _point(match, _constant(checker, operand.value).bits);
+            return true;
+        }
+
+        // W0701 at an arm: its pattern up to its `=>`, the arm's head as the source writes it (07's example).
+        static void _never_reached(_checker_t *checker, const _context_t &context, uint32_t pattern, core::string_view_t note)
+        {
+            source::range_t head = _span(_range(context, pattern), _token_range(context, _node(context, pattern).last_token + 1));
+            diagnostics::report(checker->diagnostics, code_t::w0701, head);
+            if (note.length > 0)
+            {
+                diagnostics::note(checker->diagnostics, note);
+            }
+        }
+
+        void _match_pattern(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t arm, uint32_t pattern)
+        {
+            if (match->kind == _subject_kind_t::error)
+            {
+                return; // the subject's error is reported, and a pattern's constants are literals, naming nothing
+            }
+            _cover_t cover = {.low = match->lowest, .high = match->highest, .arm = arm, .pattern = pattern};
+            switch (_kind(context, pattern))
+            {
+            case syntax::node_kind_t::blank:
+                break;
+            case syntax::node_kind_t::case_pattern:
+            {
+                if (match->kind != _subject_kind_t::enumeration)
+                {
+                    _not_of_subject(checker, context, match, pattern);
+                    return;
+                }
+                // The case's name is the token after its `.`.
+                core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, pattern).first_token + 1).payload};
+                symbol_t found = _member(checker, match->enumeration, name);
+                if (found._value == 0 || _row(checker, found).kind != symbol_kind_t::enum_case)
+                {
+                    _not_of_subject(checker, context, match, pattern);
+                    return;
+                }
+                _record_symbol(context, pattern, found);
+                // A case without a payload names no bindings (005/03 R14: payloads are 03-2's).
+                if (syntax::child_count(context.tree, pattern) != 0)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0705, _range(context, pattern));
+                    match->failed = true;
+                    return;
+                }
+                const symbol_row_t &row = _row(checker, found);
+                if (row.flags & SYMBOL_ERRONEOUS)
+                {
+                    match->failed = true;
+                    return;
+                }
+                _record(context, pattern, match->type, row.value);
+                cover.low = found._value - match->enumeration._value - 1;
+                cover.high = cover.low;
+                break;
+            }
+            case syntax::node_kind_t::range_pattern:
+            {
+                uint32_t low_node = syntax::child(context.tree, pattern, 0);
+                uint32_t high_node = syntax::child(context.tree, pattern, 1);
+                if (match->kind != _subject_kind_t::integer)
+                {
+                    _expression(checker, context, low_node, TYPE_NONE);
+                    _expression(checker, context, high_node, TYPE_NONE);
+                    _not_of_subject(checker, context, match, pattern);
+                    return;
+                }
+                uint64_t low = 0;
+                uint64_t high = 0;
+                bool kept = _constant_point(checker, context, match, low_node, pattern, &low);
+                kept = _constant_point(checker, context, match, high_node, pattern, &high) && kept;
+                if (!kept)
+                {
+                    return;
+                }
+                bool inclusive = (_node(context, pattern).flags & syntax::NODE_INCLUSIVE) != 0;
+                // `a ..< b` is `a ..= b - 1`, and empty when `b` is the space's lowest.
+                bool empty = high < low || (!inclusive && (high == match->lowest || high - 1 < low));
+                if (empty)
+                {
+                    _never_reached(checker, context, pattern, core::text("the range is empty"));
+                    return;
+                }
+                cover.low = low;
+                cover.high = inclusive ? high : high - 1;
+                break;
+            }
+            default:
+            {
+                uint64_t point = 0;
+                if (match->kind == _subject_kind_t::enumeration || match->kind == _subject_kind_t::other)
+                {
+                    if (_kind(context, pattern) == syntax::node_kind_t::string)
+                    {
+                        _unsupported(checker, feature_t::strings, context.file, _range(context, pattern));
+                        match->failed = true;
+                        return;
+                    }
+                    _expression(checker, context, pattern, TYPE_NONE);
+                    _not_of_subject(checker, context, match, pattern);
+                    return;
+                }
+                if (!_constant_point(checker, context, match, pattern, pattern, &point))
+                {
+                    return;
+                }
+                cover.low = point;
+                cover.high = point;
+                break;
+            }
+            }
+            if (!core::push(&match->covers, cover))
+            {
+                _refused(checker);
+            }
+        }
+
+        // ---- the cover ----------------------------------------------------------------------------------------------
+
+        static bool _before(const uint64_t &first, const uint64_t &second, void *user_data)
+        {
+            PYCO_SCRIPT_UNUSED(user_data);
+            return first < second;
+        }
+
+        // The segment `point` begins: its place among the sorted, distinct cuts.
+        static uint32_t _segment(core::view_t<const uint64_t> cuts, uint64_t point)
+        {
+            uint32_t low = 0;
+            uint32_t high = cuts.count;
+            while (low < high)
+            {
+                uint32_t middle = low + (high - low) / 2;
+                if (cuts.data[middle] < point)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+            return low;
+        }
+
+        // The first segment from `at` on that no arm has taken: the union-find's root, its path halved as it goes.
+        static uint32_t _free_from(core::array_t<uint32_t> *next, uint32_t at)
+        {
+            while (core::at(next, at) != at)
+            {
+                core::at(next, at) = core::at(next, core::at(next, at));
+                at = core::at(next, at);
+            }
+            return at;
+        }
+
+        // A point of an integer subject as the source writes it.
+        static bool _append_point(core::string_builder_t *out, const _match_t *match, uint64_t point)
+        {
+            if (!match->signed_integer)
+            {
+                return core::append_unsigned(out, point);
+            }
+            return core::append_integer(out, static_cast<int64_t>(point ^ _SIGN));
+        }
+
+        // The values a run of the space holds, as E0704's note lists them: a case, a `bool`, a value or a range.
+        static bool _append_run(_checker_t *checker, core::string_builder_t *out, const _match_t *match, uint64_t low, uint64_t high)
+        {
+            switch (match->kind)
+            {
+            case _subject_kind_t::enumeration:
+            {
+                bool written = true;
+                for (uint64_t point = low; point <= high && written; point++)
+                {
+                    written = (point == low || core::append(out, core::text(", "))) && core::append(out, core::text("`.")) &&
+                              core::append(out, core::text_of(checker->interner, _row(checker, {match->enumeration._value + 1 + static_cast<uint32_t>(point)}).name)) && core::append(out, core::text("`"));
+                }
+                return written;
+            }
+            case _subject_kind_t::boolean:
+            {
+                bool written = true;
+                for (uint64_t point = low; point <= high && written; point++)
+                {
+                    written = (point == low || core::append(out, core::text(", "))) && core::append(out, point ? core::text("`true`") : core::text("`false`"));
+                }
+                return written;
+            }
+            case _subject_kind_t::integer:
+                if (low == high)
+                {
+                    return core::append(out, core::text("`")) && _append_point(out, match, low) && core::append(out, core::text("`"));
+                }
+                return core::append(out, core::text("`")) && _append_point(out, match, low) && core::append(out, core::text(" ..= ")) && _append_point(out, match, high) && core::append(out, core::text("`"));
+            case _subject_kind_t::other:
+            case _subject_kind_t::error:
+                return core::append(out, core::text("every value but `_`'s"));
+            }
+            return true;
+        }
+
+        // The type's name as the match's file writes it, for E0704's `T{}`; `*written` false where the file can't.
+        static bool _append_type(_checker_t *checker, const _context_t &context, type_t type, core::string_builder_t *out, bool *written)
+        {
+            const type_table_t *types = &checker->model->types;
+            *written = true;
+            if (is_structure(types, type))
+            {
+                return _append_written(checker, context, {structure_symbol(types, type)}, out, written);
+            }
+            if (is_distinct(types, type))
+            {
+                return _append_written(checker, context, {distinct_symbol(types, type)}, out, written);
+            }
+            if (is_enumeration(types, type))
+            {
+                return _append_written(checker, context, {enumeration_symbol(types, type)}, out, written);
+            }
+            if (same(type, TYPE_UNTYPED_INTEGER) || same(type, TYPE_UNTYPED_FLOAT))
+            {
+                return core::append(out, same(type, TYPE_UNTYPED_INTEGER) ? core::text("int") : core::text("float"));
+            }
+            *written = !same(type, TYPE_ERROR) && !same(type, TYPE_NONE) && kind_of(types, type) != type_kind_t::signature && kind_of(types, type) != type_kind_t::results;
+            return !*written || append_type_name(out, types, type);
+        }
+
+        // The text before a node on its line, when it is all spaces and tabs: the indentation its arms share.
+        static core::string_view_t _indentation(_checker_t *checker, const _context_t &context, uint32_t node, bool *alone)
+        {
+            source::range_t range = _range(context, node);
+            uint32_t file = context.tree->file;
+            core::view_t<const uint32_t> starts = source::line_starts(checker->registry, file);
+            uint32_t line = source::line_of(checker->registry, range.start);
+            core::string_view_t before = _text(checker, {.start = source::location(checker->registry, file, starts.data[line - 1]), .end = range.start});
+            *alone = true;
+            for (uint32_t index = 0; index < before.length; index++)
+            {
+                *alone = *alone && (before.data[index] == ' ' || before.data[index] == '\t');
+            }
+            return before;
+        }
+
+        // E0704 and its fix (07, 005/03 R4): the values no arm matches in a note, an enum's cases in order, a `bool`'s
+        // value, or an integer's first three gaps then how many more; the fix adds an arm for each case or value
+        // missing, one `_` arm for an integer or any other subject, each after the last arm on a line of its own, its
+        // body the match's type's default as an expression (`T{}`), `{}` as a statement.
+        static void _not_covered(_checker_t *checker, const _context_t &context, const _match_t *match, core::view_t<const uint64_t> gaps, type_t type, bool statement)
+        {
+            uint32_t first_token = _node(context, match->node).first_token;
+            diagnostics::report(checker->diagnostics, code_t::e0704, _token_range(context, first_token));
+            uint32_t runs = gaps.count / 2;
+            bool listed_all = match->kind != _subject_kind_t::integer;
+            uint32_t listed = listed_all ? runs : (runs < 3 ? runs : 3);
+            core::string_builder_t *note = _scratch(checker);
+            bool built = core::append(note, core::text("missing: "));
+            for (uint32_t index = 0; index < listed && built; index++)
+            {
+                built = (index == 0 || core::append(note, core::text(", "))) && _append_run(checker, note, match, gaps.data[2 * index], gaps.data[2 * index + 1]);
+            }
+            if (built && listed < runs)
+            {
+                built = core::append(note, core::text(" and ")) && core::append_unsigned(note, runs - listed) && core::append(note, core::text(" more"));
+            }
+            if (!built)
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+            // The fix, after the last arm.
+            uint32_t count = syntax::child_count(context.tree, match->node);
+            if (count < 2)
+            {
+                return;
+            }
+            uint32_t last = syntax::child(context.tree, match->node, count - 1);
+            bool alone = false;
+            core::string_view_t indentation = _indentation(checker, context, last, &alone);
+            core::string_builder_t *body_text = _scratch(checker);
+            bool written = true;
+            if (statement)
+            {
+                built = core::append(body_text, core::text("{}"));
+            }
+            else
+            {
+                built = _append_type(checker, context, type, body_text, &written) && core::append(body_text, core::text("{}"));
+            }
+            if (!built)
+            {
+                _refused(checker);
+                return;
+            }
+            if (!alone || !written)
+            {
+                return; // arms on one line, or a type the file can't name: no fix
+            }
+            core::array_t<char> body = {.allocator = checker->allocator};
+            core::string_view_t made = core::view(body_text);
+            if (!core::resize(&body, made.length))
+            {
+                _refused(checker);
+                return;
+            }
+            for (uint32_t index = 0; index < made.length; index++)
+            {
+                body.data[index] = made.data[index];
+            }
+            core::string_view_t written_body = {.data = body.data, .length = body.count};
+            core::string_builder_t *arms = _scratch(checker);
+            built = true;
+            for (uint32_t index = 0; index < runs && built; index++)
+            {
+                uint64_t low = gaps.data[2 * index];
+                uint64_t high = gaps.data[2 * index + 1];
+                if (match->kind == _subject_kind_t::integer || match->kind == _subject_kind_t::other)
+                {
+                    built = core::append(arms, core::text("\n")) && core::append(arms, indentation) && core::append(arms, core::text("_ => ")) && core::append(arms, written_body);
+                    break;
+                }
+                for (uint64_t point = low; point <= high && built; point++)
+                {
+                    built = core::append(arms, core::text("\n")) && core::append(arms, indentation);
+                    if (match->kind == _subject_kind_t::boolean)
+                    {
+                        built = built && core::append(arms, point ? core::text("true") : core::text("false"));
+                    }
+                    else
+                    {
+                        built = built && core::append(arms, core::text(".")) && core::append(arms, core::text_of(checker->interner, _row(checker, {match->enumeration._value + 1 + static_cast<uint32_t>(point)}).name));
+                    }
+                    built = built && core::append(arms, core::text(" => ")) && core::append(arms, written_body);
+                }
+            }
+            core::destroy(&body);
+            if (!built)
+            {
+                _refused(checker);
+                return;
+            }
+            source::location_t end = _range(context, last).end;
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("add an arm for each"));
+            diagnostics::edit(checker->diagnostics, {.start = end, .end = end}, core::view(arms));
+        }
+
+        bool _match_close(_checker_t *checker, const _context_t &context, _match_t *match, type_t type, bool statement)
+        {
+            bool whole = !match->failed && !checker->refused;
+            if (whole && !match->empty)
+            {
+                // The cuts: the space's lowest, each interval's low, and the point after each high below the highest.
+                core::array_t<uint64_t> cuts = {.allocator = checker->allocator};
+                bool kept = core::push(&cuts, match->lowest);
+                for (uint32_t index = 0; index < match->covers.count && kept; index++)
+                {
+                    const _cover_t &cover = core::at(&match->covers, index);
+                    kept = core::push(&cuts, cover.low) && (cover.high == match->highest || core::push(&cuts, cover.high + 1));
+                }
+                kept = kept && core::stable_sort(core::view_t<uint64_t>{.data = cuts.data, .count = cuts.count}, _before, nullptr, checker->allocator);
+                uint32_t distinct = 0;
+                for (uint32_t index = 0; index < cuts.count && kept; index++)
+                {
+                    if (index == 0 || cuts.data[index] != cuts.data[distinct - 1])
+                    {
+                        cuts.data[distinct++] = cuts.data[index];
+                    }
+                }
+                cuts.count = kept ? distinct : cuts.count;
+                core::array_t<uint32_t> next = {.allocator = checker->allocator};
+                kept = kept && core::resize(&next, cuts.count + 1);
+                for (uint32_t index = 0; index <= cuts.count && kept; index++)
+                {
+                    next.data[index] = index;
+                }
+                core::view_t<const uint64_t> sorted = {.data = cuts.data, .count = cuts.count};
+                for (uint32_t index = 0; index < match->covers.count && kept; index++)
+                {
+                    const _cover_t &cover = core::at(&match->covers, index);
+                    uint32_t first = _segment(sorted, cover.low);
+                    uint32_t end = cover.high == match->highest ? cuts.count : _segment(sorted, cover.high + 1);
+                    bool took = false;
+                    for (uint32_t at = _free_from(&next, first); at < end; at = _free_from(&next, at))
+                    {
+                        core::at(&next, at) = at + 1;
+                        took = true;
+                    }
+                    if (!took)
+                    {
+                        _never_reached(checker, context, cover.pattern, {});
+                    }
+                }
+                // The segments no arm took, each a run of the space: two never touch, since every cut is an end of some
+                // arm's cover, covered on one side of it.
+                core::array_t<uint64_t> gaps = {.allocator = checker->allocator};
+                for (uint32_t at = kept ? _free_from(&next, 0) : cuts.count; at < cuts.count && kept; at = _free_from(&next, at + 1))
+                {
+                    kept = core::push(&gaps, cuts.data[at]) && core::push(&gaps, at + 1 < cuts.count ? cuts.data[at + 1] - 1 : match->highest);
+                }
+                if (!kept)
+                {
+                    _refused(checker);
+                }
+                else if (gaps.count > 0)
+                {
+                    _not_covered(checker, context, match, {.data = gaps.data, .count = gaps.count}, type, statement);
+                    whole = false;
+                }
+                core::destroy(&cuts);
+                core::destroy(&next);
+                core::destroy(&gaps);
+            }
+            core::destroy(&match->covers);
+            return whole;
+        }
+
+        // The arm a constant subject takes, by its point: the first whose cover holds it; UINT32_MAX for none.
+        static uint32_t _taken(_checker_t *checker, const _match_t *match)
+        {
+            if (match->subject.value._value == 0 || match->failed)
+            {
+                return UINT32_MAX;
+            }
+            uint64_t bits = _constant(checker, match->subject.value).bits;
+            uint64_t point = 0;
+            switch (match->kind)
+            {
+            case _subject_kind_t::enumeration:
+            {
+                // The case whose value it is.
+                uint32_t cases = _row(checker, match->enumeration).field_count;
+                point = UINT64_MAX;
+                for (uint32_t index = 0; index < cases; index++)
+                {
+                    const symbol_row_t &row = _row(checker, {match->enumeration._value + 1 + index});
+                    if (row.value._value != 0 && _constant(checker, row.value).bits == bits)
+                    {
+                        point = index;
+                        break;
+                    }
+                }
+                break;
+            }
+            case _subject_kind_t::boolean:
+                point = bits;
+                break;
+            case _subject_kind_t::integer:
+                point = _point(match, bits);
+                break;
+            case _subject_kind_t::other:
+            case _subject_kind_t::error:
+                break;
+            }
+            for (uint32_t index = 0; index < match->covers.count; index++)
+            {
+                const _cover_t &cover = core::at(&match->covers, index);
+                if (cover.low <= point && point <= cover.high)
+                {
+                    return cover.arm;
+                }
+            }
+            return UINT32_MAX;
+        }
+
+        // ---- `match` as an expression -------------------------------------------------------------------------------
+
+        // A match as an expression (07, 005/03 R5): every arm an expression, all of one type as the ternary's arms are,
+        // untyped constants adapting; E0708 for an arm of another type, with no value, or a statement or a block.
+        // Constant when its subject is and the arm it takes is.
+        _operand_t _match_expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            _match_t match = {};
+            _match_open(checker, context, node, &match, _expression(checker, context, syntax::child(context.tree, node, 0), TYPE_NONE));
+            core::array_t<_operand_t> values = {.allocator = checker->allocator};
+            if (!core::resize(&values, count))
+            {
+                _refused(checker);
+                core::destroy(&match.covers);
+                return ERROR_OPERAND;
+            }
+            // Every arm's value is the error until it is checked, so one a refusal stopped before is never read.
+            for (uint32_t index = 0; index < count; index++)
+            {
+                core::at(&values, index) = ERROR_OPERAND;
+            }
+            bool failed = false;
+            bool any_float = false;
+            type_t type = TYPE_NONE;
+            for (uint32_t index = 1; index < count && !checker->refused; index++)
+            {
+                uint32_t arm = syntax::child(context.tree, node, index);
+                core::at(&values, index) = ERROR_OPERAND;
+                if (_kind(context, arm) != syntax::node_kind_t::match_arm)
+                {
+                    failed = true; // an arm the parser could not read, which it reported
+                    continue;
+                }
+                _match_pattern(checker, context, &match, index, syntax::child(context.tree, arm, 0));
+                uint32_t result = syntax::child(context.tree, arm, 1);
+                if (_kind(context, result) != syntax::node_kind_t::expression_statement)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0708, _range(context, result));
+                    failed = true;
+                    continue;
+                }
+                uint32_t expression = syntax::child(context.tree, result, 0);
+                _open_arm(checker, context, arm);
+                _operand_t operand = _results_or_value(checker, context, expression, expected);
+                _close_arm(checker, context);
+                if (_is_results(checker, operand.type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0708, _range(context, expression));
+                    operand = ERROR_OPERAND;
+                }
+                core::at(&values, index) = operand;
+                if (same(operand.type, TYPE_ERROR))
+                {
+                    failed = true;
+                }
+                else if (is_untyped(&checker->model->types, operand.type))
+                {
+                    any_float = any_float || same(operand.type, TYPE_UNTYPED_FLOAT);
+                }
+                else if (same(type, TYPE_NONE))
+                {
+                    type = operand.type;
+                }
+            }
+            uint32_t taken = failed ? UINT32_MAX : _taken(checker, &match);
+            bool constant = taken != UINT32_MAX && core::at(&values, taken).value._value != 0;
+            if (same(type, TYPE_NONE) && !constant && !failed)
+            {
+                type = is_numeric(&checker->model->types, operand_representation(&checker->model->types, expected)) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
+            }
+            for (uint32_t index = 1; index < count && !same(type, TYPE_NONE); index++)
+            {
+                _operand_t *value = &core::at(&values, index);
+                if (same(value->type, TYPE_ERROR))
+                {
+                    continue;
+                }
+                uint32_t expression = syntax::child(context.tree, syntax::child(context.tree, syntax::child(context.tree, node, index), 1), 0);
+                _adapted_t adapted = _adapt(checker, context, expression, _range(context, expression), value, type);
+                if (adapted == _adapted_t::failed)
+                {
+                    failed = true;
+                }
+                else if (adapted == _adapted_t::mismatch || !same(value->type, type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0708, _range(context, expression));
+                    failed = true;
+                }
+            }
+            type_t result_type = same(type, TYPE_NONE) ? (any_float ? TYPE_UNTYPED_FLOAT : TYPE_UNTYPED_INTEGER) : type;
+            bool whole = _match_close(checker, context, &match, failed ? TYPE_ERROR : result_type, false);
+            _operand_t result = failed || !whole ? ERROR_OPERAND : _operand_t{.type = result_type, .value = constant ? core::at(&values, taken).value : value_t{0}};
+            core::destroy(&values);
+            return result;
+        }
+
+        // ---- `is` ---------------------------------------------------------------------------------------------------
+
+        // `value is pattern` (07, 005/03 R7): a `bool` by one pattern, W0701 for one that always matches; constant when
+        // the value is. Its bindings are 03-2's, with payloads: a pattern here binds nothing (E0705 by the case).
+        _operand_t _is_test(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            _match_t match = {};
+            _match_open(checker, context, node, &match, _expression(checker, context, syntax::child(context.tree, node, 0), TYPE_NONE));
+            uint32_t pattern = syntax::child(context.tree, node, 1);
+            _match_pattern(checker, context, &match, 0, pattern);
+            bool failed = match.failed || checker->refused;
+            bool always = !failed && match.covers.count == 1 && core::at(&match.covers, 0).low == match.lowest && core::at(&match.covers, 0).high == match.highest;
+            if (always)
+            {
+                diagnostics::report(checker->diagnostics, code_t::w0701, _range(context, pattern));
+                diagnostics::note(checker->diagnostics, core::text("the pattern matches every value, so `is` is always true"));
+            }
+            uint32_t taken = failed ? UINT32_MAX : _taken(checker, &match);
+            bool constant = !failed && match.subject.value._value != 0;
+            core::destroy(&match.covers);
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            return {.type = TYPE_BOOL, .value = constant ? _typed_value(checker, TYPE_BOOL, taken != UINT32_MAX ? 1 : 0) : value_t{0}};
+        }
+    } // namespace semantic
+} // namespace pyco_script

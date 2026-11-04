@@ -17,6 +17,7 @@ static const test::case_t CASES[] = {
     {"the_generators_table_is_the_irs", the_generators_table_is_the_irs},
     {"every_production_compiles", every_production_compiles},
     {"generated_programs_run_alike", generated_programs_run_alike},
+    {"the_mix_needs_a_sample", the_mix_needs_a_sample},
     {"a_pressure_function_meets_e9909_or_compiles", a_pressure_function_meets_e9909_or_compiles},
     {"a_float_production_over_constants_is_taken_back", a_float_production_over_constants_is_taken_back},
     {"the_reducer_keeps_the_failure", the_reducer_keeps_the_failure},

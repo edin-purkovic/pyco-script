@@ -98,7 +98,7 @@ what the fix does, and which kind it is.
 | E0307 | A constant shift count out of range: negative, or at least the width of a typed left operand | | [Bitwise operators and shifts](03-scalars-and-operators.md#bitwise-operators-and-shifts) |
 | E0308 | A constant expression on typed operands whose result does not fit their type | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
 | E0309 | An operation in a constant expression that makes an infinity or NaN from finite operands, a conversion included | | [Constant expressions](03-scalars-and-operators.md#constant-expressions) |
-| E0310 | A conversion of a number to `bool`, or a conversion (deliberate ones included) between types it does not cover, a distinct type's to or from any type but its base among them, whose note writes the conversion through the base | machine for `bool`: `x != 0` | [Conversions](03-scalars-and-operators.md#conversions) |
+| E0310 | A conversion of a number to `bool`, or a conversion (deliberate ones included) between types it does not cover, a distinct type's to or from any type but its base among them, whose note writes the conversion through the base, an enum's to any type but an integer type or from any but an integer, and any deliberate conversion of an enum | machine for `bool`: `x != 0` | [Conversions](03-scalars-and-operators.md#conversions) |
 | E0311 | A chain of comparisons, such as `low < value < high` | `low < value && value < high`: machine when no middle operand holds a call, `await` or `async`, manual otherwise | [Precedence](03-scalars-and-operators.md#precedence) |
 | E0312 | Operators that may not be combined without parentheses | machine: the parentheses C would read | [Precedence](03-scalars-and-operators.md#precedence) |
 | E0313 | `and`, `or` or `not` used as an operator | machine: `&&`, `\|\|`, `!`, with the parentheses the words' usual precedence implies | [Logic](03-scalars-and-operators.md#logic) |
@@ -143,7 +143,7 @@ what the fix does, and which kind it is.
 | E0502 | A `return` without a value in a function with results | | [Returns](05-functions.md#returns) |
 | E0503 | A `return` with a value in a function without results | | [Returns](05-functions.md#returns) |
 | E0504 | A `return` with the wrong number of values | | [Multiple results](05-functions.md#multiple-results) |
-| E0505 | A call with the wrong number of arguments, the label pointing at the definition | | [Calls](05-functions.md#calls) |
+| E0505 | A call with the wrong number of arguments, the label pointing at the definition; a case without a payload written with parentheses, `shape.empty()`, its note saying the case takes none | | [Calls](05-functions.md#calls) |
 | E0506 | An argument of the wrong type, the label pointing at the parameter | | [Calls](05-functions.md#calls) |
 | E0507 | An assignment to a by-value parameter | manual: make it `&mutable`, or copy it into a local | [Parameters](05-functions.md#parameters) |
 | E0508 | A `&mutable` argument without its marker | machine: insert `&mutable` | [Parameters](05-functions.md#parameters) |
@@ -189,7 +189,7 @@ what the fix does, and which kind it is.
 |---|---|---|---|
 | E0701 | Two cases of one enum with the same name | | [Enum definitions](07-enums-and-match.md#enum-definitions) |
 | E0702 | A case in an expression without its enum's name | machine: add the name | [Enum definitions](07-enums-and-match.md#enum-definitions) |
-| E0703 | An explicit case value that is not a distinct constant integer within the enum's underlying type, or one on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
+| E0703 | A case value that is not a distinct constant integer within the enum's underlying type, a case's position included, or an explicit value on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
 | E0704 | A `match` that does not cover every value; the cases missing are listed | machine: add an arm for each | [match](07-enums-and-match.md#match) |
 | E0705 | A pattern that names the wrong number of payload fields | | [match](07-enums-and-match.md#match) |
 | E0706 | A pattern that is not a case of the value's enum, or a constant of another type | | [match](07-enums-and-match.md#match) |
@@ -198,7 +198,7 @@ what the fix does, and which kind it is.
 | E0709 | A pattern for a case with a payload written without it | machine: `_` for each field | [match](07-enums-and-match.md#match) |
 | E0710 | An underlying type that is not an integer type, or one on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
 | E0711 | A pattern that binds a name in an `is` that is not the whole condition of an `if` or a `while` | machine: `_` for each name | [is](07-enums-and-match.md#is) |
-| W0701 | An arm that can never be reached | | [match](07-enums-and-match.md#match) |
+| W0701 | An arm that can never be reached, an empty range's included, its note saying so; and a pattern that always matches, in `is` | | [match](07-enums-and-match.md#match) |
 
 ## 08 Optionals and results
 
@@ -389,6 +389,7 @@ what the fix does, and which kind it is.
 | E9916 | A function whose places for its struct values, as E9917 counts them, would need 2^31 bytes or more of its frame's memory, each laid out at its alignment. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9917 | A function needing more than 32,763 places for its struct values: for each struct type, the most of its values live at once; then one for each struct parameter and result; and one for each struct a reference reaches through a field path. Two values of one struct type whose lives do not meet share a place, so a function's length alone never reaches it. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9918 | A struct that nests more than 64 deep: a struct of scalar fields alone, or of none, is 1 deep, and any other is 1 more than its deepest struct field. Reported at the name of the first struct, in containment order, that reaches 65: the structs that hold it are not reported again. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9919 | An enum with more than 65,535 cases. Reported at the enum's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
 2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source
@@ -422,6 +423,9 @@ size is computed in 64 bits, saturating, and the first struct past the limit is 
 most 64 deep, so that reading or comparing a field takes at most 64 steps however the structs are written, and no
 program's loader does more than that for each of its accesses. No value's size causes E9909 (a struct lives in memory,
 D19).
+
+E9919 is an enum's limit ([07](07-enums-and-match.md#enum-definitions)), on its cases as E9914 is on a struct's fields:
+a case is named by its place in 16 bits, as a field is.
 
 E9916 and E9917 are a function's limits on its structs: its frame's memory is addressed by 31 bits, as a struct's
 size is, and the compiled program names each struct value a function holds, and each it reaches by reference, in 16

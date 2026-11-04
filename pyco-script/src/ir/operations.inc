@@ -96,4 +96,4 @@ PYCO_SCRIPT_OPERATION(jump, "jump", jump, none, 0, none)
 PYCO_SCRIPT_OPERATION(branch, "branch", branch, bools, 0, none)
 PYCO_SCRIPT_OPERATION(switch_branch, "switch", switch_branch, integers, 0, none)
 PYCO_SCRIPT_OPERATION(return_values, "return", return_values, none, 0, none)
-PYCO_SCRIPT_OPERATION(trap, "trap", trap, none, TRAP_ASSERTION_FAILED, none) // its immediate names its trap
+PYCO_SCRIPT_OPERATION(trap, "trap", trap, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE, none) // its immediate names its trap: an `assert`'s, or an enum's conversion's (005/03 R3)

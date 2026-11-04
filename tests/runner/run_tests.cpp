@@ -2,8 +2,9 @@
 // runs a small table through pyco_script::test::run with an output that captures the report, then checks the exit code
 // and the lines. `pyco-script-runner-tests --deliberate-failure` runs one failing case for real, `--deliberate-hang`
 // one that never ends under a limit of 1 s, `--deliberate-nested-hang` a run nested in a case whose own case never ends
-// under a limit of 1 s, `--deliberate-slow` one that spins 100 ms of processor time under a limit of 1 s, and
-// `--deliberate-seed` one that asks for a fresh seed, which ctest entries check end to end (tests/CMakeLists.txt).
+// under a limit of 1 s, `--deliberate-slow` one that spins 100 ms of processor time under a limit of 1 s,
+// `--deliberate-hoard` one that allocates without end under a limit of 1 MB, and `--deliberate-seed` one that asks for
+// a fresh seed, which ctest entries check end to end (tests/CMakeLists.txt).
 
 #include "test/test.h"
 
@@ -828,6 +829,25 @@ static void deliberate_slow(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, true);
 }
 
+// What `--deliberate-hoard` runs, under a limit of 1 MB: a case allocating 64 KB blocks until one is refused, as a
+// runaway does, which must end there and fail with its budget's line (AQ101), with no leak, since it frees them all.
+static void deliberate_hoard(test::context_t *context)
+{
+    constexpr uint32_t BLOCKS = 1024; // 64 MB, far past the limit
+    constexpr size_t BLOCK_BYTES = 64u << 10;
+    void *blocks[BLOCKS] = {};
+    uint32_t count = 0;
+    while (count < BLOCKS && (blocks[count] = core::allocate(context->allocator, BLOCK_BYTES, 16)) != nullptr)
+    {
+        count++;
+    }
+    for (uint32_t index = 0; index < count; index++)
+    {
+        core::free(context->allocator, blocks[index], BLOCK_BYTES, 16);
+    }
+    PYCO_SCRIPT_CHECK(context, count < BLOCKS);
+}
+
 // What `--deliberate-seed` runs: a case that asks for the run's seed, so the runner prints the fresh seed it drew and
 // processes started at once can be held to drawing their own (AQ48).
 static void deliberate_seed(test::context_t *context)
@@ -851,6 +871,12 @@ int main(int argument_count, char **arguments)
     {
         static const test::case_t deliberate[] = {{"deliberate_hang", deliberate_hang}};
         const char *limited[] = {arguments[0], "--case-seconds=1"};
+        return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 2, limited);
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-hoard") == 0)
+    {
+        static const test::case_t deliberate[] = {{"deliberate_hoard", deliberate_hoard}};
+        const char *limited[] = {arguments[0], "--case-bytes=1048576"};
         return test::run(deliberate, PYCO_SCRIPT_COUNT_OF(deliberate), 2, limited);
     }
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-nested-hang") == 0)

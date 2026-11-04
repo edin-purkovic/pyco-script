@@ -409,6 +409,8 @@ RETIRED = {
 WITHDRAWN = {
     "DG1": "wrongly written: it changed E9909's message, and diagnostics.md gives a code's meaning, never its wording, so nothing specified could catch it",
 }
+# Both as this file gives them, before any rows file adds to them: define_rows starts from these each time (AQ102).
+RETIRED_BASE, WITHDRAWN_BASE = dict(RETIRED), dict(WITHDRAWN)
 
 # A build's or a configure's command, in carry.py's fixed environment, as every suite runs (design §9.1), so a variable
 # of the session (CPATH, SDKROOT, MACOSX_DEPLOYMENT_TARGET) changes no compile unseen; cmake by its path.
@@ -800,7 +802,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_02_2.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_03_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -808,10 +810,27 @@ FUZZ_ITERATIONS = 50000
 def _renamed_open(path, *arguments, **options):
     return builtins.open(RENAMED.get(path, path), *arguments, **options)
 
+# The rows, defined afresh on every call (AQ102: a second call kept the first's rows, so every key was "defined twice",
+# and the rows files' retirements of the first, so a row retired after its definition, 01-3's CQ1, was in one call's
+# rows and not the next's, and a held worker waited on it for ever). A retired key leaves its row out wherever the
+# retirement comes in the chain, as the preflight reads it.
 def define_rows():
     global PASS_KEYS
+    ROWS.clear()
+    CARRIED.clear()
+    RETIRED.clear()
+    RETIRED.update(RETIRED_BASE)
+    WITHDRAWN.clear()
+    WITHDRAWN.update(WITHDRAWN_BASE)
     exec(open(ROWS_FILE, encoding="utf-8").read(), dict(globals(), open=_renamed_open))
+    ROWS[:] = [entry for entry in ROWS if entry["key"] not in RETIRED]
+    CARRIED[:] = [key for key in CARRIED if key not in RETIRED]
     PASS_KEYS = choose(ROWS)[0] if SELECTION else None
+
+# The rows as one call defines them, for define_rows's check below.
+def _defined():
+    define_rows()
+    return [dict(entry) for entry in ROWS], list(CARRIED), dict(RETIRED), dict(WITHDRAWN), PASS_KEYS
 
 
 # RU5: the interpreter linked into libpyco_script.a, which the dependency check must refuse; its catch is the build's
@@ -1101,6 +1120,25 @@ def main():
         say("the preflight failed, so the table does not start")
         say("RUN ENDED")
         sys.exit(1)
+    # define_rows's check (AQ102), on this table's own rows files: two calls in a row define the same rows, carried
+    # rows, retirements and withdrawals, and no retired key is among the rows. Else the table does not start.
+    here = os.getcwd()
+    os.chdir(source)
+    try:
+        first, second = _defined(), _defined()
+    except SystemExit as fault:
+        first, second = (str(fault),), ()
+    os.chdir(here)
+    ROWS.clear()
+    CARRIED.clear()
+    differs = [name for name, one, two in zip(("rows", "carried rows", "retirements", "withdrawals", "the passes' keys"), first, second) if one != two]
+    retired_rows = sorted(entry["key"] for entry in (first[0] if len(first) > 1 else []) if entry["key"] in first[2])
+    if len(first) != len(second) or differs or retired_rows:
+        say(f"the rows' definition is not the same twice: {first[0] if len(first) == 1 else ', '.join(differs) or 'retired rows defined ' + ', '.join(retired_rows)}, so the table does not start")
+        say("RUN ENDED")
+        sys.exit(1)
+    # Before the preflight's last line, which verify.sh reads as the line's end.
+    preflight.insert(len(preflight) - 1, f"the rows defined twice alike: {len(first[0])} rows, {len(first[1])} carried, {len(first[2])} retired")
     if preflight_only:
         say(f"the preflight: {' '.join(preflight)}")
         say("RUN ENDED")

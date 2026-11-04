@@ -404,5 +404,5 @@ PYCO_SCRIPT_OPCODE(jump_table, switch_table, primary, none, integer, 0, none, no
 PYCO_SCRIPT_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, none, none, "call the function the second word names, its window at a")
 PYCO_SCRIPT_OPCODE(return_values, return_values, primary, none, none, 0, none, none, none, "return the b registers from a")
 PYCO_SCRIPT_OPCODE(step, step, primary, none, none, TRAP_BUDGET_EXHAUSTED, none, none, none, "count one step")
-PYCO_SCRIPT_OPCODE(trap, trap, primary, none, none, TRAP_ASSERTION_FAILED, none, none, none, "raise the trap in a")
+PYCO_SCRIPT_OPCODE(trap, trap, primary, none, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE, none, none, none, "raise the trap in a")
 PYCO_SCRIPT_OPCODE(extended, extended, primary, none, none, 0, none, none, none, "run the extended page's row in c")

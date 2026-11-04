@@ -81,7 +81,8 @@ namespace pyco_script
         // code of chapters 02-05 and 17 that M3 reports, its warnings included, 20's two and E9902 (05 R7); from
         // 005/01-1, 06's codes for structs, E1709 for a private struct in a public face, and the limits E9914 and E9915
         // (AQ63); from 005/01-2, E9918 (R21); from 005/02-1, 06's codes for methods and `this`, and E1708; from
-        // 005/02-2, 16's E1601 and E1602.
+        // 005/02-2, 16's E1601 and E1602; from 005/03-1, 07's codes for enums without payloads, `match` and `is`, and
+        // E9919 (E0709 and E0711, which only a payload gives, are 03-2's).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -131,6 +132,16 @@ namespace pyco_script
             case code_t::e9914:
             case code_t::e9915:
             case code_t::e9918:
+            case code_t::e0701:
+            case code_t::e0702:
+            case code_t::e0703:
+            case code_t::e0704:
+            case code_t::e0705:
+            case code_t::e0706:
+            case code_t::e0708:
+            case code_t::e0710:
+            case code_t::w0701:
+            case code_t::e9919:
                 return true;
             default:
                 return false;
@@ -595,6 +606,31 @@ namespace pyco_script
             return written;
         }
 
+        // A scalar of the declared type `type`: an enum's case in 07's form, `priority.high`, with its module's path
+        // when it is not the root's (005/03 R1), a distinct enum's under its parentheses; any other in 03's form.
+        static bool _append_declared(core::string_builder_t *out, const compiled_t *compiled, semantic::type_t type, uint64_t bits, ir::type_t lowered)
+        {
+            const semantic::type_table_t *types = &compiled->model.types;
+            semantic::type_t base = semantic::representation(types, type);
+            if (!semantic::is_enumeration(types, base))
+            {
+                return _append_scalar(out, bits, lowered);
+            }
+            semantic::symbol_t enumeration = {semantic::enumeration_symbol(types, base)};
+            const semantic::symbol_row_t &row = semantic::symbol(&compiled->model, enumeration);
+            for (uint32_t index = 0; index < row.field_count; index++)
+            {
+                const semantic::symbol_row_t &member = semantic::symbol(&compiled->model, {enumeration._value + 1 + index});
+                if (semantic::constant(&compiled->model, member.value).bits == bits)
+                {
+                    return (row.module == 0 || (core::append(out, compiled->program.modules.data[row.module].path) && core::append(out, core::text(".")))) &&
+                           core::append(out, core::text_of(&compiled->interner, row.name)) && core::append(out, core::text(".")) && core::append(out, core::text_of(&compiled->interner, member.name));
+                }
+            }
+            // A value no case has, which no verified program makes: its integer, so a difference shows.
+            return core::append(out, core::text_of(&compiled->interner, row.name)) && core::append(out, core::text("(")) && _append_scalar(out, bits, lowered) && core::append(out, core::text(")"));
+        }
+
         static bool _close(core::string_builder_t *out, uint32_t opened)
         {
             bool written = true;
@@ -643,7 +679,7 @@ namespace pyco_script
                 }
                 else if (written)
                 {
-                    written = *leaf < results.count && _append_scalar(out, results.data[(*leaf)++], held) && _close(out, opened);
+                    written = *leaf < results.count && _append_declared(out, compiled, field.type, results.data[(*leaf)++], held) && _close(out, opened);
                 }
             }
             core::destroy(&open);
@@ -682,7 +718,7 @@ namespace pyco_script
                 }
                 else if (written)
                 {
-                    written = leaf < results.count && _append_scalar(out, results.data[leaf++], type);
+                    written = leaf < results.count && _append_declared(out, compiled, _declared_result(compiled, index), results.data[leaf++], type);
                 }
                 written = written && _close(out, opened);
             }

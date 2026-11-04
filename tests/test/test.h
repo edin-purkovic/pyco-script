@@ -23,7 +23,12 @@
 // Each case has `--case-seconds=N` of wall-clock time, CASE_SECONDS unless given, and 0 is no limit. A case past it
 // can't be stopped inside its own process, so a watchdog thread writes `FAIL <case>: past its N s limit` and ends the
 // process at once with exit code 1, the cases after it not run. It never calls abort(), which writes a crash report
-// outside a debugger. `--case-times` prints each case's wall-clock time after it, from which the limits are chosen.
+// outside a debugger. `--case-times` prints each case's wall-clock time after it, and the most it held at once of its
+// allocator, from which the limits are chosen.
+//
+// Each case may hold `--case-bytes=N` of its allocator at once, CASE_BYTES unless given, and 0 is no limit. An
+// allocation past it returns 0, as one the system refused, so a runaway ends at its case's budget and never takes the
+// machine's memory (AQ101: a codegen loop reached 11 GB), and the case fails with `FAIL <case>: past its N bytes`.
 //
 // A long-input case times its phases at growing sizes with `grows_linearly`, which times each whole run beside them,
 // and its row is `{"renames_scale_linearly", renames_scale_linearly, true}`.
@@ -191,6 +196,11 @@ namespace pyco_script
         // A case's wall-clock limit when `--case-seconds=N` is not given: at least 3 times the longest case on its
         // slowest preset (plans/003 09), which at 003-09-2 was sources_stay_below_two_to_the_31 on `sanitize`, 7.2 s.
         constexpr uint32_t CASE_SECONDS = 60;
+
+        // A case's allocation limit when `--case-bytes=N` is not given: half again the highest resident peak of any
+        // suite on any preset at 005-02-2b (1,991 MB, codegen's on sanitize), which bounds what a case holds of its
+        // allocator, and under the 4 GB at which a reversion table's guard ends a process.
+        constexpr uint64_t CASE_BYTES = 3ull << 30;
 
         // The processor time, in seconds, each of a case's phases takes on `count` items, each timed alone, into
         // `seconds`, one for each name the case gives; false when they could not be measured. A call is the whole run

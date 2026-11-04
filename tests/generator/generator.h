@@ -18,7 +18,12 @@
 // FEATURE_METHODS some of the root's functions are its structs' methods, plain and mutable, called on paths, `this`
 // and temporaries, `this` passed on in them (plans/005-data 02 R9). With FEATURE_DISTINCT the root defines distinct
 // types over its numeric types, whose values its expressions make, combine with their operators and built-in
-// functions, compare and convert back, and aliases of its scalar types, written where their targets go (02 R9).
+// functions, compare and convert back, and aliases of its scalar types, written where their targets go (02 R9). With
+// FEATURE_ENUMS the root defines enums without payloads, each with a plain and a mutable method, whose values its
+// expressions make, convert to their integers and back, compare, take apart by `match` and test by `is`, and its
+// statements hold in locals that a mutable method changes. With FEATURE_MATCH its expressions and statements `match` on
+// integers and bools, by constants and ranges, exhaustive by construction, and test them by `is` (plans/005-data 03
+// R11).
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -56,7 +61,9 @@ namespace pyco_script
         constexpr uint32_t FEATURE_STRUCTS = 1u << 20;        // the root's structs and their fields (plans/005-data 01 R13)
         constexpr uint32_t FEATURE_METHODS = 1u << 21;        // the root's structs' methods, with FEATURE_STRUCTS (02 R9)
         constexpr uint32_t FEATURE_DISTINCT = 1u << 22;       // the root's distinct types and aliases (02 R9)
-        constexpr uint32_t FEATURE_ALL = (1u << 23) - 1;
+        constexpr uint32_t FEATURE_ENUMS = 1u << 23;          // the root's enums without payloads and their methods (03 R11)
+        constexpr uint32_t FEATURE_MATCH = 1u << 24;          // `match` on integers and bools, and `is` (03 R11)
+        constexpr uint32_t FEATURE_ALL = (1u << 25) - 1;
 
         struct options_t
         {
@@ -205,6 +212,16 @@ namespace pyco_script
             alias_use,            // an alias written where its target goes
             distinct_conversion,  // a value converted to a distinct type, or from one to its base
             distinct_operation,   // an operator or a built-in function of a distinct type, or a comparison of two
+            enumeration,          // an enum defined
+            enum_conversion,      // an enum value converted to its integer, or an integer to an enum at run time
+            enum_comparison,      // `==` or `!=` of two enum values
+            enum_method_call,     // an enum's plain method called
+            enum_mutable_call,    // an enum's mutable method called on a local
+            match_expression,     // `match` as an expression
+            match_statement,      // `match` as a statement
+            match_range,          // a range among a match's patterns
+            match_whole_range,    // an integer match covering its type by ranges alone, with no `_`
+            is_test,              // `value is pattern`
             count,
         };
 

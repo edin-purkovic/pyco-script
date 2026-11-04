@@ -85,6 +85,13 @@ void method_warnings_follow_r8(pyco_script::test::context_t *context);
 // type_definition_tests.cpp: aliases and distinct types (plans/005-data 02, R4, R4a, R5, R8).
 void aliases_are_their_targets(pyco_script::test::context_t *context);
 void distinct_types_are_their_own(pyco_script::test::context_t *context);
+// enum_tests.cpp: enums without payloads, `match` and `is` (plans/005-data 03, R1, R3-R8, R13, R14).
+void enums_are_their_cases(pyco_script::test::context_t *context);
+void enums_convert_and_compare(pyco_script::test::context_t *context);
+void enums_have_methods_and_names(pyco_script::test::context_t *context);
+void matches_cover_their_subjects(pyco_script::test::context_t *context);
+void matches_claim_their_arms_flow(pyco_script::test::context_t *context);
+void is_tests_one_pattern(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);
@@ -103,4 +110,7 @@ void a_rename_of_many_uses_scales_linearly(pyco_script::test::context_t *context
 void rendering_scales_linearly(pyco_script::test::context_t *context);
 void struct_fields_scale_linearly(pyco_script::test::context_t *context);
 void struct_chains_scale_linearly(pyco_script::test::context_t *context);
+void enum_cases_scale_linearly(pyco_script::test::context_t *context);
+void an_enum_past_its_limit_is_e9919(pyco_script::test::context_t *context);
+void match_arms_scale_linearly(pyco_script::test::context_t *context);
 void methods_scale_linearly(pyco_script::test::context_t *context);

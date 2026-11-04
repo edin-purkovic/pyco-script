@@ -297,6 +297,47 @@ void distinct_types_run_alike_on_bytecode(test::context_t *context)
     }
 }
 
+void enums_and_matches_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 03 R3, R9 on bytecode three ways at O0 and optimized: an enum without payloads is its underlying
+    // integer below the checker; `priority(n)` checks its value by a range for a dense set and by a `switch` for a
+    // sparse one, trapping through the `trap` row's `conversion_out_of_range` (U2); a `match` is a `switch` when its
+    // arms test one value each, else a chain of tests, its default its last arm; `is` is one test.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"07's priority",
+         "priority :: enum { low = 1, normal = 5, high = 10 }\n\nmain :: function() (int, priority, priority) {\n    level := priority(5)\n    return int(priority.high), level, priority{}\n}\n"},
+        {"a sparse conversion that traps",
+         "priority :: enum { low = 1, normal = 5, high = 10 }\n\nmain :: function() priority {\n    value := 7\n    return priority(value)\n}\n"},
+        {"a dense conversion, and one that traps past it",
+         "layer :: enum uint8 { ground, water, air }\n\nlift :: function(n int) layer {\n    return layer(n)\n}\n\nmain :: function() (layer, int) {\n    total := 0\n    for index in 0 ..< 3 {\n        total += int(lift(index))\n    }\n    return lift(2), int(lift(total))\n}\n"},
+        {"a match on an enum, as a switch",
+         "step :: enum { north, east = 7, south, west = 9, up, down = 20 }\n\nturn :: function(s step) step {\n    return match s {\n        .north => step.east\n        .east => step.south\n        .south => step.west\n        .west => step.up\n        .up => step.down\n        .down => step.north\n    }\n}\n\n"
+         "main :: function() (int, step) {\n    s := step.north\n    total := 0\n    for index in 0 ..< 9 {\n        s = turn(s)\n        match s {\n            .west => total += 100\n            .down => {\n                total += 1\n            }\n            _ => total += int(s)\n        }\n    }\n    return total, s\n}\n"},
+        {"a match on integers, by ranges, constants and gaps",
+         "classify :: function(value int) int {\n    return match value {\n        -1 => 10\n        0 => 20\n        1 ..= 3 => 30\n        'a' ..= 'z' => 40\n        _ => 50\n    }\n}\n\nhalf :: function(value uint8) int {\n    return match value {\n        0 ..< 128 => 1\n        128 ..= 255 => 2\n    }\n}\n\n"
+         "wide :: function(value int64) int {\n    return match value {\n        -9223372036854775808 ..= -1 => -1\n        0 => 0\n        1 ..= 9223372036854775807 => 1\n    }\n}\n\n"
+         "main :: function() (int, int, int, int) {\n    total := 0\n    for index in -3 ..< 120 {\n        total += classify(index)\n    }\n    return total, half(uint8(5)) + half(uint8(200)), wide(int64.MINIMUM) + wide(int64(0)) * 10, wide(int64.MAXIMUM)\n}\n"},
+        {"a match on bools, its arms' statements",
+         "main :: function() int {\n    total := 0\n    for index in 0 ..< 4 {\n        match index % 2 == 0 {\n            true => total += 10\n            false => {\n                total += 1\n            }\n        }\n    }\n    count := 0\n    while true {\n        count += 1\n        match count {\n            5 => break\n            2 => continue\n            _ => total += count\n        }\n    }\n    return total\n}\n"},
+        {"is, in conditions and as values",
+         "priority :: enum { low, normal, high }\n\nmain :: function() (int, bool, bool) {\n    p := priority.low\n    total := 0\n    while p is .low || p is .normal {\n        total += 1\n        p = if p is .low then priority.normal else priority.high\n    }\n    count := 3\n    return total, count is 1 ..= 3, p is .low\n}\n"},
+        {"methods on an enum, written back through a field",
+         "priority :: enum uint8 { low, high = 7 }\nplan :: struct { level priority, count int }\n\npriority.raise :: mutable function() {\n    this = priority.high\n}\n\npriority.weight :: function() int {\n    return int(this) + 1\n}\n\n"
+         "main :: function() (int, int, priority) {\n    p := plan{}\n    p.level.raise()\n    q := priority.low\n    q.raise()\n    return p.level.weight(), priority.low.weight(), q\n}\n"},
+        {"a distinct enum and an alias, compared",
+         "priority :: enum { low, high }\nrank :: distinct priority\nlevel :: priority\n\nmain :: function() (bool, bool, int) {\n    r := rank.high\n    l := level.low\n    return priority(r) == priority.high, l != level.high, match r {\n        .low => 1\n        .high => 2\n    }\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
 void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
 {
     // Whichever stub the landing gives an edge, each is held by the verifier, generated alike with the structural

@@ -75,6 +75,7 @@ namespace pyco_script
             results,         // several results, or none at all: the type of a call that has no single value (E0514)
             structure,       // a struct (06): its one operand is its definition's symbol, so two structs are two types
             distinct,        // a distinct type (16): its definition's symbol, then its base, so two are two types (005/02 R4)
+            enumeration,     // an enum (07): its definition's symbol, then its underlying integer type (005/03 R1)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -107,7 +108,8 @@ namespace pyco_script
         // parameter's type and mode in turn, then its result: one type, or a `results` type for none or several. A
         // `results` type's operands are its types. A struct's one operand is its definition's symbol, which makes it
         // nominal (005/01 R1): its fields are the model's, after its symbol. A distinct type's operands are its
-        // definition's symbol and its base, nominal by the symbol (005/02 R4). M4 adds kinds, interned by their
+        // definition's symbol and its base, nominal by the symbol (005/02 R4). An enum's are its definition's symbol
+        // and its underlying integer type, nominal by the symbol (005/03 R1). M4 adds kinds, interned by their
         // operands, not a redesign.
         struct type_row_t
         {
@@ -124,7 +126,7 @@ namespace pyco_script
             core::array_t<uint32_t> operands;
             core::hash_map_t<uint64_t, uint32_t> _by_hash; // a row's structural hash to the last row with it
             core::array_t<uint32_t> _same_hash;            // each row's previous row with its hash, 0 for none
-            core::array_t<core::string_view_t> names;      // a struct's or a distinct type's name, by its row, as a diagnostic writes it
+            core::array_t<core::string_view_t> names;      // a struct's, a distinct type's or an enum's name, by its row, as a diagnostic writes it
         };
 
         // Puts the built-in types at their handles. False when the allocator refuses.
@@ -143,9 +145,21 @@ namespace pyco_script
         type_t distinct_base(const type_table_t *table, type_t distinct);     // the type it was defined over: a distinct type's own base
         // A type's representation (005/02 R4, R6): a distinct type followed down its bases to a scalar or a struct, any
         // other type itself. The one routine that follows a distinct type to its base: every rule that treats a
-        // distinct value as its representation asks it, and the IR's builder and the API ask it of every type they
-        // lower.
+        // distinct value as its representation asks it, and `lowered` asks it first.
         type_t representation(const type_table_t *table, type_t type);
+        // The enum `symbol` defines over the integer type `underlying`, named `name`, interned: one type for each
+        // definition (005/03 R1).
+        [[nodiscard]] bool intern_enumeration(type_table_t *table, uint32_t symbol, type_t underlying, core::string_view_t name, type_t *enumeration);
+        bool is_enumeration(const type_table_t *table, type_t type);
+        uint32_t enumeration_symbol(const type_table_t *table, type_t enumeration);   // its definition's symbol
+        type_t enumeration_underlying(const type_table_t *table, type_t enumeration); // its cases' integer type, `int` unless it names one
+        // The type a value is below the checker (005/02 R6, 005/03 R1): its representation, and an enum's
+        // representation its underlying integer. The IR's builder and the API ask it of every type they lower; no
+        // checker rule does, since an enum has no integer's operations.
+        type_t lowered(const type_table_t *table, type_t type);
+        // The type a number's or a `bool`'s rules ask about: a type's representation, and TYPE_NONE for an enum, which
+        // has none of their operations (005/03 R1), so the predicates below say no to it as to a struct.
+        type_t operand_representation(const type_table_t *table, type_t type);
 
         type_kind_t kind_of(const type_table_t *table, type_t type);
         uint32_t parameter_count(const type_table_t *table, type_t signature);
@@ -156,9 +170,10 @@ namespace pyco_script
         type_t result_at(const type_table_t *table, type_t results, uint32_t index);
 
         // What 03's rules ask of a type. Only the built-ins have these. Each takes the table and, but `is_untyped`,
-        // asserts it is never given a distinct type (005/02 R4): a site that treats a distinct value as its base asks
-        // `representation` first, and a site that forgets fails on debug and in the fuzzers, never giving a wrong
-        // type. Any other type that is no built-in has none of them.
+        // asserts it is never given a distinct type (005/02 R4) or an enum (005/03 R1): a site that treats a distinct
+        // value as its base asks `representation` first, an enum's integer is asked for by `enumeration_underlying`
+        // alone, and a site that forgets fails on debug and in the fuzzers, never giving a wrong type. Any other type
+        // that is no built-in has none of them.
         bool is_integer(const type_table_t *table, type_t type);    // int8 to uint64
         bool is_signed(const type_table_t *table, type_t type);     // the signed integers
         bool is_float(const type_table_t *table, type_t type);      // float32 and float64
@@ -188,12 +203,14 @@ namespace pyco_script
             parameter,              // a function's parameter
             module_declaration,     // a `:=` at the module level (E0213), declared so its uses are quiet (02)
             unreadable_definition,  // a definition the parser could not read, `NAME :: ...`, declared so its uses are quiet
-            unsupported_definition, // an enum, interface or generic struct: M4's, its uses quiet
+            unsupported_definition, // an enum with a payload (005/03 R14), an interface or a generic struct: M4's, its uses quiet
             structure,              // a struct (06): `type` its type, `field_count` its fields, the symbols after it
             field,                  // a struct's field: `type` its type, `value` its default, `target` its struct
             method,                 // a type's method (06): `type` its signature, the receiver first; `target` its type's symbol
             alias,                  // another name of a type (16): `type` its target's, the same handle (005/02 R5)
             distinct_type,          // a distinct type (16): `type` its own, over its base (005/02 R4)
+            enumeration,            // an enum (07): `type` its type, `field_count` its cases, the symbols after it (005/03 R1)
+            enum_case,              // an enum's case: `type` its enum's, `value` its integer, of the underlying type; `target` its enum
             built_in_type,          // the universe's scalar types
             built_in_function,      // the universe's functions, `built_in` says which
             unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported
@@ -233,6 +250,8 @@ namespace pyco_script
         // and its nesting, bytecode::RECORD_DEPTH_MAXIMUM deep (R21, E9918).
         constexpr uint32_t STRUCT_FIELDS_MAXIMUM = 65535;
         constexpr uint64_t STRUCT_BYTES_MAXIMUM = (1ull << 31) - 1;
+        // An enum's cases (005/03 R13, E9919).
+        constexpr uint32_t ENUM_CASES_MAXIMUM = 65535;
 
         constexpr uint32_t SYMBOL_EXPORTED = 1u << 0;  // written after `export` (17)
         constexpr uint32_t SYMBOL_ERRONEOUS = 1u << 1; // in error: its type is the error type, and its uses are quiet

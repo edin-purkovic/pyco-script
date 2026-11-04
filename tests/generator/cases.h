@@ -37,6 +37,7 @@ void print_program(const pyco_script::generator::program_t *program);
 void the_generators_table_is_the_irs(pyco_script::test::context_t *context);
 void every_production_compiles(pyco_script::test::context_t *context);
 void generated_programs_run_alike(pyco_script::test::context_t *context);
+void the_mix_needs_a_sample(pyco_script::test::context_t *context);
 void a_pressure_function_meets_e9909_or_compiles(pyco_script::test::context_t *context);
 void a_float_production_over_constants_is_taken_back(pyco_script::test::context_t *context);
 void the_reducer_keeps_the_failure(pyco_script::test::context_t *context);

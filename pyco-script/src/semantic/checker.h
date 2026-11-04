@@ -13,7 +13,9 @@
 //                         definitions (E0211), and untyped float constants nothing uses
 //   expressions.cpp       the expression checker: every form a constant or a body holds, typed by 03's rules and folded
 //   semantic_calls.cpp    the postfix forms: calls of script functions, conversions, limits, built-in functions and
-//                         deliberate conversions
+//                         deliberate conversions, and an enum's cases through its name
+//   patterns.cpp          `match` and `is`: patterns, the cover of a subject's values (E0704, W0701), and `match` as
+//                         an expression
 //   folding.cpp           values: making them, and 03's operations on them through core/scalars.h
 //   universe.cpp          the universe scope
 //   types.cpp             the type table
@@ -256,6 +258,7 @@ namespace pyco_script
             core::hash_map_t<uint32_t, uint32_t> last_method; // a type's symbol to its last method's, for E0604's nearest member
             core::hash_map_t<uint32_t, uint32_t> earlier_method; // a method's symbol to its type's method before it
             core::array_t<symbol_t> definitions_path;            // the aliases and distinct types being resolved, outermost first
+            symbol_t gathered_enumeration;                       // the enum whose case's value the constants' walk is gathering
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -346,6 +349,9 @@ namespace pyco_script
         // E1601 for a definition that depends on itself, at the cycle's first in path and source order, E1602 for a
         // `distinct` before something that is not a type. The error type for any of them.
         type_t _definition_type(_checker_t *checker, symbol_t definition);
+        // An enum's type, its underlying type resolved the first time it is asked (005/03 R1): E0710 for one that is no
+        // integer type, which leaves the enum `int`'s; E1601 for an underlying type that names the enum.
+        type_t _enumeration_type(_checker_t *checker, symbol_t enumeration);
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row);
         symbol_row_t &_row(_checker_t *checker, symbol_t symbol);
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value);
@@ -377,6 +383,10 @@ namespace pyco_script
         void _import_forms(const _context_t &context, uint32_t import, uint32_t *alias, uint32_t *names);
         // The name a qualified import binds: its `as` name, or its path's last.
         uint32_t _bound_name(const _context_t &context, uint32_t import, uint32_t alias);
+        // How `context`'s file writes a module-level definition: its name where that name means it there, or a
+        // qualified import's name and its own, `shapes.kind`. `*written` false when the file reaches it neither way.
+        // False when the builder refuses.
+        [[nodiscard]] bool _append_written(_checker_t *checker, const _context_t &context, symbol_t definition, core::string_builder_t *out, bool *written);
         // The first child of a definition that is not an annotation: its name.
         uint32_t _past_annotations(_checker_t *checker, const _context_t &context, uint32_t node);
         // A function's signature, its parameters' symbols recorded at their nodes; `parameters`, `types` and `modes`
@@ -405,6 +415,10 @@ namespace pyco_script
 
         // Every function body of the program, in program order, then those defined where they may not be (E0212).
         void _check_bodies(_checker_t *checker);
+        // A match arm's own block, its pattern's names declared in it in error, so their uses are quiet; nothing
+        // outside a body, where a constant's match declares nothing (005/03 R5, R14).
+        void _open_arm(_checker_t *checker, const _context_t &context, uint32_t arm);
+        void _close_arm(_checker_t *checker, const _context_t &context);
         // A body's name nothing visible declares: E0203 when an open block declares it further down, labelled there,
         // else E0202, with `:=`'s note and fix for a lone target of the assignment whose `=` is `assignment` (0 for
         // any other); once per name of the body.
@@ -432,6 +446,8 @@ namespace pyco_script
         _operand_t _constant_value(_checker_t *checker, const _context_t &context, uint32_t definition);
         // Gives every untyped float constant that nothing uses its default type, which stands in for a use (C4).
         void _finish_untyped_floats(_checker_t *checker);
+        // E0703 at each case of an enum whose value an earlier case has (07), every case resolved.
+        void _check_case_values(_checker_t *checker, symbol_t enumeration);
         // `T{}`'s value (06 "Default values"): a scalar's zero, and a struct's every field at its default, each field
         // resolved already; 0 for a type in error, or one of whose fields is.
         value_t _default_value(_checker_t *checker, type_t type);
@@ -478,6 +494,58 @@ namespace pyco_script
         // `T(x)` of an operand already checked (03 "Conversions"), each error at `call`: E0310 for a number to `bool`,
         // E0304 where a constant's conversion would trap, E0309 for a float64 constant beyond float32 (C2).
         _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call);
+
+        // ---- patterns.cpp -------------------------------------------------------------------------------------------
+
+        // What a `match`'s or an `is`'s subject is to its patterns (07): an enum's cases, a `bool`'s two values, an
+        // integer type's range, or any other type, which only `_` matches; or in error.
+        enum class _subject_kind_t : uint32_t
+        {
+            error = 0,
+            enumeration,
+            boolean,
+            integer,
+            other,
+        };
+
+        // What one arm's pattern covers of its subject's ordered space: a closed interval (patterns.cpp).
+        struct _cover_t
+        {
+            uint64_t low;
+            uint64_t high;
+            uint32_t arm;     // the arm's place among the match's children
+            uint32_t pattern; // its node
+        };
+
+        // A `match` or an `is` being checked: its subject, its space, and its patterns' covers in arm order.
+        struct _match_t
+        {
+            uint32_t node;
+            _operand_t subject;
+            type_t type;   // the subject's, as written
+            type_t scalar; // an integer subject's representation
+            _subject_kind_t kind;
+            symbol_t enumeration; // an enum subject's, a distinct enum's base
+            uint64_t lowest;      // the space's first point and last
+            uint64_t highest;
+            bool signed_integer;
+            bool empty;  // an enum of no cases
+            bool failed; // a pattern or the subject in error, which claims nothing
+            core::array_t<_cover_t> covers;
+        };
+
+        // The subject `subject`, checked already, of the match or `is` at `node`.
+        void _match_open(_checker_t *checker, const _context_t &context, uint32_t node, _match_t *match, _operand_t subject);
+        // An arm's pattern (07, 005/03 R4): E0706 for one that can't match the subject, E0705 for a case's bindings it
+        // has not, E0304 for a constant outside the subject's type, W0701 for an empty range; its cover kept.
+        void _match_pattern(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t arm, uint32_t pattern);
+        // The arms' cover once every pattern is checked: W0701 for each arm no value reaches, and E0704 with its fix
+        // for the values none matches, its added arms' bodies `T{}` of `type` or, for a `statement`, `{}`. False when
+        // the match is in error, which then claims nothing (005/03 R6). It frees the covers.
+        bool _match_close(_checker_t *checker, const _context_t &context, _match_t *match, type_t type, bool statement);
+        // `match` as an expression, and `value is pattern` (005/03 R5, R7).
+        _operand_t _match_expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        _operand_t _is_test(_checker_t *checker, const _context_t &context, uint32_t node);
 
         // ---- folding.cpp --------------------------------------------------------------------------------------------
 

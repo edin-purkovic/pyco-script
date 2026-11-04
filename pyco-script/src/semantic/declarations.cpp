@@ -519,7 +519,7 @@ namespace pyco_script
             symbol_row_t &row = _row(checker, symbol);
             row.uses++;
             bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::method ||
-                              row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type;
+                              row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration;
             if (definition && !core::push(&checker->definition_uses, {.from = checker->owner, .to = symbol}))
             {
                 _refused(checker);
@@ -604,6 +604,12 @@ namespace pyco_script
                 type_t base = representation(types, type);
                 return own._value != 0 ? own : (is_structure(types, base) ? _field(checker, _structure_of(checker, base), name) : symbol_t{0});
             }
+            if (is_enumeration(types, type))
+            {
+                // A value's members are its enum's methods; a case is named through the type (07).
+                symbol_t member = _member(checker, {enumeration_symbol(types, type)}, name);
+                return member._value != 0 && core::at(&checker->model->symbols, member._value).kind == symbol_kind_t::method ? member : symbol_t{0};
+            }
             return is_structure(types, type) ? _member(checker, _structure_of(checker, type), name) : symbol_t{0};
         }
 
@@ -672,15 +678,17 @@ namespace pyco_script
             diagnostics::report(checker->diagnostics, code_t::e0604, range, name);
             const type_table_t *types = &checker->model->types;
             type_t base = representation(types, type);
-            symbol_t owner = is_distinct(types, type) ? symbol_t{distinct_symbol(types, type)} : (is_structure(types, type) ? _structure_of(checker, type) : symbol_t{0});
+            symbol_t owner = is_distinct(types, type) ? symbol_t{distinct_symbol(types, type)}
+                                                      : (is_structure(types, type) ? _structure_of(checker, type) : (is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : symbol_t{0}));
             if (owner._value == 0)
             {
                 return;
             }
-            // The nearest member by edit distance: the fields in declaration order, a distinct struct's its base's,
-            // then the methods from the type's own last back, the first of the nearest kept (005/02 R4). A walk made
-            // only when the error is reported (005/01 R1, 02 R1), each comparison of two names' lengths.
-            symbol_t structure = is_structure(types, base) ? _structure_of(checker, base) : symbol_t{0};
+            // The nearest member by edit distance: the fields in declaration order, a distinct struct's its base's, or
+            // an enum's cases, a distinct enum's its base's (005/03 R1); then the methods from the type's own last
+            // back, the first of the nearest kept (005/02 R4). A walk made only when the error is reported (005/01 R1,
+            // 02 R1), each comparison of two names' lengths.
+            symbol_t structure = is_structure(types, base) ? _structure_of(checker, base) : (is_enumeration(types, base) ? symbol_t{enumeration_symbol(types, base)} : symbol_t{0});
             uint32_t field_count = structure._value != 0 ? _row(checker, structure).field_count : 0;
             core::array_t<uint32_t> rows = {.allocator = checker->allocator};
             symbol_t nearest = {0};
@@ -703,8 +711,9 @@ namespace pyco_script
                 return;
             }
             core::string_builder_t *note = _scratch(checker);
-            bool field = _row(checker, nearest).kind == symbol_kind_t::field;
-            if (!core::append(note, field ? core::text("the nearest field is `") : core::text("the nearest method is `")) || !core::append(note, core::text_of(checker->interner, _row(checker, nearest).name)) || !core::append(note, core::text("`")))
+            symbol_kind_t kind = _row(checker, nearest).kind;
+            core::string_view_t lead = kind == symbol_kind_t::field ? core::text("the nearest field is `") : (kind == symbol_kind_t::enum_case ? core::text("the nearest case is `") : core::text("the nearest method is `"));
+            if (!core::append(note, lead) || !core::append(note, core::text_of(checker->interner, _row(checker, nearest).name)) || !core::append(note, core::text("`")))
             {
                 _refused(checker);
             }
@@ -757,6 +766,75 @@ namespace pyco_script
             }
         }
 
+        // An enum's cases (07), each a symbol of its own right after the enum's, in declaration order, and each payload
+        // field after its case (005/03 R1): its name's case, two of one name E0701, and its value left for the
+        // constants' walk. A payload field is positional, so it is in no member table.
+        static void _collect_cases(_checker_t *checker, const _context_t &context, symbol_t enumeration, uint32_t first)
+        {
+            uint32_t count = syntax::child_count(context.tree, _row(checker, enumeration).node);
+            uint32_t cases = 0;
+            for (uint32_t index = first; index < count && !checker->refused; index++)
+            {
+                uint32_t node = syntax::child(context.tree, _row(checker, enumeration).node, index);
+                if (_kind(context, node) != syntax::node_kind_t::enum_case)
+                {
+                    continue;
+                }
+                uint32_t name_node = syntax::child(context.tree, node, _past_annotations(checker, context, node));
+                core::name_t name = _name(context, name_node);
+                _check_name(checker, context, name_node, false);
+                symbol_t member = _add_symbol(checker, {.kind = symbol_kind_t::enum_case, .name = name, .module = context.module, .file = context.file, .node = node, .name_node = name_node, .type = TYPE_ERROR, .target = enumeration});
+                if (member._value == 0)
+                {
+                    return;
+                }
+                PYCO_SCRIPT_ASSERT(member._value == enumeration._value + 1 + cases, "an enum's cases follow it");
+                cases++;
+                _record_symbol(context, name_node, member);
+                symbol_t earlier = _member(checker, enumeration, name);
+                if (earlier._value != 0)
+                {
+                    source::range_t range = _range(context, name_node);
+                    diagnostics::report(checker->diagnostics, code_t::e0701, range, _text(checker, range));
+                    diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier).name_node), core::text("declared here first"));
+                    _row(checker, member).flags |= SYMBOL_ERRONEOUS;
+                }
+                else if (!core::insert(&checker->members, _member_key(enumeration, name), member))
+                {
+                    _refused(checker);
+                }
+            }
+            _row(checker, enumeration).field_count = cases;
+            if (cases > ENUM_CASES_MAXIMUM)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e9919, _range(context, _row(checker, enumeration).name_node));
+                _row(checker, enumeration).flags |= SYMBOL_ERRONEOUS;
+            }
+        }
+
+        // Whether an enum definition's cases carry a payload: any case with a payload field (07).
+        static bool _has_payload(const _context_t &context, uint32_t item)
+        {
+            uint32_t count = syntax::child_count(context.tree, item);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t node = syntax::child(context.tree, item, index);
+                if (_kind(context, node) != syntax::node_kind_t::enum_case)
+                {
+                    continue;
+                }
+                uint32_t parts = syntax::child_count(context.tree, node);
+                for (uint32_t part = 0; part < parts; part++)
+                {
+                    if (_kind(context, syntax::child(context.tree, node, part)) == syntax::node_kind_t::payload_field)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         static void _collect_definition(_checker_t *checker, const _context_t &context, uint32_t item)
         {
             uint32_t name_index = _past_annotations(checker, context, item);
@@ -791,7 +869,16 @@ namespace pyco_script
                 row.flags |= SYMBOL_TYPE;
                 break;
             case syntax::node_kind_t::enum_definition:
-                row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::enums, .flags = row.flags | SYMBOL_TYPE};
+                if ((name_index + 1 < count && _kind(context, syntax::child(context.tree, item, name_index + 1)) == syntax::node_kind_t::type_parameters) || _has_payload(context, item))
+                {
+                    // A generic enum is 14's, and an enum with a payload 03-2's (005/03 R14).
+                    feature_t feature = _has_payload(context, item) ? feature_t::enums : feature_t::generics;
+                    row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature, .flags = row.flags | SYMBOL_TYPE};
+                    break;
+                }
+                row.kind = symbol_kind_t::enumeration;
+                row.type = TYPE_ERROR; // until its underlying type is resolved (_enumeration_type)
+                row.flags |= SYMBOL_TYPE;
                 break;
             case syntax::node_kind_t::interface_definition:
                 row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::interfaces, .flags = row.flags | SYMBOL_TYPE};
@@ -833,6 +920,10 @@ namespace pyco_script
                 }
                 _row(checker, symbol).type = type;
                 _collect_fields(checker, context, symbol, name_index + 1);
+            }
+            else if (row.kind == symbol_kind_t::enumeration)
+            {
+                _collect_cases(checker, context, symbol, name_index + 1);
             }
         }
 
@@ -1199,6 +1290,43 @@ namespace pyco_script
         {
             uint32_t path = syntax::child(context.tree, import, 0);
             return alias != 0 ? alias : syntax::child(context.tree, path, syntax::child_count(context.tree, path) - 1);
+        }
+
+        bool _append_written(_checker_t *checker, const _context_t &context, symbol_t definition, core::string_builder_t *out, bool *written)
+        {
+            *written = false;
+            const symbol_row_t &row = _row(checker, definition);
+            core::string_view_t name = core::text_of(checker->interner, row.name);
+            if (_meaning(checker, _lookup(checker, context, row.name))._value == definition._value)
+            {
+                *written = true;
+                return core::append(out, name);
+            }
+            // A qualified import of its module, the file's first in source order.
+            const program_t *program = checker->program;
+            for (uint32_t index = 0; index < program->imports.count; index++)
+            {
+                const import_t &import = core::at(&program->imports, index);
+                if (import.file != context.file || import.kind != import_kind_t::module || import.module != row.module)
+                {
+                    continue;
+                }
+                uint32_t alias = 0;
+                uint32_t names = 0;
+                _import_forms(context, import.node, &alias, &names);
+                if (names != 0)
+                {
+                    continue;
+                }
+                uint32_t bound = _bound_name(context, import.node, alias);
+                symbol_t module = _meaning(checker, _lookup(checker, context, _name(context, bound)));
+                if (module._value != 0 && _row(checker, module).kind == symbol_kind_t::module_name && _row(checker, module).target_module == row.module)
+                {
+                    *written = true;
+                    return core::append(out, core::text_of(checker->interner, _name(context, bound))) && core::append(out, core::text(".")) && core::append(out, name);
+                }
+            }
+            return true;
         }
 
         // The name node of an earlier import of the file that names the same module and binds `name` in the same form,
@@ -1762,6 +1890,76 @@ namespace pyco_script
             return _row(checker, definition).type;
         }
 
+        // ---- enums --------------------------------------------------------------------------------------------------
+
+        type_t _enumeration_type(_checker_t *checker, symbol_t enumeration)
+        {
+            _declared_t &declared = core::at(&checker->declared, enumeration._value);
+            if (declared.type_state == _resolution_state_t::resolved)
+            {
+                return _row(checker, enumeration).type;
+            }
+            core::array_t<symbol_t> &path = checker->definitions_path;
+            if (declared.type_state == _resolution_state_t::visiting)
+            {
+                // Its underlying type names itself through an alias (`e :: enum a`, `a :: e`).
+                uint32_t from = path.count;
+                while (from > 0 && core::at(&path, from - 1)._value != enumeration._value)
+                {
+                    from--;
+                }
+                _definition_cycle(checker, from - 1);
+                return TYPE_ERROR;
+            }
+            declared.type_state = _resolution_state_t::visiting;
+            if (!core::push(&path, enumeration))
+            {
+                _refused(checker);
+                return TYPE_ERROR;
+            }
+            const symbol_row_t &row = _row(checker, enumeration);
+            _context_t context = _context(checker, row.file);
+            // The underlying type: a name after the enum's, `int` without one; E0710 for one that is not an integer
+            // type, the enum then `int`'s so its cases are still checked (V3).
+            uint32_t name_index = _past_annotations(checker, context, row.node);
+            uint32_t written = name_index + 1 < syntax::child_count(context.tree, row.node) ? syntax::child(context.tree, row.node, name_index + 1) : 0;
+            type_t underlying = TYPE_INT32;
+            if (written != 0 && _kind(context, written) == syntax::node_kind_t::name)
+            {
+                symbol_t owner = checker->owner;
+                checker->owner = enumeration;
+                type_t resolved = _resolve_type(checker, context, written);
+                checker->owner = owner;
+                const type_table_t *types = &checker->model->types;
+                bool integer = !is_distinct(types, resolved) && !is_enumeration(types, resolved) && is_integer(types, resolved);
+                if (integer)
+                {
+                    underlying = resolved;
+                }
+                else if (!same(resolved, TYPE_ERROR))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0710, _range(context, written));
+                }
+            }
+            if (core::at(&checker->declared, enumeration._value).type_state == _resolution_state_t::visiting)
+            {
+                type_t interned = TYPE_ERROR;
+                if (!intern_enumeration(&checker->model->types, enumeration._value, underlying, core::text_of(checker->interner, _row(checker, enumeration).name), &interned))
+                {
+                    _refused(checker);
+                }
+                _row(checker, enumeration).type = interned;
+                uint32_t cases = _row(checker, enumeration).field_count;
+                for (uint32_t index = 0; index < cases; index++)
+                {
+                    _row(checker, {enumeration._value + 1 + index}).type = interned;
+                }
+                core::at(&checker->declared, enumeration._value).type_state = _resolution_state_t::resolved;
+            }
+            path.count--;
+            return _row(checker, enumeration).type;
+        }
+
         // ---- structs ------------------------------------------------------------------------------------------------
 
         // A field's type node: past its annotations and its name.
@@ -1817,7 +2015,7 @@ namespace pyco_script
                     return false;
                 }
                 bytecode::layout_t layout = {.size = 0, .alignment = 0};
-                type_t held = representation(&checker->model->types, member.type); // a distinct type's is its base's
+                type_t held = lowered(&checker->model->types, member.type); // a distinct type's is its base's, an enum's its integer's
                 if (is_structure(&checker->model->types, held))
                 {
                     layout = core::at(layouts, _structure_of(checker, held)._value);
@@ -2150,9 +2348,9 @@ namespace pyco_script
 
         // ---- public faces -------------------------------------------------------------------------------------------
 
-        // E1709 (17 "Export") at a type node of an exported definition's public face when it names a struct its module
-        // does not export, with the machine fix that exports it. True when it did. Stage 01's types are scalars and
-        // structs; the stages after it walk into `?T`, `[]T` and the rest.
+        // E1709 (17 "Export") at a type node of an exported definition's public face when it names a struct, a distinct
+        // type or an enum its module does not export, with the machine fix that exports it. True when it did. Stage
+        // 01's types are scalars and structs; the stages after it walk into `?T`, `[]T` and the rest.
         static bool _public_type(_checker_t *checker, const _context_t &context, uint32_t node, type_t type)
         {
             // A type written by an alias's name is the alias's, whose own right side is checked where it is defined; a
@@ -2171,6 +2369,10 @@ namespace pyco_script
             else if (is_distinct(types, type))
             {
                 owner = {distinct_symbol(types, type)};
+            }
+            else if (is_enumeration(types, type))
+            {
+                owner = {enumeration_symbol(types, type)};
             }
             if (owner._value == 0)
             {
@@ -2341,7 +2543,7 @@ namespace pyco_script
             {
                 return {0};
             }
-            if ((row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::distinct_type) && row.module == context.module)
+            if ((row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration) && row.module == context.module)
             {
                 _record_symbol(context, type_name, symbol);
                 return symbol;
@@ -2364,7 +2566,7 @@ namespace pyco_script
                 _unsupported(checker, row.feature, context.file, head);
                 return {0};
             }
-            if (row.kind == symbol_kind_t::structure || ((row.flags & SYMBOL_TYPE) && found._value != symbol._value))
+            if (row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::enumeration || ((row.flags & SYMBOL_TYPE) && found._value != symbol._value))
             {
                 _no_method_here(checker, head, core::text("a method is defined in the module that defines its type"));
                 return {0};
@@ -2476,14 +2678,18 @@ namespace pyco_script
                     _classify(checker, {index}, &symbols);
                 }
             }
-            // Every alias's target and distinct type's base, in path and source order, so E1601 stands at a cycle's
-            // first definition whichever use meets it first.
+            // Every alias's target, distinct type's base and enum's underlying type, in path and source order, so E1601
+            // stands at a cycle's first definition whichever use meets it first.
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
                 symbol_kind_t kind = core::at(&model->symbols, index).kind;
                 if (kind == symbol_kind_t::alias || kind == symbol_kind_t::distinct_type)
                 {
                     PYCO_SCRIPT_UNUSED(_definition_type(checker, {index}));
+                }
+                else if (kind == symbol_kind_t::enumeration)
+                {
+                    PYCO_SCRIPT_UNUSED(_enumeration_type(checker, {index}));
                 }
             }
             _collect_methods(checker);
@@ -2511,13 +2717,22 @@ namespace pyco_script
                 return;
             }
             _check_entry(checker);
-            // Constants and fields' defaults, in one dependency walk (06, 005/01 R2).
+            // Constants, fields' defaults and enums' cases, in one dependency walk (06, 07, 005/01 R2, 005/03 R1); then
+            // whether each enum's values differ.
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
                 symbol_kind_t kind = core::at(&model->symbols, index).kind;
-                if (kind == symbol_kind_t::constant || kind == symbol_kind_t::field)
+                if (kind == symbol_kind_t::constant || kind == symbol_kind_t::field || kind == symbol_kind_t::enum_case || kind == symbol_kind_t::enumeration)
                 {
                     _resolve_constant(checker, {index});
+                }
+            }
+            for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
+            {
+                const symbol_row_t &row = core::at(&model->symbols, index);
+                if (row.kind == symbol_kind_t::enumeration && !(row.flags & SYMBOL_ERRONEOUS))
+                {
+                    _check_case_values(checker, {index});
                 }
             }
             // Each struct's default value, which a literal starts from and the IR copies (005/01 R7).
@@ -2715,6 +2930,7 @@ namespace pyco_script
                 .last_method = {.allocator = allocator, .seed = options.map_seed},
                 .earlier_method = {.allocator = allocator, .seed = options.map_seed},
                 .definitions_path = {.allocator = allocator},
+                .gathered_enumeration = {0},
             };
             if (!_start(&checker))
             {

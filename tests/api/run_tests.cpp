@@ -16,6 +16,7 @@ static const test::case_t CASES[] = {
     {"a_methods_receiver_counts_toward_e9910", a_methods_receiver_counts_toward_e9910},
     {"a_method_is_found_by_no_host", a_method_is_found_by_no_host},
     {"a_distinct_scalar_is_called_as_its_base", a_distinct_scalar_is_called_as_its_base},
+    {"a_function_with_an_enum_is_found_by_no_host", a_function_with_an_enum_is_found_by_no_host},
     {"compiling_runs_in_pycos_float_environment", compiling_runs_in_pycos_float_environment},
     {"a_program_of_no_function_is_made", a_program_of_no_function_is_made},
     {"a_lookup_checks_the_signature", a_lookup_checks_the_signature},

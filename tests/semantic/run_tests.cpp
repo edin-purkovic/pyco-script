@@ -224,6 +224,9 @@ static const test::case_t CASES[] = {
     {"rendering_scales_linearly", rendering_scales_linearly, true},
     {"struct_fields_scale_linearly", struct_fields_scale_linearly, true},
     {"struct_chains_scale_linearly", struct_chains_scale_linearly, true},
+    {"enum_cases_scale_linearly", enum_cases_scale_linearly, true},
+    {"an_enum_past_its_limit_is_e9919", an_enum_past_its_limit_is_e9919},
+    {"match_arms_scale_linearly", match_arms_scale_linearly, true},
     {"methods_scale_linearly", methods_scale_linearly, true},
     {"renames_reach_other_modules", renames_reach_other_modules},
     {"long_import_chains_resolve_on_their_own_stack", long_import_chains_resolve_on_their_own_stack},
@@ -258,6 +261,12 @@ static const test::case_t CASES[] = {
     {"method_warnings_follow_r8", method_warnings_follow_r8},
     {"aliases_are_their_targets", aliases_are_their_targets},
     {"distinct_types_are_their_own", distinct_types_are_their_own},
+    {"enums_are_their_cases", enums_are_their_cases},
+    {"enums_convert_and_compare", enums_convert_and_compare},
+    {"enums_have_methods_and_names", enums_have_methods_and_names},
+    {"matches_cover_their_subjects", matches_cover_their_subjects},
+    {"matches_claim_their_arms_flow", matches_claim_their_arms_flow},
+    {"is_tests_one_pattern", is_tests_one_pattern},
 };
 
 int main(int argument_count, char **arguments)

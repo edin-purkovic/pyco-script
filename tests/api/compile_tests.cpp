@@ -84,7 +84,8 @@ void diagnostics_read_back_as_structs_text_and_json(test::context_t *context)
 
 void an_unsupported_construct_is_named(test::context_t *context)
 {
-    // A construct beyond the checker's subset, an enum, is neither an error nor a program: the compile names it. A
+    // A construct beyond the checker's subset, an enum with a payload (03-2's), is neither an error nor a program: the
+    // compile names it. A
     // struct compiles since 005/01's compiler (R20's 01-3), at O0 and optimized alike, whether a function uses it or
     // not.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
@@ -96,7 +97,7 @@ void an_unsupported_construct_is_named(test::context_t *context)
         const char *feature; // null: it compiles
     };
     const case_t CASES[] = {
-        {"color :: enum { red }\n\nmain :: function() int {\n    return 0\n}\n", false, "enums"},
+        {"color :: enum { red(level int) }\n\nmain :: function() int {\n    return 0\n}\n", false, "enums"},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", false, nullptr},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", true, nullptr},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n", false, nullptr},
@@ -265,6 +266,29 @@ void a_distinct_scalar_is_called_as_its_base(test::context_t *context)
     const value_type_t RETURNS[] = {value_type_t::int32};
     PYCO_SCRIPT_CHECK(context, find(program, text_of("first"), {.parameters = STRUCTURE, .parameter_count = 1, .results = RETURNS, .result_count = 1})._program == nullptr);
     destroy(machine);
+    destroy(program);
+    destroy(compiler);
+}
+
+void a_function_with_an_enum_is_found_by_no_host(test::context_t *context)
+{
+    // R10 (005/03): no enum is a host's to call until M5, one without payloads included, though it is its underlying
+    // integer below the checker: 20 traps a value from the host that no case has, M5's boundary check. A function of
+    // the integer beside it is found, so the refusal is the enum's alone.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    const char *text = "priority :: enum { low, high }\nrank :: distinct priority\n\nlevel :: function(n int) priority {\n    return priority(n)\n}\n\nweight :: function(p priority) int {\n    return int(p)\n}\n\n"
+                       "ranked :: function(r rank) int {\n    return int(priority(r))\n}\n\nplain :: function(n int) int {\n    return n\n}\n\nmain :: function() int {\n    return weight(level(1)) + ranked(rank.low) + plain(0)\n}\n";
+    compiled_t compiled = compiled_t::none;
+    program_t *program = compile_printed(compiler, text, {}, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
+    const parameter_t TAKES[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
+    const value_type_t GIVES[] = {value_type_t::int32};
+    const signature_t integer = {.parameters = TAKES, .parameter_count = 1, .results = GIVES, .result_count = 1};
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("level"), integer)._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("weight"), integer)._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("ranked"), integer)._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("plain"), integer)._program == program);
     destroy(program);
     destroy(compiler);
 }

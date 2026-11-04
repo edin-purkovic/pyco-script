@@ -809,3 +809,98 @@ void struct_chains_scale_linearly(test::context_t *context)
     // past 64 deep it is one E9918 (R21).
     _scales_linearly(context, "struct chains", _phase_t::check, _write_struct_chain, _struct_chain_ends_right, 10000);
 }
+
+// ---- enums and matches (plans/005-data 03 R13) ----------------------------------------------------------------------
+
+// An enum of `count` cases, positions and every tenth an explicit value past them, and main's match of a value of it
+// with an arm for every case: each case collected into the member table, its value folded once and its repeat found
+// by one lookup, each pattern's case by one, and the cover sorted once.
+static void _write_enum_cases(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "wide :: enum {");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, index == 0 ? " c" : ", c");
+        _put_number(written, index);
+        if (index % 10 == 9)
+        {
+            _put(written, " = ");
+            _put_number(written, count + index);
+        }
+    }
+    _put(written, " }\n\nmain :: function() int {\n    w := wide.c0\n    return match w {\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "        .c");
+        _put_number(written, index);
+        _put(written, " => ");
+        _put_number(written, index % 100);
+        _put(written, "\n");
+    }
+    _put(written, "    }\n}\n");
+    _end_part(written);
+}
+
+// At the limit it compiles; one past it is E9919 at the enum's name, once.
+static bool _enum_cases_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    if (count <= semantic::ENUM_CASES_MAXIMUM)
+    {
+        return _ends(compiled, semantic::status_t::compiled, 0);
+    }
+    return compiled->model.status == semantic::status_t::failed && diagnostics::count(&compiled->diagnostics) > 0 && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code_t::e9919;
+}
+
+void enum_cases_scale_linearly(test::context_t *context)
+{
+    _scales_linearly(context, "enum cases", _phase_t::check, _write_enum_cases, _enum_cases_end_right, semantic::ENUM_CASES_MAXIMUM);
+}
+
+void an_enum_past_its_limit_is_e9919(test::context_t *context)
+{
+    _written_t written = _written(context->allocator);
+    _write_enum_cases(&written, semantic::ENUM_CASES_MAXIMUM + 1);
+    PYCO_SCRIPT_REQUIRE(context, _files(&written));
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, written.files.data, written.files.count, "main", &compiled);
+    PYCO_SCRIPT_CHECK(context, compiled.checked && _enum_cases_end_right(&compiled, semantic::ENUM_CASES_MAXIMUM + 1));
+    destroy_program(&compiled);
+    _destroy(&written);
+}
+
+// A match of an `int` with `count` arms, each a range of ten values one time in two and a value otherwise, then `_`:
+// the cover's intervals sorted once and each segment taken once, never a scan of the earlier arms per arm.
+static void _write_match_arms(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n    n := 7\n    return match n {\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "        ");
+        _put_number(written, index * 20);
+        if (index % 2 == 0)
+        {
+            _put(written, " ..= ");
+            _put_number(written, index * 20 + 9);
+        }
+        _put(written, " => ");
+        _put_number(written, index % 100);
+        _put(written, "\n");
+    }
+    _put(written, "        _ => 0\n    }\n}\n");
+    _end_part(written);
+}
+
+static bool _compiles(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_SCRIPT_UNUSED(count);
+    return _ends(compiled, semantic::status_t::compiled, 0);
+}
+
+void match_arms_scale_linearly(test::context_t *context)
+{
+    _scales_linearly(context, "match arms", _phase_t::check, _write_match_arms, _compiles, 32768);
+}

@@ -250,6 +250,40 @@ static void _add(_census_t *census, const generator::program_t *program, const o
 static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TRAP_NAMES) == generator::TRAP_KINDS, "a name for each trap kind");
 
+// The mix's gates over a run of the fuzz.
+enum class _mix_gate_t : uint32_t
+{
+    returns,  // R2: guarded, most runs return, the planted traps the rest; a guard lost makes most of them trap
+    refusals, // R7: refusals land in each part of a run, the compile's, the context's making and the call's
+    twins,    // R15: twins fold alike with their runs, and twins err at both copies and run to the paired trap
+};
+
+// Whether a run's mix passes `gate`. Each gate needs a sample, so a run of fewer than MIX_PROGRAMS_LEAST programs, one
+// input alone (`--input=K`) among them, passes them all, whatever its programs drew (AQ103: MX1, this sample's guard
+// dropped, was caught only when the input its ctest entry runs drew a trap).
+static bool _mix_holds(const _census_t &census, _mix_gate_t gate)
+{
+    if (census.programs < MIX_PROGRAMS_LEAST)
+    {
+        return true;
+    }
+    uint64_t trapping_twins = 0;
+    for (uint32_t index = static_cast<uint32_t>(twin_outcome_t::integer_overflow); index <= static_cast<uint32_t>(twin_outcome_t::shift_out_of_range); index++)
+    {
+        trapping_twins += census.twin_outcomes[index];
+    }
+    switch (gate)
+    {
+    case _mix_gate_t::returns:
+        return census.trapped[0] * 2 > census.programs;
+    case _mix_gate_t::refusals:
+        return census.refusals[1] > 0 && census.refusals[2] > 0 && census.refusals[3] > 0;
+    case _mix_gate_t::twins:
+        return census.twin_outcomes[static_cast<uint32_t>(twin_outcome_t::alike)] > 0 && trapping_twins > 0;
+    }
+    return false;
+}
+
 static void _print_census(const char *program_name, const _census_t *census)
 {
     printf("%s: the generator's census: %u programs, %llu bytes, %llu runs held alike, the slowest %llu ms, the most steps a run that returned took %llu, the most values live %u, the largest frame %u, E9909 at a pressure function %u\n", program_name, census->programs, static_cast<unsigned long long>(census->bytes),
@@ -424,22 +458,46 @@ void generated_programs_run_alike(test::context_t *context)
     test::release_thread_clock(clock);
     _print_census("pyco-script-generator-tests", &census);
     PYCO_SCRIPT_CHECK(context, sound && census.programs > 0);
-    // R2: guarded, most runs return, and the planted traps are the rest; a guard lost would make most of them trap.
-    // A mix needs a sample: one input alone (`--input=K`), the run a failure says repeats it, may well trap.
-    PYCO_SCRIPT_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || census.trapped[0] * 2 > census.programs);
-    // R7: over a sample, refusals land in each part of a run: the compile's, the context's making and the call's, so
-    // "no context" and `out_of_memory` both occur.
-    PYCO_SCRIPT_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || (census.refusals[1] > 0 && census.refusals[2] > 0 && census.refusals[3] > 0));
-    // R15: over a sample, twins fold alike with their runs, and twins err at both copies and run to the paired trap.
-    uint64_t trapping_twins = 0;
-    for (uint32_t index = static_cast<uint32_t>(twin_outcome_t::integer_overflow); index <= static_cast<uint32_t>(twin_outcome_t::shift_out_of_range); index++)
-    {
-        trapping_twins += census.twin_outcomes[index];
-    }
-    PYCO_SCRIPT_CHECK(context, !sound || census.programs < MIX_PROGRAMS_LEAST || (census.twin_outcomes[static_cast<uint32_t>(twin_outcome_t::alike)] > 0 && trapping_twins > 0));
+    // The mix, over a sample: one input alone (`--input=K`), the run a failure says repeats it, may well trap.
+    PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::returns));
+    PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::refusals));
+    PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::twins));
     // AQ25: most pressure functions keep 129 to 254 values live, past r127 inside the frame, over a sample of them.
     uint32_t pressured = census.pressure_values[0] + census.pressure_values[1] + census.pressure_values[2];
     PYCO_SCRIPT_CHECK(context, !sound || pressured < PRESSURE_SAMPLE_LEAST || census.pressure_values[1] * 2 > pressured);
+}
+
+// AQ103: the mix's gates on censuses made for them, so their sample's guard is held whatever a run draws. A lone
+// input that trapped, refused nothing and made no twin passes every gate; the sample's least, the same, fails each; and
+// the sample's least with the mix each gate asks passes it.
+void the_mix_needs_a_sample(test::context_t *context)
+{
+    static const _mix_gate_t GATES[] = {_mix_gate_t::returns, _mix_gate_t::refusals, _mix_gate_t::twins};
+    _census_t *census = static_cast<_census_t *>(core::allocate(context->allocator, sizeof(_census_t), alignof(_census_t)));
+    PYCO_SCRIPT_REQUIRE(context, census != nullptr);
+    *census = {};
+    census->programs = 1;
+    census->trapped[1] = 1;
+    for (_mix_gate_t gate : GATES)
+    {
+        PYCO_SCRIPT_CHECK(context, _mix_holds(*census, gate));
+    }
+    census->programs = MIX_PROGRAMS_LEAST;
+    census->trapped[1] = MIX_PROGRAMS_LEAST;
+    for (_mix_gate_t gate : GATES)
+    {
+        PYCO_SCRIPT_CHECK(context, !_mix_holds(*census, gate));
+    }
+    census->trapped[0] = MIX_PROGRAMS_LEAST / 2 + 1;
+    census->trapped[1] = MIX_PROGRAMS_LEAST - census->trapped[0];
+    census->refusals[1] = census->refusals[2] = census->refusals[3] = 1;
+    census->twin_outcomes[static_cast<uint32_t>(twin_outcome_t::alike)] = 1;
+    census->twin_outcomes[static_cast<uint32_t>(twin_outcome_t::shift_out_of_range)] = 1;
+    for (_mix_gate_t gate : GATES)
+    {
+        PYCO_SCRIPT_CHECK(context, _mix_holds(*census, gate));
+    }
+    core::free(context->allocator, census, sizeof(_census_t), alignof(_census_t));
 }
 
 void every_production_compiles(test::context_t *context)
@@ -1074,7 +1132,7 @@ void the_oracle_reports_each_fault(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _judged(context, &wrong, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e0202));
     generator::destroy(&wrong);
     generator::program_t beyond = {};
-    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("color :: enum {\n    red\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("color :: enum {\n    red(level int)\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
     PYCO_SCRIPT_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
     generator::destroy(&beyond);
 }

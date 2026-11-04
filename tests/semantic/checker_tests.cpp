@@ -490,6 +490,13 @@ static const _diagnosis_t FIXES[] = {
     {"X :: !3", "note: `!` takes a `bool`: `3 == 0` tests an integer for zero\n"},
     {"X :: if 1 then 2 else 3", "manual: X :: if 1 != 0 then 2 else 3\n"},
     {"flag :: distinct bool\nX :: if flag(true) then 2 else 3", "machine: flag :: distinct bool\nX :: if bool(flag(true)) then 2 else 3\n"},
+    // 005/03 R1: E0702's fix names the case's enum from the type expected there; R4: E0704's adds an arm for each
+    // case missing, `{}` as a statement and `T{}` of the match's type as an expression, one `_` for an integer.
+    {"priority :: enum { low, high }\nmain :: function() priority {\n    return .low\n}", "machine: priority :: enum { low, high }\nmain :: function() priority {\n    return priority.low\n}\n"},
+    {"priority :: enum { low, high }\nmain :: function() int {\n    p := priority.low\n    match p {\n        .low => return 1\n    }\n    return 0\n}",
+     "machine: priority :: enum { low, high }\nmain :: function() int {\n    p := priority.low\n    match p {\n        .low => return 1\n        .high => {}\n    }\n    return 0\n}\nnote: missing: `.high`\n"},
+    {"main :: function() int {\n    n := 3\n    return match n {\n        0 => 1\n    }\n}",
+     "machine: main :: function() int {\n    n := 3\n    return match n {\n        0 => 1\n        _ => int{}\n    }\n}\nnote: missing: `-2147483648 ..= -1`, `1 ..= 2147483647`\n"},
     {"X :: float(2.0) ^ float(1.0)", "note: `^` is exclusive or, of integers: `math.pow` raises to a power\n"},
     {"X :: int64(1) + int32(2)", "label: `int64(1)` this is `int64`\nlabel: `int32(2)` this is `int`\n"},
     {"max :: 1", "note: it is a built-in name of the universe scope, which no declaration may reuse\n"},
@@ -639,12 +646,12 @@ struct _unsupported_t
 // Each construct beyond M3's subset at the module level, ended with its feature at its place (R5).
 static const _unsupported_t UNSUPPORTED[] = {
     {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
-    {"color :: enum { red }", "enums", "color :: enum { red }"},
+    {"color :: enum { red(level int) }", "enums", "color :: enum { red(level int) }"},
     {"shape :: interface { area :: function() int }", "interfaces", "shape :: interface { area :: function() int }"},
     {"grid :: []int", "arrays", "[]int"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
-    {"color :: enum { red }\n\ncolor.name :: function() int {\n    return 1\n}", "enums", "color :: enum { red }"},
+    {"color :: enum { red(level int) }\n\ncolor.name :: function() int {\n    return 1\n}", "enums", "color :: enum { red(level int) }"},
     {"X :: \"text\"", "strings", "\"text\""},
     {"X :: [1, 2]", "arrays", "[1, 2]"},
     {"X :: none", "optionals", "none"},
@@ -704,17 +711,18 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets the enum before any constant's expression is checked, but the string stands first.
-        {"X :: \"a\"\ncolor :: enum { red }", "strings", ""},
-        {"color :: enum { red }\nmax_health :: 100", "enums", "E0206 2 `max_health`\n"},
+        // Collection meets the enum before any constant's expression is checked, but the string stands first. An enum
+        // with a payload is 03-2's (005/03 R14).
+        {"X :: \"a\"\ncolor :: enum { red(level int) }", "strings", ""},
+        {"color :: enum { red(level int) }\nmax_health :: 100", "enums", "E0206 2 `max_health`\n"},
         {"X :: \"a\"\nY :: X + 1\nZ :: int8(100) * int8(2)", "strings", "E0308 3 `int8(100) * int8(2)`\n"},
         // A use of an unsupported definition is quiet.
-        {"color :: enum { red }\narea :: function(at color) {\n}\nORIGIN :: color.red", "enums", ""},
+        {"color :: enum { red(level int) }\narea :: function(at color) {\n}\nORIGIN :: color.red", "enums", ""},
         // A definition's name is checked by what it defines, supported or not.
-        {"Color :: enum { red }", "enums", "E0207 1 `Color`\n"},
+        {"Color :: enum { red(level int) }", "enums", "E0207 1 `Color`\n"},
         // `NAME :: type` is an alias (02), named as a type is. Aliases of aliases and their cycles, which stage 02-2
         // builds, are type_definition_tests.cpp's.
-        {"color :: enum { red }\nORIGIN :: color", "enums", "E0207 2 `ORIGIN`\n"},
+        {"color :: enum { red(level int) }\nORIGIN :: color", "enums", "E0207 2 `ORIGIN`\n"},
         {"X :: [1] + [2]", "arrays", ""},
     };
     uint32_t rows = 0;

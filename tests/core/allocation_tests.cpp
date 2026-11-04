@@ -437,6 +437,32 @@ void tracking_fail_at_fails_that_allocation(test::context_t *context)
     core::destroy(&tracking);
 }
 
+// AQ101: the live bytes held to `limit_bytes`, an allocation or a growth past it refused and counted, the block a
+// refused growth names kept, and the limit kept through destroy, as fail_at is.
+void tracking_limit_bytes_refuses_past_it(test::context_t *context)
+{
+    core::tracking_allocator_t tracking = {.limit_bytes = 100};
+    const allocator_t *view = core::allocator_of(&tracking);
+    void *first = core::allocate(view, 60);
+    void *second = core::allocate(view, 40); // 100: at the limit, kept
+    PYCO_SCRIPT_REQUIRE(context, first != nullptr && second != nullptr);
+    PYCO_SCRIPT_CHECK(context, core::allocate(view, 1) == nullptr);
+    PYCO_SCRIPT_CHECK(context, core::reallocate(view, second, 40, 41) == nullptr);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::past_limit(&tracking), 2u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::live_bytes(&tracking), 100u);
+    void *shrunk = core::reallocate(view, second, 40, 10); // a shrink is never refused
+    PYCO_SCRIPT_REQUIRE(context, shrunk != nullptr);
+    void *third = core::allocate(view, 30);
+    PYCO_SCRIPT_REQUIRE(context, third != nullptr);
+    PYCO_SCRIPT_CHECK(context, core::allocate(view, SIZE_MAX / 2) == nullptr); // past the limit by itself, with no overflow
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::past_limit(&tracking), 3u);
+    core::free(view, first, 60);
+    core::free(view, shrunk, 10);
+    core::free(view, third, 30);
+    core::destroy(&tracking);
+    PYCO_SCRIPT_CHECK(context, tracking.limit_bytes == 100 && core::past_limit(&tracking) == 0);
+}
+
 void tracking_survives_churn(test::context_t *context)
 {
     // Hundreds of blocks freed in an order unlike the one they were made in, across the table's growth: every lookup

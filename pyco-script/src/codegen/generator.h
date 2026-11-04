@@ -172,6 +172,7 @@ namespace pyco_script
             bytecode::builder_t *builder;
             core::string_builder_t *message;
             bool refused;
+            bool faulted; // emission broke a rule of its own, which `message` says (AQ101)
             bool hoisting; // the first allocation hoists every loaded constant; the second loads each at its use (AQ4)
 
             // The layout: the blocks in a reverse postorder, successors in their edges' order (R5), each loop whole at

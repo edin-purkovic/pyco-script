@@ -133,7 +133,7 @@ namespace pyco_script
             // An untyped constant takes a distinct type as it takes its representation, and is that type then, its
             // value the representation's (16, 005/02 R4: constants fold on the representation).
             type_t written = target;
-            target = representation(&checker->model->types, target);
+            target = operand_representation(&checker->model->types, target);
             if (!is_numeric(&checker->model->types, target))
             {
                 return _adapted_t::mismatch;
@@ -262,6 +262,12 @@ namespace pyco_script
                     return ERROR_OPERAND; // reported at its definition
                 }
                 [[fallthrough]];
+            case symbol_kind_t::enumeration:
+                if (row.flags & SYMBOL_ERRONEOUS)
+                {
+                    return ERROR_OPERAND; // reported at its definition
+                }
+                [[fallthrough]];
             case symbol_kind_t::built_in_type:
             case symbol_kind_t::structure:
                 // A type where a value goes is E0607, whose fix writes the default value `T{}` (06).
@@ -271,6 +277,7 @@ namespace pyco_script
                 return ERROR_OPERAND;
             case symbol_kind_t::field: // in a namespace of its own, which only a selector or a literal reaches
             case symbol_kind_t::method:
+            case symbol_kind_t::enum_case:
                 return ERROR_OPERAND;
             case symbol_kind_t::unsupported_built_in:
                 _unsupported(checker, row.feature, context.file, range);
@@ -327,7 +334,7 @@ namespace pyco_script
         {
             source::range_t range = _range(context, node);
             // A distinct type's operators are its representation's, giving it (16, 005/02 R4).
-            type_t scalar = representation(&checker->model->types, operand.type);
+            type_t scalar = operand_representation(&checker->model->types, operand.type);
             if (written == syntax::token_kind_t::bang)
             {
                 if (!same(scalar, TYPE_BOOL))
@@ -571,7 +578,7 @@ namespace pyco_script
             }
             // The operands' one type, which a distinct type's operators give, on its representation (16, 005/02 R4).
             type_t type = left_adapted == _adapted_t::mismatch ? right.operand.type : left.operand.type;
-            type_t scalar = representation(&checker->model->types, type);
+            type_t scalar = operand_representation(&checker->model->types, type);
             if (!is_numeric(&checker->model->types, scalar))
             {
                 // A struct's value has no arithmetic (06): only `==` and `!=`.
@@ -619,7 +626,7 @@ namespace pyco_script
             // A distinct `bool`'s are its own, between two of it, giving it (16, 005/02 R4); beside another type,
             // E0301.
             const type_table_t *types = &checker->model->types;
-            bool truths = same(representation(types, left.operand.type), TYPE_BOOL) && same(representation(types, right.operand.type), TYPE_BOOL);
+            bool truths = same(operand_representation(types, left.operand.type), TYPE_BOOL) && same(operand_representation(types, right.operand.type), TYPE_BOOL);
             if (truths && !same(left.operand.type, right.operand.type))
             {
                 _different_types(checker, left, right, range);
@@ -688,7 +695,7 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             const type_table_t *types = &checker->model->types;
-            if (!is_integer(types, representation(types, count.operand.type)) && !same(count.operand.type, TYPE_UNTYPED_INTEGER))
+            if (!is_integer(types, operand_representation(types, count.operand.type)) && !same(count.operand.type, TYPE_UNTYPED_INTEGER))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
@@ -734,7 +741,7 @@ namespace pyco_script
                 }
                 // The type it would take if the shift were its left operand alone (03's fifth rule): only a body's
                 // shift has a count that is not constant.
-                if (_adapt(checker, context, left.node, left.range, &left.operand, is_integer(&checker->model->types, representation(&checker->model->types, expected)) ? expected : TYPE_INT32) != _adapted_t::adapted)
+                if (_adapt(checker, context, left.node, left.range, &left.operand, is_integer(&checker->model->types, operand_representation(&checker->model->types, expected)) ? expected : TYPE_INT32) != _adapted_t::adapted)
                 {
                     return ERROR_OPERAND;
                 }
@@ -742,7 +749,7 @@ namespace pyco_script
             // A distinct type's shift is its own: its count of its type or an untyped constant, and beside a built-in
             // integer, either side, E0301 (005/02 R4a).
             type_t type = left.operand.type;
-            type_t scalar = representation(types, type);
+            type_t scalar = operand_representation(types, type);
             bool typed_count = !same(count.operand.type, TYPE_UNTYPED_INTEGER);
             if (typed_count && (is_distinct(types, type) || is_distinct(types, count.operand.type)) && !same(type, count.operand.type))
             {
@@ -921,9 +928,24 @@ namespace pyco_script
                 _different_types(checker, left, right, range);
                 return ERROR_OPERAND;
             }
-            // A distinct type compares as its representation, giving `bool` (16, 005/02 R4).
-            type_t type = representation(&checker->model->types, left.operand.type);
+            // A distinct type compares as its representation, giving `bool` (16, 005/02 R4); an enum by `==` and `!=`
+            // alone, by case (11, 005/03 R1), so as its integer.
             bool equality = operation == _operator_t::equal || operation == _operator_t::not_equal;
+            if (is_enumeration(&checker->model->types, representation(&checker->model->types, left.operand.type)))
+            {
+                if (!equality)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                    return ERROR_OPERAND;
+                }
+                if (left.operand.value._value == 0 || right.operand.value._value == 0)
+                {
+                    return {.type = TYPE_BOOL, .value = {0}};
+                }
+                bool alike = _constant(checker, left.operand.value).bits == _constant(checker, right.operand.value).bits;
+                return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, alike == (operation == _operator_t::equal) ? 1 : 0)};
+            }
+            type_t type = operand_representation(&checker->model->types, left.operand.type);
             bool structure = is_structure(&checker->model->types, type);
             if ((!is_scalar(&checker->model->types, type) && !structure) || ((same(type, TYPE_BOOL) || structure) && !equality))
             {
@@ -958,7 +980,7 @@ namespace pyco_script
         {
             source::range_t written = _range(context, part);
             diagnostics::report(checker->diagnostics, code_t::e0401, written);
-            type_t scalar = representation(&checker->model->types, operand.type);
+            type_t scalar = operand_representation(&checker->model->types, operand.type);
             if (same(scalar, TYPE_BOOL) && !same(operand.type, TYPE_BOOL))
             {
                 // A distinct `bool` is no `bool` (005/02 R4a): its conversion is the fix.
@@ -990,7 +1012,7 @@ namespace pyco_script
             uint32_t count = parts->count;
             if (same(type, TYPE_NONE) && !constant && !failed)
             {
-                type = is_numeric(&checker->model->types, representation(&checker->model->types, expected)) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
+                type = is_numeric(&checker->model->types, operand_representation(&checker->model->types, expected)) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
             }
             for (uint32_t index = 1; index < count && !same(type, TYPE_NONE); index += (index + 2 < count ? 2 : 1))
             {
@@ -1197,6 +1219,10 @@ namespace pyco_script
                 {
                     type = _definition_type(checker, symbol); // an alias is its target's handle (005/02 R5)
                 }
+                else if (row.kind == symbol_kind_t::enumeration)
+                {
+                    type = _enumeration_type(checker, symbol);
+                }
                 else if (row.kind == symbol_kind_t::unsupported_built_in && (row.flags & SYMBOL_TYPE))
                 {
                     _unsupported(checker, row.feature, context.file, range);
@@ -1252,6 +1278,10 @@ namespace pyco_script
                     {
                         type = _definition_type(checker, reached);
                     }
+                    else if (exported.kind == symbol_kind_t::enumeration && !(exported.flags & SYMBOL_ERRONEOUS))
+                    {
+                        type = _enumeration_type(checker, reached);
+                    }
                     else if (exported.kind == symbol_kind_t::unsupported_definition)
                     {
                         _unsupported(checker, exported.feature, context.file, range);
@@ -1299,6 +1329,41 @@ namespace pyco_script
             }
             _record(context, node, type, {0});
             return type;
+        }
+
+        // ---- cases --------------------------------------------------------------------------------------------------
+
+        // `.low` where a value goes (07): E0702, whose fix writes the enum's name before it, from the enum type
+        // expected there, as the file writes it (005/03 R1); no fix where nothing gives an enum that has the case.
+        PYCO_SCRIPT_NOINLINE static void _implicit_case(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            source::range_t range = _range(context, node);
+            diagnostics::report(checker->diagnostics, code_t::e0702, range);
+            const type_table_t *types = &checker->model->types;
+            type_t enumeration = same(expected, TYPE_NONE) || same(expected, TYPE_ERROR) ? TYPE_NONE : representation(types, expected);
+            if (!is_enumeration(types, enumeration))
+            {
+                return;
+            }
+            core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, node).last_token).payload};
+            symbol_t member = _member(checker, {enumeration_symbol(types, enumeration)}, name);
+            if (member._value == 0 || _row(checker, member).kind != symbol_kind_t::enum_case)
+            {
+                return;
+            }
+            symbol_t named = is_distinct(types, expected) ? symbol_t{distinct_symbol(types, expected)} : symbol_t{enumeration_symbol(types, enumeration)};
+            core::string_builder_t *fixed = _scratch(checker);
+            bool written = false;
+            if (!_append_written(checker, context, named, fixed, &written) || !core::append(fixed, _text(checker, range)))
+            {
+                _refused(checker);
+                return;
+            }
+            if (written)
+            {
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("name the case's enum"));
+                diagnostics::edit(checker->diagnostics, range, core::view(fixed));
+            }
         }
 
         // ---- the dispatch -------------------------------------------------------------------------------------------
@@ -1359,7 +1424,7 @@ namespace pyco_script
             // A scalar type's, or an alias's or a distinct type's of one: its representation's zero (16, 005/02 R4).
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
             bool named = kind == symbol_kind_t::built_in_type || ((kind == symbol_kind_t::alias || kind == symbol_kind_t::distinct_type) && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS));
-            if (!named || !is_scalar(&checker->model->types, representation(&checker->model->types, _row(checker, symbol).type)))
+            if (!named || !is_scalar(&checker->model->types, operand_representation(&checker->model->types, _row(checker, symbol).type)))
             {
                 return false;
             }
@@ -1459,6 +1524,12 @@ namespace pyco_script
             uint32_t count = syntax::child_count(context.tree, node);
             // A distinct struct's literal is written with its name and has its base's fields (16, 005/02 R4).
             type_t base = representation(&checker->model->types, type);
+            if (is_enumeration(&checker->model->types, base) && count == 1)
+            {
+                // An enum's default is its first case (07), resolved already: a constant's `T{}` depends on it.
+                value_t value = _default_value(checker, type);
+                return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
+            }
             if (!is_structure(&checker->model->types, base))
             {
                 // A scalar type's literal with values, `int { .x = 1 }`: a type with no fields, so a named value is
@@ -1572,19 +1643,12 @@ namespace pyco_script
             case syntax::node_kind_t::inline_function:
                 _unsupported(checker, feature_t::function_values, context.file, range);
                 break;
-            case syntax::node_kind_t::match:
-            case syntax::node_kind_t::is_test:
-                _unsupported(checker, feature_t::match, context.file, range);
-                break;
             case syntax::node_kind_t::try_expression:
                 _unsupported(checker, feature_t::results, context.file, range);
                 break;
             case syntax::node_kind_t::await:
             case syntax::node_kind_t::start:
                 _unsupported(checker, feature_t::coroutines, context.file, range);
-                break;
-            case syntax::node_kind_t::implicit_case:
-                _unsupported(checker, feature_t::enums, context.file, range);
                 break;
             case syntax::node_kind_t::receiver:
                 return _this(checker, context, node);
@@ -1672,6 +1736,15 @@ namespace pyco_script
                 break;
             case syntax::node_kind_t::postfix:
                 result = _one_value(checker, context, node, _postfix(checker, context, node, expected));
+                break;
+            case syntax::node_kind_t::implicit_case:
+                _implicit_case(checker, context, node, expected);
+                break;
+            case syntax::node_kind_t::match:
+                result = _match_expression(checker, context, node, expected);
+                break;
+            case syntax::node_kind_t::is_test:
+                result = _is_test(checker, context, node);
                 break;
             default:
                 result = _other_expression(checker, context, node);

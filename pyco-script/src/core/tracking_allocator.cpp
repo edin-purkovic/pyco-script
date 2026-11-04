@@ -163,11 +163,23 @@ namespace pyco_script
             return tracking->fail_at != *sequence;
         }
 
+        // Whether `added` more live bytes would pass `limit_bytes`, counted when they would (AQ101: a runaway in a
+        // test ends at its case's budget, its allocations refused, before it takes the machine's memory).
+        static bool _past_limit(tracking_allocator_t *tracking, size_t added)
+        {
+            if (tracking->limit_bytes == 0 || (added <= tracking->limit_bytes && tracking->_live_bytes <= tracking->limit_bytes - added))
+            {
+                return false;
+            }
+            tracking->_past_limit++;
+            return true;
+        }
+
         static void *_tracking_allocate(void *user_data, size_t size, size_t alignment)
         {
             tracking_allocator_t *tracking = static_cast<tracking_allocator_t *>(user_data);
             uint64_t sequence = 0;
-            if (!_take_number(tracking, &sequence) || size > SIZE_MAX - TRACKING_GUARD_SIZE || !_make_room(tracking))
+            if (!_take_number(tracking, &sequence) || size > SIZE_MAX - TRACKING_GUARD_SIZE || _past_limit(tracking, size) || !_make_room(tracking))
             {
                 return nullptr;
             }
@@ -223,7 +235,7 @@ namespace pyco_script
                 return nullptr;
             }
             tracking_record_t *record = _checked(tracking, pointer, old_size, alignment, tracking_error_kind_t::unknown_reallocate);
-            if (!record || new_size > SIZE_MAX - TRACKING_GUARD_SIZE)
+            if (!record || new_size > SIZE_MAX - TRACKING_GUARD_SIZE || _past_limit(tracking, new_size > old_size ? new_size - old_size : 0))
             {
                 return nullptr;
             }
@@ -284,6 +296,11 @@ namespace pyco_script
         size_t peak_bytes(const tracking_allocator_t *tracking)
         {
             return tracking->_peak_bytes;
+        }
+
+        uint64_t past_limit(const tracking_allocator_t *tracking)
+        {
+            return tracking->_past_limit;
         }
 
         uint64_t allocation_count(const tracking_allocator_t *tracking)
@@ -353,7 +370,7 @@ namespace pyco_script
             {
                 core::free(tracking->parent, tracking->_records, sizeof(tracking_record_t) * tracking->_capacity, alignof(tracking_record_t));
             }
-            *tracking = {.parent = tracking->parent, .fail_at = tracking->fail_at, .break_at = tracking->break_at, ._view = tracking->_view};
+            *tracking = {.parent = tracking->parent, .fail_at = tracking->fail_at, .break_at = tracking->break_at, .limit_bytes = tracking->limit_bytes, ._view = tracking->_view};
         }
     } // namespace core
 } // namespace pyco_script

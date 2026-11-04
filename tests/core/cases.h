@@ -22,6 +22,7 @@ void tracking_counts_and_lists_leaks(pyco_script::test::context_t *context);
 void tracking_records_misuse_without_passing_it_on(pyco_script::test::context_t *context);
 void tracking_check_finds_damage_on_live_blocks(pyco_script::test::context_t *context);
 void tracking_fail_at_fails_that_allocation(pyco_script::test::context_t *context);
+void tracking_limit_bytes_refuses_past_it(pyco_script::test::context_t *context);
 void tracking_survives_churn(pyco_script::test::context_t *context);
 void tracking_fills_freed_memory(pyco_script::test::context_t *context);
 void case_allocator_is_tracked(pyco_script::test::context_t *context);

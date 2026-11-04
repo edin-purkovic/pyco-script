@@ -118,7 +118,8 @@ namespace pyco_script
                                                        "defers", "constants", "ternaries", "asserts", "compound assignments", "multiple assignments", "discards", "modules", "pressure functions",
                                                        "structs", "struct values", "struct results", "field reads", "field writes", "copies changed", "struct comparisons", "field references", "NaN fields",
                                                        "methods", "mutable methods", "method calls", "mutable method calls", "distinct types", "aliases", "alias uses", "distinct conversions",
-                                                       "distinct operations"};
+                                                       "distinct operations", "enums", "enum conversions", "enum comparisons", "enum method calls", "enum mutable method calls", "match expressions",
+                                                       "match statements", "match ranges", "matches by whole ranges", "is tests"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -203,6 +204,19 @@ namespace pyco_script
             type_t base;
         };
 
+        // An enum of the root, with FEATURE_ENUMS (005/03 R11): its name's number, its underlying integer type, and its
+        // cases, each with its name's number and its value, a position or one above every position.
+        constexpr uint32_t _CASES_MOST = 6;
+
+        struct _enumeration_t
+        {
+            uint32_t number;
+            type_t underlying;
+            uint32_t case_count;
+            uint32_t cases[_CASES_MOST];
+            uint64_t values[_CASES_MOST];
+        };
+
         // A module constant: untyped, an integer from 0 to 100 or a float, adapting to the operand beside it.
         struct _constant_t
         {
@@ -227,6 +241,7 @@ namespace pyco_script
             core::array_t<_structure_t> structures; // the root's, with FEATURE_STRUCTS
             core::array_t<_defined_t> distincts;    // the root's distinct types, with FEATURE_DISTINCT
             core::array_t<_defined_t> aliases;      // the root's aliases, with FEATURE_DISTINCT
+            core::array_t<_enumeration_t> enumerations; // the root's enums, with FEATURE_ENUMS
             core::array_t<uint32_t> labels;         // each enclosing loop's label, 0 for none
             uint32_t next_name;
             uint32_t loop_depth;
@@ -1357,11 +1372,327 @@ namespace pyco_script
             return varying;
         }
 
+        // ---- enums and matches (plans/005-data 03 R11) --------------------------------------------------------------
+
+        // Whether the root's enums may be written where the generator is: in the root's file, outside a twin, whose
+        // side program has none of them.
+        static bool _enums_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_ENUMS) && state->module == 0 && state->twin == _twin_mode_t::none && state->enumerations.count > 0;
+        }
+
+        // Whether a match on integers and bools may be written where the generator is: outside a twin, whose side
+        // program is one expression of typed literals.
+        static bool _matches_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_MATCH) && state->twin == _twin_mode_t::none;
+        }
+
+        static void _write_case(_state_t *state, const _enumeration_t &enumeration, uint32_t index)
+        {
+            _write_name(state, "e_", enumeration.number);
+            _write_name(state, ".c_", enumeration.cases[index]);
+        }
+
+        // The first `count` of `0 .. count - 1` in a drawn order, into `order`.
+        static void _shuffled(_state_t *state, uint32_t *order, uint32_t count)
+        {
+            for (uint32_t index = 0; index < count; index++)
+            {
+                order[index] = index;
+            }
+            for (uint32_t index = count; index > 1; index--)
+            {
+                uint32_t other = _below(state, index);
+                uint32_t held = order[index - 1];
+                order[index - 1] = order[other];
+                order[other] = held;
+            }
+        }
+
+        // What a match's arm holds: an expression of `type` at `depth`, or a block.
+        struct _arm_t
+        {
+            bool statement;
+            type_t type;
+            uint32_t depth;
+        };
+
+        static bool _enum_value(_state_t *state, uint32_t enumeration, uint32_t depth);
+        static void _block(_state_t *state, uint32_t depth, uint32_t count);
+
+        // One arm on a line of its own, `pattern => ` written by the caller before what it holds. Whether it varies.
+        static bool _arm_result(_state_t *state, const _arm_t &arm)
+        {
+            _write(state, " => ");
+            if (arm.statement)
+            {
+                _block(state, arm.depth + 1, 1 + _below(state, 2));
+                return true;
+            }
+            return _expression(state, arm.type, arm.depth);
+        }
+
+        static void _arm_line(_state_t *state)
+        {
+            _write(state, "\n");
+            _write_indent(state);
+        }
+
+        // `match (subject) { ... }` (07): over one of the root's enums, every case in a drawn order or some of them
+        // then `_`; over a `bool`, both values or one then `_`; over an integer type, a few of its small values and
+        // ranges then `_`, or a byte type's whole range by two ranges. Exhaustive by construction, and no arm covers
+        // another's values, so no program meets E0704 or W0701. Whether it varies.
+        static bool _match(_state_t *state, const _arm_t &arm, uint32_t depth)
+        {
+            uint32_t kind = _enums_here(state) && _below(state, 3) == 0 ? 0 : 1 + _below(state, 2); // an enum, a bool, an integer
+            type_t subject = kind == 2 ? _integer_type(state) : ir::TYPE_BOOL;
+            uint32_t enumeration = kind == 0 ? _below(state, state->enumerations.count) : 0;
+            _write(state, "match (");
+            bool varying = kind == 0 ? _enum_value(state, enumeration, depth) : _expression(state, subject, depth);
+            _write(state, ") {");
+            state->indent++;
+            if (kind == 0)
+            {
+                const _enumeration_t enumerated = state->enumerations.data[enumeration];
+                uint32_t order[_CASES_MOST] = {};
+                _shuffled(state, order, enumerated.case_count);
+                uint32_t listed = _below(state, 3) == 0 ? 1 + _below(state, enumerated.case_count - 1) : enumerated.case_count;
+                for (uint32_t index = 0; index < listed; index++)
+                {
+                    _arm_line(state);
+                    _write(state, ".");
+                    _write_name(state, "c_", enumerated.cases[order[index]]);
+                    varying = _arm_result(state, arm) || varying;
+                }
+                if (listed < enumerated.case_count)
+                {
+                    _arm_line(state);
+                    _write(state, "_");
+                    varying = _arm_result(state, arm) || varying;
+                }
+            }
+            else if (kind == 1)
+            {
+                bool first = _below(state, 2) == 0;
+                bool both = _below(state, 2) == 0;
+                _arm_line(state);
+                _write(state, first ? "true" : "false");
+                varying = _arm_result(state, arm) || varying;
+                _arm_line(state);
+                _write(state, both ? (first ? "false" : "true") : "_");
+                varying = _arm_result(state, arm) || varying;
+            }
+            else if (ir::bit_width(subject) == 8 && _below(state, 3) == 0)
+            {
+                // The type's whole range by two ranges, with no `_`: the cover's ends exact.
+                bool signed_type = ir::is_signed(subject);
+                _arm_line(state);
+                _write(state, signed_type ? "-128 ..= -1" : "0 ..< 128");
+                varying = _arm_result(state, arm) || varying;
+                _arm_line(state);
+                _write(state, signed_type ? "0 ..= 127" : "128 ..= 255");
+                varying = _arm_result(state, arm) || varying;
+                _count(state, construct_t::match_whole_range);
+                _count(state, construct_t::match_range);
+            }
+            else
+            {
+                // A few distinct values of 0 to 15, then perhaps a range above them, or below 0 for a signed type.
+                uint32_t order[16] = {};
+                _shuffled(state, order, 16);
+                uint32_t values = 1 + _below(state, 3);
+                for (uint32_t index = 0; index < values; index++)
+                {
+                    _arm_line(state);
+                    _write_unsigned(state, order[index]);
+                    varying = _arm_result(state, arm) || varying;
+                }
+                uint32_t range = _below(state, 3);
+                if (range != 0)
+                {
+                    _arm_line(state);
+                    _write(state, range == 2 && ir::is_signed(subject) ? "-8 ..= -1" : (_below(state, 2) == 0 ? "16 ..= 31" : "16 ..< 64"));
+                    varying = _arm_result(state, arm) || varying;
+                    _count(state, construct_t::match_range);
+                }
+                _arm_line(state);
+                _write(state, "_");
+                varying = _arm_result(state, arm) || varying;
+            }
+            state->indent--;
+            _arm_line(state);
+            _write(state, "}");
+            return varying;
+        }
+
+        // `value is pattern` (07): a case of an enum value, a value or a range of an integer, or a `bool`'s value.
+        static bool _is_test(_state_t *state, uint32_t depth)
+        {
+            bool varying = false;
+            _write(state, "(");
+            if (_enums_here(state) && _below(state, 2) == 0)
+            {
+                uint32_t enumeration = _below(state, state->enumerations.count);
+                const _enumeration_t enumerated = state->enumerations.data[enumeration];
+                varying = _enum_value(state, enumeration, depth);
+                _write(state, " is .");
+                _write_name(state, "c_", enumerated.cases[_below(state, enumerated.case_count)]);
+            }
+            else
+            {
+                type_t subject = _integer_type(state);
+                varying = _expression(state, subject, depth);
+                _write(state, _below(state, 2) == 0 ? " is 3" : " is 1 ..= 9");
+            }
+            _write(state, ")");
+            _count(state, construct_t::is_test);
+            return varying;
+        }
+
+        // A value of the root's enum `enumeration` (07): a case; its integer converted back, `e(U(value))`, which the
+        // run checks against the cases' values; a match on an integer giving cases; or a ternary of two. Whether it
+        // varies.
+        static bool _enum_value(_state_t *state, uint32_t enumeration, uint32_t depth)
+        {
+            const _enumeration_t enumerated = state->enumerations.data[enumeration];
+            uint32_t choice = depth == 0 || _spent(state) ? 0 : _below(state, 5);
+            bool varying = false;
+            switch (choice)
+            {
+            case 1:
+                _write_name(state, "e_", enumerated.number);
+                _write(state, "(");
+                _write(state, _type_name(state, enumerated.underlying));
+                _write(state, "(");
+                varying = _enum_value(state, enumeration, depth - 1);
+                _write(state, "))");
+                _count(state, construct_t::enum_conversion);
+                return varying;
+            case 2:
+            {
+                // A match of an integer's small values to cases, its `_` the last case.
+                type_t subject = _integer_type(state);
+                _write(state, "(match (");
+                varying = _expression(state, subject, depth - 1);
+                _write(state, ") {");
+                state->indent++;
+                uint32_t arms = 1 + _below(state, enumerated.case_count);
+                for (uint32_t index = 0; index + 1 < arms; index++)
+                {
+                    _arm_line(state);
+                    _write_unsigned(state, index);
+                    _write(state, " => ");
+                    _write_case(state, enumerated, _below(state, enumerated.case_count));
+                }
+                _arm_line(state);
+                _write(state, "_ => ");
+                _write_case(state, enumerated, _below(state, enumerated.case_count));
+                state->indent--;
+                _arm_line(state);
+                _write(state, "})");
+                _count(state, construct_t::match_expression);
+                return varying;
+            }
+            case 3:
+                if (_has(state, FEATURE_TERNARY))
+                {
+                    _write(state, "(if ");
+                    varying = _expression(state, ir::TYPE_BOOL, depth - 1);
+                    _write(state, " then ");
+                    varying = _enum_value(state, enumeration, depth - 1) || varying;
+                    _write(state, " else ");
+                    varying = _enum_value(state, enumeration, depth - 1) || varying;
+                    _write(state, ")");
+                    _count(state, construct_t::ternary);
+                    return varying;
+                }
+                break;
+            default:
+                break;
+            }
+            _write_case(state, enumerated, _below(state, enumerated.case_count));
+            return false;
+        }
+
+        // An expression of `type` made from the root's enums, or a match, where they may be written: an enum's integer,
+        // by its conversion or its plain method when `type` is its underlying type; a comparison or an `is` for a
+        // `bool`; a match giving `type` from its arms. False when none was written.
+        static bool _enum_or_match(_state_t *state, type_t type, uint32_t depth, bool *varying)
+        {
+            uint32_t first = _here(state);
+            bool boolean = ir::same(type, ir::TYPE_BOOL);
+            uint32_t enumeration = UINT32_MAX;
+            for (uint32_t index = 0; _enums_here(state) && index < state->enumerations.count; index++)
+            {
+                if (ir::same(state->enumerations.data[index].underlying, type) && _below(state, 2) == 0)
+                {
+                    enumeration = index;
+                }
+            }
+            if (enumeration != UINT32_MAX && _below(state, 2) == 0)
+            {
+                bool method = _below(state, 3) == 0;
+                if (method)
+                {
+                    _write(state, "(");
+                    *varying = _enum_value(state, enumeration, depth - 1);
+                    _write(state, ").weight()");
+                    _count(state, construct_t::enum_method_call);
+                }
+                else
+                {
+                    _write(state, _type_name(state, type));
+                    _write(state, "(");
+                    *varying = _enum_value(state, enumeration, depth - 1);
+                    _write(state, ")");
+                    _count(state, construct_t::enum_conversion);
+                }
+            }
+            else if (boolean && (_enums_here(state) || _matches_here(state)) && _below(state, 2) == 0)
+            {
+                if (_enums_here(state) && _below(state, 2) == 0)
+                {
+                    uint32_t compared = _below(state, state->enumerations.count);
+                    _write(state, "(");
+                    *varying = _enum_value(state, compared, depth - 1);
+                    _write(state, _below(state, 2) == 0 ? " == " : " != ");
+                    *varying = _enum_value(state, compared, depth - 1) || *varying;
+                    _write(state, ")");
+                    _count(state, construct_t::enum_comparison);
+                }
+                else
+                {
+                    *varying = _is_test(state, depth - 1);
+                }
+            }
+            else if (_matches_here(state) || _enums_here(state))
+            {
+                _write(state, "(");
+                *varying = _match(state, {.statement = false, .type = type, .depth = depth - 1}, depth - 1);
+                _write(state, ")");
+                _count(state, construct_t::match_expression);
+            }
+            else
+            {
+                return false;
+            }
+            _record(state, first, range_kind_t::expression, type);
+            return true;
+        }
+
         static bool _expression(_state_t *state, type_t type, uint32_t depth)
         {
             if (_is_structure(type))
             {
                 return _structure_expression(state, type, depth);
+            }
+            // An enum's value or a match, one time in twelve, where they may be written (005/03 R11): a program without
+            // the features draws as before.
+            bool varying_match = false;
+            if ((_enums_here(state) || _matches_here(state)) && depth > 0 && !_spent(state) && _below(state, 12) == 0 && _enum_or_match(state, type, depth, &varying_match))
+            {
+                return varying_match;
             }
             // A distinct value converted back to its base, one time in ten, or two of one compared for a `bool`, where
             // the root's distinct types may be written (02 R9). The whole is recorded as an expression of `type`, which
@@ -2045,6 +2376,42 @@ namespace pyco_script
         }
 
         // One statement on a line of its own, its range recorded.
+        // A `match` statement (07, 005/03 R11), each arm a block.
+        static void _match_statement(_state_t *state, uint32_t depth)
+        {
+            PYCO_SCRIPT_UNUSED(_match(state, {.statement = true, .type = ir::TYPE_NONE, .depth = depth}, 2));
+            _count(state, construct_t::match_statement);
+        }
+
+        // An enum's local, changed by its mutable method, then read (005/03 R11): `l := value`, `l.next()`, then a new
+        // local of its integer, `v := U(l)`, which the rest of the block may read.
+        static void _enum_local(_state_t *state)
+        {
+            uint32_t enumeration = _below(state, state->enumerations.count);
+            const _enumeration_t enumerated = state->enumerations.data[enumeration];
+            uint32_t local = _name(state);
+            _write_name(state, "l_", local);
+            _write(state, " := ");
+            PYCO_SCRIPT_UNUSED(_enum_value(state, enumeration, 2));
+            _write(state, "\n");
+            _write_indent(state);
+            _write_name(state, "l_", local);
+            _write(state, ".next()\n");
+            _write_indent(state);
+            uint32_t number = _name(state);
+            _write_name(state, "v_", number);
+            _write(state, " := ");
+            _write(state, _type_name(state, enumerated.underlying));
+            _write(state, "(");
+            _write_name(state, "l_", local);
+            _write(state, ")");
+            _variable_t variable = {.number = number, .type = enumerated.underlying, .assignable = true};
+            state->kept = state->kept && core::push(&state->scope, variable);
+            _count_type(state, enumerated.underlying);
+            _count(state, construct_t::enum_mutable_call);
+            _count(state, construct_t::enum_conversion);
+        }
+
         static void _statement(_state_t *state, uint32_t depth)
         {
             _write_indent(state);
@@ -2065,6 +2432,14 @@ namespace pyco_script
             }
             else if (pick < 12 && _has(state, FEATURE_CALLS) && _call_statement(state))
             {
+            }
+            else if (pick < 13 && !deep && (_matches_here(state) || _enums_here(state)) && _below(state, 2) == 0)
+            {
+                _match_statement(state, depth);
+            }
+            else if (pick < 13 && _enums_here(state) && _below(state, 2) == 0)
+            {
+                _enum_local(state);
             }
             else if (pick < 14 && !deep && _has(state, FEATURE_BRANCHES))
             {
@@ -2502,6 +2877,85 @@ namespace pyco_script
             _write(state, "\n");
         }
 
+        // The root's enums, with FEATURE_ENUMS (005/03 R11): one to three, each of two to six cases over an integer
+        // type the mask allows, `int`'s unwritten one time in two, a case's value its position or, one time in three, a
+        // value above every position, so no two have one; then its plain method, `weight`, a match of `this` giving
+        // each case a small integer, and its mutable one, `next`, which moves `this` to the next case, the last to the
+        // first.
+        static void _write_enumerations(_state_t *state)
+        {
+            if (!_has(state, FEATURE_ENUMS))
+            {
+                return;
+            }
+            uint32_t count = 1 + _below(state, 3);
+            for (uint32_t index = 0; index < count && state->kept; index++)
+            {
+                _enumeration_t enumerated = {.number = _name(state), .underlying = _integer_type(state), .case_count = 2 + _below(state, _CASES_MOST - 1)};
+                _write_name(state, "e_", enumerated.number);
+                _write(state, " :: enum");
+                if (!ir::same(enumerated.underlying, ir::TYPE_INT32) || _below(state, 2) == 0)
+                {
+                    _write(state, " ");
+                    _write(state, _type_name(state, enumerated.underlying));
+                }
+                _write(state, " { ");
+                for (uint32_t at = 0; at < enumerated.case_count; at++)
+                {
+                    enumerated.cases[at] = _name(state);
+                    enumerated.values[at] = at;
+                    if (_below(state, 3) == 0)
+                    {
+                        uint64_t value = enumerated.case_count + _below(state, 90);
+                        bool taken = false;
+                        for (uint32_t other = 0; other < at; other++)
+                        {
+                            taken = taken || enumerated.values[other] == value;
+                        }
+                        enumerated.values[at] = taken ? at : value;
+                    }
+                    _write(state, at == 0 ? "" : ", ");
+                    _write_name(state, "c_", enumerated.cases[at]);
+                    if (enumerated.values[at] != at)
+                    {
+                        _write(state, " = ");
+                        _write_unsigned(state, enumerated.values[at]);
+                    }
+                }
+                _write(state, " }\n\n");
+                const char *underlying = _type_name(state, enumerated.underlying);
+                _write_name(state, "e_", enumerated.number);
+                _write(state, ".weight :: function() ");
+                _write(state, underlying);
+                _write(state, " {\n    return match this {\n");
+                for (uint32_t at = 0; at < enumerated.case_count; at++)
+                {
+                    _write(state, "        .");
+                    _write_name(state, "c_", enumerated.cases[at]);
+                    _write(state, " => ");
+                    _write_unsigned(state, 3 * at + 1);
+                    _write(state, "\n");
+                }
+                _write(state, "    }\n}\n\n");
+                _write_name(state, "e_", enumerated.number);
+                _write(state, ".next :: mutable function() {\n    this = match this {\n");
+                for (uint32_t at = 0; at < enumerated.case_count; at++)
+                {
+                    _write(state, "        .");
+                    _write_name(state, "c_", enumerated.cases[at]);
+                    _write(state, " => ");
+                    _write_case(state, enumerated, (at + 1) % enumerated.case_count);
+                    _write(state, "\n");
+                }
+                _write(state, "    }\n}\n\n");
+                state->kept = state->kept && core::push(&state->enumerations, enumerated);
+                _count(state, construct_t::enumeration);
+                _count(state, construct_t::method);
+                _count(state, construct_t::mutable_method);
+                _count(state, construct_t::match_expression);
+            }
+        }
+
         static void _write_structures(_state_t *state)
         {
             if (!_has(state, FEATURE_STRUCTS))
@@ -2548,6 +3002,7 @@ namespace pyco_script
             _write(state, modules > 0 ? "\n" : "");
             _write_constants(state, 0);
             _write_type_definitions(state);
+            _write_enumerations(state);
             _write_structures(state);
             uint32_t count = _has(state, FEATURE_CALLS) ? _below(state, state->options.function_most + 1) : 0;
             for (uint32_t index = 0; index < count && state->kept && !_spent(state); index++)
@@ -2825,6 +3280,7 @@ namespace pyco_script
                               .structures = {.allocator = allocator},
                               .distincts = {.allocator = allocator},
                               .aliases = {.allocator = allocator},
+                              .enumerations = {.allocator = allocator},
                               .labels = {.allocator = allocator},
                               .next_name = 0,
                               .loop_depth = 0,
@@ -2880,6 +3336,7 @@ namespace pyco_script
             core::destroy(&state.structures);
             core::destroy(&state.distincts);
             core::destroy(&state.aliases);
+            core::destroy(&state.enumerations);
             core::destroy(&state.labels);
             return state.kept;
         }

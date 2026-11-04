@@ -150,6 +150,12 @@ namespace pyco_script
             return _intern(table, type_kind_t::distinct, {.data = operands, .count = 2}, distinct) && _name(table, *distinct, name);
         }
 
+        bool intern_enumeration(type_table_t *table, uint32_t symbol, type_t underlying, core::string_view_t name, type_t *enumeration)
+        {
+            const uint32_t operands[] = {symbol, underlying._value};
+            return _intern(table, type_kind_t::enumeration, {.data = operands, .count = 2}, enumeration) && _name(table, *enumeration, name);
+        }
+
         type_kind_t kind_of(const type_table_t *table, type_t type)
         {
             return core::at(&table->rows, type._value).kind;
@@ -200,6 +206,35 @@ namespace pyco_script
             return type;
         }
 
+        bool is_enumeration(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::enumeration;
+        }
+
+        uint32_t enumeration_symbol(const type_table_t *table, type_t enumeration)
+        {
+            PYCO_SCRIPT_ASSERT(is_enumeration(table, enumeration), "an enum");
+            return _operand(table, enumeration, 0);
+        }
+
+        type_t enumeration_underlying(const type_table_t *table, type_t enumeration)
+        {
+            PYCO_SCRIPT_ASSERT(is_enumeration(table, enumeration), "an enum");
+            return {_operand(table, enumeration, 1)};
+        }
+
+        type_t lowered(const type_table_t *table, type_t type)
+        {
+            type = representation(table, type);
+            return is_enumeration(table, type) ? enumeration_underlying(table, type) : type;
+        }
+
+        type_t operand_representation(const type_table_t *table, type_t type)
+        {
+            type = representation(table, type);
+            return is_enumeration(table, type) ? TYPE_NONE : type;
+        }
+
         uint32_t parameter_count(const type_table_t *table, type_t signature)
         {
             PYCO_SCRIPT_ASSERT(kind_of(table, signature) == type_kind_t::signature, "a signature");
@@ -232,10 +267,12 @@ namespace pyco_script
             return {_operand(table, results, index)};
         }
 
-        // A predicate's handle, which is never a distinct type's (005/02 R4): the table is read only to check it.
+        // A predicate's handle, which is never a distinct type's (005/02 R4) or an enum's (005/03 R1): the table is
+        // read only to check it.
         static type_t _asked(const type_table_t *table, type_t type)
         {
             PYCO_SCRIPT_ASSERT(!is_distinct(table, type), "a distinct type's representation asked for before its kind");
+            PYCO_SCRIPT_ASSERT(!is_enumeration(table, type), "an enum asked for as a number: its underlying type is enumeration_underlying's");
             return type;
         }
 
@@ -303,6 +340,7 @@ namespace pyco_script
             case type_kind_t::results:
             case type_kind_t::structure:
             case type_kind_t::distinct:
+            case type_kind_t::enumeration:
                 return 0;
             }
             return 0;
@@ -347,6 +385,7 @@ namespace pyco_script
             case type_kind_t::results:
             case type_kind_t::structure:
             case type_kind_t::distinct:
+            case type_kind_t::enumeration:
                 return {};
             }
             return {};
@@ -386,7 +425,7 @@ namespace pyco_script
                 }
                 return written && core::append(out, core::text(")"));
             }
-            if (kind == type_kind_t::structure || kind == type_kind_t::distinct)
+            if (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration)
             {
                 return core::append(out, core::at(&table->names, type._value));
             }

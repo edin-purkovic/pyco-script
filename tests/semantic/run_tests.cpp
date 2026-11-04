@@ -195,6 +195,7 @@ static const test::case_t CASES[] = {
     {"rendering_scales_linearly", rendering_scales_linearly, true},
     {"struct_fields_scale_linearly", struct_fields_scale_linearly, true},
     {"struct_chains_scale_linearly", struct_chains_scale_linearly, true},
+    {"methods_scale_linearly", methods_scale_linearly, true},
     {"renames_reach_other_modules", renames_reach_other_modules},
     {"long_import_chains_resolve_on_their_own_stack", long_import_chains_resolve_on_their_own_stack},
     {"resolver_refusal_is_reported", resolver_refusal_is_reported},
@@ -221,6 +222,11 @@ static const test::case_t CASES[] = {
     {"fields_are_written_not_read", fields_are_written_not_read},
     {"public_faces_hold_exported_structs", public_faces_hold_exported_structs},
     {"struct_limits_are_reported", struct_limits_are_reported},
+    {"method_definitions_are_checked", method_definitions_are_checked},
+    {"this_is_checked_where_it_stands", this_is_checked_where_it_stands},
+    {"receivers_and_members_are_checked", receivers_and_members_are_checked},
+    {"receivers_are_exclusive", receivers_are_exclusive},
+    {"method_warnings_follow_r8", method_warnings_follow_r8},
 };
 
 int main(int argument_count, char **arguments)

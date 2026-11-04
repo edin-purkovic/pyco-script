@@ -565,8 +565,10 @@ namespace pyco_script
             diagnostics::report(checker->diagnostics, code_t::e0506, argument);
             const symbol_row_t &row = _row(checker, function);
             _context_t defined = _context(checker, row.file);
-            uint32_t parameters = syntax::child(defined.tree, row.node, _past_annotations(checker, defined, row.node) + 1);
-            uint32_t parameter = syntax::child(defined.tree, parameters, index);
+            // A method's parameters follow its type's name and its own, and its receiver, parameter 0, is none of them.
+            bool method = row.kind == symbol_kind_t::method;
+            uint32_t parameters = syntax::child(defined.tree, row.node, _past_annotations(checker, defined, row.node) + (method ? 2 : 1));
+            uint32_t parameter = syntax::child(defined.tree, parameters, method ? index - 1 : index);
             core::string_builder_t *label = _scratch(checker);
             if (!core::append(label, core::text("this parameter takes `")) || !append_type_name(label, &checker->model->types, type) || !core::append(label, core::text("`")))
             {
@@ -623,11 +625,26 @@ namespace pyco_script
                 }
                 name = syntax::child(context.tree, node, 0);
             }
-            if (_kind(context, name) != syntax::node_kind_t::name)
+            symbol_t symbol = _base_variable(checker, context, name);
+            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable ? symbol : symbol_t{0};
+        }
+
+        // The variable a method's receiver starts at (02 R3): postfix `node`'s base, when the suffixes before
+        // `suffixes` are each a field's plain selector; 0 for a temporary, a call's result or anything no path reaches.
+        static symbol_t _prefix_variable(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t suffixes)
+        {
+            for (uint32_t index = 1; index < suffixes; index++)
             {
-                return {0};
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                bool plain = _kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot;
+                symbol_t field = plain ? core::at(&context.side->symbols, suffix) : symbol_t{0};
+                if (field._value == 0 || _row(checker, field).kind != symbol_kind_t::field)
+                {
+                    return {0};
+                }
             }
-            symbol_t symbol = _lookup(checker, context, _name(context, name));
+            symbol_t symbol = _base_variable(checker, context, syntax::child(context.tree, node, 0));
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
             return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable ? symbol : symbol_t{0};
         }
@@ -645,6 +662,24 @@ namespace pyco_script
             _held_t path = {.variable = variable, .first_field = checker->held_fields.count, .field_count = 0, .node = node, .serial = serial, .mutable_reference = mutable_reference, .previous = 0};
             uint32_t count = _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, node) : 0;
             for (uint32_t index = 1; index < count; index++)
+            {
+                symbol_t field = core::at(&context.side->symbols, syntax::child(context.tree, node, index));
+                if (!core::push(&checker->held_fields, field._value != 0 ? field_index(checker->model, field) : UINT32_MAX))
+                {
+                    _refused(checker);
+                }
+                path.field_count++;
+            }
+            return path;
+        }
+
+        // A receiver's held form (02 R3): the path of postfix `node`'s base and its first `suffixes - 1` selectors,
+        // labelled at the base.
+        static _held_t _held_receiver(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t suffixes, symbol_t variable, uint32_t serial, bool mutable_reference)
+        {
+            uint32_t base = syntax::child(context.tree, node, 0);
+            _held_t path = {.variable = variable, .first_field = checker->held_fields.count, .field_count = 0, .node = base, .serial = serial, .mutable_reference = mutable_reference, .previous = 0};
+            for (uint32_t index = 1; index < suffixes; index++)
             {
                 symbol_t field = core::at(&context.side->symbols, syntax::child(context.tree, node, index));
                 if (!core::push(&checker->held_fields, field._value != 0 ? field_index(checker->model, field) : UINT32_MAX))
@@ -784,17 +819,29 @@ namespace pyco_script
             return _exclusive(checker, context, serial, _held(checker, context, inner, variable, serial, true));
         }
 
-        // A call of a script function (05 "Calls", D15): its arguments' count (E0505, labelled at the definition), each
-        // one's type (E0506, labelled at the parameter) and mode, and its result: one type, or a `results` type for
-        // none or several, which only a statement, a discard, a destructuring or a forwarding `return` takes (E0514).
-        PYCO_SCRIPT_NOINLINE static _operand_t _script_call(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t arguments, source::range_t call)
+        // A method call's receiver (02 R3): the path a postfix's base and its selectors before the method's make, held
+        // for the call as a `&mutable` argument for a mutable method and a `&` one for a plain method. Its variable is
+        // 0 for a temporary, which holds nothing.
+        struct _receiver_path_t
         {
-            _record_resolution(context, arguments, resolution_t::call);
+            uint32_t node;     // the postfix
+            uint32_t suffixes; // the method's selector's place in it
+            symbol_t variable;
+            bool mutable_reference;
+        };
+
+        // The arguments of a call of a script function or method (05 "Calls", D15): their count (E0505, labelled at the
+        // definition), each one's type (E0506, labelled at the parameter) and mode, and the call's result: one type, or
+        // a `results` type for none or several, which only a statement, a discard, a destructuring or a forwarding
+        // `return` takes (E0514). A method's receiver is its parameter 0, held before the arguments.
+        PYCO_SCRIPT_NOINLINE static _operand_t _arguments_of(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t arguments, source::range_t call, const _receiver_path_t *receiver)
+        {
             const symbol_row_t row = _row(checker, function);
             uint32_t count = syntax::child_count(context.tree, arguments);
             const type_table_t *types = &checker->model->types;
+            uint32_t skipped = receiver ? 1 : 0;
             bool known = !same(row.type, TYPE_ERROR) && !(row.flags & SYMBOL_ERRONEOUS);
-            if (!known || count != parameter_count(types, row.type))
+            if (!known || count + skipped != parameter_count(types, row.type))
             {
                 // Each argument checked as a value, its marker whatever its parameter would have wanted.
                 for (uint32_t index = 0; index < count; index++)
@@ -818,9 +865,14 @@ namespace pyco_script
             uint32_t first_held = checker->held.count;
             uint32_t first_field = checker->held_fields.count;
             bool failed = false;
-            for (uint32_t index = 0; index < count; index++)
+            if (receiver && receiver->variable._value != 0)
             {
-                uint32_t argument = syntax::child(context.tree, arguments, index);
+                failed = !_exclusive(checker, context, serial, _held_receiver(checker, context, receiver->node, receiver->suffixes, receiver->variable, serial, receiver->mutable_reference));
+            }
+            for (uint32_t written = 0; written < count; written++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, written);
+                uint32_t index = written + skipped;
                 type_t type = parameter_type(types, row.type, index);
                 parameter_mode_t mode = parameter_mode(types, row.type, index);
                 if (_kind(context, argument) == syntax::node_kind_t::named_argument)
@@ -842,6 +894,13 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             return {.type = result_type(types, row.type), .value = {0}};
+        }
+
+        // A call of a script function (05 "Calls", D15).
+        PYCO_SCRIPT_NOINLINE static _operand_t _script_call(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t arguments, source::range_t call)
+        {
+            _record_resolution(context, arguments, resolution_t::call);
+            return _arguments_of(checker, context, function, arguments, call, nullptr);
         }
 
         // `assert(condition)` and `assert(condition, message)` (04): the condition a `bool` (E0401, with its fix, 05
@@ -957,8 +1016,8 @@ namespace pyco_script
             return _built_in_call(checker, context, built_in, first_suffix, _through(context, node, callee));
         }
 
-        // The arguments and indices of the suffixes from `first` on, after one beyond the subset: each an expression in
-        // its own right, checked with no expected type (05 R9).
+        // The arguments, indices and slice bounds of the suffixes from `first` on, after one beyond the subset: each
+        // an expression in its own right, checked with no expected type (05 R9).
         PYCO_SCRIPT_NOINLINE static void _suffix_parts(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t first)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -966,7 +1025,7 @@ namespace pyco_script
             {
                 uint32_t suffix = syntax::child(context.tree, node, index);
                 syntax::node_kind_t kind = _kind(context, suffix);
-                uint32_t parts = kind == syntax::node_kind_t::arguments || kind == syntax::node_kind_t::bracket ? syntax::child_count(context.tree, suffix) : 0;
+                uint32_t parts = kind == syntax::node_kind_t::arguments || kind == syntax::node_kind_t::bracket || kind == syntax::node_kind_t::slice ? syntax::child_count(context.tree, suffix) : 0;
                 for (uint32_t part = 0; part < parts; part++)
                 {
                     uint32_t argument = syntax::child(context.tree, suffix, part);
@@ -1004,8 +1063,43 @@ namespace pyco_script
             return {.type = row.type, .value = folded};
         }
 
-        // What follows a value, from suffix `next` on: a struct's fields, and nothing else of a scalar's, which has no
-        // fields, methods or elements and is not a function.
+        // A method's call (06 "Methods"): its selector at suffix `index` of `node`, its arguments after it, the value
+        // before the selector its receiver. A mutable method's receiver must be assignable (E0609 at it, R2), and is
+        // written there, never used (02 R8); both kinds hold its path for E0511 (R3).
+        PYCO_SCRIPT_NOINLINE static _operand_t _method_call(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, symbol_t method)
+        {
+            uint32_t suffix = syntax::child(context.tree, node, index);
+            uint32_t arguments = syntax::child(context.tree, node, index + 1);
+            _record_symbol(context, suffix, method);
+            _record_resolution(context, arguments, resolution_t::method_call);
+            _use(checker, method);
+            bool mutable_method = _row(checker, method).flags & SYMBOL_MUTABLE;
+            symbol_t variable = _prefix_variable(checker, context, node, index);
+            if (mutable_method && (variable._value == 0 || !_writable(checker, variable)))
+            {
+                source::range_t receiver = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
+                diagnostics::report(checker->diagnostics, code_t::e0609, receiver);
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            if (mutable_method)
+            {
+                // The base's read, counted as it was checked, is taken back: the receiver is written (05 R5).
+                symbol_row_t &row = _row(checker, variable);
+                row.uses -= row.uses > 0 ? 1 : 0;
+                row.writes++;
+            }
+            _receiver_path_t receiver = {.node = node, .suffixes = index, .variable = variable, .mutable_reference = mutable_method};
+            _operand_t result = _arguments_of(checker, context, method, arguments, _through(context, node, index + 1), &receiver);
+            if (same(result.type, TYPE_ERROR))
+            {
+                _suffix_parts(checker, context, node, index + 2);
+            }
+            return result;
+        }
+
+        // What follows a value, from suffix `next` on: a struct's fields and methods, and nothing of a scalar's, which
+        // has no fields, methods or elements and is not a function.
         PYCO_SCRIPT_NOINLINE static _operand_t _value_suffixes(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t next, _operand_t value)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -1019,14 +1113,34 @@ namespace pyco_script
                     return ERROR_OPERAND;
                 case syntax::node_kind_t::selector:
                 {
-                    // A field (06), or a method when it is called, stage 02's; `?.` is 08's.
+                    // A field (06), or a method when it is called; `?.` is 08's.
                     bool optional = syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::question_dot;
                     bool called = index + 1 < count && _kind(context, syntax::child(context.tree, node, index + 1)) == syntax::node_kind_t::arguments;
-                    if (optional || (called && is_structure(&checker->model->types, value.type)))
+                    if (optional)
                     {
-                        _unsupported(checker, optional ? feature_t::optionals : feature_t::methods, context.file, _range(context, suffix));
+                        _unsupported(checker, feature_t::optionals, context.file, _range(context, suffix));
                         _suffix_parts(checker, context, node, index + 1);
                         return ERROR_OPERAND;
+                    }
+                    symbol_t member = {0};
+                    if (is_structure(&checker->model->types, value.type))
+                    {
+                        core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, suffix).last_token).payload};
+                        member = _member(checker, _structure_of(checker, value.type), name);
+                    }
+                    if (member._value != 0 && _row(checker, member).kind == symbol_kind_t::method)
+                    {
+                        if (!called)
+                        {
+                            // A method as a value (12): M4b's.
+                            _unsupported(checker, feature_t::function_values, context.file, _range(context, suffix));
+                            _suffix_parts(checker, context, node, index + 1);
+                            return ERROR_OPERAND;
+                        }
+                        // Its parts and the suffixes after it are checked even when it fails.
+                        value = _method_call(checker, context, node, index, member);
+                        index++; // its arguments
+                        break;
                     }
                     value = _field_read(checker, context, suffix, value);
                     if (same(value.type, TYPE_ERROR))
@@ -1036,10 +1150,17 @@ namespace pyco_script
                     break;
                 }
                 case syntax::node_kind_t::bracket:
+                case syntax::node_kind_t::slice:
+                    // An element or a slice (09, and 10's of a string): M4's arrays.
                     _unsupported(checker, feature_t::arrays, context.file, _range(context, suffix));
                     _suffix_parts(checker, context, node, index);
                     return ERROR_OPERAND;
+                case syntax::node_kind_t::error:
+                    return ERROR_OPERAND; // the parser's, which it reported (`x[1 .. 2]`'s E0410)
                 default:
+                    // Every suffix the parser makes is above, so a new kind fails here, never as an error unreported
+                    // (AQ89: a slice fell here).
+                    PYCO_SCRIPT_ASSERT(false, "a suffix the parser makes");
                     return ERROR_OPERAND;
                 }
             }
@@ -1114,6 +1235,18 @@ namespace pyco_script
             else if (callee == 2)
             {
                 value = _symbol_operand(checker, context, callee_node, symbol);
+            }
+            else if (kind == symbol_kind_t::structure && syntax::child_count(context.tree, node) > 2 && _kind(context, syntax::child(context.tree, node, 1)) == syntax::node_kind_t::selector &&
+                     _kind(context, syntax::child(context.tree, node, 2)) == syntax::node_kind_t::arguments)
+            {
+                // `counter.zero()`: a function of a type, which this version has not (06, 02 R1). E0607, without its
+                // fix: `counter{}.zero()` would call a method on a default value, which the source did not ask.
+                _use(checker, symbol);
+                _record_symbol(context, operand_node, symbol);
+                diagnostics::report(checker->diagnostics, code_t::e0607, _range(context, operand_node));
+                diagnostics::note(checker->diagnostics, core::text("a type has no functions of its own in this version: a plain function does that"));
+                _suffix_parts(checker, context, node, 1);
+                return ERROR_OPERAND;
             }
             else
             {

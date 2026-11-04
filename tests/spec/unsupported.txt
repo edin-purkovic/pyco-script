@@ -41,14 +41,6 @@
 06-structs-and-methods.md#struct-definitions 24fb3a94770e0a24 compile_time_calls
 06-structs-and-methods.md#struct-definitions 32d43e8991275f3e optionals
 06-structs-and-methods.md#default-values 10e6fdb600cd9855 arrays
-06-structs-and-methods.md#methods 558a3851d4defdac methods
-06-structs-and-methods.md#methods e5e4a639c97783d2 methods
-06-structs-and-methods.md#methods 172e18dee135ea0a methods
-06-structs-and-methods.md#methods bfa7f77ace952ed6 methods
-06-structs-and-methods.md#methods 8a9611dd2b21b908 methods
-06-structs-and-methods.md#methods 43bb1924c50b9c62 methods
-06-structs-and-methods.md#methods 588a0e36fbe9b004 methods
-06-structs-and-methods.md#methods 60f767f45e4dd7c4 methods
 07-enums-and-match.md#enum-definitions baad42a19fec3ea9 enums
 07-enums-and-match.md#enum-definitions d41e23f4f2783f6f enums
 07-enums-and-match.md#enum-definitions 5e6ca30ba54e537e enums
@@ -79,7 +71,7 @@
 08-optionals-and-results.md#getting-the-value-out eda83032df21ad86 strings
 08-optionals-and-results.md#getting-the-value-out ed6007c54058b4b2 optionals
 08-optionals-and-results.md#getting-the-value-out f41145648ae0f208 optionals
-08-optionals-and-results.md#getting-the-value-out 6778ce8e5886bd1f methods
+08-optionals-and-results.md#getting-the-value-out 6778ce8e5886bd1f optionals
 08-optionals-and-results.md#getting-the-value-out b2b9a2e5d7bd38ac optionals
 08-optionals-and-results.md#getting-the-value-out 8c3d0515a19b9145 enums
 08-optionals-and-results.md#getting-the-value-out 0814040b89cb893b optionals
@@ -146,7 +138,7 @@
 12-functions-as-parameters.md#non-escaping dc34742d8bafcc52 function_values
 12-functions-as-parameters.md#non-escaping b027bd2ad4744c1e function_values
 12-functions-as-parameters.md#non-escaping b37d664ab102eebe function_values
-12-functions-as-parameters.md#non-escaping 1717aab7f4a33f19 methods
+12-functions-as-parameters.md#non-escaping 1717aab7f4a33f19 function_values
 12-functions-as-parameters.md#non-escaping 0712acc1f7c749a7 function_values
 12-functions-as-parameters.md#non-escaping f9b639f0e03e5fdb maps
 13-interfaces.md#interface-values 786b3ad940a2b8d1 interfaces
@@ -185,10 +177,8 @@
 17-modules.md#export 3887bb8490390200 enums
 17-modules.md#export c47498818848aa56 enums
 17-modules.md#export d7e115c57d63542a interfaces
-17-modules.md#export ea06e1aab308f43e methods
-17-modules.md#modules-together 70c9700abc9d82f6 methods
+17-modules.md#modules-together 70c9700abc9d82f6 arrays
 17-modules.md#modules-together 6b5f35a5846e7fbd interfaces
-17-modules.md#modules-together 927b6e03744614b0 methods
 18-compile-time-evaluation.md#constant-expressions f5bd7e6a2fe92db5 strings
 18-compile-time-evaluation.md#calls-at-compile-time d0208a0e8853d257 arrays
 18-compile-time-evaluation.md#calls-at-compile-time cbdace4f477a9ea6 arrays
@@ -235,7 +225,6 @@
 20-the-host.md#entry-points a1056ded3b7fa85f generics
 20-the-host.md#entry-points 806eccb6eeb46c17 annotations
 20-the-host.md#batches 4a37fd620129453c host_modules
-20-the-host.md#state 43e865730f9ac092 methods
 21-math.md#scalars-and-vectors 233cc4a93e267d87 math_module
 21-math.md#scalars-and-vectors 33f09f0eeee20e86 math_module
 21-math.md#scalars-and-vectors 2d8ac7b60caf0cc2 math_module

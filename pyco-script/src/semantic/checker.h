@@ -250,8 +250,10 @@ namespace pyco_script
             core::array_t<_held_t> held;                    // the open calls' paths passed by reference, in argument order
             core::array_t<uint32_t> held_fields;            // their fields, each path's a run
             core::hash_map_t<uint32_t, uint32_t> held_last; // a variable's last held path, plus 1
-            core::hash_map_t<uint64_t, symbol_t> fields;    // a struct's symbol and a field's name to the field (005/01 R1)
-            core::hash_map_t<uint64_t, bool> method_types;  // a module and a type's name that a method definition names
+            core::hash_map_t<uint64_t, symbol_t> members;   // a type's symbol and a member's name to the field or method (005/01 R1, 02 R1)
+            core::array_t<uint64_t> method_items;           // each method definition, its file and its node, in path and source order
+            core::hash_map_t<uint32_t, uint32_t> last_method; // a type's symbol to its last method's, for E0604's nearest member
+            core::hash_map_t<uint32_t, uint32_t> earlier_method; // a method's symbol to its type's method before it
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -321,6 +323,12 @@ namespace pyco_script
         // The symbol a scope holds for a name where `context` sees it: its body's names, the file's imports, the
         // module's scope, then the universe.
         symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name);
+        // The receiver `this` names in the body being checked, or 0 outside a method's body or in a constant there.
+        symbol_t _receiver(const _checker_t *checker, const _context_t &context);
+        // `this` as an expression (06): the receiver, E0613 outside a method, E0209 in a constant inside one (02 R13).
+        _operand_t _this(_checker_t *checker, const _context_t &context, uint32_t node);
+        // The variable a path's base names: a name's symbol, past an import, or `this`'s receiver; 0 for anything else.
+        symbol_t _base_variable(_checker_t *checker, const _context_t &context, uint32_t node);
         // What a symbol a scope holds means: an imported name the definition it names; anything else, an imported name
         // in error among them, itself.
         symbol_t _meaning(const _checker_t *checker, symbol_t symbol);
@@ -372,14 +380,14 @@ namespace pyco_script
         bool _denotes_type(_checker_t *checker, const _context_t &context, uint32_t right);
         // The type of a call that returns nothing: no results.
         type_t _no_results(_checker_t *checker);
+        // A type's member of `name`, a field or a method, or 0: one lookup (005/01 R1, 02 R1).
+        symbol_t _member(const _checker_t *checker, symbol_t type, core::name_t name);
         // A struct's field of `name`, or 0: one lookup (005/01 R1).
         symbol_t _field(const _checker_t *checker, symbol_t structure, core::name_t name);
         // The struct a struct type's symbol is.
         symbol_t _structure_of(const _checker_t *checker, type_t type);
-        // E0604 at `range` for `name`, which `type` does not have, with a note naming its nearest field, if any.
+        // E0604 at `range` for `name`, which `type` does not have, with a note naming its nearest member, if any.
         void _no_member(_checker_t *checker, uint32_t file, type_t type, core::string_view_t name, source::range_t range);
-        // Whether a struct has a method definition, stage 02's: a name it does not have as a field may be a method.
-        bool _has_methods(const _checker_t *checker, symbol_t structure);
         // A field's default's node, or 0 when it has none.
         uint32_t _default_node(const _checker_t *checker, symbol_t field);
 

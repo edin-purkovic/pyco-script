@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 # tools/verification/long_fuzzes.py: the long fuzzes, results-only, sharing the machine within 10 processes running
 # inputs (CLAUDE.md, the amendment of 2026-10-28):
-# - `standing`: the five standing fuzzes on sanitize, each as four processes of 125,000 on fresh seeds (checker, IR,
-#   bytecode, generator, API);
+# - `standing`: the five standing fuzzes on sanitize, each 500,000 on fresh seeds (checker, IR, bytecode, generator,
+#   API): four processes of 125,000, the generator sixteen of 31,250, four at a time (AQ77: ASan's stack depot and
+#   quarantine grow its processes about 18 KB an input, so 31,250 keeps each near 1.1 GB, with full stacks);
 # - `release`: R3's seven on release, each a fixed 2,000,000 as four processes of 500,000;
 # - `long`: then the coverage targets' long runs (coverage_long_runs.sh: blocks 4 x 54,000,000, then sources
 #   4 x 3,150,000, one target at a time, at the bounds compiled in, tests/spec/cases.h).
-# A group of four starts only while at most 6 Pyco Script test processes run on the machine (both sessions' and any
+# A group's four start only while at most 6 Pyco Script test processes run on the machine (both sessions' and any
 # other Pyco Script run's), the long runs' four likewise, so no more than 10 run inputs; groups run in the order above.
+# Each four, and the long runs, start only at memory pressure level 1 with swap not grown across two readings a minute
+# apart (CLAUDE.md, the second amendment of 2026-11-03), each wait said. A group of more than four takes the gate again
+# for each four, so another group's four may start between them (e1a56b7's run: the sanitize API's and the release
+# groups after the sanitize generator's first four); every four still runs, and the order changes no result.
 # Swap and free pages logged at the start and the end of the whole run and of each group; a hang or a limit hit while
 # sharing is rerun alone before it is called a finding. Every process is run by fuzz_run.py (lldb, its own session, a
 # time limit, survivors killed by their whole command line, its own log); the long runs by coverage_long_runs.sh. The
@@ -71,24 +76,43 @@ def flight(add=(), remove=()):
 
 gate = threading.Lock()
 
-def wait_for(room):
+def _pressure():
+    level = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
+    used = re.search(r"used = ([0-9.]+)M", subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout)
+    return level, float(used.group(1)) if used else 0.0
+
+def wait_for(room, what):
     while running() > LIMIT - room:
         time.sleep(10)
+    _, before = _pressure()
+    waited = 0
+    while True:
+        time.sleep(60)
+        level, now = _pressure()
+        if level == "1" and now <= before:
+            return
+        if waited % 5 == 0:
+            say(f"{what} waits: pressure level {level}, swap {before:.0f} then {now:.0f} MB")
+        waited += 1
+        before = now
 
-def four(preset, suite, case, count, limit):
-    paths = [os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in range(4)]
-    with gate:
-        wait_for(4)
-        flight(add=paths)
-        say(f"{preset} {case}: four processes of {count} begin; {running()} Pyco Script processes running before; {memory()}")
-        processes = []
-        for path in paths:
-            seed = int.from_bytes(os.urandom(4), "little")
-            processes.append(subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), path, f"--seed={seed}"], stdin=subprocess.DEVNULL))
-        time.sleep(20)  # until their binaries show, so the next gate counts them
-    for process in processes:
-        process.wait()
-    flight(remove=paths)
+def group(preset, suite, case, count, limit, processes=4):
+    # The group's processes four at a time, each four behind the gate.
+    paths = [os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in range(processes)]
+    for first in range(0, processes, 4):
+        four = paths[first:first + 4]
+        with gate:
+            wait_for(len(four), f"{preset} {case}")
+            flight(add=four)
+            say(f"{preset} {case}: processes {first} to {first + len(four) - 1} of {processes}, each of {count}, begin; {running()} Pyco Script processes running before; {memory()}")
+            running_now = []
+            for path in four:
+                seed = int.from_bytes(os.urandom(4), "little")
+                running_now.append(subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), path, f"--seed={seed}"], stdin=subprocess.DEVNULL))
+            time.sleep(20)  # until their binaries show, so the next gate counts them
+        for process in running_now:
+            process.wait()
+        flight(remove=four)
     for k, path in enumerate(paths):
         text = open(path, encoding="utf-8", errors="replace").read()
         # Its end, not its start: the summary, any failure, a stop, a hang or a limit, and the runner's last line.
@@ -101,9 +125,9 @@ def main():
     say(f"RUN BEGINS: the long fuzzes ({', '.join(which)}), sharing within {LIMIT} processes; this log; crash reports before: {reports()}; {memory()}")
     threads = []
     if "standing" in which:
-        threads += [threading.Thread(target=four, args=("sanitize", suite, case, 125000, 3600)) for suite, case in STANDING]
+        threads += [threading.Thread(target=group, args=("sanitize", suite, case) + ((31250, 3600, 16) if case == "generated_programs_run_alike" else (125000, 3600))) for suite, case in STANDING]
     if "release" in which:
-        threads += [threading.Thread(target=four, args=("release", suite, case, 500000, 7200)) for suite, case in RELEASE]
+        threads += [threading.Thread(target=group, args=("release", suite, case, 500000, 7200)) for suite, case in RELEASE]
     for thread in threads:
         thread.start()
         time.sleep(1)
@@ -111,7 +135,7 @@ def main():
         thread.join()
     if "long" in which:
         with gate:
-            wait_for(4)
+            wait_for(4, "the coverage long runs")
             say(f"the coverage long runs begin (coverage_long_runs.sh, its own log long/step2.log); {running()} Pyco Script processes running before; {memory()}")
             flight(add=[os.path.join(LOGS, "step2.log")])
         subprocess.run(["bash", LONG_RUNS, LOGS, "54000000", "3150000", os.path.join(S, "runs_in_flight.txt")], stdin=subprocess.DEVNULL)

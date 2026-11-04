@@ -171,6 +171,11 @@ def build_row_runs(key):
 # `workers:<n>`: how many worker processes a pass, a column or record mode runs, 3 unless given: each builds at -j 4
 # and counts as one heavy run under the machine's shared count (CLAUDE.md, the amendment of 2026-11-03).
 WORKERS = next((int(argument[8:]) for argument in sys.argv[3:] if argument.startswith("workers:")), 3)
+# `held:<j>` (AQ84): of the WORKERS, those from j on start held, each joining a pass or a column only once the file
+# `join_<k>` is in the scratch directory, made by hand on the other projects' word that a slot is free (`touch`), and
+# then as `joined` lets it; a held worker that never joins writes an empty result. The main reads each worker's file
+# that exists, so a resume with more workers than pass 1 had reads the files pass 1 left.
+HELD = next((int(argument[5:]) for argument in sys.argv[3:] if argument.startswith("held:")), WORKERS)
 # The scratch directory made before its log opens, so a fresh one is no FileNotFoundError (AQ70).
 os.makedirs(scratch, exist_ok=True)
 log_path = os.path.join(scratch, "reversions.log")
@@ -208,9 +213,19 @@ def _left(phase, keys):
 
 def joined(k, phase, keys):
     # Whether worker k may take rows now: at once for worker 0; for another, once the machine allows it, or never when
-    # the others have claimed every row.
+    # the others have claimed every row. A held worker (AQ84) waits first for its join file, said once.
     if k == 0:
         return True
+    if k >= HELD:
+        said = False
+        while _left(phase, keys) and not os.path.exists(os.path.join(scratch, f"join_{k}")):
+            if not said:
+                say(f"held: joins once join_{k} is made")
+                said = True
+            time.sleep(30)
+        if not _left(phase, keys):
+            return False
+        say(f"join_{k} is made")
     level, before = _pressure()
     waited = 0
     while _left(phase, keys):
@@ -600,7 +615,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_01_3.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_02_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -851,12 +866,9 @@ def main():
     say(f"RUN BEGINS: the reversion table ({os.path.relpath(ROWS_FILE, HERE)}{', the selection ' + selection_path if SELECTION else ''}), and the generator's column, two passes and the fuzz column, {WORKERS} workers in pass 1 and the column, every suite with --seed={SEED}; this log" + (" (a trial: pass 1 alone)" if trial else "") + (" (resumed after pass 1, whose main process stopped)" if resume else "") + (" (the fuzz column carried)" if nofuzz else "") + (f" ({only[5:].count(',') + 1} rows named)" if only else "") + (f" (the passes on {','.join(suites)} alone)" if suites else ""))
     say(f"the preflight: {' '.join(preflight)}")
     say(f"crash reports before: {reports()}")
-    for key, reason in RETIRED.items():
-        say(f"RETIRED {key}: {reason}")
-    for key, reason in WITHDRAWN.items():
-        say(f"WITHDRAWN {key}: {reason}")
     # The rows defined once before any worker starts, so a fault in them (a key defined twice) stops the table here,
-    # said, and not in each worker; then forgotten, since the main defines them again after pass 1.
+    # said, and not in each worker; then forgotten, since the main defines them again after pass 1. The retired and
+    # withdrawn rows are said after, since a rows file retires rows of its own (AQ86: 01-3's CQ1).
     here = os.getcwd()
     os.chdir(source)
     try:
@@ -865,6 +877,10 @@ def main():
         say(f"the rows do not load: {fault}")
         say("RUN ENDED")
         raise
+    for key, reason in RETIRED.items():
+        say(f"RETIRED {key}: {reason}")
+    for key, reason in WITHDRAWN.items():
+        say(f"WITHDRAWN {key}: {reason}")
     if SELECTION:
         chosen, reasons, sampled = choose(ROWS)
         say(f"the passes' rows: {len(chosen)} of {len(ROWS)}; the rest carry, as the last tables gave them ({', '.join(LAST_TABLES)})")
@@ -896,6 +912,9 @@ def main():
             say(f"worker {k} ended with status {process.returncode}: {lines[-1] if lines else ''}")
     first = {}
     for k in range(WORKERS):
+        # A held worker that never joined, or one the resume does not have, left no file (AQ84).
+        if not os.path.exists(os.path.join(scratch, f"pass1_{k}.jsonl")):
+            continue
         for line in open(os.path.join(scratch, f"pass1_{k}.jsonl")):
             record = json.loads(line)
             if "base" in record:

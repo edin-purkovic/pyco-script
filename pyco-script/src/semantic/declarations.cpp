@@ -93,6 +93,44 @@ namespace pyco_script
             return found ? *found : symbol_t{0};
         }
 
+        symbol_t _receiver(const _checker_t *checker, const _context_t &context)
+        {
+            symbol_t method = context.body ? context.body->function : symbol_t{0};
+            bool in_method = method._value != 0 && core::at(&checker->model->symbols, method._value).kind == symbol_kind_t::method;
+            return in_method && !context.requires_constant ? symbol_t{method._value + 1} : symbol_t{0};
+        }
+
+        _operand_t _this(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            source::range_t range = _range(context, node);
+            symbol_t method = context.body ? context.body->function : symbol_t{0};
+            if (method._value == 0 || _row(checker, method).kind != symbol_kind_t::method)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0613, range);
+                return ERROR_OPERAND;
+            }
+            if (context.requires_constant)
+            {
+                // A constant in the method's body: `this` is no constant expression (02), as a parameter is not.
+                diagnostics::report(checker->diagnostics, code_t::e0209, range);
+                return ERROR_OPERAND;
+            }
+            symbol_t receiver = {method._value + 1};
+            _record_symbol(context, node, receiver);
+            _use(checker, receiver);
+            const symbol_row_t &row = _row(checker, receiver);
+            return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = {0}};
+        }
+
+        symbol_t _base_variable(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            if (_kind(context, node) == syntax::node_kind_t::receiver)
+            {
+                return _receiver(checker, context);
+            }
+            return _kind(context, node) == syntax::node_kind_t::name ? _meaning(checker, _lookup(checker, context, _name(context, node))) : symbol_t{0};
+        }
+
         symbol_t _meaning(const _checker_t *checker, symbol_t symbol)
         {
             if (symbol._value == 0)
@@ -480,7 +518,7 @@ namespace pyco_script
         {
             symbol_row_t &row = _row(checker, symbol);
             row.uses++;
-            bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure;
+            bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::method;
             if (definition && !core::push(&checker->definition_uses, {.from = checker->owner, .to = symbol}))
             {
                 _refused(checker);
@@ -534,26 +572,26 @@ namespace pyco_script
             return index;
         }
 
-        static uint64_t _field_key(symbol_t structure, core::name_t name)
+        static uint64_t _member_key(symbol_t type, core::name_t name)
         {
-            return (static_cast<uint64_t>(structure._value) << 32) | name._value;
+            return (static_cast<uint64_t>(type._value) << 32) | name._value;
+        }
+
+        symbol_t _member(const _checker_t *checker, symbol_t type, core::name_t name)
+        {
+            const symbol_t *found = core::find(&checker->members, _member_key(type, name));
+            return found ? *found : symbol_t{0};
         }
 
         symbol_t _field(const _checker_t *checker, symbol_t structure, core::name_t name)
         {
-            const symbol_t *found = core::find(&checker->fields, _field_key(structure, name));
-            return found ? *found : symbol_t{0};
+            symbol_t found = _member(checker, structure, name);
+            return found._value != 0 && core::at(&checker->model->symbols, found._value).kind == symbol_kind_t::field ? found : symbol_t{0};
         }
 
         symbol_t _structure_of(const _checker_t *checker, type_t type)
         {
             return {structure_symbol(&checker->model->types, type)};
-        }
-
-        bool _has_methods(const _checker_t *checker, symbol_t structure)
-        {
-            const symbol_row_t &row = core::at(&checker->model->symbols, structure._value);
-            return core::find(&checker->method_types, (static_cast<uint64_t>(row.module) << 32) | row.name._value) != nullptr;
         }
 
         uint32_t _default_node(const _checker_t *checker, symbol_t field)
@@ -596,49 +634,61 @@ namespace pyco_script
             return previous[second.length];
         }
 
+        // The member nearer to `name` of `member` and `*nearest`, at the distance `*least`: the first of the nearest
+        // in the walk's order. False when the allocator refuses.
+        static bool _nearer(_checker_t *checker, core::string_view_t name, symbol_t member, core::array_t<uint32_t> *rows, symbol_t *nearest, uint32_t *least)
+        {
+            core::string_view_t written = core::text_of(checker->interner, _row(checker, member).name);
+            if (!core::resize(rows, (written.length + 1) * 2))
+            {
+                _refused(checker);
+                return false;
+            }
+            uint32_t distance = _distance(name, written, rows->data, rows->data + written.length + 1);
+            if (distance < *least)
+            {
+                *least = distance;
+                *nearest = member;
+            }
+            return true;
+        }
+
         void _no_member(_checker_t *checker, uint32_t file, type_t type, core::string_view_t name, source::range_t range)
         {
-            if (is_structure(&checker->model->types, type) && _has_methods(checker, _structure_of(checker, type)))
-            {
-                // It may name a method, which stage 02 brings: no member's error before then.
-                _unsupported(checker, feature_t::methods, file, range);
-                return;
-            }
+            PYCO_SCRIPT_UNUSED(file);
             diagnostics::report(checker->diagnostics, code_t::e0604, range, name);
             if (!is_structure(&checker->model->types, type))
             {
                 return;
             }
-            // The nearest field by edit distance, the first of the nearest in declaration order: a walk made only when
-            // the error is reported (005/01 R1), each comparison of two names' lengths.
+            // The nearest member by edit distance: the fields in declaration order, then the methods from the type's
+            // last back, the first of the nearest kept. A walk made only when the error is reported (005/01 R1, 02
+            // R1), each comparison of two names' lengths.
             symbol_t structure = _structure_of(checker, type);
             const symbol_row_t &row = _row(checker, structure);
             core::array_t<uint32_t> rows = {.allocator = checker->allocator};
             symbol_t nearest = {0};
             uint32_t least = UINT32_MAX;
-            for (uint32_t index = 0; index < row.field_count; index++)
+            bool kept = true;
+            for (uint32_t index = 0; index < row.field_count && kept; index++)
             {
-                symbol_t field = {structure._value + 1 + index};
-                core::string_view_t written = core::text_of(checker->interner, _row(checker, field).name);
-                if (!core::resize(&rows, (written.length + 1) * 2))
-                {
-                    _refused(checker);
-                    break;
-                }
-                uint32_t distance = _distance(name, written, rows.data, rows.data + written.length + 1);
-                if (distance < least)
-                {
-                    least = distance;
-                    nearest = field;
-                }
+                kept = _nearer(checker, name, {structure._value + 1 + index}, &rows, &nearest, &least);
+            }
+            const uint32_t *method = core::find(&checker->last_method, structure._value);
+            for (uint32_t at = method ? *method : 0; at != 0 && kept;)
+            {
+                kept = _nearer(checker, name, {at}, &rows, &nearest, &least);
+                const uint32_t *earlier = core::find(&checker->earlier_method, at);
+                at = earlier ? *earlier : 0;
             }
             core::destroy(&rows);
-            if (nearest._value == 0)
+            if (nearest._value == 0 || !kept)
             {
                 return;
             }
             core::string_builder_t *note = _scratch(checker);
-            if (!core::append(note, core::text("the nearest field is `")) || !core::append(note, core::text_of(checker->interner, _row(checker, nearest).name)) || !core::append(note, core::text("`")))
+            bool field = _row(checker, nearest).kind == symbol_kind_t::field;
+            if (!core::append(note, field ? core::text("the nearest field is `") : core::text("the nearest method is `")) || !core::append(note, core::text_of(checker->interner, _row(checker, nearest).name)) || !core::append(note, core::text("`")))
             {
                 _refused(checker);
             }
@@ -677,7 +727,7 @@ namespace pyco_script
                     diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier).name_node), core::text("declared here first"));
                     _row(checker, field).flags |= SYMBOL_ERRONEOUS;
                 }
-                else if (!core::insert(&checker->fields, _field_key(structure, name), field))
+                else if (!core::insert(&checker->members, _member_key(structure, name), field))
                 {
                     _refused(checker);
                 }
@@ -924,18 +974,13 @@ namespace pyco_script
                     _collect_definition(checker, context, item);
                     break;
                 case syntax::node_kind_t::method_definition:
-                {
-                    // A method is reached through its type, never by its name alone (02), so it declares nothing here.
-                    // Its type's name is kept, so a selector naming no field of that type is no E0604 until stage 02.
-                    _unsupported(checker, feature_t::methods, context.file, _range(context, item));
-                    uint32_t type_name = syntax::child(context.tree, item, _past_annotations(checker, context, item));
-                    uint64_t key = (static_cast<uint64_t>(context.module) << 32) | _name(context, type_name)._value;
-                    if (_kind(context, type_name) == syntax::node_kind_t::name && !core::insert(&checker->method_types, key, true))
+                    // A method is reached through its type, never by its name alone (02), so it declares nothing in a
+                    // scope. It is collected once every type is (_collect_methods), since it may stand before its type.
+                    if (!core::push(&checker->method_items, (static_cast<uint64_t>(context.file) << 32) | item))
                     {
                         _refused(checker);
                     }
                     break;
-                }
                 case syntax::node_kind_t::import:
                     // Its names are bound once every module's scope is complete, by _collect_imports; a module beyond
                     // M3 ends the compilation here, in source order.
@@ -1880,7 +1925,9 @@ namespace pyco_script
             row.type = TYPE_ERROR;
             _context_t context = _context(checker, row.file);
             uint32_t definition = row.node;
-            uint32_t index = _past_annotations(checker, context, definition) + 1;
+            // A method's parameters follow its type's name and its own; its receiver is its first parameter (02 R2).
+            bool method = row.kind == symbol_kind_t::method;
+            uint32_t index = _past_annotations(checker, context, definition) + (method ? 2 : 1);
             if (_node(context, definition).flags & syntax::NODE_ASYNC)
             {
                 _unsupported(checker, feature_t::coroutines, context.file, _range(context, definition));
@@ -1898,6 +1945,15 @@ namespace pyco_script
             core::clear(parameters);
             core::clear(types);
             core::clear(modes);
+            if (method)
+            {
+                const symbol_row_t &receiver = _row(checker, {function._value + 1});
+                if (!core::push(types, receiver.type) || !core::push(modes, receiver.mode))
+                {
+                    _refused(checker);
+                    return;
+                }
+            }
             uint32_t count = syntax::child_count(context.tree, list);
             for (uint32_t parameter_index = 0; parameter_index < count; parameter_index++)
             {
@@ -1994,9 +2050,10 @@ namespace pyco_script
                     continue;
                 }
                 _context_t context = _context(checker, row.file);
-                if (row.kind == symbol_kind_t::function && !same(row.type, TYPE_ERROR))
+                if ((row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method) && !same(row.type, TYPE_ERROR))
                 {
-                    uint32_t at = _past_annotations(checker, context, row.node) + 1;
+                    // A method's face is its parameters and results; its receiver's type is E1708's (17).
+                    uint32_t at = _past_annotations(checker, context, row.node) + (row.kind == symbol_kind_t::method ? 2 : 1);
                     uint32_t parameters = syntax::child(context.tree, row.node, at);
                     bool private_face = false;
                     for (uint32_t parameter = 0; parameter < syntax::child_count(context.tree, parameters); parameter++)
@@ -2091,6 +2148,133 @@ namespace pyco_script
 
         // The phases in order, each begun only while nothing was refused, and each one's loop stopped by a refusal:
         // past one the model is incomplete, and a later phase would read what it left unmade (AQ32).
+        // ---- methods ------------------------------------------------------------------------------------------------
+
+        // E0611 (06 "Methods") at `range`, with its note when there is one.
+        static void _no_method_here(_checker_t *checker, source::range_t range, core::string_view_t note)
+        {
+            diagnostics::report(checker->diagnostics, code_t::e0611, range);
+            if (note.length > 0)
+            {
+                diagnostics::note(checker->diagnostics, note);
+            }
+        }
+
+        // The type a method definition's type name names, a struct of the method's own module (06, 17 "Modules
+        // together"), or 0 once what it names is reported: E0611 for a built-in type, a name that is no type and a
+        // type of another module; `unsupported` for M4's other kinds; E0202 for a name nothing declares.
+        static symbol_t _method_type(_checker_t *checker, const _context_t &context, uint32_t type_name, source::range_t head)
+        {
+            if (_kind(context, type_name) != syntax::node_kind_t::name)
+            {
+                _no_method_here(checker, _range(context, type_name), {});
+                return {0};
+            }
+            symbol_t found = _lookup(checker, context, _name(context, type_name));
+            if (found._value == 0)
+            {
+                _undefined(checker, context, type_name);
+                return {0};
+            }
+            symbol_t symbol = _meaning(checker, found);
+            const symbol_row_t &row = _row(checker, symbol);
+            if (row.flags & SYMBOL_ERRONEOUS)
+            {
+                return {0};
+            }
+            if (row.kind == symbol_kind_t::structure && row.module == context.module)
+            {
+                _record_symbol(context, type_name, symbol);
+                return symbol;
+            }
+            if (row.kind == symbol_kind_t::unsupported_definition && (row.flags & SYMBOL_TYPE) && row.module == context.module)
+            {
+                _unsupported(checker, row.feature, context.file, head);
+                return {0};
+            }
+            if (row.kind == symbol_kind_t::structure || ((row.flags & SYMBOL_TYPE) && found._value != symbol._value))
+            {
+                _no_method_here(checker, head, core::text("a method is defined in the module that defines its type"));
+                return {0};
+            }
+            _no_method_here(checker, _range(context, type_name), row.kind == symbol_kind_t::built_in_type ? core::text("a built-in type has no methods a script defines") : core::text("a method is defined on a type"));
+            return {0};
+        }
+
+        // Each method definition (06 "Methods"), in the module's path and source order, once every type and field is
+        // collected: a `method` symbol under its type's member table, with its receiver, the `this` parameter, right
+        // after it (02 R1, R2). E0610 at the method for a name its type has already, labelled at the field or the
+        // earlier method; E1708 for an exported method of a private type.
+        static void _collect_methods(_checker_t *checker)
+        {
+            core::name_t receiver_name = {0};
+            if (checker->method_items.count > 0 && !core::intern(checker->interner, core::text("this"), &receiver_name))
+            {
+                _refused(checker);
+                return;
+            }
+            for (uint32_t index = 0; index < checker->method_items.count && !checker->refused; index++)
+            {
+                uint64_t entry = core::at(&checker->method_items, index);
+                _context_t context = _context(checker, static_cast<uint32_t>(entry >> 32));
+                uint32_t item = static_cast<uint32_t>(entry);
+                uint32_t first = _past_annotations(checker, context, item);
+                uint32_t type_name = syntax::child(context.tree, item, first);
+                uint32_t next = first + 1;
+                bool generic = _kind(context, syntax::child(context.tree, item, next)) == syntax::node_kind_t::type_parameters;
+                uint32_t name_node = syntax::child(context.tree, item, generic ? next + 1 : next);
+                source::range_t head = _span(_range(context, type_name), _range(context, name_node));
+                symbol_t type = _method_type(checker, context, type_name, head);
+                if (type._value == 0)
+                {
+                    continue;
+                }
+                uint8_t flags = _node(context, item).flags;
+                if (generic)
+                {
+                    _unsupported(checker, feature_t::generics, context.file, _range(context, syntax::child(context.tree, item, next)));
+                    continue;
+                }
+                if (flags & syntax::NODE_ASYNC)
+                {
+                    _unsupported(checker, feature_t::coroutines, context.file, _range(context, item));
+                    continue;
+                }
+                core::name_t name = _name(context, name_node);
+                _check_name(checker, context, name_node, false);
+                uint32_t symbol_flags = ((flags & syntax::NODE_EXPORTED) ? SYMBOL_EXPORTED : 0) | ((flags & syntax::NODE_MUTABLE) ? SYMBOL_MUTABLE : 0);
+                symbol_t method = _add_symbol(checker, {.kind = symbol_kind_t::method, .name = name, .module = context.module, .file = context.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .flags = symbol_flags, .target = type});
+                parameter_mode_t mode = (flags & syntax::NODE_MUTABLE) ? parameter_mode_t::mutable_reference : parameter_mode_t::reference;
+                symbol_t receiver = method._value != 0 ? _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = receiver_name, .module = context.module, .file = context.file, .node = item, .name_node = name_node, .type = _row(checker, type).type, .flags = SYMBOL_RECEIVER, .mode = mode}) : symbol_t{0};
+                if (receiver._value == 0)
+                {
+                    return;
+                }
+                PYCO_SCRIPT_ASSERT(receiver._value == method._value + 1, "a method's receiver follows it");
+                _record_symbol(context, name_node, method);
+                symbol_t earlier = _member(checker, type, name);
+                if (earlier._value != 0)
+                {
+                    source::range_t range = _range(context, name_node);
+                    const symbol_row_t &other = _row(checker, earlier);
+                    diagnostics::report(checker->diagnostics, code_t::e0610, range, _text(checker, range));
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), other.kind == symbol_kind_t::field ? core::text("the field") : core::text("the method defined first"));
+                    _row(checker, method).flags |= SYMBOL_ERRONEOUS;
+                    continue;
+                }
+                const uint32_t *last = core::find(&checker->last_method, type._value);
+                if (!core::insert(&checker->members, _member_key(type, name), method) || (last && !core::insert(&checker->earlier_method, method._value, *last)) || !core::insert(&checker->last_method, type._value, method._value))
+                {
+                    _refused(checker);
+                    return;
+                }
+                if ((symbol_flags & SYMBOL_EXPORTED) && !(_row(checker, type).flags & SYMBOL_EXPORTED))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1708, head);
+                }
+            }
+        }
+
         static void _check_phases(_checker_t *checker)
         {
             model_t *model = checker->model;
@@ -2106,6 +2290,7 @@ namespace pyco_script
                 return;
             }
             _collect_imports(checker);
+            _collect_methods(checker);
             core::array_t<symbol_t> symbols = {.allocator = checker->allocator};
             core::array_t<type_t> types = {.allocator = checker->allocator};
             core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
@@ -2128,7 +2313,8 @@ namespace pyco_script
             // Signatures, then constants in dependency order, then the module level's statements.
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
-                if (core::at(&model->symbols, index).kind == symbol_kind_t::function)
+                symbol_kind_t kind = core::at(&model->symbols, index).kind;
+                if (kind == symbol_kind_t::function || (kind == symbol_kind_t::method && !(core::at(&model->symbols, index).flags & SYMBOL_ERRONEOUS)))
                 {
                     _signature(checker, {index}, &symbols, &types, &modes);
                 }
@@ -2279,8 +2465,10 @@ namespace pyco_script
             core::destroy(&checker->held);
             core::destroy(&checker->held_fields);
             core::destroy(&checker->held_last);
-            core::destroy(&checker->fields);
-            core::destroy(&checker->method_types);
+            core::destroy(&checker->members);
+            core::destroy(&checker->method_items);
+            core::destroy(&checker->last_method);
+            core::destroy(&checker->earlier_method);
             core::destroy(&checker->parameter_names);
             core::destroy(&checker->definition_uses);
             core::destroy(&checker->unreachable);
@@ -2337,8 +2525,10 @@ namespace pyco_script
                 .held = {.allocator = allocator},
                 .held_fields = {.allocator = allocator},
                 .held_last = {.allocator = allocator, .seed = options.map_seed},
-                .fields = {.allocator = allocator, .seed = options.map_seed},
-                .method_types = {.allocator = allocator, .seed = options.map_seed},
+                .members = {.allocator = allocator, .seed = options.map_seed},
+                .method_items = {.allocator = allocator},
+                .last_method = {.allocator = allocator, .seed = options.map_seed},
+                .earlier_method = {.allocator = allocator, .seed = options.map_seed},
             };
             if (!_start(&checker))
             {

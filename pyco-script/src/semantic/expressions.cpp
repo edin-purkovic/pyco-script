@@ -259,6 +259,7 @@ namespace pyco_script
                 diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{}"));
                 return ERROR_OPERAND;
             case symbol_kind_t::field: // in a namespace of its own, which only a selector or a literal reaches
+            case symbol_kind_t::method:
                 return ERROR_OPERAND;
             case symbol_kind_t::unsupported_built_in:
                 _unsupported(checker, row.feature, context.file, range);
@@ -1521,8 +1522,7 @@ namespace pyco_script
                 _unsupported(checker, feature_t::enums, context.file, range);
                 break;
             case syntax::node_kind_t::receiver:
-                _unsupported(checker, feature_t::methods, context.file, range);
-                break;
+                return _this(checker, context, node);
             case syntax::node_kind_t::emit:
                 _unsupported(checker, feature_t::events, context.file, range);
                 break;

@@ -14,6 +14,8 @@ void the_dump_shows_asserts_and_endless_loops(pyco_script::test::context_t *cont
 // ir/structure_tests.cpp: structs' slots as a golden dump, structs run as values, and the verifier's slot rules.
 void the_dump_shows_slots_and_their_operations(pyco_script::test::context_t *context);
 void structs_run_as_values(pyco_script::test::context_t *context);
+void methods_run_as_values(pyco_script::test::context_t *context);
+void a_methods_result_is_built_into_its_declaration(pyco_script::test::context_t *context);
 void the_verifier_holds_slots_and_accesses(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_struct_result_never_written(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_field_copied_before_a_whole_write(pyco_script::test::context_t *context);

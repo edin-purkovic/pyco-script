@@ -97,7 +97,9 @@ def snapshot(build_dir, tools):
         candidates = [os.path.relpath(os.path.normpath(os.path.join(base, item["output"])), build_dir) for base in (build_dir, item["directory"])]
         output = next((candidate for candidate in candidates if candidate in depends), candidates[0])
         commands[output] = hashlib.sha256(compare_code._rooted(item["command"].encode(), compare_code.build_roots(build_dir))).hexdigest()
-    linked = compare_code.linked_by(build_dir)
+    # Every archive member, never the maps' (AQ85): a row's edit may make its binary load a member the base's map
+    # leaves out, so the base's map can't say what the row links.
+    linked = compare_code.linked_by(build_dir, maps=False)
     binaries = sorted({binary for users in linked.values() for binary in users})
     # Only the objects this build made are fingerprinted: a preset's base builds one suite's target, and an object of
     # another is not there, so it has no fingerprint here and a row linking it builds.

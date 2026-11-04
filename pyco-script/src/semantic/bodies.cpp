@@ -81,9 +81,43 @@ namespace pyco_script
 
         // A name declared in a body: its case (E0206 for a constant, E0207 otherwise, E0208) and the ban, then bound in
         // the innermost open block. A name the ban refuses still declares, unbound, so its uses keep what was visible.
+        // The type of `this` in the method whose body is being checked, or 0 outside one.
+        static symbol_t _receiver_type(_checker_t *checker, const _context_t &context)
+        {
+            symbol_t method = context.body ? context.body->function : symbol_t{0};
+            if (method._value == 0 || _row(checker, method).kind != symbol_kind_t::method)
+            {
+                return {0};
+            }
+            return _row(checker, method).target;
+        }
+
+        // E0614 (06 "Methods"): a `:=` local of a name that is a member of `this`'s type, at its name. Its machine fix
+        // writes `this.name =` for a declaration of one name; the old engine's scripting language made such a name a
+        // local, which the rest of the method read where the field was meant (L7).
+        static void _member_local(_checker_t *checker, const _context_t &context, uint32_t name_node, const symbol_row_t &row)
+        {
+            symbol_t type = row.kind == symbol_kind_t::local ? _receiver_type(checker, context) : symbol_t{0};
+            if (type._value == 0 || _member(checker, type, row.name)._value == 0)
+            {
+                return;
+            }
+            source::range_t range = _range(context, name_node);
+            diagnostics::report(checker->diagnostics, code_t::e0614, range, _text(checker, range));
+            uint32_t names = _kind(context, row.node) == syntax::node_kind_t::declaration ? syntax::child(context.tree, row.node, 0) : 0;
+            if (names != 0 && syntax::child_count(context.tree, names) == 1)
+            {
+                source::range_t declare = _token_range(context, _node(context, names).last_token + 1);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write the member"));
+                diagnostics::edit(checker->diagnostics, {.start = range.start, .end = range.start}, core::text("this."));
+                diagnostics::edit(checker->diagnostics, declare, core::text("="));
+            }
+        }
+
         static symbol_t _declare(_checker_t *checker, const _context_t &context, uint32_t name_node, const symbol_row_t &row, uint32_t define)
         {
             _check_name(checker, context, name_node, row.kind == symbol_kind_t::local_constant && !(row.flags & SYMBOL_TYPE));
+            _member_local(checker, context, name_node, row);
             symbol_t symbol = _add_symbol(checker, row);
             if (symbol._value == 0)
             {
@@ -200,6 +234,19 @@ namespace pyco_script
             }
             diagnostics::report(checker->diagnostics, code_t::e0202, range, _text(checker, range));
             _sibling_note(checker, context, name);
+            symbol_t type = _receiver_type(checker, context);
+            if (type._value != 0 && _member(checker, type, name)._value != 0)
+            {
+                // A bare name is never a member (06, D11): the old engine's scripting language made it a new local.
+                // So no `:=` is offered, which would be E0614.
+                core::string_builder_t *note = _scratch(checker);
+                if (!core::append(note, core::text("did you mean `this.")) || !core::append(note, core::text_of(checker->interner, name)) || !core::append(note, core::text("`?")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+                return;
+            }
             if (assignment != 0)
             {
                 // `=` where `:=` was meant (02, D12).
@@ -431,8 +478,7 @@ namespace pyco_script
                 return;
             }
             case syntax::node_kind_t::method_definition:
-                _unsupported(checker, feature_t::methods, context.file, _range(context, node));
-                return;
+                return; // E0212 alone: a method belongs to its type's module level (06), and its body is no one's
             case syntax::node_kind_t::struct_definition:
                 break; // E0212 alone: its fields are no one's
             case syntax::node_kind_t::enum_definition:
@@ -548,12 +594,47 @@ namespace pyco_script
             }
         }
 
+        // A write through `this`, of `this` itself or of a field path from it (06 "Methods"): its type, when the method
+        // is `mutable`; else E0608 at the target, whose machine fix makes the method `mutable function`. E0613 outside
+        // a method, as a read of it is. The receiver is written, never used (05 R5).
+        PYCO_SCRIPT_NOINLINE static type_t _this_target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t written)
+        {
+            symbol_t receiver = _receiver(checker, context);
+            if (receiver._value == 0)
+            {
+                _results_or_value(checker, context, written, TYPE_NONE);
+                return TYPE_ERROR;
+            }
+            symbol_t method = {receiver._value - 1};
+            if (!(_row(checker, method).flags & SYMBOL_MUTABLE))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0608, _range(context, target));
+                const symbol_row_t &row = _row(checker, method);
+                _context_t defined = _context(checker, row.file);
+                uint32_t first = _past_annotations(checker, defined, row.node) + 2;
+                uint32_t parameters = syntax::child(defined.tree, row.node, first);
+                // `function` is the token before the parameters' `(`.
+                source::location_t at = _token_range(defined, _node(defined, parameters).first_token - 1).start;
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("make the method `mutable function`"));
+                diagnostics::edit(checker->diagnostics, {.start = at, .end = at}, core::text("mutable "));
+                _results_or_value(checker, context, written, TYPE_NONE);
+                return TYPE_ERROR;
+            }
+            uint32_t uses = _row(checker, receiver).uses;
+            _operand_t operand = _results_or_value(checker, context, written, TYPE_NONE);
+            symbol_row_t &row = _row(checker, receiver);
+            row.uses = uses;
+            row.writes++;
+            return operand.type;
+        }
+
         // Whether a postfix is a name and the plain field selectors after it, `player.position.x`, which 06 lets an
-        // assignment write.
+        // assignment write; or `this` and the selectors after it.
         static bool _field_path(const _context_t &context, uint32_t node)
         {
             uint32_t count = syntax::child_count(context.tree, node);
-            if (_kind(context, syntax::child(context.tree, node, 0)) != syntax::node_kind_t::name)
+            syntax::node_kind_t base = _kind(context, syntax::child(context.tree, node, 0));
+            if (base != syntax::node_kind_t::name && base != syntax::node_kind_t::receiver)
             {
                 return false;
             }
@@ -574,6 +655,10 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static type_t _field_target(_checker_t *checker, const _context_t &context, uint32_t target)
         {
             uint32_t name = syntax::child(context.tree, target, 0);
+            if (_kind(context, name) == syntax::node_kind_t::receiver)
+            {
+                return _this_target(checker, context, target, target);
+            }
             symbol_t found = _lookup(checker, context, _name(context, name));
             symbol_t symbol = _meaning(checker, found);
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
@@ -610,6 +695,8 @@ namespace pyco_script
                 return TYPE_ERROR;
             case syntax::node_kind_t::name:
                 return _named_target(checker, context, target, assignment);
+            case syntax::node_kind_t::receiver:
+                return _this_target(checker, context, target, target);
             default:
                 break;
             }
@@ -820,7 +907,7 @@ namespace pyco_script
             {
                 uint32_t last = syntax::child(context.tree, expression, syntax::child_count(context.tree, expression) - 1);
                 resolution_t resolution = core::at(&context.side->resolutions, last);
-                if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::built_in_call))
+                if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call))
                 {
                     if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)
                     {
@@ -1498,7 +1585,7 @@ namespace pyco_script
             context.body = body;
             uint32_t count = syntax::child_count(context.tree, row.node);
             uint32_t block = syntax::child(context.tree, row.node, count - 1);
-            uint32_t parameters = syntax::child(context.tree, row.node, _past_annotations(checker, context, row.node) + 1);
+            uint32_t parameters = syntax::child(context.tree, row.node, _past_annotations(checker, context, row.node) + (row.kind == symbol_kind_t::method ? 2 : 1));
             if (_kind(context, block) != syntax::node_kind_t::block || _kind(context, parameters) != syntax::node_kind_t::parameters)
             {
                 return;
@@ -1522,7 +1609,7 @@ namespace pyco_script
         static bool _has_body(_checker_t *checker, symbol_t function)
         {
             const symbol_row_t &row = _row(checker, function);
-            return row.kind == symbol_kind_t::function && !same(row.type, TYPE_ERROR) && kind_of(&checker->model->types, row.type) == type_kind_t::signature;
+            return (row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method) && !same(row.type, TYPE_ERROR) && kind_of(&checker->model->types, row.type) == type_kind_t::signature;
         }
 
         void _check_bodies(_checker_t *checker)
@@ -1535,11 +1622,14 @@ namespace pyco_script
                 for (uint32_t index = 0; index < count && !checker->refused; index++)
                 {
                     uint32_t item = syntax::child(context.tree, 0, index);
-                    if (_kind(context, item) != syntax::node_kind_t::function_definition)
+                    syntax::node_kind_t kind = _kind(context, item);
+                    if (kind != syntax::node_kind_t::function_definition && kind != syntax::node_kind_t::method_definition)
                     {
                         continue;
                     }
-                    symbol_t function = core::at(&context.side->symbols, syntax::child(context.tree, item, _past_annotations(checker, context, item)));
+                    // A method's symbol is recorded at its own name, after its type's (02 R1).
+                    uint32_t name = _past_annotations(checker, context, item) + (kind == syntax::node_kind_t::method_definition ? 1 : 0);
+                    symbol_t function = core::at(&context.side->symbols, syntax::child(context.tree, item, name));
                     if (function._value != 0 && _has_body(checker, function))
                     {
                         _check_body(checker, function);

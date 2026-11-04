@@ -526,7 +526,8 @@ namespace pyco_script
                     break;
                 case symbol_kind_t::parameter:
                     // A `&mutable` parameter only assigned gives the caller its value (05).
-                    if (row.uses == 0 && !(row.mode == parameter_mode_t::mutable_reference && row.writes > 0) && !_exempt(checker, row))
+                    // `this` is never reported (02 R8): no one declares it.
+                    if (row.uses == 0 && !(row.mode == parameter_mode_t::mutable_reference && row.writes > 0) && !(row.flags & SYMBOL_RECEIVER) && !_exempt(checker, row))
                     {
                         _warn(checker, code_t::w0501, row, range);
                     }
@@ -540,6 +541,7 @@ namespace pyco_script
                 case symbol_kind_t::constant:
                 case symbol_kind_t::function:
                 case symbol_kind_t::structure:
+                case symbol_kind_t::method:
                     if (!core::at(&reached, symbol) && !(row.flags & SYMBOL_EXPORTED) && !_exempt(checker, row))
                     {
                         _warn(checker, code_t::w0203, row, range);

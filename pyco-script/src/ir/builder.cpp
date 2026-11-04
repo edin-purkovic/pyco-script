@@ -138,18 +138,26 @@ namespace pyco_script
             for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && declared_all; symbol++)
             {
                 const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
-                if (row.kind != semantic::symbol_kind_t::function)
+                if (row.kind != semantic::symbol_kind_t::function && row.kind != semantic::symbol_kind_t::method)
                 {
                     continue;
                 }
                 const allocator_t *allocator = ir->allocator;
                 const syntax::tree_t *tree = core::at(&program->files, row.file);
                 uint32_t module = module_of.data[row.file];
+                // A method is a function whose first parameter is its receiver (005/02 R2), named `type.name`: its
+                // type's name to its own.
+                bool method = row.kind == semantic::symbol_kind_t::method;
+                source::range_t name = syntax::range(tree, row.name_node);
+                if (method)
+                {
+                    name.start = syntax::range(tree, syntax::child(tree, row.node, 0)).start;
+                }
                 function_t function = {
                     .symbol = {symbol},
                     .file = row.file,
-                    .name = syntax::range(tree, row.name_node),
-                    .callable = module == 0,
+                    .name = name,
+                    .callable = module == 0 && !method, // a method is never a host's to call (005/02 R1)
                     .module_path_first = module < path_first.count ? path_first.data[module] : 0,
                     .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
                     .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
@@ -1657,10 +1665,10 @@ namespace pyco_script
             return _literal_into(builder, node, type, _temporary(builder, type));
         }
 
-        // The suffix a postfix's trailing field reads start at: its count when it ends in none.
-        static uint32_t _fields_from(const _builder_t *builder, uint32_t node)
+        // The suffix the field reads ending at suffix `end` of a postfix start at: `end` when none ends there.
+        static uint32_t _fields_from(const _builder_t *builder, uint32_t node, uint32_t end)
         {
-            uint32_t from = _count(builder, node);
+            uint32_t from = end;
             while (from > 1 && _kind(builder, _child(builder, node, from - 1)) == node_kind_t::selector)
             {
                 semantic::symbol_t symbol = _symbol(builder, _child(builder, node, from - 1));
@@ -1673,9 +1681,9 @@ namespace pyco_script
             return from;
         }
 
-        // A postfix whose suffixes from `from` on read fields (06): the place before them, a struct variable's, a
-        // literal's or a call's result, then each field's index.
-        PYCO_SCRIPT_NOINLINE static _place_t _fields_place(_builder_t *builder, uint32_t node, uint32_t from)
+        // A postfix whose suffixes from `from` to `end` read fields (06): the place before them, a struct variable's,
+        // a literal's or a call's result, then each field's index.
+        PYCO_SCRIPT_NOINLINE static _place_t _fields_place(_builder_t *builder, uint32_t node, uint32_t from, uint32_t end)
         {
             _place_t place = _no_place(builder);
             if (from == 1)
@@ -1687,11 +1695,27 @@ namespace pyco_script
                 _values_t results = _postfix_until(builder, node, from);
                 place = {.slot = results.first_slot, .first = builder->path.count, .count = 0};
             }
-            for (uint32_t index = from; index < _count(builder, node) && place.slot != 0; index++)
+            for (uint32_t index = from; index < end && place.slot != 0; index++)
             {
                 place = _field_of(builder, place, semantic::field_index(builder->model, _symbol(builder, _child(builder, node, index))));
             }
             return place;
+        }
+
+        // The place of a postfix's value before suffix `end`: a method's receiver (005/02 R2), read in place.
+        static _place_t _prefix_place(_builder_t *builder, uint32_t node, uint32_t end)
+        {
+            if (end == 1)
+            {
+                return _place(builder, _child(builder, node, 0));
+            }
+            uint32_t from = _fields_from(builder, node, end);
+            if (from < end)
+            {
+                return _fields_place(builder, node, from, end);
+            }
+            _values_t results = _postfix_until(builder, node, end);
+            return {.slot = results.first_slot, .first = builder->path.count, .count = 0};
         }
 
         // A struct `if c then a else b` (04): a temporary each arm is copied into, zeroed before the first condition,
@@ -1757,6 +1781,7 @@ namespace pyco_script
             case node_kind_t::parenthesized:
                 return _place(builder, _child(builder, node, 0));
             case node_kind_t::name:
+            case node_kind_t::receiver:
                 return {.slot = _structure_slot(builder, _symbol(builder, node)), .first = builder->path.count, .count = 0};
             case node_kind_t::struct_literal:
                 return _literal(builder, node, type);
@@ -1764,10 +1789,10 @@ namespace pyco_script
                 return _ternary_place(builder, node, type);
             case node_kind_t::postfix:
             {
-                uint32_t from = _fields_from(builder, node);
+                uint32_t from = _fields_from(builder, node, _count(builder, node));
                 if (from < _count(builder, node))
                 {
-                    return _fields_place(builder, node, from);
+                    return _fields_place(builder, node, from, _count(builder, node));
                 }
                 _values_t results = _postfix_until(builder, node, _count(builder, node));
                 return {.slot = results.first_slot, .first = builder->path.count, .count = 0};
@@ -1807,7 +1832,7 @@ namespace pyco_script
                 _ternary_into(builder, node, destination);
                 return;
             case node_kind_t::postfix:
-                if (_fields_from(builder, node) == _count(builder, node))
+                if (_fields_from(builder, node, _count(builder, node)) == _count(builder, node))
                 {
                     builder->destination = destination;
                     _values_t results = _postfix_until(builder, node, _count(builder, node));
@@ -2192,7 +2217,7 @@ namespace pyco_script
         // temporary copy for one by value; and each struct result goes to a temporary of its own, the call's places
         // the struct parameters' in order, then the results'. Its declared results: the scalars' values consecutive,
         // and the structs' temporaries.
-        PYCO_SCRIPT_NOINLINE static _values_t _call(_builder_t *builder, source::range_t range, uint32_t callee, uint32_t arguments)
+        PYCO_SCRIPT_NOINLINE static _values_t _call(_builder_t *builder, source::range_t range, uint32_t callee, uint32_t arguments, const _place_t *receiver)
         {
             uint32_t index = 0;
             if (!function_of(builder->ir, _symbol(builder, callee), &index))
@@ -2211,9 +2236,17 @@ namespace pyco_script
             uint32_t places = builder->places.count;
             uint32_t typed = builder->call_types.count;
             uint32_t count = _count(builder, arguments);
-            for (uint32_t argument = 0; argument < count && argument < signature.parameter_count && !_stopped(builder); argument++)
+            // A method's receiver is its parameter 0, a struct's place by address (005/02 R2), read before the
+            // arguments.
+            uint32_t skipped = receiver ? 1 : 0;
+            if (receiver)
             {
-                uint32_t written = _child(builder, arguments, argument);
+                _push(builder, &builder->places, *receiver);
+            }
+            for (uint32_t written_index = 0; written_index < count && written_index + skipped < signature.parameter_count && !_stopped(builder); written_index++)
+            {
+                uint32_t argument = written_index + skipped;
+                uint32_t written = _child(builder, arguments, written_index);
                 if (is_structure(types[argument]))
                 {
                     _place_t place = _place(builder, _argument_node(builder, written));
@@ -2325,6 +2358,19 @@ namespace pyco_script
             {
                 return {{0}, 0, 0, nullptr};
             }
+            uint32_t last = _child(builder, node, end - 1);
+            if (end > 2 && semantic::resolution_of(builder->model, builder->file, last) == semantic::resolution_t::method_call)
+            {
+                // A method's call (005/02 R2): its receiver, the value before its selector, in place. A declaration's
+                // slot is this call's, never a call's in the receiver (AQ82).
+                _place_t destination = builder->destination;
+                builder->destination = _no_place(builder);
+                _place_t receiver = _prefix_place(builder, node, end - 2);
+                builder->destination = destination;
+                source::range_t range = _range(builder, node);
+                range.end = _range(builder, last).end;
+                return _call(builder, range, _child(builder, node, end - 2), last, &receiver);
+            }
             uint32_t suffix = _child(builder, node, next);
             switch (semantic::resolution_of(builder->model, builder->file, suffix))
             {
@@ -2334,7 +2380,7 @@ namespace pyco_script
             {
                 source::range_t range = _range(builder, node);
                 range.end = _range(builder, suffix).end;
-                return _call(builder, range, callee, suffix);
+                return _call(builder, range, callee, suffix, nullptr);
             }
             case semantic::resolution_t::built_in_call:
             {
@@ -2347,7 +2393,11 @@ namespace pyco_script
                 return {_built_in(builder, node, built_in, suffix), 1, 0, nullptr};
             }
             default:
-                return {{0}, 0, 0, nullptr}; // nothing a compiled program holds: the verifier names the operand it lacks
+                // The checker resolves every suffix a compiled program holds to one of the above or folds it, so a
+                // kind it lets through unresolved fails here (AQ89); without asserts, the verifier names the operand
+                // it lacks.
+                PYCO_SCRIPT_ASSERT(false, "a call, a conversion or a built-in's call");
+                return {{0}, 0, 0, nullptr};
             }
         }
 
@@ -2359,7 +2409,7 @@ namespace pyco_script
             {
                 return {_model_constant(builder, value), 1, 0, nullptr};
             }
-            if (_kind(builder, node) == node_kind_t::postfix && _fields_from(builder, node) == _count(builder, node))
+            if (_kind(builder, node) == node_kind_t::postfix && _fields_from(builder, node, _count(builder, node)) == _count(builder, node))
             {
                 return _postfix_until(builder, node, _count(builder, node));
             }
@@ -2409,6 +2459,7 @@ namespace pyco_script
             case node_kind_t::parenthesized:
                 return _value(builder, _child(builder, node, 0));
             case node_kind_t::name:
+            case node_kind_t::receiver:
             {
                 uint32_t variable = _variable(builder, _symbol(builder, node));
                 return variable == _NO_VARIABLE ? value_t{0} : core::at(&builder->values, variable);
@@ -2432,11 +2483,11 @@ namespace pyco_script
                 return _ternary(builder, node);
             case node_kind_t::postfix:
             {
-                uint32_t from = _fields_from(builder, node);
+                uint32_t from = _fields_from(builder, node, _count(builder, node));
                 if (from < _count(builder, node))
                 {
                     // A scalar field of a struct (06): read from its place.
-                    return _load(builder, _fields_place(builder, node, from), _type(builder, node), _range(builder, node));
+                    return _load(builder, _fields_place(builder, node, from, _count(builder, node)), _type(builder, node), _range(builder, node));
                 }
                 _values_t values = _postfix_until(builder, node, _count(builder, node));
                 return values.count == 1 ? _result_value(values, 0) : value_t{0};
@@ -2456,6 +2507,7 @@ namespace pyco_script
             switch (_kind(builder, target))
             {
             case node_kind_t::name:
+            case node_kind_t::receiver:
             {
                 semantic::symbol_t symbol = _symbol(builder, target);
                 uint32_t slot = _structure_slot(builder, symbol);
@@ -3085,10 +3137,12 @@ namespace pyco_script
             }
             const semantic::type_table_t *table = &builder->model->types;
             semantic::type_t signature = semantic::symbol(builder->model, function->symbol).type;
+            // A method's parameter 0 is its receiver, the symbol after its own, which no parameter node declares.
+            uint32_t receiver = semantic::symbol(builder->model, function->symbol).kind == semantic::symbol_kind_t::method ? 1 : 0;
             structures = 0;
             for (uint32_t index = 0; index < function->signature.parameter_count && !_stopped(builder); index++)
             {
-                semantic::symbol_t symbol = _symbol(builder, _child(builder, parameters, index));
+                semantic::symbol_t symbol = index < receiver ? semantic::symbol_t{function->symbol._value + 1} : _symbol(builder, _child(builder, parameters, index - receiver));
                 if (is_structure(types[index]))
                 {
                     _declare_structure(builder, symbol, types[index], slot_kind_t::parameter, structures++);
@@ -3241,7 +3295,7 @@ namespace pyco_script
             };
             uint32_t count = syntax::child_count(tree, row.node);
             uint32_t block = syntax::child(tree, row.node, count - 1);
-            uint32_t parameters = syntax::child(tree, row.node, 1);
+            uint32_t parameters = syntax::child(tree, row.node, row.kind == semantic::symbol_kind_t::method ? 2 : 1);
             source::range_t extent = {.start = function->name.start, .end = syntax::range(tree, block).end};
             builder.limit = FUNCTION_OPERANDS_BASE + static_cast<uint64_t>(FUNCTION_OPERANDS_PER_BYTE) * (extent.end._value - extent.start._value);
             // The first value is none, the first slot is none, the entry is block 0, and the function's region is

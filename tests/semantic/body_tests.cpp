@@ -356,7 +356,7 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int](2)\n}\n", "generics", ""},
         {"f :: function() {\n    color :: enum { red }\n    spot := color\n}\n", "enums", "E0212 main.pyco:2 `color`\n"},
         {"f :: function() int {\n    count := 1\n    return count?.size\n}\n", "optionals", ""},
-        {"point :: struct { x int }\n\nf :: function() int {\n    spot := point{}\n    return spot.size(missing)\n}\n", "methods", "E0202 main.pyco:5 `missing`\n"},
+        {"point :: struct { x int }\n\nf :: function() int {\n    spot := point{}\n    return spot?.size(missing)\n}\n", "optionals", "E0202 main.pyco:5 `missing`\n"},
         {"f :: function() int {\n    count := 1\n    return count[missing]\n}\n", "arrays", "E0202 main.pyco:3 `missing`\n"},
         // A type's form where a value goes is 06's E0607, M4's, and goes by its form's feature as where a type goes
         // (on 003-05-1's AK2), wherever the value stands.
@@ -388,6 +388,17 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"f :: function(value int) bool {\n    return value is _\n}\n", "match", ""},
         // The earliest construct, a body's before a later definition's.
         {"f :: function() {\n    name := \"ana\"\n}\n\npoint :: struct { x int }\n", "strings", ""},
+        // A slice is 09's, after any value and as any target or argument, its bounds checked (AQ89: it ended in an
+        // error unreported, or compiled with the slice dropped after a call).
+        {"f :: function() int {\n    count := 1\n    return count[1 ..= missing]\n}\n", "arrays", "E0202 main.pyco:3 `missing`\n"},
+        {"f :: function() int {\n    return (5)[1 ..= 2]\n}\n", "arrays", ""},
+        {"helper :: function() int {\n    return 5\n}\n\nf :: function() int {\n    return helper()[1 ..= 2]\n}\n", "arrays", ""},
+        {"helper :: function() int {\n    return 5\n}\n\nf :: function() {\n    helper()[0 ..< 1]\n}\n", "arrays", ""},
+        {"f :: function() int {\n    count := 1\n    return int(count)[0 ..< 1] + abs(count)[0 ..< 1]\n}\n", "arrays", ""},
+        {"point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\nf :: function() int {\n    spot := point{}\n    return spot.get()[0 ..< 1] + spot.x[0 ..< 1]\n}\n", "arrays", ""},
+        {"f :: function() int {\n    count := 1\n    count[1 ..= 2] = 3\n    count[0 ..< 1] += 1\n    count[0 ..< 1]++\n    return count\n}\n", "arrays", ""},
+        {"grow :: function(&mutable value int) {\n    value += 1\n}\n\nf :: function() {\n    count := 1\n    grow(&mutable count[0 ..< 1])\n}\n", "arrays", ""},
+        {"f :: function() int {\n    count := 1\n    return count[0 ..< 1][0] + count[0][0 ..< 1]\n}\n", "arrays", ""},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)

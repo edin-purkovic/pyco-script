@@ -133,6 +133,53 @@ void structs_run_as_values(test::context_t *context)
     }
 }
 
+void methods_run_as_values(test::context_t *context)
+{
+    // plans/005-data 02 R2 by the interpreter, each value as 06 and 11 give it: a mutable method writes the caller's
+    // value, through a path and a `&mutable` parameter too; a plain one reads it, never a copy; chains and `this`
+    // passed on; a method's struct result built into a declaration's slot while its receiver is a call's (AQ82's
+    // destination, kept from the receiver); a mutable method in a loop and under a defer.
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        const char *expected;
+    };
+    const row_t ROWS[] = {
+        {"06's counter",
+         "counter :: struct { value int, step int = 1 }\n\ncounter.next :: function() int {\n    return this.value + this.step\n}\n\ncounter.advance :: mutable function() {\n    this.value = this.next()\n}\n\n"
+         "counter.set :: mutable function(value int) {\n    this.value = value\n}\n\nmain :: function() counter {\n    ticks := counter { .step = 2 }\n    ticks.set(10)\n    ticks.advance()\n    ticks.advance()\n    return ticks\n}\n",
+         "returned counter { 14, 2 }"},
+        {"through a path and a parameter",
+         "point :: struct { x int }\nline :: struct { from point, to point }\n\npoint.grow :: mutable function() {\n    this.x = this.x * 2 + 1\n}\n\ntwice :: function(&mutable spot point) {\n    spot.grow()\n    spot.grow()\n}\n\n"
+         "main :: function() line {\n    l := line{}\n    l.to.grow()\n    twice(&mutable l.from)\n    return l\n}\n",
+         "returned line { point { 3 }, point { 1 } }"},
+        {"a chain and this passed on",
+         "vector :: struct { x int, y int }\n\nsum :: function(of vector) int {\n    return of.x + of.y\n}\n\nvector.add :: function(other vector) vector {\n    return vector { .x = this.x + other.x, .y = this.y + other.y }\n}\n\n"
+         "vector.scaled :: function(factor int) vector {\n    return vector { .x = this.x * factor, .y = this.y * factor }\n}\n\nvector.total :: function() int {\n    return sum(this) + this.scaled(10).x\n}\n\n"
+         "main :: function() (vector, int) {\n    first := vector { .x = 1, .y = 2 }\n    return first.add(vector { .x = 10, .y = 20 }).scaled(2), first.total()\n}\n",
+         "returned vector { 22, 44 }, 13"},
+        {"a declaration from a method of a call",
+         "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n * 2 }\n}\n\npoint.swapped :: function() point {\n    return point { .x = this.y, .y = this.x }\n}\n\n"
+         "main :: function() point {\n    p := make(4).swapped()\n    return p\n}\n",
+         "returned point { 8, 4 }"},
+        // Its receiver can't be the declaration's slot too: a result returned through a defer chain is zeroed at the
+        // method's entry (AQ80), which would zero `this` before it is read.
+        {"a declaration from a method of a call, through a defer",
+         "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n * 2 }\n}\n\npoint.swapped :: function() point {\n    defer {\n    }\n    return point { .x = this.y, .y = this.x }\n}\n\n"
+         "main :: function() point {\n    p := make(4).swapped()\n    return p\n}\n",
+         "returned point { 8, 4 }"},
+        {"a mutable method in a loop and under a defer",
+         "total :: struct { sum int, count int }\n\ntotal.add :: mutable function(value int) {\n    this.sum += value\n    this.count++\n}\n\nrun :: function() total {\n    t := total{}\n    defer {\n        t.add(100)\n    }\n    for index in 0 ..< 4 {\n        t.add(index)\n    }\n    return t\n}\n\n"
+         "main :: function() total {\n    return run()\n}\n",
+         "returned total { 6, 4 }"},
+    };
+    for (const row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+}
+
 // Two struct types, one inside the other: a callee with a struct parameter of each mode and a struct result, and a
 // caller whose literals, copies, loads, stores, comparison and call each take slots. The point's y defaults to 2, so
 // its literal copies its default constant, not a `zero` (R7).
@@ -397,13 +444,30 @@ static bool _break_slots(ir::program_t *program, _broken_slot_t broken)
     return false;
 }
 
+void a_methods_result_is_built_into_its_declaration(test::context_t *context)
+{
+    // AQ82's destination with a method (005/02 R2): `p := make(4).swapped()` builds swapped's result in p's slot, and
+    // make's, its receiver, in a temporary, so `main` copies nothing. (Were p's slot make's too, nothing would be
+    // copied either, but `this` would be p: methods_run_as_values's defer case holds that.)
+    const char *const TEXT = "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n * 2 }\n}\n\n"
+                             "point.swapped :: function() point {\n    return point { .x = this.y, .y = this.x }\n}\n\nmain :: function() int {\n    p := make(4).swapped()\n    return p.x\n}\n";
+    built_program_t built = {};
+    build_text(context->allocator, TEXT, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 3);
+    const ir::function_t *main = &built.ir.functions.data[1]; // make, main, then point.swapped: methods are collected last (R1)
+    PYCO_SCRIPT_CHECK(context, _instruction(main, ir::opcode_t::copy) == UINT32_MAX && _instruction(main, ir::opcode_t::call) != UINT32_MAX);
+    destroy(&built);
+}
+
 void the_verifier_refuses_a_struct_ternary_unzeroed(test::context_t *context)
 {
     // R18: a struct ternary's temporary, which the builder zeroes before the condition, written whole in each arm and
     // read after the merge. With its zero moved to another slot of its type, no whole write of it dominates the read,
     // though each arm writes it: the verifier must undo one arm's writes before it walks the other and the merge.
+    // `other`'s literal is not all zeros, so the ternary's is the function's one `zero` (R7's zero of a default came
+    // first, and the case moved other's: 01-3b's table, IQ10).
     const char *const TEXT = "point :: struct { x int }\n\n"
-                             "main :: function() int {\n    c := true\n    other := point {}\n    chosen := if c then point { .x = 1 } else point { .x = 2 }\n    return chosen.x + other.x\n}\n";
+                             "main :: function() int {\n    c := true\n    other := point { .x = 3 }\n    chosen := if c then point { .x = 1 } else point { .x = 2 }\n    return chosen.x + other.x\n}\n";
     built_program_t built = {};
     build_text(context->allocator, TEXT, &built);
     PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.functions.count == 1);

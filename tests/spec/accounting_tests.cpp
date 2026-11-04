@@ -20,9 +20,10 @@ static bool _is(core::string_view_t text, const char *expected)
 void reach_tables_are_disjoint(test::context_t *context)
 {
     // No code is in two phases' tables, so each expectation belongs to one phase. The checker's grows with its stages
-    // (K1): a code it will report beyond that table, as stage 02's E0608, is still the checker's, and not yet within
-    // the reach. At 05's end the table was R7's 77 codes, the warnings and E0501 among them; 005/01-1 adds nine, 06's
-    // struct codes, E1709, E9914 and E9915 (AQ63); 005/01-2 adds E9918 (R21).
+    // (K1): a code it will report beyond that table, as 13's E1301, is still the checker's, and not yet within the
+    // reach. At 05's end the table was R7's 77 codes, the warnings and E0501 among them; 005/01-1 adds nine, 06's
+    // struct codes, E1709, E9914 and E9915 (AQ63); 005/01-2 adds E9918 (R21); 005/02-1 seven, 06's codes for methods
+    // and `this` (E0608 to E0611, E0613, E0614) and E1708.
     uint32_t lexer = 0;
     uint32_t parser = 0;
     uint32_t checker = 0;
@@ -41,12 +42,12 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 87u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 94u);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0501) && spec::reached(code_t::w0201) && spec::reached(code_t::w0401) && spec::reached(code_t::w0501) && spec::reached(code_t::w1702));
-    PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0607) && spec::reached(code_t::e1709) && spec::reached(code_t::e9915) && spec::reached(code_t::e9918) && spec::phase_of(code_t::e0608) == spec::phase_t::checker && !spec::reached(code_t::e0608) && !spec::reached(code_t::e1801));
+    PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0607) && spec::reached(code_t::e1709) && spec::reached(code_t::e9915) && spec::reached(code_t::e9918) && spec::reached(code_t::e0608) && spec::reached(code_t::e1708) && spec::phase_of(code_t::e1301) == spec::phase_t::checker && !spec::reached(code_t::e1301) && !spec::reached(code_t::e1801));
     PYCO_SCRIPT_CHECK(context, spec::built(spec::phase_t::lexer) && spec::built(spec::phase_t::parser) && spec::built(spec::phase_t::checker) && spec::built(spec::phase_t::run));
 }
 
@@ -103,7 +104,7 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
     // phase it waits for, met or not (R3).
     static const char CHAPTER[] = "```pyco\n"
                                   "X :: 1 +   # expect error E0122 at \"+\"\n"
-                                  "Y :: 2   # expect error E0608 at \"Y\"\n"
+                                  "Y :: 2   # expect error E1301 at \"Y\"\n"
                                   "# expect: 1\n"
                                   "```\n"
                                   "\n"
@@ -144,7 +145,7 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
     other_code.code = code_t::e0121;
     spec::reported_t other_file = matching;
     other_file.file = plus.file + 1;
-    spec::reported_t semantic = {.file = name.file, .start = name.start, .end = name.end, .code = code_t::e0608, .severity = severity_t::error};
+    spec::reported_t semantic = {.file = name.file, .start = name.start, .end = name.end, .code = code_t::e1301, .severity = severity_t::error};
     spec::reported_t semantic_elsewhere = semantic;
     semantic_elsewhere.start = plus.start;
     semantic_elsewhere.end = plus.end;
@@ -174,7 +175,7 @@ void comparison_is_exact_within_the_reach(test::context_t *context)
             printf("row %u: %u mismatches\n", row, comparison.mismatches.count);
         }
         PYCO_SCRIPT_CHECK(context, same);
-        // E0608 and the value wait whatever else happened; the checker comes first.
+        // E1301 and the value wait whatever else happened; the checker comes first.
         PYCO_SCRIPT_CHECK(context, comparison.waits_for == spec::phase_t::checker);
         spec::destroy(&comparison);
     }
@@ -274,7 +275,7 @@ void examples_are_judged_whole(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return 1\n}\n# expect: 1\n```\n"
                                   "\n"
-                                  "```pyco\nmain :: function() int {\n    count := 1   # expect error E0608 at \"count\"\n    return count\n}\n```\n"
+                                  "```pyco\nmain :: function() int {\n    count := 1   # expect error E1301 at \"count\"\n    return count\n}\n```\n"
                                   "\n"
                                   "```pyco\nX :: (1\n```\n"
                                   "\n"

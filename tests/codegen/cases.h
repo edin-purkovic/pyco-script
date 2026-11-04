@@ -9,6 +9,7 @@
 // codegen/differential_tests.cpp: programs run on bytecode and on the IR, at O0 and optimized, alike, and the rule.
 void every_family_runs_alike_on_bytecode(pyco_script::test::context_t *context);
 void structs_run_alike_on_bytecode(pyco_script::test::context_t *context);
+void methods_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void a_branch_with_both_edges_to_one_block_runs_alike(pyco_script::test::context_t *context);
 void a_bytecode_run_is_alike_only_whole(pyco_script::test::context_t *context);
 

@@ -420,16 +420,14 @@ export measured :: interface { measure :: function() ?size }   # expect error E1
 ```
 
 ```pyco
-import shapes
-
-main :: function() int {
-    return 1
-}
-# file: shapes.pyco
 helper :: struct { value int }
 
 export helper.get :: function() int {   # expect error E1708 at "helper.get"
     return this.value
+}
+
+main :: function() int {
+    return helper{}.get()
 }
 ```
 

@@ -75,6 +75,13 @@ void exclusivity_holds_for_field_paths(pyco_script::test::context_t *context);
 void fields_are_written_not_read(pyco_script::test::context_t *context);
 void public_faces_hold_exported_structs(pyco_script::test::context_t *context);
 void struct_limits_are_reported(pyco_script::test::context_t *context);
+// method_tests.cpp: methods (plans/005-data 02, R1-R3, R8, R13): definitions and their names, `this`, receivers and
+// members, a receiver's exclusivity, a method's warnings.
+void method_definitions_are_checked(pyco_script::test::context_t *context);
+void this_is_checked_where_it_stands(pyco_script::test::context_t *context);
+void receivers_and_members_are_checked(pyco_script::test::context_t *context);
+void receivers_are_exclusive(pyco_script::test::context_t *context);
+void method_warnings_follow_r8(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);
@@ -93,3 +100,4 @@ void a_rename_of_many_uses_scales_linearly(pyco_script::test::context_t *context
 void rendering_scales_linearly(pyco_script::test::context_t *context);
 void struct_fields_scale_linearly(pyco_script::test::context_t *context);
 void struct_chains_scale_linearly(pyco_script::test::context_t *context);
+void methods_scale_linearly(pyco_script::test::context_t *context);

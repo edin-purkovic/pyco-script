@@ -215,6 +215,53 @@ static bool _build_shared(ir::function_t *function, const _shared_t &shared)
     return kept;
 }
 
+void methods_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 02 R2 on bytecode three ways at O0 and optimized: a method is a function whose first parameter is
+    // its receiver, by address. Plain and mutable methods on locals, on fields and on `&mutable` parameters' paths; a
+    // plain method on a temporary, a literal or a call's result; chains, `this` passed on and `this.other()`;
+    // recursion through a method; a method's struct result, built into a declaration's slot, its receiver a call of its
+    // own; a mutable method in a loop.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"06's counter",
+         "counter :: struct { value int, step int = 1 }\n\ncounter.next :: function() int {\n    return this.value + this.step\n}\n\ncounter.advance :: mutable function() {\n    this.value = this.next()\n}\n\n"
+         "counter.set :: mutable function(value int) {\n    this.value = value\n}\n\nmain :: function() (int, counter) {\n    ticks := counter { .step = 2 }\n    ticks.set(10)\n    ticks.advance()\n    ticks.advance()\n    return ticks.value, ticks\n}\n"},
+        {"on fields and paths",
+         "point :: struct { x int, y int }\nline :: struct { from point, to point }\n\npoint.shift :: mutable function(amount int) {\n    this.x += amount\n    this.y -= amount\n}\n\npoint.sum :: function() int {\n    return this.x * 10 + this.y\n}\n\n"
+         "line.span :: function() int {\n    return this.to.sum() - this.from.sum()\n}\n\nmain :: function() (int, int, line) {\n    l := line { .to = point { .x = 5, .y = 6 } }\n    l.from.shift(2)\n    l.to.shift(-1)\n    return l.span(), l.to.sum(), l\n}\n"},
+        {"through a &mutable parameter",
+         "point :: struct { x int }\n\npoint.grow :: mutable function() {\n    this.x = this.x * 2 + 1\n}\n\ntwice :: function(&mutable spot point) {\n    spot.grow()\n    spot.grow()\n}\n\nmain :: function() int {\n    p := point { .x = 1 }\n    twice(&mutable p)\n    return p.x\n}\n"},
+        {"on temporaries",
+         "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n + 1 }\n}\n\npoint.sum :: function() int {\n    return this.x + this.y\n}\n\n"
+         "main :: function() (int, int, int) {\n    return make(3).sum(), point { .x = 7 }.sum(), point{}.sum()\n}\n"},
+        {"chains and results",
+         "vector :: struct { x int, y int }\n\nvector.add :: function(other vector) vector {\n    return vector { .x = this.x + other.x, .y = this.y + other.y }\n}\n\nvector.scale :: function(factor int) vector {\n    return vector { .x = this.x * factor, .y = this.y * factor }\n}\n\n"
+         "main :: function() (vector, int) {\n    first := vector { .x = 1, .y = 2 }\n    second := vector { .x = 10, .y = 20 }\n    third := first.add(second).scale(2)\n    return third, first.add(second).add(first).scale(3).x\n}\n"},
+        {"this passed on",
+         "point :: struct { x int }\n\nwidth :: function(spot point) int {\n    return spot.x + 100\n}\n\nbump :: function(&mutable spot point) {\n    spot.x += 1\n}\n\n"
+         "point.measure :: function() int {\n    return width(this) + this.double()\n}\n\npoint.double :: function() int {\n    return this.x * 2\n}\n\npoint.touch :: mutable function() {\n    bump(&mutable this)\n    this.x = width(this)\n}\n\n"
+         "main :: function() (int, int) {\n    p := point { .x = 3 }\n    first := p.measure()\n    p.touch()\n    return first, p.x\n}\n"},
+        {"recursion through a method",
+         "node :: struct { depth int }\n\nnode.count :: function(n int) int {\n    if n == 0 {\n        return this.depth\n    }\n    return this.count(n - 1) + 1\n}\n\nmain :: function() int {\n    return node { .depth = 5 }.count(10)\n}\n"},
+        {"a declaration from a method of a call",
+         "point :: struct { x int, y int }\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n * 2 }\n}\n\npoint.swapped :: function() point {\n    return point { .x = this.y, .y = this.x }\n}\n\n"
+         "main :: function() (int, int) {\n    p := make(4).swapped()\n    return p.x, p.y\n}\n"},
+        {"a mutable method in a loop",
+         "total :: struct { sum int, count int }\n\ntotal.add :: mutable function(value int) {\n    this.sum += value\n    this.count++\n}\n\nmain :: function() (int, int) {\n    t := total{}\n    for index in 0 ..< 5 {\n        t.add(index * index)\n    }\n    return t.sum, t.count\n}\n"},
+        {"a mutable method under a defer",
+         "point :: struct { x int }\n\npoint.grow :: mutable function() {\n    this.x += 10\n}\n\nrun :: function() point {\n    p := point { .x = 1 }\n    defer {\n        p.grow()\n    }\n    p.grow()\n    return p\n}\n\nmain :: function() int {\n    return run().x\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
 void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
 {
     // Whichever stub the landing gives an edge, each is held by the verifier, generated alike with the structural

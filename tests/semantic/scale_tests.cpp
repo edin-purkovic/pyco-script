@@ -747,6 +747,32 @@ void struct_fields_scale_linearly(test::context_t *context)
     _scales_linearly(context, "struct fields", _phase_t::check, _write_struct_fields, _struct_fields_end_right, semantic::STRUCT_FIELDS_MAXIMUM);
 }
 
+// A struct of one field and `count` methods, each calling the one before it, and main calling the last: methods
+// collected into the member table and its chain, each call's member found by one lookup (02 R1).
+static void _write_methods(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "point :: struct { x int }\n\npoint.m0 :: function() int {\n    return this.x\n}\n");
+    for (uint32_t index = 1; index < count; index++)
+    {
+        _put(written, "\npoint.m");
+        _put_number(written, index);
+        _put(written, " :: function() int {\n    return this.m");
+        _put_number(written, index - 1);
+        _put(written, "() + 1\n}\n");
+    }
+    _put(written, "\nmain :: function() int {\n    return point{}.m");
+    _put_number(written, count - 1);
+    _put(written, "()\n}\n");
+    _end_part(written);
+}
+
+void methods_scale_linearly(test::context_t *context)
+{
+    _scales_linearly(context, "methods", _phase_t::check, _write_methods, _struct_fields_end_right, 4096);
+}
+
 static void _write_struct_chain(_written_t *written, uint32_t count)
 {
     _put(written, "main.pyco");

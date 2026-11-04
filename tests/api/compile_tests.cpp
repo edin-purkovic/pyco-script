@@ -153,6 +153,78 @@ void a_function_with_a_struct_is_found_by_no_host(test::context_t *context)
     destroy(compiler);
 }
 
+// A struct with one method of `count` declared parameters, called once when `called`: its receiver is one parameter
+// more.
+static void _write_method_program(char *out, size_t size, uint32_t count, bool called)
+{
+    size_t at = static_cast<size_t>(snprintf(out, size, "point :: struct { x int }\n\npoint.take :: function("));
+    for (uint32_t index = 0; index < count && at < size; index++)
+    {
+        at += static_cast<size_t>(snprintf(out + at, size - at, "%sp%u int", index == 0 ? "" : ", ", index));
+    }
+    at += at < size ? static_cast<size_t>(snprintf(out + at, size - at, ") int {\n    return this.x + p0\n}\n\nmain :: function() int {\n    return %s", called ? "point{}.take(" : "0\n}\n")) : 0;
+    for (uint32_t index = 0; index < count && at < size && called; index++)
+    {
+        at += static_cast<size_t>(snprintf(out + at, size - at, "%s%u", index == 0 ? "" : ", ", index));
+    }
+    at += at < size && called ? static_cast<size_t>(snprintf(out + at, size - at, ")\n}\n")) : 0;
+    PYCO_SCRIPT_ASSERT(at < size, "the method's program fits");
+}
+
+void a_methods_receiver_counts_toward_e9910(test::context_t *context)
+{
+    // R11 (005/02): a method's receiver is its parameter 0, so 254 declared parameters fit the 255, called, and 255 are
+    // E9910 at the method's name, `point.take` on line 3, uncalled, since a call of 256 would meet E9909 in `main`
+    // first. W0501 for the unread parameters past p0, and W0203, are no errors.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    for (uint32_t count = 254; count <= 255; count++)
+    {
+        static char text[16384];
+        _write_method_program(text, sizeof(text), count, count == 254);
+        compiled_t compiled = compiled_t::none;
+        program_t *program = compile_printed(compiler, text, {}, &compiled);
+        bool limited = false;
+        for (uint32_t index = 0; index < diagnostic_count(compiler); index++)
+        {
+            diagnostic_t shown = diagnostic(compiler, index);
+            limited = limited || (same_text(shown.code, "E9910") && shown.position.line == 3 && shown.position.column == 1);
+        }
+        if (count == 254)
+        {
+            PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && program != nullptr && !limited);
+        }
+        else
+        {
+            PYCO_SCRIPT_CHECK(context, compiled == compiled_t::failed && program == nullptr && limited);
+        }
+        destroy(program);
+    }
+    destroy(compiler);
+}
+
+void a_method_is_found_by_no_host(test::context_t *context)
+{
+    // R1 and R7 (005/02): a method is never an entry and never a host's to call, by its own name or `type.name`.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    const char *text = "point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x + 3\n}\n\nmain :: function() int {\n    return point { .x = 4 }.get()\n}\n";
+    compiled_t compiled = compiled_t::none;
+    program_t *program = compile_printed(compiler, text, {}, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
+    const signature_t RETURNS_INT32 = {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1};
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("get"), RETURNS_INT32)._program == nullptr && find(program, text_of("point.get"), RETURNS_INT32)._program == nullptr);
+    function_t main = find(program, text_of("main"), RETURNS_INT32);
+    PYCO_SCRIPT_CHECK(context, main._program == program);
+    context_t *machine = create_context({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
+    value_t result = {};
+    PYCO_SCRIPT_CHECK(context, call(machine, main, nullptr, 0, &result, 1) == call_status_t::returned && result.type == value_type_t::int32 && result.as.int32 == 7);
+    destroy(machine);
+    destroy(program);
+    destroy(compiler);
+}
+
 // One text with a warning in it, an unused local, so the diagnostics both ways are compared too.
 static const char WARNED[] = "add :: function(a int, b int) int {\n    unused := 1\n    return a + b\n}\n\nmain :: function() int {\n    return add(2, 3)\n}\n";
 

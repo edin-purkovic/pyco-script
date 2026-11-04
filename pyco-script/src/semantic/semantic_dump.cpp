@@ -163,6 +163,8 @@ namespace pyco_script
                 return core::text("structure");
             case symbol_kind_t::field:
                 return core::text("field");
+            case symbol_kind_t::method:
+                return core::text("method");
             case symbol_kind_t::built_in_type:
                 return core::text("built_in_type");
             case symbol_kind_t::built_in_function:
@@ -201,6 +203,8 @@ namespace pyco_script
                 return core::text("limit");
             case resolution_t::export_name:
                 return core::text("export_name");
+            case resolution_t::method_call:
+                return core::text("method_call");
             case resolution_t::call:
                 return core::text("call");
             }

@@ -71,7 +71,9 @@ same storage**, or the function would see one thing under two names, one of them
   indices, even constant ones: `a.swap(i, j)` exchanges two elements.
 - **The rule.** A `&mutable` argument may not overlap any other argument of the call that is passed by reference, `&`
   or `&mutable` (E0511, [05](05-functions.md#parameters)). A mutable method's receiver counts as a `&mutable`
-  argument. A by-value argument may overlap, because its value is copied before the call runs.
+  argument. A plain method's receiver counts as a `&` argument, since `this` is a reference
+  ([06](06-structs-and-methods.md#methods)). A by-value argument may overlap, because its value is copied before the
+  call runs.
 - **Later arguments.** An argument passed by reference is the caller's path itself when the function runs, so a later
   argument of the same call may not change a path that overlaps it: a `&mutable` argument, or a mutable method's
   receiver, of a call anywhere inside the later argument is E0511 at that write, labelled at the earlier reference. A

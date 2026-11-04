@@ -643,7 +643,9 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"meters :: distinct float", "type_definitions", "meters :: distinct float"},
     {"meters :: float", "type_definitions", "meters :: float"},
     {"grid :: []int", "type_definitions", "grid :: []int"},
-    {"point.area :: function() int {\n    return 1\n}", "methods", "point.area :: function() int {\n    return 1\n}"},
+    {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
+    {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
+    {"color :: enum { red }\n\ncolor.name :: function() int {\n    return 1\n}", "enums", "color :: enum { red }"},
     {"X :: \"text\"", "strings", "\"text\""},
     {"X :: [1, 2]", "arrays", "[1, 2]"},
     {"X :: none", "optionals", "none"},
@@ -663,7 +665,8 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"X :: min", "function_values", "min"},
     {"X :: bit_cast(1.0)", "generics", "bit_cast(1.0)"},
     {"LIMIT :: 3\nX :: LIMIT[0]", "arrays", "[0]"},
-    {"X :: this", "methods", "this"},
+    {"LIMIT :: 3\nX :: LIMIT[0 ..< 1]", "arrays", "[0 ..< 1]"},
+    {"point :: struct { x int = 5[1 ..= 2] }", "arrays", "[1 ..= 2]"},
 };
 
 void unsupported_names_the_first_feature_met(test::context_t *context)

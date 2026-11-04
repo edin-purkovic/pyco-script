@@ -187,11 +187,13 @@ _LINKS = {}
 
 
 def linked_objects(build_dir, binary):
-    # The objects `bin/<binary>` links, from the build's own link lines, an archive's members included; the link lines
-    # are read once per build directory, since no row edits a CMake file it carries.
+    # The objects `bin/<binary>` links, from the build's own link lines, an archive's members those its linker map
+    # lists as loaded (AQ85), each map read afresh, since a row's edit may change what loads; the link lines are read
+    # once per build directory, since no row edits a CMake file it carries.
     if build_dir not in _LINKS:
-        _LINKS[build_dir] = compare_code.linked_by(build_dir)
-    return sorted(path for path, binaries in _LINKS[build_dir].items() if binary in binaries)
+        _LINKS[build_dir] = compare_code.link_lines(build_dir)
+    linking = compare_code.linked_by(build_dir, _LINKS[build_dir])
+    return sorted(path for path, binaries in linking.items() if binary in binaries)
 
 
 _FINGERPRINTS = {}

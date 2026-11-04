@@ -1,0 +1,6 @@
+# broke: the source target: the checker left an error unreported at e1a56b7 (005/01-3), 1173620922905555536/1722712
+clamp_sum::function(first int,second int,limit int)int{total:=first+second
+return if total>limit then limit else total}
+main::function()int{count:=0
+{if count==3{}}
+return clamp_sum(0,count,2)[1..=2]}

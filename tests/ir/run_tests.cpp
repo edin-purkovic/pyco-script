@@ -13,6 +13,8 @@ static const test::case_t CASES[] = {
     {"the_dump_shows_asserts_and_endless_loops", the_dump_shows_asserts_and_endless_loops},
     {"the_dump_shows_slots_and_their_operations", the_dump_shows_slots_and_their_operations},
     {"structs_run_as_values", structs_run_as_values},
+    {"methods_run_as_values", methods_run_as_values},
+    {"a_methods_result_is_built_into_its_declaration", a_methods_result_is_built_into_its_declaration},
     {"the_verifier_holds_slots_and_accesses", the_verifier_holds_slots_and_accesses},
     {"the_verifier_refuses_a_struct_result_never_written", the_verifier_refuses_a_struct_result_never_written},
     {"the_verifier_refuses_a_field_copied_before_a_whole_write", the_verifier_refuses_a_field_copied_before_a_whole_write},

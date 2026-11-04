@@ -127,6 +127,7 @@ struct _change_t
     uint64_t after;
     uint32_t trapping_pairs; // a swap's: the independent pairs it turned away, both able to trap
     bool expects;            // an aimed mutation's: the verifier must reject it by `expected` (AQ39)
+    bool entry_moved;        // a swap's: an instruction's debug entry moved with it
     bytecode::rule_t expected;
 };
 
@@ -531,7 +532,7 @@ static bool _is_target(const bytecode::program_t *program, uint32_t function, co
 // one able to trap, neither reading or writing what the other writes, and the second no jump's target, so every path
 // runs both, in either order, and ends as it did: a trap is the same one, and else the same values are left. False
 // when no function has such a pair.
-static bool _swap_independent(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+static bool _swap_independent(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change, bool entried)
 {
     core::array_t<uint32_t> offsets = {.allocator = HEAP};
     uint32_t count = bytecode::function_count(program);
@@ -592,6 +593,16 @@ static bool _swap_independent(const bytecode::program_t *program, uint8_t *block
                 change->trapping_pairs++;
                 continue;
             }
+            // An aimed swap takes only a pair one of whose instructions has a debug entry, which must move with it.
+            bool entry_moved = false;
+            for (uint32_t entry = 0; entry < shown.entries.count && entried; entry++)
+            {
+                entry_moved = entry_moved || shown.entries.data[entry].offset == offsets.data[index] || shown.entries.data[entry].offset == offsets.data[index + 1];
+            }
+            if (entried && !entry_moved)
+            {
+                continue;
+            }
             uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + offsets.data[index]) - program->block);
             uint32_t bytes = 4 * words[0];
             uint8_t held[8] = {};
@@ -612,6 +623,7 @@ static bool _swap_independent(const bytecode::program_t *program, uint8_t *block
                 first_entry = shown.entries.data[entry].offset == offsets.data[index] ? entry : first_entry;
                 second_entry = shown.entries.data[entry].offset == offsets.data[index + 1] ? entry : second_entry;
             }
+            change->entry_moved = first_entry != UINT32_MAX || second_entry != UINT32_MAX;
             if (first_entry != UINT32_MAX && second_entry != UINT32_MAX)
             {
                 bytecode::debug_entry_t kept = entries[first_entry];
@@ -1135,11 +1147,16 @@ static void _mutate(const bytecode::program_t *program, uint8_t *block, test::ra
         }
         break;
     case _mutation_t::swapped:
-        if (_swap_independent(program, block, random, change))
+    {
+        // Half of them aimed at a pair with a debug entry, a trapping instruction's, so an entry's move is met
+        // whatever else the stream draws (01-3b's table, BF1).
+        bool entried = test::below(random, 2) == 0;
+        if (_swap_independent(program, block, random, change, entried) || (entried && _swap_independent(program, block, random, change, false)))
         {
             return;
         }
         break;
+    }
     case _mutation_t::renamed:
         if (_rename_register(program, block, random, change))
         {
@@ -1844,13 +1861,16 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     {
         return false;
     }
-    // Each of the fuzz's own programs compiled, at both levels.
+    // Each of the fuzz's own programs compiled, at both levels, and each struct seed (six) at both, so a seed left out
+    // is seen whatever the mutants find (01-3b's table, FQ1).
     uint32_t own_blocks = 0;
+    uint32_t seed_blocks = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
     {
         own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
+        seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
-    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 12);
     return true;
 }
 
@@ -1877,17 +1897,26 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     // address_field, which a field reference's mutation is drawn from (R22a).
     core::array_t<uint32_t> structured = {.allocator = context->allocator};
     core::array_t<uint32_t> fielded = {.allocator = context->allocator};
+    // And the blocks with an independent pair one of whose instructions has a debug entry, which a swap is drawn
+    // from (BF1).
+    core::array_t<uint32_t> entried = {.allocator = context->allocator};
     for (uint32_t index = 0; index < blocks.count; index++)
     {
         test::random_t probe = {.state = index + 1};
         uint32_t found = 0;
         bytecode::instruction_t field = {};
         PYCO_SCRIPT_REQUIRE(context, !_pick_of_format(bytecode::program(&blocks.data[index].program), &probe, _is_field, &found, &field) || core::push(&fielded, index));
+        const bytecode::program_t *shown = bytecode::program(&blocks.data[index].program);
+        _copy_t scratch = {};
+        _change_t swapped = {};
+        PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
+        PYCO_SCRIPT_REQUIRE(context, !_swap_independent(shown, scratch.program.block, &probe, &swapped, true) || core::push(&entried, index));
+        _free_copy(&scratch);
         PYCO_SCRIPT_REQUIRE(context, !_has_tables(bytecode::program(&blocks.data[index].program)) || core::push(&tabled, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_trap(bytecode::program(&blocks.data[index].program)) || core::push(&trapping, index));
         PYCO_SCRIPT_REQUIRE(context, bytecode::record_count(bytecode::program(&blocks.data[index].program)) == 0 || core::push(&structured, index));
     }
-    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && structured.count > 0 && fielded.count > 0);
+    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && structured.count > 0 && fielded.count > 0 && entried.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     uint32_t count = test::iterations(context, 2000);
@@ -1897,6 +1926,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     _tally_t tally = {};
     uint32_t kept_valid = 0;     // the mutants that keep a program valid, each accepted
     uint64_t trapping_pairs = 0; // the independent pairs the swaps turned away, both able to trap
+    uint32_t entries_moved = 0;  // the swaps that moved a debug entry with its instruction (BF1)
     uint32_t far_entries = 0;    // the table directory's entries moved far past the tables
     uint32_t moved_indices = 0;  // the switches' indices moved past their functions' tables
     // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
@@ -1911,6 +1941,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : tabling                                ? &tabled
                                                : mutation == _mutation_t::trap_code     ? &trapping
                                                : mutation == _mutation_t::field_reference ? &fielded
+                                               : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
                                                                                         : nullptr;
         bool aimed = drawn != nullptr && drawn->count > 0;
@@ -1923,6 +1954,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(original, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         trapping_pairs += change.trapping_pairs;
+        entries_moved += change.entry_moved ? 1 : 0;
         far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
         moved_indices += change.expects && change.expected == bytecode::rule_t::table_index ? 1 : 0;
         // An accepted mutant's block moves into `verified_program`, which then owns the copy's allocation: no
@@ -1978,7 +2010,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM\n", count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs), static_cast<unsigned long long>(tally.vm_runs));
     printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(tally.held),
            static_cast<unsigned long long>(tally.unheld), tally.traps_read, static_cast<unsigned long long>(tally.api_reads % 1000));
-    printf("pyco-script-spec-tests: the bytecode fuzz's swaps: %u made, %llu independent pairs turned away as both able to trap; its duplicates: %u made, from the %u blocks with a call without arguments\n", applied[static_cast<uint32_t>(_mutation_t::swapped)], static_cast<unsigned long long>(trapping_pairs),
+    PYCO_SCRIPT_CHECK(context, entries_moved > 0);
+    printf("pyco-script-spec-tests: the bytecode fuzz's swaps: %u made, %u of them a debug entry with its instruction, drawn from the %u blocks with such a pair, %llu independent pairs turned away as both able to trap; its duplicates: %u made, from the %u blocks with a call without arguments\n", applied[static_cast<uint32_t>(_mutation_t::swapped)], entries_moved, entried.count, static_cast<unsigned long long>(trapping_pairs),
            applied[static_cast<uint32_t>(_mutation_t::call_duplicated)], calling.count);
     printf("pyco-script-spec-tests: the bytecode fuzz's aimed mutations: table directory entries %u moved, %u of them far past the tables, each rejected by table_extent; switches' indices %u moved past their functions' tables, each rejected by table_index; drawn from the %u blocks with a table, a trap's code from the %u with a trap, and a field reference's from the %u with an address_field\n",
            applied[static_cast<uint32_t>(_mutation_t::directory_entry)], far_entries, moved_indices, tabled.count, trapping.count, fielded.count);
@@ -2021,6 +2054,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::destroy(&calling);
     core::destroy(&tabled);
     core::destroy(&fielded);
+    core::destroy(&entried);
     core::destroy(&trapping);
     core::destroy(&structured);
     for (uint32_t index = 0; index < blocks.count; index++)

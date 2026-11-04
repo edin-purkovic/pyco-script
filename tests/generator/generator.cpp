@@ -116,7 +116,8 @@ namespace pyco_script
 
         static const char *const _CONSTRUCT_NAMES[] = {"functions", "by-value parameters", "& parameters", "&mutable parameters", "several results", "calls", "nested calls", "module calls", "recursions", "ifs", "elses", "whiles", "endless loops", "fors", "labels", "breaks", "continues", "early returns",
                                                        "defers", "constants", "ternaries", "asserts", "compound assignments", "multiple assignments", "discards", "modules", "pressure functions",
-                                                       "structs", "struct values", "struct results", "field reads", "field writes", "copies changed", "struct comparisons", "field references", "NaN fields"};
+                                                       "structs", "struct values", "struct results", "field reads", "field writes", "copies changed", "struct comparisons", "field references", "NaN fields",
+                                                       "methods", "mutable methods", "method calls", "mutable method calls"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -152,6 +153,7 @@ namespace pyco_script
             uint32_t module; // 0 the root, k the module m_k
             bool exported;
             bool recursive; // its first parameter is the depth, an int
+            bool method;    // a method of its first parameter's struct, its receiver, with FEATURE_METHODS (02 R9)
             uint32_t parameter_count;
             type_t parameters[_PARAMETERS_MOST];
             _mode_t modes[_PARAMETERS_MOST];
@@ -223,6 +225,7 @@ namespace pyco_script
             type_t main_results[_RESULTS_MOST];
             uint32_t main_result_count;
             uint32_t pressure_number; // the pressure function's, 0 for none
+            uint32_t receiver;        // the variable that is `this` in the method being written, or UINT32_MAX
             _twin_mode_t twin;        // R15's twin being written, `none` for the program
             uint32_t conditional;     // a twin's: the branches and second operands of logic enclosing what is written
             bool twin_planted;        // a twin's: its one planted trap is written
@@ -262,6 +265,12 @@ namespace pyco_script
 
         static void _write_name(_state_t *state, const char *prefix, uint32_t number)
         {
+            // A method's receiver is a variable like any other, written `this` (02 R9).
+            if (prefix[0] == 'v' && prefix[1] == '_' && prefix[2] == 0 && number == state->receiver)
+            {
+                _write(state, "this");
+                return;
+            }
             _write(state, prefix);
             _write_unsigned(state, number);
         }
@@ -669,6 +678,19 @@ namespace pyco_script
             _write(state, ")");
         }
 
+        // A method's arguments past its receiver, none `&mutable`.
+        static void _method_arguments(_state_t *state, const _function_t &function, uint32_t depth)
+        {
+            _write(state, "(");
+            for (uint32_t parameter = 1; parameter < function.parameter_count; parameter++)
+            {
+                _write(state, parameter > 1 ? ", " : "");
+                _expression(state, function.parameters[parameter], depth);
+                _count(state, construct_t::nested_call);
+            }
+            _write(state, ")");
+        }
+
         // A call of a function drawn before, of one result of `type`, as an expression; false when there is none.
         static bool _call(_state_t *state, type_t type, uint32_t depth)
         {
@@ -687,6 +709,18 @@ namespace pyco_script
                 const _function_t &function = state->functions.data[index];
                 if (_callable_in_expression(state, function, type) && chosen-- == 0)
                 {
+                    if (function.method)
+                    {
+                        // A plain method's call: its receiver any value of its struct, a temporary too (02 R2).
+                        _write(state, "(");
+                        _expression(state, function.parameters[0], depth - 1);
+                        _write(state, ").");
+                        _write_name(state, "f_", function.number);
+                        _method_arguments(state, function, depth - 1);
+                        _count(state, construct_t::method_call);
+                        _count(state, construct_t::call);
+                        return true;
+                    }
                     _write_callee(state, function);
                     _arguments(state, function, depth - 1);
                     _count(state, construct_t::call);
@@ -1564,11 +1598,46 @@ namespace pyco_script
                 _write(state, "_ = ");
                 _count(state, construct_t::discard);
             }
-            _write_callee(state, *callee);
-            _write(state, "(");
-            for (uint32_t parameter = 0; parameter < callee->parameter_count; parameter++)
+            // A method's receiver stands before its name, unmarked: a mutable one its path or variable, a plain one
+            // in parentheses, a literal when the call passes anything `&mutable` (02 R2, R3).
+            uint32_t first = 0;
+            if (callee->method)
             {
-                _write(state, parameter > 0 ? ", " : "");
+                bool mutable_method = callee->modes[0] == _mode_t::mutable_reference;
+                if (mutable_method && pathed[0])
+                {
+                    _write_path(state, paths[0]);
+                }
+                else if (mutable_method)
+                {
+                    _write_name(state, "v_", mutable_variables[0]);
+                }
+                else
+                {
+                    _write(state, "(");
+                    if (mutating)
+                    {
+                        _literal(state, callee->parameters[0]);
+                    }
+                    else
+                    {
+                        _expression(state, callee->parameters[0], 2);
+                    }
+                    _write(state, ")");
+                }
+                _write(state, ".");
+                _write_name(state, "f_", callee->number);
+                _count(state, mutable_method ? construct_t::mutable_method_call : construct_t::method_call);
+                first = 1;
+            }
+            else
+            {
+                _write_callee(state, *callee);
+            }
+            _write(state, "(");
+            for (uint32_t parameter = first; parameter < callee->parameter_count; parameter++)
+            {
+                _write(state, parameter > first ? ", " : "");
                 if (callee->modes[parameter] == _mode_t::mutable_reference && pathed[parameter])
                 {
                     _write(state, "&mutable ");
@@ -1930,11 +1999,26 @@ namespace pyco_script
         static void _write_signature(_state_t *state, const _function_t &function)
         {
             _write(state, function.exported ? "export " : "");
-            _write_name(state, "f_", function.number);
-            _write(state, " :: function(");
-            for (uint32_t parameter = 0; parameter < function.parameter_count; parameter++)
+            uint32_t first = 0;
+            if (function.method)
             {
-                _write(state, parameter > 0 ? ", " : "");
+                // `s_n.f_m :: [mutable] function(...)`: its receiver is `this`, assignable in a mutable method.
+                bool mutable_method = function.modes[0] == _mode_t::mutable_reference;
+                _write_name(state, "s_", _structure_of(state, function.parameters[0]).number);
+                _write(state, ".");
+                _write_name(state, "f_", function.number);
+                _write(state, mutable_method ? " :: mutable function(" : " :: function(");
+                state->receiver = _declare(state, function.parameters[0], mutable_method);
+                first = 1;
+            }
+            else
+            {
+                _write_name(state, "f_", function.number);
+                _write(state, " :: function(");
+            }
+            for (uint32_t parameter = first; parameter < function.parameter_count; parameter++)
+            {
+                _write(state, parameter > first ? ", " : "");
                 _write(state, function.modes[parameter] == _mode_t::mutable_reference ? "&mutable " : function.modes[parameter] == _mode_t::reference ? "&"
                                                                                                                                                       : "");
                 uint32_t number = _declare(state, function.parameters[parameter], function.modes[parameter] == _mode_t::mutable_reference);
@@ -1987,6 +2071,22 @@ namespace pyco_script
                     _count(state, construct_t::structure_result);
                 }
             }
+            // A method one time in three, with FEATURE_METHODS (02 R9): a root struct's receiver its first parameter,
+            // `&` for a plain method and `&mutable` for a mutable one. Without the feature nothing more is drawn.
+            if (_has(state, FEATURE_METHODS) && module == 0 && _structures_here(state) && _below(state, 3) == 0)
+            {
+                uint32_t count = function->parameter_count < _PARAMETERS_MOST ? function->parameter_count + 1 : _PARAMETERS_MOST;
+                for (uint32_t parameter = count - 1; parameter > 0; parameter--)
+                {
+                    function->parameters[parameter] = function->parameters[parameter - 1];
+                    function->modes[parameter] = function->modes[parameter - 1];
+                }
+                function->parameter_count = count;
+                function->parameters[0] = _structure_type(state);
+                function->modes[0] = _below(state, 2) == 0 ? _mode_t::mutable_reference : _mode_t::reference;
+                function->method = true;
+                _count(state, function->modes[0] == _mode_t::mutable_reference ? construct_t::mutable_method : construct_t::method);
+            }
             _count(state, construct_t::function);
         }
 
@@ -2013,6 +2113,7 @@ namespace pyco_script
             _write(state, "}\n\n");
             _record(state, first, range_kind_t::function, {});
             state->scope.count = marked;
+            state->receiver = UINT32_MAX;
         }
 
         // `f_r(v_d int, v_x T) T`: itself to the depth its first argument gives, so bounded.
@@ -2584,6 +2685,7 @@ namespace pyco_script
                               .main_results = {},
                               .main_result_count = 0,
                               .pressure_number = 0,
+                              .receiver = UINT32_MAX,
                               .twin = _twin_mode_t::none,
                               .conditional = 0,
                               .twin_planted = false,

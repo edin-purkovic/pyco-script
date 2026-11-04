@@ -80,7 +80,7 @@ namespace pyco_script
         // The codes the checker reports where every place they arise is checked (plans/003 04 K1): at 05's end, every
         // code of chapters 02-05 and 17 that M3 reports, its warnings included, 20's two and E9902 (05 R7); from
         // 005/01-1, 06's codes for structs, E1709 for a private struct in a public face, and the limits E9914 and E9915
-        // (AQ63); from 005/01-2, E9918 (R21).
+        // (AQ63); from 005/01-2, E9918 (R21); from 005/02-1, 06's codes for methods and `this`, and E1708.
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -117,6 +117,13 @@ namespace pyco_script
             case code_t::e0605:
             case code_t::e0606:
             case code_t::e0607:
+            case code_t::e0608:
+            case code_t::e0609:
+            case code_t::e0610:
+            case code_t::e0611:
+            case code_t::e0613:
+            case code_t::e0614:
+            case code_t::e1708:
             case code_t::e1709:
             case code_t::e9914:
             case code_t::e9915:

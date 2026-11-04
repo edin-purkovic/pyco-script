@@ -176,6 +176,7 @@ namespace pyco_script
             unsupported_definition, // an enum, interface, alias, distinct type or generic struct: M4's, its uses quiet
             structure,              // a struct (06): `type` its type, `field_count` its fields, the symbols after it
             field,                  // a struct's field: `type` its type, `value` its default, `target` its struct
+            method,                 // a type's method (06): `type` its signature, the receiver first; `target` its type's symbol
             built_in_type,          // the universe's scalar types
             built_in_function,      // the universe's functions, `built_in` says which
             unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported
@@ -219,6 +220,8 @@ namespace pyco_script
         constexpr uint32_t SYMBOL_EXPORTED = 1u << 0;  // written after `export` (17)
         constexpr uint32_t SYMBOL_ERRONEOUS = 1u << 1; // in error: its type is the error type, and its uses are quiet
         constexpr uint32_t SYMBOL_TYPE = 1u << 2;      // it names a type, supported or not, so `name :: it` is an alias
+        constexpr uint32_t SYMBOL_MUTABLE = 1u << 3;   // a `mutable function` method, which may change `this` (06)
+        constexpr uint32_t SYMBOL_RECEIVER = 1u << 4;  // a method's `this`: the parameter right after its method's symbol
 
         // A value: an index into the model's constants, 0 for none.
         struct value_t
@@ -273,6 +276,7 @@ namespace pyco_script
             limit,         // the selector of `T.MAXIMUM` and the other limits
             export_name,   // the selector of `shapes.area`, a module's export reached through its name (17)
             call,          // the arguments of a call of a script function, whose symbol its callee's name records (05)
+            method_call,   // the arguments of a method's call, whose symbol the selector before them records (06)
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.

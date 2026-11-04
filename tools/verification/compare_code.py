@@ -346,9 +346,9 @@ def link_line(root, binary):
     return None
 
 
-def linked_by(root):
-    # Every binary of bin/ and the objects it links: its link line's objects, and each archive's members by the
-    # archive's own link line. A link line runs from the directory that holds its CMakeFiles/.
+def link_lines(root):
+    # Every binary of bin/ and its link line's inputs, and each archive's members by the archive's own link line. A
+    # link line runs from the directory that holds its CMakeFiles/.
     archives = {}
     executables = {}
     for directory, _, names in os.walk(root):
@@ -364,12 +364,42 @@ def linked_by(root):
         elif len(tokens) > 2 and tokens[1] == "qc":
             # Its members; the archive itself appears again on the ranlib line after `ar`.
             archives[inputs[0]] = [item for item in inputs[1:] if item.endswith(".o")]
+    return executables, archives
+
+
+def linked_by(root, lines=None, maps=True):
+    # Every binary of bin/ and the objects it links: its link line's objects, and each archive's members, those the
+    # binary's map loaded when it has one and `maps` (AQ85), read afresh each time, since a row's edit may change what
+    # loads.
+    executables, archives = lines if lines is not None else link_lines(root)
     linking = {}
     for executable, inputs in executables.items():
+        loaded = _loaded_members(os.path.join(root, executable + ".map")) if maps else None
         for item in inputs:
             for member in archives.get(item, [item]):
+                # An archive's member the linker's map says it never loaded is no part of the binary; without a map
+                # every member counts, which errs toward a rerun.
+                if item in archives and loaded is not None and os.path.basename(member) not in loaded:
+                    continue
                 linking.setdefault(member, []).append(os.path.basename(executable))
     return linking
+
+
+def _loaded_members(path):
+    # The archive members a linker's map lists among its object files, by name, `lib.a(name.o)` read as `name.o`; None
+    # when there is no map. ld64 writes `[  n] /path/lib.a(name.o)` under `# Object files:`, GNU ld `lib.a(name.o)`
+    # where it loads one.
+    if not os.path.exists(path):
+        return None
+    members = set()
+    with open(path, encoding="utf-8", errors="replace") as file:
+        for line in file:
+            if line.startswith("# Sections:") or line.startswith("# Symbols:"):
+                break
+            found = re.search(r"\.a\(([^()]+\.o)\)", line)
+            if found:
+                members.add(found.group(1))
+    return members
 
 
 def self_test():
@@ -469,6 +499,16 @@ def _object_self_test():
     added_references = [part[-1] for part in fingerprint_parts(added) if part[0] == "relocation" and part[-1][0] == "content"]
     if not references or not all(part[-1] in added_references for part in references):
         failures.append("a string added before the others changed their references' targets")
+    # A linker's map (AQ85): ld64's object files read up to its sections, a member of each archive named, the suite's
+    # own objects and the synthesized one not; no map is None, every member then counted.
+    with open(os.path.join(directory, "suite.map"), "w") as file:
+        file.write("# Path: ../bin/suite\n# Object files:\n[  0] linker synthesized\n[  1] CMakeFiles/suite.dir/run.cpp.o\n[  2] ../lib/libpyco_script.a(lexer.cpp.o)\n"
+                   "[  3] ../lib/libpyco-script-test.a(test.cpp.o)\n# Sections:\n# Address Size Segment Section\n0x1 0x2 __TEXT __text ../lib/libpyco_script.a(vm.cpp.o)\n")
+    loaded = _loaded_members(os.path.join(directory, "suite.map"))
+    if loaded != {"lexer.cpp.o", "test.cpp.o"}:
+        failures.append(f"a map's loaded members read as {sorted(loaded) if loaded is not None else None}")
+    if _loaded_members(os.path.join(directory, "absent.map")) is not None:
+        failures.append("no map read as one")
     shutil.rmtree(directory)
     return failures
 

@@ -89,6 +89,26 @@ void array_reserve_and_resize_are_exact(test::context_t *context)
     core::destroy(&values);
 }
 
+void array_reserve_grown_doubles(test::context_t *context)
+{
+    // reserve_grown grows as push does (005/04-1): a reserve of one more each time doubles the capacity, so 1,000 of
+    // them change it a handful of times, not a thousand; within the capacity it changes nothing, and past the
+    // containers' limit it refuses.
+    core::array_t<uint32_t> values = {.allocator = context->allocator};
+    uint32_t changes = 0;
+    for (uint32_t index = 0; index < 1000; index++)
+    {
+        uint32_t before = values.capacity;
+        PYCO_SCRIPT_REQUIRE(context, core::reserve_grown(&values, uint64_t{index} + 1) && core::push(&values, index));
+        changes += values.capacity != before ? 1 : 0;
+    }
+    PYCO_SCRIPT_CHECK(context, values.capacity == 1024 && values.count == 1000 && changes <= 10);
+    PYCO_SCRIPT_REQUIRE(context, core::reserve_grown(&values, 1024));
+    PYCO_SCRIPT_CHECK_EQUAL(context, values.capacity, 1024u);
+    PYCO_SCRIPT_CHECK(context, !core::reserve_grown(&values, uint64_t{core::CONTAINER_MAXIMUM_COUNT} + 1));
+    core::destroy(&values);
+}
+
 void array_push_of_its_own_element(test::context_t *context)
 {
     // The value is copied before the array grows. The array's allocator here has no reallocate, so growth allocates,

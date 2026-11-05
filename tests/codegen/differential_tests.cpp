@@ -331,6 +331,13 @@ void enums_and_matches_run_alike_on_bytecode(test::context_t *context)
          "main :: function() (int, int, priority) {\n    p := plan{}\n    p.level.raise()\n    q := priority.low\n    q.raise()\n    return p.level.weight(), priority.low.weight(), q\n}\n"},
         {"a distinct enum and an alias, compared",
          "priority :: enum { low, high }\nrank :: distinct priority\nlevel :: priority\n\nmain :: function() (bool, bool, int) {\n    r := rank.high\n    l := level.low\n    return priority(r) == priority.high, l != level.high, match r {\n        .low => 1\n        .high => 2\n    }\n}\n"},
+        // A payload's struct built in place (AQ111, AQ112): a literal whose field does not fold, a call's struct and a
+        // ternary of one, each copied into its field, never a call's result address there.
+        {"payloads of literals, calls and ternaries",
+         "point :: struct { x int, y int }\nwrapper :: struct { p point }\nshape :: enum { dot(at point, size int), pair(size int, at point), held(w wrapper) }\n\n"
+         "make :: function(n int) point {\n    return point { .x = n, .y = n + 1 }\n}\n\n"
+         "main :: function() (shape, shape, shape, shape, shape) {\n    n := 3\n    return shape.dot(point { .x = n, .y = 4 }, 7), shape.pair(7, point { .x = n }), shape.held(wrapper { .p = point { .x = n } }), shape.pair(7, make(n)), "
+         "shape.pair(8, if n > 0 then make(n) else point{})\n}\n"},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {
@@ -459,5 +466,196 @@ void a_bytecode_run_is_alike_only_whole(test::context_t *context)
         core::destroy(&difference.bytes);
         evaluator::destroy(&bytecode);
         interpreter::destroy(&ir);
+    }
+}
+
+// ---- R7's tests in existing rows (plans/005-data 04 R7, R16) -------------------------------------------------------
+
+struct _integer_type_t
+{
+    const char *name;
+    uint32_t width;
+    bool is_signed;
+};
+
+static const _integer_type_t _INTEGERS[] = {{"int8", 8, true},   {"int16", 16, true},   {"int32", 32, true},   {"int64", 64, true},
+                                            {"uint8", 8, false}, {"uint16", 16, false}, {"uint32", 32, false}, {"uint64", 64, false}};
+
+// A type's edges, as `T(n)` or its extremes: either end and one past it, around 0, and around the square root of its
+// range, where a product starts to overflow.
+static bool _integer_edges(core::string_builder_t *out, const _integer_type_t &type)
+{
+    uint32_t half = type.width / 2;
+    bool written = core::append(out, core::text("edge :: function(i int) ")) && core::append(out, core::text(type.name)) && core::append(out, core::text(" {\n    return match i {\n"));
+    uint32_t arm = 0;
+    auto value = [&](bool negative, uint64_t magnitude) {
+        written = written && core::append(out, core::text("        ")) && core::append_unsigned(out, arm++) && core::append(out, core::text(" => ")) && core::append(out, core::text(type.name)) && core::append(out, core::text("(")) &&
+                  (!negative || core::append(out, core::text("-"))) && core::append_unsigned(out, magnitude) && core::append(out, core::text(")\n"));
+    };
+    auto extreme = [&](const char *which) {
+        written = written && core::append(out, core::text("        ")) && core::append_unsigned(out, arm++) && core::append(out, core::text(" => ")) && core::append(out, core::text(type.name)) && core::append(out, core::text(".")) &&
+                  core::append(out, core::text(which)) && core::append(out, core::text("\n"));
+    };
+    uint64_t maximum = type.is_signed ? (type.width == 64 ? uint64_t{INT64_MAX} : (uint64_t{1} << (type.width - 1)) - 1) : (type.width == 64 ? UINT64_MAX : (uint64_t{1} << type.width) - 1);
+    extreme("MINIMUM");
+    extreme("MAXIMUM");
+    value(false, 0);
+    value(false, 1);
+    value(false, 2);
+    value(false, maximum - 1);
+    value(false, uint64_t{1} << (half - (type.is_signed ? 1 : 0)));
+    value(false, (uint64_t{1} << (half - (type.is_signed ? 1 : 0))) - 1);
+    value(false, (uint64_t{1} << (half - (type.is_signed ? 1 : 0))) + 1);
+    value(false, maximum / 2);
+    value(false, maximum / 2 + 1);
+    if (type.is_signed)
+    {
+        value(true, 1);
+        value(true, 2);
+        value(true, maximum);
+        value(true, uint64_t{1} << (half - 1));
+        value(true, (uint64_t{1} << (half - 1)) + 1);
+        value(true, maximum / 2 + 1);
+    }
+    written = written && core::append(out, core::text("        _ => ")) && core::append(out, core::text(type.name)) && core::append(out, core::text("(3)\n    }\n}\n\n"));
+    // The count of edges, the default's included.
+    return written && core::append(out, core::text("EDGES :: ")) && core::append_unsigned(out, arm + 1) && core::append(out, core::text("\n\n"));
+}
+
+// `checked_add`, `checked_sub`, `checked_mul` and `checked_neg` of every pair of edges: each one's `none`s counted and
+// its values folded into a checksum.
+static bool _arithmetic_program(core::string_builder_t *out, const _integer_type_t &type)
+{
+    core::clear(out);
+    bool written = _integer_edges(out, type) && core::append(out, core::text("fold :: function(total int64, maybe ?")) && core::append(out, core::text(type.name)) &&
+                   core::append(out, core::text(", &mutable nones int) int64 {\n    if v := maybe {\n        return wrapping_add(wrapping_mul(total, 31), wrapping_convert[int64](v))\n    }\n    nones++\n    return wrapping_mul(total, 37)\n}\n\n"));
+    written = written && core::append(out, core::text("main :: function() (int64, int, int64, int, int64, int, int64, int) {\n    a_total := int64(0)\n    s_total := int64(0)\n    m_total := int64(0)\n    n_total := int64(0)\n"
+                                                      "    a_nones := 0\n    s_nones := 0\n    m_nones := 0\n    n_nones := 0\n    for i in 0 ..< EDGES {\n        a := edge(i)\n        n_total = fold(n_total, checked_neg(a), &mutable n_nones)\n"
+                                                      "        for j in 0 ..< EDGES {\n            b := edge(j)\n            a_total = fold(a_total, checked_add(a, b), &mutable a_nones)\n            s_total = fold(s_total, checked_sub(a, b), &mutable s_nones)\n"
+                                                      "            m_total = fold(m_total, checked_mul(a, b), &mutable m_nones)\n        }\n    }\n    return a_total, a_nones, s_total, s_nones, m_total, m_nones, n_total, n_nones\n}\n"));
+    return written;
+}
+
+// `checked_convert[T]` of every edge of an integer type into each integer type.
+static bool _integer_conversions_program(core::string_builder_t *out, const _integer_type_t &type)
+{
+    core::clear(out);
+    bool written = _integer_edges(out, type);
+    for (const _integer_type_t &target : _INTEGERS)
+    {
+        written = written && core::append(out, core::text("to_")) && core::append(out, core::text(target.name)) && core::append(out, core::text(" :: function(total int64, x ")) && core::append(out, core::text(type.name)) &&
+                  core::append(out, core::text(", &mutable nones int) int64 {\n    if v := checked_convert[")) && core::append(out, core::text(target.name)) &&
+                  core::append(out, core::text("](x) {\n        return wrapping_add(wrapping_mul(total, 31), wrapping_convert[int64](v))\n    }\n    nones++\n    return wrapping_mul(total, 37)\n}\n\n"));
+    }
+    written = written && core::append(out, core::text("main :: function() (int64, int) {\n    total := int64(0)\n    nones := 0\n    for i in 0 ..< EDGES {\n        x := edge(i)\n"));
+    for (const _integer_type_t &target : _INTEGERS)
+    {
+        written = written && core::append(out, core::text("        total = to_")) && core::append(out, core::text(target.name)) && core::append(out, core::text("(total, x, &mutable nones)\n"));
+    }
+    return written && core::append(out, core::text("    }\n    return total, nones\n}\n"));
+}
+
+// `checked_convert[T]` of a float's edges into each integer type: NaN, the infinities, each target's bounds and the
+// floats either side of them, and fractions, as core's truncation reads them.
+static bool _float_conversions_program(core::string_builder_t *out, const char *type)
+{
+    core::clear(out);
+    static const char *const EDGES[] = {"0.0", "-0.0", "0.5", "-0.5", "0.999", "-0.999", "1.0", "-1.0", "1.5", "-1.5", "127.0", "127.9", "128.0", "-128.0", "-128.9", "-129.0", "255.0", "255.9", "256.0", "32767.0", "32768.0", "-32768.0",
+                                        "-32769.0", "65535.0", "65536.0", "2147483520.0", "2147483647.0", "2147483648.0", "-2147483648.0", "-2147483649.0", "-2147483904.0", "4294967295.0", "4294967296.0",
+                                        "9223372036854774784.0", "9223372036854775808.0", "-9223372036854775808.0", "-9223372036854777856.0", "18446744073709549568.0", "18446744073709551616.0", "1.0e30", "-1.0e30"};
+    bool written = core::append(out, core::text("edge :: function(i int) ")) && core::append(out, core::text(type)) && core::append(out, core::text(" {\n    zero := ")) && core::append(out, core::text(type)) &&
+                   core::append(out, core::text("(0.0)\n    return match i {\n        0 => zero / zero\n        1 => 1.0 / zero\n        2 => -1.0 / zero\n"));
+    uint32_t arm = 3;
+    for (const char *edge : EDGES)
+    {
+        written = written && core::append(out, core::text("        ")) && core::append_unsigned(out, arm++) && core::append(out, core::text(" => ")) && core::append(out, core::text(type)) && core::append(out, core::text("(")) &&
+                  core::append(out, core::text(edge)) && core::append(out, core::text(")\n"));
+    }
+    written = written && core::append(out, core::text("        _ => zero\n    }\n}\n\nEDGES :: ")) && core::append_unsigned(out, arm + 1) && core::append(out, core::text("\n\n"));
+    for (const _integer_type_t &target : _INTEGERS)
+    {
+        written = written && core::append(out, core::text("to_")) && core::append(out, core::text(target.name)) && core::append(out, core::text(" :: function(total int64, x ")) && core::append(out, core::text(type)) &&
+                  core::append(out, core::text(", &mutable nones int) int64 {\n    if v := checked_convert[")) && core::append(out, core::text(target.name)) &&
+                  core::append(out, core::text("](x) {\n        return wrapping_add(wrapping_mul(total, 31), wrapping_convert[int64](v))\n    }\n    nones++\n    return wrapping_mul(total, 37)\n}\n\n"));
+    }
+    written = written && core::append(out, core::text("main :: function() (int64, int) {\n    total := int64(0)\n    nones := 0\n    for i in 0 ..< EDGES {\n        x := edge(i)\n"));
+    for (const _integer_type_t &target : _INTEGERS)
+    {
+        written = written && core::append(out, core::text("        total = to_")) && core::append(out, core::text(target.name)) && core::append(out, core::text("(total, x, &mutable nones)\n"));
+    }
+    return written && core::append(out, core::text("    }\n    return total, nones\n}\n"));
+}
+
+void checked_functions_run_alike_on_bytecode(test::context_t *context)
+{
+    // R7's tests in existing rows (R16), held to the IR's, whose meaning is core's: at every integer type, each of
+    // `checked_add`, `checked_sub`, `checked_mul` and `checked_neg` of every pair of its edges, and `checked_convert`
+    // of every edge of every integer and float type into every integer type, each run's `none`s counted and its values
+    // folded into a checksum, at O0 and optimized.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    core::string_builder_t name = {.bytes = {.allocator = context->allocator}};
+    for (const _integer_type_t &type : _INTEGERS)
+    {
+        PYCO_SCRIPT_REQUIRE(context, _arithmetic_program(&text, type) && core::append_byte(&text, '\0'));
+        core::clear(&name);
+        PYCO_SCRIPT_REQUIRE(context, core::append(&name, core::text("checked arithmetic at ")) && core::append(&name, core::text(type.name)) && core::append_byte(&name, '\0'));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, name.bytes.data));
+        PYCO_SCRIPT_REQUIRE(context, _integer_conversions_program(&text, type) && core::append_byte(&text, '\0'));
+        core::clear(&name);
+        PYCO_SCRIPT_REQUIRE(context, core::append(&name, core::text("checked conversions from ")) && core::append(&name, core::text(type.name)) && core::append_byte(&name, '\0'));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, name.bytes.data));
+    }
+    // An empty optional of an enum no case of which is 0, a constant, as the loader's rule holds it: all zero (R5).
+    PYCO_SCRIPT_CHECK(context, runs_alike(context,
+                                          "priority :: enum { low = 1, normal = 5, high = 10 }\nNOTHING :: checked_convert[priority](7)\n\n"
+                                          "main :: function() (?priority, ?priority, int) {\n    return ?priority{}, NOTHING, int(NOTHING ?? priority.high)\n}\n",
+                                          "an enum's empty optional, a constant"));
+    static const char *const FLOATS[] = {"float32", "float64"};
+    for (const char *type : FLOATS)
+    {
+        PYCO_SCRIPT_REQUIRE(context, _float_conversions_program(&text, type) && core::append_byte(&text, '\0'));
+        core::clear(&name);
+        PYCO_SCRIPT_REQUIRE(context, core::append(&name, core::text("checked conversions from ")) && core::append(&name, core::text(type)) && core::append_byte(&name, '\0'));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, name.bytes.data));
+    }
+    core::destroy(&text.bytes);
+    core::destroy(&name.bytes);
+}
+
+void optionals_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 04 R2-R5 on bytecode three ways at O0 and optimized: an optional's record, its payload and its
+    // presence byte; the wrapping, a call's struct included (AQ112); `??`, `?.` on a field and a mutable method, `if
+    // :=`, the guard, `try` and `must`, its trap through the `trap` row's `none_unwrapped`; equality by presence, then
+    // value.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"08's find_index",
+         "find_index :: function(target int) ?int {\n    for index in 0 ..< 10 {\n        if index * index == target {\n            return index\n        }\n    }\n    return none\n}\n\n"
+         "main :: function() (int, int, bool, ?int) {\n    root := find_index(49) ?? -1\n    missing := find_index(50) ?? -1\n    found := false\n    if value := find_index(16) {\n        found = value == 4\n    }\n"
+         "    return root, missing, found, find_index(81)\n}\n"},
+        {"a call's struct wrapped, and ?. on a field and a mutable method",
+         "point :: struct { x int, y int }\n\npoint.grow :: mutable function() {\n    this.x += 10\n}\n\nmake :: function(n int) point {\n    return point { .x = n, .y = n * 2 }\n}\n\n"
+         "main :: function() (?point, ?point, ?int, int) {\n    a := ?point{}\n    a = make(3)\n    n := 5\n    b := if n > 4 then make(n) else ?point{}\n    b?.grow()\n    c := ?point{}\n    c?.grow()\n    return a, b, b?.y, c?.x ?? -1\n}\n"},
+        {"the guard, try and equality",
+         "half :: function(value int) ?int {\n    if value % 2 != 0 {\n        return none\n    }\n    return value / 2\n}\n\nquarter :: function(value int) ?int {\n    h := try half(value)\n    return try half(h)\n}\n\n"
+         "scaled :: function(value int) int {\n    q := quarter(value) else {\n        return -1\n    }\n    return q * 10\n}\n\n"
+         "main :: function() (int, int, bool, bool, bool, bool) {\n    a := half(4)\n    b := half(5)\n    z := ?int{}\n    z = 0\n    return scaled(8), scaled(6), a == 2, a == b, b == none, z == none\n}\n"},
+        // An optional of an enum with payloads (AQ120): `none`, `?E{}`, a field's default, a constant, an argument, and
+        // a present value read back by `if :=` and a match.
+        {"an optional of an enum with payloads",
+         "shape :: enum { a(x int), b }\nlater :: enum { empty, full(n int) }\nholder :: struct { s ?shape, t ?shape = shape.b }\nNOTHING :: ?shape{}\n\n"
+         "take :: function(s ?shape) int {\n    if v := s {\n        return match v {\n            .a(x) => x\n            .b => -1\n        }\n    }\n    return -2\n}\n\n"
+         "main :: function() (?shape, ?shape, int, int, int, holder, ?later, later) {\n    n := 5\n    p := ?shape{}\n    p = shape.a(n)\n"
+         "    return none, NOTHING, take(p), take(none), take(shape.b), holder{}, ?later{}, later{}\n}\n"},
+        {"must on an empty optional traps", "main :: function() int {\n    full := ?int{}\n    full = 4\n    empty := ?int{}\n    return must(full) + must(empty)\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
     }
 }

@@ -15,6 +15,7 @@ static const test::case_t CASES[] = {
     {"every_row_runs_as_the_evaluator_runs_it", every_row_runs_as_the_evaluator_runs_it},
     {"struct_programs_run_as_the_evaluator_runs_them", struct_programs_run_as_the_evaluator_runs_them},
     {"enum_programs_run_as_the_evaluator_runs_them", enum_programs_run_as_the_evaluator_runs_them},
+    {"optional_programs_run_as_the_evaluator_runs_them", optional_programs_run_as_the_evaluator_runs_them},
     {"deep_records_compare_as_the_evaluator_compares_them", deep_records_compare_as_the_evaluator_compares_them},
     {"frames_memory_crosses_chunks_and_comes_back", frames_memory_crosses_chunks_and_comes_back},
     {"narrow_fields_load_as_the_evaluator_loads_them", narrow_fields_load_as_the_evaluator_loads_them},

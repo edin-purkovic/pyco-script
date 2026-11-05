@@ -903,7 +903,7 @@ static void _result_never_written(bytecode::program_t *program)
 // shape of kind 2, no kind.
 static void _record_of_no_kind(bytecode::program_t *program)
 {
-    _record_words(program)[11] = 2;
+    _record_words(program)[11] = bytecode::RECORD_KIND_COUNT;
 }
 
 // shape's first case an int32, not a payload's record.
@@ -984,6 +984,105 @@ static void _gap_after_the_tag(bytecode::program_t *program)
 {
     _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[4] = 1;
 }
+
+// ---- the optional base's patches (plans/005-data 04 R5) ------------------------------------------------------------
+//
+// The bytecode suite's optional program (programs.cpp): records point, some, the optional ?point [some] (record 2, its
+// field 3) and holder; constants ?point present at byte 0, its presence at 8, and empty at 16. `main`'s words: the
+// presence's load_frame at 6, the store_frame into some at 12, make_case at 16, address_field into holder at 24 and
+// load_through at 32.
+
+// ?point of an int32, not a payload's record.
+static void _optional_of_a_scalar(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[3] = static_cast<uint32_t>(type_t::int32);
+}
+
+// ?point of two payloads, some's and point, box's first field then point too.
+static void _optional_of_two_payloads(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::records)[3 * 2 + 1] = 2;
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[4] = bytecode::RECORD_BASE + 0;
+}
+
+// ?point's payload point, so some is no payload, and make_case names it.
+static void _optional_of_another_payload(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[3] = bytecode::RECORD_BASE + 0;
+}
+
+// main's store into some at 0, s0's value's x.
+static void _optional_value_stored(bytecode::program_t *program)
+{
+    _code(program, 0)[13] = 0;
+}
+
+// main's store of its presence bool into s0's presence.
+static void _optional_presence_stored(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[12], 1, 2);
+    _set_byte(&_code(program, 0)[12], 2, static_cast<uint32_t>(type_t::boolean));
+    _code(program, 0)[13] = 8;
+}
+
+// main's load of s0's presence as an int32.
+static void _presence_loaded_as_an_int(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[6], 2, static_cast<uint32_t>(type_t::int32));
+}
+
+// main's load through the read-only reference into s0's value made a store through it.
+static void _stored_through_an_optional(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[32], 0, bytecode::code_of(opcode_t::store_through));
+    _set_byte(&_code(program, 0)[32], 1, 1);
+}
+
+// main's address_field into s0's value, so its make_case makes `some` into a payload, no optional.
+static void _some_made_into_a_value(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[24], 2, 0);
+    _code(program, 0)[25] = 0;
+}
+
+// main's make_case made an unpack of ?point's payload, the extended row's code its first word's top byte.
+static void _optional_unpacked(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[16], 3, bytecode::code_of(opcode_t::unpack_case));
+}
+
+// The present constant's presence 2.
+static void _presence_of_two(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[8] = 2;
+}
+
+// The empty constant's value not zero.
+static void _empty_with_a_value(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[16] = 1;
+}
+
+// The present constant's padding after its presence.
+static void _optional_padding_set(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[9] = 1;
+}
+
+static const _rule_case_t OPTIONAL_CASES[] = {
+    {"an optional of a scalar", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _optional_of_a_scalar},
+    {"an optional of two payloads", bytecode::rule_t::record_case, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _optional_of_two_payloads},
+    {"an optional of another payload than make_case names", bytecode::rule_t::record_index, 0, 16, false, _optional_of_another_payload},
+    {"a store into an optional's value", bytecode::rule_t::memory_access, 0, 12, false, _optional_value_stored},
+    {"a store into an optional's presence", bytecode::rule_t::memory_access, 0, 12, false, _optional_presence_stored},
+    {"a presence loaded as an int32", bytecode::rule_t::memory_access, 0, 6, false, _presence_loaded_as_an_int},
+    {"a store through a reference into an optional's value", bytecode::rule_t::reference_mutable, 0, 32, false, _stored_through_an_optional},
+    {"some made into an optional's value", bytecode::rule_t::reference_record, 0, 26, false, _some_made_into_a_value},
+    {"an optional's payload unpacked", bytecode::rule_t::record_index, 0, 16, false, _optional_unpacked},
+    {"an optional constant's presence 2", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _presence_of_two},
+    {"an empty constant with a value", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _empty_with_a_value},
+    {"an optional constant's padding set", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _optional_padding_set},
+};
 
 static const _rule_case_t ENUM_CASES[] = {
     {"a record of no kind", bytecode::rule_t::record_kind, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_of_no_kind},
@@ -1214,6 +1313,25 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
+    // The optional base's, each breaking one rule of an optional's alone (plans/005-data 04 R5).
+    for (const _rule_case_t &rule_case : OPTIONAL_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, OPTIONAL_FUNCTIONS, 1, rule_case.debug, &program, &OPTIONAL_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
     // Paths in a block without debug info, which no patch of the base reaches: a program of one function that can't
     // trap, so it has no entries, built with debug info, then its flag and its name's range and position cleared.
     {
@@ -1269,6 +1387,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
         for (const _rule_case_t &rule_case : ENUM_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
+        for (const _rule_case_t &rule_case : OPTIONAL_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }

@@ -66,9 +66,12 @@ namespace pyco_script
                 core::clear(&state->record_words);
                 core::clear(&state->record_layouts);
                 // An enum's record lists its cases' payloads, its tag the IR's field 0, which no record field holds
-                // (005/03 R9, C6): each payload's own record, made once, so no other case or enum lists it.
+                // (005/03 R9, C6): each payload's own record, made once, so no other case or enum lists it. An
+                // optional's lists its `some` payload alone, its presence the IR's field 1, which no record field
+                // holds either (005/04 R5).
                 bool enumeration = row.kind == ir::structure_kind_t::enumeration;
-                for (uint32_t field = enumeration ? 1 : 0; field < row.field_count; field++)
+                bool optional = row.kind == ir::structure_kind_t::optional;
+                for (uint32_t field = enumeration ? 1 : 0; field < (optional ? 1 : row.field_count); field++)
                 {
                     ir::type_t field_type = ir->fields.data[row.first_field + field];
                     uint32_t word = ir::is_structure(field_type) ? bytecode::RECORD_BASE + state->structure_records.data[_structure_index(field_type)] : static_cast<uint32_t>(type_of(field_type));
@@ -78,7 +81,7 @@ namespace pyco_script
                     }
                 }
                 uint32_t added = 0;
-                bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration : bytecode::record_kind_t::structure;
+                bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration : (optional ? bytecode::record_kind_t::optional : bytecode::record_kind_t::structure);
                 bytecode::built_t built = bytecode::add_record(state->builder, kind, {.data = state->record_words.data, .count = state->record_words.count}, &added);
                 if (built != bytecode::built_t::kept)
                 {
@@ -97,6 +100,14 @@ namespace pyco_script
                     {
                         state->field_offsets.data[row.first_field + field] = offset;
                     }
+                }
+                else if (optional)
+                {
+                    // Its payload at 0 and its presence byte after it, as the loader's lay_out_records places them.
+                    uint64_t presence = 0;
+                    state->structure_layouts.data[top] = bytecode::lay_out_optional(state->record_layouts.data[0], &presence);
+                    state->field_offsets.data[row.first_field + ir::OPTIONAL_PAYLOAD] = 0;
+                    state->field_offsets.data[row.first_field + ir::OPTIONAL_PRESENCE] = presence;
                 }
                 else
                 {

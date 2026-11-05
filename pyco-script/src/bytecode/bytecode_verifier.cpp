@@ -288,6 +288,18 @@ namespace pyco_script
             return verifier->record_words[3 * record + 2] == static_cast<uint32_t>(record_kind_t::enumeration);
         }
 
+        static bool _is_optional(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[3 * record + 2] == static_cast<uint32_t>(record_kind_t::optional);
+        }
+
+        // An optional's presence byte: just past its payload, whose alignment's 1 places it there (plans/005-data 04
+        // R5, 20's layout).
+        static uint64_t _presence_offset(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->layouts.data[_fields_of(verifier, record).data[0] - RECORD_BASE].size;
+        }
+
         static uint64_t _offset_of(const _verifier_t *verifier, uint32_t record, uint32_t field)
         {
             return verifier->offsets.data[verifier->record_words[3 * record] + field];
@@ -296,7 +308,9 @@ namespace pyco_script
         // Whether `offset` in a struct of `record` is a field of `type`, a scalar, at any depth: a descent through the
         // record holding it, one a level, each level's field found by a binary search, since a record's fields'
         // offsets increase, each field a byte at least (an empty record's one). The descent stops at an enum, whose
-        // tag alone, a uint32 at its offset 0, a load reads, and a store nothing (plans/005-data 03 R9, U3).
+        // tag alone, a uint32 at its offset 0, a load reads, and a store nothing (plans/005-data 03 R9, U3); and at an
+        // optional for a store, which only a whole write writes, while a load reads its presence, a bool or a uint8, or
+        // goes on into its value (plans/005-data 04 R5).
         static bool _field_at(const _verifier_t *verifier, uint32_t record, uint64_t offset, uint32_t type, bool store)
         {
             for (;;)
@@ -304,6 +318,19 @@ namespace pyco_script
                 if (_is_enumeration(verifier, record))
                 {
                     return !store && offset == 0 && type == static_cast<uint32_t>(type_t::uint32);
+                }
+                if (_is_optional(verifier, record))
+                {
+                    if (store)
+                    {
+                        return false;
+                    }
+                    if (offset == _presence_offset(verifier, record))
+                    {
+                        return type == static_cast<uint32_t>(type_t::boolean) || type == static_cast<uint32_t>(type_t::uint8);
+                    }
+                    record = _fields_of(verifier, record).data[0] - RECORD_BASE; // its value, at 0
+                    continue;
                 }
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
                 // The last field starting at or before `offset`.
@@ -385,8 +412,43 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, held);
-                if (field == fields.count)
+                if (field == fields.count && !_is_optional(verifier, held))
                 {
+                    verifier->walk.count -= 2;
+                    continue;
+                }
+                if (_is_optional(verifier, held))
+                {
+                    // An optional's presence 0 or 1, its value walked when it is 1 and all zero when it is 0, then the
+                    // presence byte itself (plans/005-data 04 R5): its next field 0, 1 once its value is walked, and
+                    // `fields.count` (1) never, since it is ended here.
+                    uint64_t presence = base + _presence_offset(verifier, held);
+                    if (field == 0)
+                    {
+                        top = uint64_t(held) << 32 | 1;
+                        if (bytes[presence] > 1 || !_zero_between(bytes, covered, base))
+                        {
+                            return false;
+                        }
+                        if (bytes[presence] == 0)
+                        {
+                            if (!_zero_between(bytes, base, presence))
+                            {
+                                return false;
+                            }
+                            covered = presence;
+                            continue;
+                        }
+                        PYCO_SCRIPT_ASSERT(verifier->walk.count + 2 <= verifier->walk.capacity, "a record's nesting within RECORD_DEPTH_MAXIMUM (record_depth)");
+                        verifier->walk.data[verifier->walk.count++] = uint64_t(fields.data[0] - RECORD_BASE) << 32;
+                        verifier->walk.data[verifier->walk.count++] = base;
+                        continue;
+                    }
+                    if (!_zero_between(bytes, covered, presence))
+                    {
+                        return false;
+                    }
+                    covered = presence + 1;
                     verifier->walk.count -= 2;
                     continue;
                 }
@@ -428,7 +490,8 @@ namespace pyco_script
 
         // The records, each where the previous ended, of a kind, each field a scalar or an earlier record, an enum's
         // each an earlier struct's, its cases' payloads, from 1 to CASES_MAXIMUM, none listed by another case or enum
-        // (plans/005-data 03 C6); laid out below 2^31 bytes and nested at most RECORD_DEPTH_MAXIMUM deep (R21), each
+        // (plans/005-data 03 C6), an optional's one such payload, its value, listed by no other (plans/005-data 04 R5);
+        // laid out below 2^31 bytes and nested at most RECORD_DEPTH_MAXIMUM deep (R21), each
         // record's depth its fields' and one; then the struct constants, each of a record, its size, at the next
         // multiple of 8 with zeros between, its fields canonical and its padding zero (AQ67).
         static bool _check_memory_records(_verifier_t *verifier)
@@ -451,27 +514,28 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::record_kind, NO_FUNCTION, NO_OFFSET);
                 }
                 bool enumeration = _is_enumeration(verifier, record);
+                bool optional = _is_optional(verifier, record);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t type = fields.data[field];
-                    if ((type >= TYPE_COUNT || enumeration) && (type < RECORD_BASE || type - RECORD_BASE >= record))
+                    if ((type >= TYPE_COUNT || enumeration || optional) && (type < RECORD_BASE || type - RECORD_BASE >= record))
                     {
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
                 }
-                if (!enumeration)
+                if (!enumeration && !optional)
                 {
                     continue;
                 }
-                if (fields.count == 0 || fields.count > CASES_MAXIMUM)
+                if (fields.count == 0 || fields.count > (optional ? 1 : CASES_MAXIMUM))
                 {
                     return _rejected(verifier, rule_t::record_case, NO_FUNCTION, NO_OFFSET);
                 }
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t payload = fields.data[field] - RECORD_BASE;
-                    if (_is_enumeration(verifier, payload) || verifier->payload_enumerations.data[payload] != NO_RECORD)
+                    if (_is_enumeration(verifier, payload) || _is_optional(verifier, payload) || verifier->payload_enumerations.data[payload] != NO_RECORD)
                     {
                         return _rejected(verifier, rule_t::record_case, NO_FUNCTION, NO_OFFSET);
                     }
@@ -1022,8 +1086,10 @@ namespace pyco_script
                 }
                 break;
             case format_t::memory_case:
-                // A payload record, which one enum lists (C6).
-                if (record_of(instruction) >= verifier->record_count || verifier->payload_enumerations.data[record_of(instruction)] == NO_RECORD)
+                // A payload record, which one enum lists (C6), or an optional's, which only `make_case` names: an
+                // optional has one case to read, its value, in place (plans/005-data 04 R5).
+                if (record_of(instruction) >= verifier->record_count || verifier->payload_enumerations.data[record_of(instruction)] == NO_RECORD ||
+                    (instruction.opcode == opcode_t::unpack_case && _is_optional(verifier, verifier->payload_enumerations.data[record_of(instruction)])))
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
@@ -1619,15 +1685,19 @@ namespace pyco_script
         // The record of the shallowest field of `record` that begins at `offset` and is a record itself, by the search
         // of _field_at at each level, or UINT32_MAX for none: an offset inside a field, or at a scalar's (R22a). The
         // descent stops where a level's field begins at the offset, so a deeper record beginning there takes another
-        // address_field at offset 0, and at an enum, within which nothing is addressed (plans/005-data 03 R9).
-        static uint32_t _field_record(const _verifier_t *verifier, uint32_t record, uint64_t offset)
+        // address_field at offset 0, and at an enum, within which nothing is addressed (plans/005-data 03 R9). It goes
+        // on into an optional's value, `*within` then true, since a reference into one is read-only (plans/005-data 04
+        // R5).
+        static uint32_t _field_record(const _verifier_t *verifier, uint32_t record, uint64_t offset, bool *within)
         {
+            *within = false;
             for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM; level++)
             {
                 if (_is_enumeration(verifier, record))
                 {
                     return UINT32_MAX;
                 }
+                *within = *within || _is_optional(verifier, record);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
                 uint32_t low = 0;
                 uint32_t high = fields.count;
@@ -1667,11 +1737,11 @@ namespace pyco_script
         // interned once per pair. UINT32_MAX for an offset that begins no record field (`*full` false), or when the
         // slots and the field targets would pass SLOTS_MAXIMUM (`*full` true). Interning a new pair needs room, which
         // a refusal leaves `refused`.
-        static uint32_t _field_target(_verifier_t *verifier, uint32_t index, _state_t from, uint32_t offset, bool *full)
+        static uint32_t _field_target(_verifier_t *verifier, uint32_t index, _state_t from, uint32_t offset, bool *full, bool *within)
         {
             const _function_record_t &record = verifier->records[index];
             *full = false;
-            uint32_t inner = _field_record(verifier, _target_record(verifier, record, from), offset);
+            uint32_t inner = _field_record(verifier, _target_record(verifier, record, from), offset, within);
             if (inner == UINT32_MAX)
             {
                 return UINT32_MAX;
@@ -1703,14 +1773,16 @@ namespace pyco_script
         static _state_t _written(_verifier_t *verifier, uint32_t index, const instruction_t &instruction, const _state_t *states, uint32_t count)
         {
             type_set_t sets[3] = {};
-            // An address_field's reference: its source's slot and the field's record, mutable as its source is; a
-            // source that is no reference, or an offset that begins no record field, writes nothing a read can rely on,
-            // and the memory rules reject it at the instruction.
+            // An address_field's reference: its source's slot and the field's record, mutable as its source is but
+            // within an optional, which only a whole write writes (plans/005-data 04 R5); a source that is no
+            // reference, or an offset that begins no record field, writes nothing a read can rely on, and the memory
+            // rules reject it at the instruction.
             if (opcode_info(instruction.opcode).format == format_t::memory_field)
             {
                 bool full = false;
-                uint32_t target = count == 1 && _is_reference(states[0]) ? _field_target(verifier, index, states[0], instruction.word, &full) : UINT32_MAX;
-                return target == UINT32_MAX ? _UNSET : _reference(target, _is_mutable(states[0]));
+                bool within = false;
+                uint32_t target = count == 1 && _is_reference(states[0]) ? _field_target(verifier, index, states[0], instruction.word, &full, &within) : UINT32_MAX;
+                return target == UINT32_MAX ? _UNSET : _reference(target, _is_mutable(states[0]) && !within);
             }
             // A move carries a reference as it is; any other row reading one writes nothing a read can rely on, and the
             // reference rule rejects it at the read.
@@ -2217,7 +2289,8 @@ namespace pyco_script
             if (format == format_t::memory_field)
             {
                 bool full = false;
-                if (_field_target(verifier, index, frame[instruction.b], instruction.word, &full) == UINT32_MAX)
+                bool within = false;
+                if (_field_target(verifier, index, frame[instruction.b], instruction.word, &full, &within) == UINT32_MAX)
                 {
                     return !verifier->refused && _rejected(verifier, full ? rule_t::reference_targets : rule_t::field_offset, index, at);
                 }
@@ -2952,9 +3025,12 @@ namespace pyco_script
                 // its union fill it, and each payload is plain: the union past its case's payload is zero, as `zero`,
                 // `make_case` and a constant's rule (U4) leave it, so its bytes tell its equality (plans/005-data 03
                 // R9).
+                // An optional's value and its presence byte fill it likewise, its value zero when it is empty (plans/
+                // 005-data 04 R5).
                 record_t row = record(program, index);
                 bool enumeration = row.kind == record_kind_t::enumeration;
-                uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : 0;
+                bool optional = row.kind == record_kind_t::optional;
+                uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : (optional ? scalar_layout(type_t::uint8).size : 0);
                 uint64_t largest = 0;
                 bool kept = true;
                 for (uint32_t field = 0; field < row.fields.count; field++, at++)
@@ -2966,10 +3042,10 @@ namespace pyco_script
                     total += enumeration ? 0 : size;
                     largest = size > largest ? size : largest;
                     offsets[at] = static_cast<uint32_t>(wide[at]);
-                    if (enumeration)
+                    if (enumeration || optional)
                     {
                         enumerations[type - RECORD_BASE] = index;
-                        cases[type - RECORD_BASE] = field;
+                        cases[type - RECORD_BASE] = optional ? OPTIONAL_SOME : field;
                     }
                 }
                 bool filled = enumeration ? row.fields.count > 0 && wide[at - 1] == total && total + largest == layouts[index].size : total == layouts[index].size;
@@ -3011,6 +3087,13 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(index < verified->_record_count, "a record of the program");
             return verified->_plain[index];
+        }
+
+        uint32_t presence_offset(const verified_program_t *verified, uint32_t index)
+        {
+            record_t row = record(&verified->_program, index);
+            PYCO_SCRIPT_ASSERT(row.kind == record_kind_t::optional, "an optional record of the program");
+            return static_cast<uint32_t>(record_layout(verified, row.fields.data[0] - RECORD_BASE).size);
         }
 
         uint32_t payload_enumeration(const verified_program_t *verified, uint32_t index)

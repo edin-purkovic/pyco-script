@@ -119,7 +119,9 @@ namespace pyco_script
                                                        "structs", "struct values", "struct results", "field reads", "field writes", "copies changed", "struct comparisons", "field references", "NaN fields",
                                                        "methods", "mutable methods", "method calls", "mutable method calls", "distinct types", "aliases", "alias uses", "distinct conversions",
                                                        "distinct operations", "enums", "enum conversions", "enum comparisons", "enum method calls", "enum mutable method calls", "match expressions",
-                                                       "match statements", "match ranges", "matches by whole ranges", "is tests", "enums with payloads", "case values", "bindings"};
+                                                       "match statements", "match ranges", "matches by whole ranges", "is tests", "enums with payloads", "case values", "bindings",
+                                                       "optional values", "nested optionals", "fallbacks", "optional steps", "mutable optional steps", "musts", "optional comparisons",
+                                                       "if bindings", "guards", "optional locals", "try functions", "try calls"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -259,6 +261,9 @@ namespace pyco_script
             _twin_mode_t twin;        // R15's twin being written, `none` for the program
             uint32_t conditional;     // a twin's: the branches and second operands of logic enclosing what is written
             bool twin_planted;        // a twin's: its one planted trap is written
+            uint32_t try_number;      // the root's function returning `?T` by `try`, with FEATURE_OPTIONALS, or 0
+            type_t try_type;          // its `T`, an integer type, and its two parameters'
+            type_t payload_structure; // the last root struct an enum's payload holds, or TYPE_NONE (AQ112)
             bool kept;                // false once an allocator refused
         };
 
@@ -555,6 +560,14 @@ namespace pyco_script
             state->kept = state->kept && core::push(&state->scope, variable);
             _count_type(state, type);
             return number;
+        }
+
+        // A local named `v_<number>` already, now in scope.
+        static void _declare_as(_state_t *state, uint32_t number, type_t type)
+        {
+            _variable_t variable = {.number = number, .type = type, .assignable = true};
+            state->kept = state->kept && core::push(&state->scope, variable);
+            _count_type(state, type);
         }
 
         // A variable of `type` in scope, assignable when asked, picked at random; false when there is none.
@@ -1443,6 +1456,7 @@ namespace pyco_script
         };
 
         static bool _enum_value(_state_t *state, uint32_t enumeration, uint32_t depth);
+        static bool _in_place(_state_t *state, type_t type, uint32_t depth);
         static void _block(_state_t *state, uint32_t depth, uint32_t count);
 
         // One arm on a line of its own, `pattern => ` written by the caller before what it holds. Whether it varies.
@@ -1577,14 +1591,15 @@ namespace pyco_script
 
         // A value of the root's enum `enumeration` (07): a case; its integer converted back, `e(U(value))`, which the
         // run checks against the cases' values, for one without payloads; a case of one with them built from
-        // expressions of its fields' types (005/03 R9); a match on an integer giving cases; or a ternary of two.
+        // expressions of its fields' types (005/03 R9), two times in five, a struct's in place (AQ111, AQ112); a match
+        // on an integer giving cases; or a ternary of two.
         // Whether it varies.
         static bool _enum_value(_state_t *state, uint32_t enumeration, uint32_t depth)
         {
             const _enumeration_t enumerated = state->enumerations.data[enumeration];
             uint32_t choice = depth == 0 || _spent(state) ? 0 : _below(state, 5);
             bool varying = false;
-            if (choice == 1 && enumerated.payloads)
+            if ((choice == 1 || choice == 4) && enumerated.payloads)
             {
                 uint32_t index = _below(state, enumerated.case_count);
                 _write_name(state, "e_", enumerated.number);
@@ -1592,7 +1607,7 @@ namespace pyco_script
                 for (uint32_t field = 0; field < enumerated.field_counts[index]; field++)
                 {
                     _write(state, field == 0 ? "(" : ", ");
-                    varying = _expression(state, enumerated.fields[index][field], depth - 1) || varying;
+                    varying = _in_place(state, enumerated.fields[index][field], depth - 1) || varying;
                     _write(state, field + 1 == enumerated.field_counts[index] ? ")" : "");
                 }
                 _count(state, construct_t::case_value);
@@ -1721,6 +1736,303 @@ namespace pyco_script
             return true;
         }
 
+        // ---- optionals (plans/005-data 04 R10) ----------------------------------------------------------------------
+
+        // Whether optionals may be written where the generator is: anywhere but a twin, whose side program has none.
+        static bool _optionals_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_OPTIONALS) && state->twin == _twin_mode_t::none;
+        }
+
+        // `?T`, or `??T`, as written.
+        static void _write_optional_type(_state_t *state, type_t type, uint32_t levels)
+        {
+            for (uint32_t level = 0; level < levels; level++)
+            {
+                _write(state, "?");
+            }
+            _write_type(state, type);
+        }
+
+        // An expression of `type` built in place, as a case's payload field or a wrapping's value: for a struct, one
+        // time in two a call of a function giving one where there is one, so a call's struct result is copied into a
+        // field (AQ112), which `_expression` draws too seldom. Whether it varies.
+        static bool _in_place(_state_t *state, type_t type, uint32_t depth)
+        {
+            if (_is_structure(type) && !_spent(state) && !state->options.literal_leaves && _has(state, FEATURE_CALLS) && _below(state, 2) == 0 && _call(state, type, depth > 0 ? depth : 1))
+            {
+                return true;
+            }
+            return _expression(state, type, depth);
+        }
+
+        // An expression of `?T` (08), T a scalar or one of the root's structs: a `checked_*` of an integer type's
+        // values, a `checked_convert[T]` of another numeric type's, a ternary whose other arm is a `T` wrapped, `?T{}`,
+        // or, one time in eight, a nested one's value taken back by `??`. Whether it may vary.
+        static bool _optional_expression(_state_t *state, type_t type, uint32_t depth)
+        {
+            uint32_t first = _here(state);
+            _count(state, construct_t::optional_value);
+            bool integer = ir::is_integer(type) && !_is_structure(type);
+            uint32_t pick = depth == 0 || _spent(state) ? 7 : _below(state, 8);
+            bool varying = false;
+            if (pick < 4 && integer)
+            {
+                // Never trapping, so no guard is needed: `none` where the operation would trap.
+                static const char *const NAMES[] = {"checked_add(", "checked_sub(", "checked_mul(", "checked_neg("};
+                _write(state, NAMES[pick]);
+                varying = _expression(state, type, depth - 1);
+                if (pick < 3)
+                {
+                    _write(state, ", ");
+                    varying = _expression(state, type, depth - 1) || varying;
+                }
+                _write(state, ")");
+            }
+            else if (pick == 4 && integer)
+            {
+                type_t from = _type(state, false);
+                _write(state, "checked_convert[");
+                _write(state, _type_name(state, type));
+                _write(state, "](");
+                varying = _expression(state, from, depth - 1);
+                _write(state, ")");
+            }
+            else if (pick == 5 && depth > 1)
+            {
+                // `??T`'s first arm, so the other wraps into it, then its value taken back.
+                _write(state, "((if ");
+                varying = _expression(state, ir::TYPE_BOOL, depth - 1);
+                _write(state, " then ");
+                _write_optional_type(state, type, 2);
+                _write(state, "{} else ");
+                varying = _optional_expression(state, type, depth - 2) || varying;
+                _write(state, ") ?? ");
+                _write_optional_type(state, type, 1);
+                _write(state, "{})");
+                _count(state, construct_t::nested_optional);
+            }
+            else if (pick < 7)
+            {
+                // `?T{}` the first optional arm, so the other, a `T`, wraps (R2).
+                bool empty_first = _below(state, 2) == 0;
+                _write(state, "(if ");
+                varying = _expression(state, ir::TYPE_BOOL, depth - 1);
+                _write(state, " then ");
+                if (empty_first)
+                {
+                    _write_optional_type(state, type, 1);
+                    _write(state, "{} else ");
+                    varying = _in_place(state, type, depth - 1) || varying;
+                }
+                else
+                {
+                    varying = _in_place(state, type, depth - 1) || varying;
+                    _write(state, " else ");
+                    _write_optional_type(state, type, 1);
+                    _write(state, "{}");
+                }
+                _write(state, ")");
+            }
+            else
+            {
+                _write_optional_type(state, type, 1);
+                _write(state, "{}");
+            }
+            PYCO_SCRIPT_UNUSED(first);
+            return varying;
+        }
+
+        // A plain method of one of the root's structs drawn before, of one result of `type`, none of its other
+        // parameters `&mutable`, for `?.`; or a mutable one, its receiver `&mutable` alone, of no result or one scalar:
+        // none when there is no such method (UINT32_MAX).
+        static uint32_t _optional_method(_state_t *state, type_t structure, type_t type, bool mutating)
+        {
+            uint32_t found = UINT32_MAX;
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->functions.count; index++)
+            {
+                const _function_t &function = state->functions.data[index];
+                bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
+                if (!function.method || !earlier || function.module != state->module || !ir::same(function.parameters[0], structure))
+                {
+                    continue;
+                }
+                bool plain = true;
+                for (uint32_t parameter = 1; parameter < function.parameter_count; parameter++)
+                {
+                    plain = plain && function.modes[parameter] != _mode_t::mutable_reference;
+                }
+                bool receiver_mutable = function.modes[0] == _mode_t::mutable_reference;
+                bool fits = mutating ? receiver_mutable && (function.result_count == 0 || (function.result_count == 1 && !_is_structure(function.results[0])))
+                                     : !receiver_mutable && function.result_count == 1 && ir::same(function.results[0], type);
+                if (plain && fits && _below(state, ++count) == 0)
+                {
+                    found = index;
+                }
+            }
+            return found;
+        }
+
+        // A field of a struct of the root's of `type`, its first field's index: a struct and a field of it (UINT32_MAX
+        // for none).
+        static bool _field_of_type(_state_t *state, type_t type, type_t *structure, uint32_t *field)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->structures.count; index++)
+            {
+                const _structure_t &row = state->structures.data[index];
+                for (uint32_t at = 0; at < row.field_count; at++)
+                {
+                    if (ir::same(row.fields[at], type) && _below(state, ++count) == 0)
+                    {
+                        *structure = {ir::TYPE_COUNT + index};
+                        *field = at;
+                    }
+                }
+            }
+            return count > 0;
+        }
+
+        // An expression of `type`, a scalar, from an optional (08): `o ?? e` or a chain of them; `must` of one sure to
+        // hold a value, a `checked_*` that can't overflow, or planted on `?T{}`; a `?.` of a field or a plain method of
+        // a struct's optional, then `??`; an enum's optional by `checked_convert[E]`, its value then its integer; the
+        // root's `try` function's call; or, for a `bool`, two optionals compared or one with `none`. Whether it varies:
+        // a `??` as its first operand does, since a constant one holding a value folds it whatever its fallback, so a
+        // float production over it would be taken back (E0309); a call always does.
+        static bool _unwrapped(_state_t *state, type_t type, uint32_t depth)
+        {
+            uint32_t first = _here(state);
+            bool varying = false;
+            bool integer = ir::is_integer(type);
+            uint32_t pick = _below(state, 8);
+            type_t structure = {};
+            uint32_t field = 0;
+            uint32_t enumeration = UINT32_MAX;
+            for (uint32_t index = 0; pick == 5 && _enums_here(state) && index < state->enumerations.count; index++)
+            {
+                const _enumeration_t &row = state->enumerations.data[index];
+                enumeration = !row.payloads && ir::same(row.underlying, type) && _below(state, 2) == 0 ? index : enumeration;
+            }
+            if (pick == 3 && integer)
+            {
+                if (_has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand))
+                {
+                    _write(state, "must(");
+                    _write_optional_type(state, type, 1);
+                    _write(state, "{})");
+                    state->program->planted[static_cast<uint32_t>(trap_t::none_unwrapped)]++;
+                }
+                else
+                {
+                    // `+ 0`, `* 1` and a conversion to its own type never overflow.
+                    uint32_t form = _below(state, 3);
+                    _write(state, form == 0 ? "must(checked_add(" : (form == 1 ? "must(checked_mul(" : "must(checked_convert["));
+                    if (form == 2)
+                    {
+                        _write(state, _type_name(state, type));
+                        _write(state, "](");
+                    }
+                    varying = _expression(state, type, depth - 1);
+                    if (form < 2)
+                    {
+                        _write(state, ", ");
+                        _write(state, _type_name(state, type));
+                        _write(state, form == 0 ? "(0)" : "(1)");
+                    }
+                    _write(state, "))");
+                }
+                _count(state, construct_t::must_call);
+            }
+            else if (pick == 4 && _structures_here(state) && _field_of_type(state, type, &structure, &field))
+            {
+                const _structure_t &row = _structure_of(state, structure);
+                uint32_t method = _optional_method(state, structure, type, false);
+                _write(state, "((");
+                varying = _optional_expression(state, structure, depth - 1);
+                _write(state, ")?.");
+                if (method != UINT32_MAX && _below(state, 2) == 0)
+                {
+                    const _function_t function = state->functions.data[method];
+                    _write_name(state, "f_", function.number);
+                    _method_arguments(state, function, depth - 1);
+                    _count(state, construct_t::method_call);
+                }
+                else
+                {
+                    _write_name(state, "a_", row.field_numbers[field]);
+                }
+                _write(state, " ?? ");
+                PYCO_SCRIPT_UNUSED(_expression(state, type, depth - 1));
+                _write(state, ")");
+                _count(state, construct_t::optional_step);
+                _count(state, construct_t::fallback);
+            }
+            else if (pick == 5 && enumeration != UINT32_MAX)
+            {
+                const _enumeration_t row = state->enumerations.data[enumeration];
+                _write(state, _type_name(state, type));
+                _write(state, "(checked_convert[");
+                _write_name(state, "e_", row.number);
+                _write(state, "](");
+                varying = _expression(state, type, depth - 1);
+                _write(state, ") ?? ");
+                _write_case(state, row, _below(state, row.case_count));
+                _write(state, ")");
+                _count(state, construct_t::optional_value);
+                _count(state, construct_t::fallback);
+                _count(state, construct_t::enum_conversion);
+            }
+            else if (pick == 6 && state->try_number != 0 && state->module == 0 && ir::same(type, state->try_type))
+            {
+                _write(state, "(");
+                _write_name(state, "f_", state->try_number);
+                _write(state, "(");
+                PYCO_SCRIPT_UNUSED(_expression(state, type, depth - 1));
+                _write(state, ", ");
+                PYCO_SCRIPT_UNUSED(_expression(state, type, depth - 1));
+                _write(state, ") ?? ");
+                PYCO_SCRIPT_UNUSED(_expression(state, type, depth - 1));
+                varying = true;
+                _write(state, ")");
+                _count(state, construct_t::try_call);
+                _count(state, construct_t::fallback);
+            }
+            else if (pick == 7 && ir::same(type, ir::TYPE_BOOL))
+            {
+                type_t compared = _type(state, true);
+                _write(state, "(");
+                varying = _optional_expression(state, compared, depth - 1);
+                _write(state, _below(state, 2) == 0 ? " == " : " != ");
+                if (_below(state, 3) == 0)
+                {
+                    _write(state, "none");
+                }
+                else
+                {
+                    varying = _optional_expression(state, compared, depth - 1) || varying;
+                }
+                _write(state, ")");
+                _count(state, construct_t::optional_comparison);
+            }
+            else
+            {
+                _write(state, "(");
+                uint32_t links = 1 + _below(state, 2);
+                for (uint32_t link = 0; link < links; link++)
+                {
+                    bool link_varies = _optional_expression(state, type, depth - 1);
+                    varying = link == 0 ? link_varies : varying;
+                    _write(state, " ?? ");
+                }
+                PYCO_SCRIPT_UNUSED(_expression(state, type, depth - 1));
+                _write(state, ")");
+                _count(state, construct_t::fallback);
+            }
+            _record(state, first, range_kind_t::expression, type);
+            return varying;
+        }
+
         static bool _expression(_state_t *state, type_t type, uint32_t depth)
         {
             if (_is_structure(type))
@@ -1733,6 +2045,11 @@ namespace pyco_script
             if ((_enums_here(state) || _matches_here(state)) && depth > 0 && !_spent(state) && _below(state, 12) == 0 && _enum_or_match(state, type, depth, &varying_match))
             {
                 return varying_match;
+            }
+            // An optional's value taken out, one time in ten, where they may be written (005/04 R10).
+            if (_optionals_here(state) && depth > 0 && !_spent(state) && _below(state, 10) == 0)
+            {
+                return _unwrapped(state, type, depth);
             }
             // A distinct value converted back to its base, one time in ten, or two of one compared for a `bool`, where
             // the root's distinct types may be written (02 R9). The whole is recorded as an expression of `type`, which
@@ -2423,6 +2740,68 @@ namespace pyco_script
             _count(state, construct_t::match_statement);
         }
 
+        // In `main`, a case of a root enum with a struct in its payload, built in place, its struct a call's result
+        // where a function gives one (AQ112), else an expression, a literal over variables among them (AQ111); then its
+        // weight, as a statement on its own line. Few payloads were built from expressions with a struct in them, and
+        // fewer from a call. Nothing where no enum's payload holds a struct.
+        static void _payload_local(_state_t *state)
+        {
+            uint32_t enumeration = UINT32_MAX;
+            uint32_t which = 0;
+            uint32_t count = 0;
+            for (uint32_t index = 0; _enums_here(state) && _structures_here(state) && index < state->enumerations.count; index++)
+            {
+                const _enumeration_t &row = state->enumerations.data[index];
+                for (uint32_t at = 0; row.payloads && at < row.case_count; at++)
+                {
+                    bool holds = false;
+                    for (uint32_t field = 0; field < row.field_counts[at]; field++)
+                    {
+                        holds = holds || _is_structure(row.fields[at][field]);
+                    }
+                    if (holds && _below(state, ++count) == 0)
+                    {
+                        enumeration = index;
+                        which = at;
+                    }
+                }
+            }
+            if (enumeration == UINT32_MAX)
+            {
+                return;
+            }
+            const _enumeration_t enumerated = state->enumerations.data[enumeration];
+            _write_indent(state);
+            uint32_t first = _here(state);
+            uint32_t local = _name(state);
+            _write_name(state, "l_", local);
+            _write(state, " := ");
+            _write_name(state, "e_", enumerated.number);
+            _write_name(state, ".c_", enumerated.cases[which]);
+            for (uint32_t field = 0; field < enumerated.field_counts[which]; field++)
+            {
+                type_t type = enumerated.fields[which][field];
+                _write(state, field == 0 ? "(" : ", ");
+                if (!_is_structure(type) || !_has(state, FEATURE_CALLS) || !_call(state, type, 2))
+                {
+                    PYCO_SCRIPT_UNUSED(_expression(state, type, 2));
+                }
+                _write(state, field + 1 == enumerated.field_counts[which] ? ")" : "");
+            }
+            _write(state, "\n");
+            _write_indent(state);
+            uint32_t number = _name(state);
+            _write_name(state, "v_", number);
+            _write(state, " := ");
+            _write_name(state, "l_", local);
+            _write(state, ".weight()");
+            _declare_as(state, number, ir::TYPE_INT32);
+            _write(state, "\n");
+            _record(state, first, range_kind_t::statement, {});
+            _count(state, construct_t::case_value);
+            _count(state, construct_t::enum_method_call);
+        }
+
         // An enum's local, changed by its mutable method, then read (005/03 R11): `l := value`, `l.next()`, then a new
         // local of its integer, `v := U(l)`, which the rest of the block may read.
         static void _enum_local(_state_t *state)
@@ -2462,6 +2841,224 @@ namespace pyco_script
             _count(state, construct_t::enum_mutable_call);
         }
 
+        // In `main`, an optional of a root enum with payloads (AQ120): `?e{}`, assigned a case one time in two, its
+        // value or a fallback case's weight, then its value bound by `if :=` and weighed again, so `none` of such an
+        // optional, its wrapping and its reading back are written. Nothing where no enum has payloads.
+        static void _optional_enum_local(_state_t *state)
+        {
+            uint32_t enumeration = UINT32_MAX;
+            uint32_t count = 0;
+            for (uint32_t index = 0; _enums_here(state) && _optionals_here(state) && index < state->enumerations.count; index++)
+            {
+                enumeration = state->enumerations.data[index].payloads && _below(state, ++count) == 0 ? index : enumeration;
+            }
+            if (enumeration == UINT32_MAX)
+            {
+                return;
+            }
+            const _enumeration_t enumerated = state->enumerations.data[enumeration];
+            _write_indent(state);
+            uint32_t first = _here(state);
+            uint32_t local = _name(state);
+            _write_name(state, "o_", local);
+            _write(state, " := ?");
+            _write_name(state, "e_", enumerated.number);
+            _write(state, "{}");
+            if (_below(state, 2) == 0)
+            {
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "o_", local);
+                _write(state, " = ");
+                PYCO_SCRIPT_UNUSED(_enum_value(state, enumeration, 2));
+            }
+            _write(state, "\n");
+            _write_indent(state);
+            uint32_t number = _name(state);
+            _write_name(state, "v_", number);
+            _write(state, " := (");
+            _write_name(state, "o_", local);
+            _write(state, " ?? ");
+            PYCO_SCRIPT_UNUSED(_enum_value(state, enumeration, 2));
+            _write(state, ").weight()\n");
+            _write_indent(state);
+            uint32_t bound = _name(state);
+            _write(state, "if ");
+            _write_name(state, "w_", bound);
+            _write(state, " := ");
+            _write_name(state, "o_", local);
+            _write(state, " {\n");
+            state->indent++;
+            _write_indent(state);
+            _write_name(state, "v_", number);
+            _write(state, " = ");
+            _write_name(state, "w_", bound);
+            _write(state, ".weight()\n");
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}\n");
+            _record(state, first, range_kind_t::statement, {});
+            _declare_as(state, number, enumerated.underlying);
+            _count(state, construct_t::optional_local);
+            _count(state, construct_t::binding_if);
+            _count(state, construct_t::enum_method_call);
+        }
+
+        // A mutable method of a root struct's that `?.` can call on an optional local (U4), drawn evenly among them,
+        // and its receiver's type; UINT32_MAX for none. Such methods are rare (about 18 in 400 programs), so a chain of
+        // even chances by struct drew none in a run of 400.
+        static uint32_t _mutable_step_method(_state_t *state, type_t *receiver)
+        {
+            uint32_t method = UINT32_MAX;
+            uint32_t methods = 0;
+            for (uint32_t index = 0; _structures_here(state) && _has(state, FEATURE_METHODS) && index < state->structures.count; index++)
+            {
+                uint32_t found = _optional_method(state, {ir::TYPE_COUNT + index}, ir::TYPE_NONE, true);
+                if (found != UINT32_MAX && _below(state, ++methods) == 0)
+                {
+                    method = found;
+                    *receiver = {ir::TYPE_COUNT + index};
+                }
+            }
+            return method;
+        }
+
+        // A `?T` local, assigned a `T` by its wrapping one time in two, changed through `?.` by `method` when it is one
+        // (a mutable method of `type`'s), then its value taken by `??` into a local.
+        static void _optional_local(_state_t *state, type_t type, uint32_t method)
+        {
+            uint32_t local = _name(state);
+            _write_name(state, "o_", local);
+            _write(state, " := ");
+            if (_below(state, 2) == 0)
+            {
+                _write_optional_type(state, type, 1);
+                _write(state, "{}");
+            }
+            else
+            {
+                PYCO_SCRIPT_UNUSED(_optional_expression(state, type, 3));
+            }
+            if (_below(state, 2) == 0)
+            {
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "o_", local);
+                _write(state, " = ");
+                PYCO_SCRIPT_UNUSED(_in_place(state, type, 3));
+            }
+            if (method != UINT32_MAX)
+            {
+                // A statement, or for a result its optional's value taken by `??` into a local.
+                const _function_t function = state->functions.data[method];
+                _write(state, "\n");
+                _write_indent(state);
+                uint32_t result = function.result_count == 1 ? _name(state) : 0;
+                if (result != 0)
+                {
+                    _write_name(state, "v_", result);
+                    _write(state, " := ");
+                }
+                _write_name(state, "o_", local);
+                _write(state, "?.");
+                _write_name(state, "f_", function.number);
+                _method_arguments(state, function, 2);
+                if (result != 0)
+                {
+                    _write(state, " ?? ");
+                    _expression(state, function.results[0], 2);
+                    _declare_as(state, result, function.results[0]);
+                    _count(state, construct_t::fallback);
+                }
+                _count(state, construct_t::mutable_step);
+                _count(state, construct_t::mutable_method_call);
+            }
+            _write(state, "\n");
+            _write_indent(state);
+            uint32_t number = _name(state);
+            _write_name(state, "v_", number);
+            _write(state, " := ");
+            _write_name(state, "o_", local);
+            _write(state, " ?? ");
+            _expression(state, type, 3);
+            _declare_as(state, number, type);
+            _count(state, construct_t::optional_local);
+            _count(state, construct_t::fallback);
+        }
+
+        // A statement of optionals (005/04 R10): `if value := maybe`, an `else if` and an `else` at a rate, each
+        // binding in its block's scope; the `else` guard, its block leaving by `break` or `continue` in a loop and by
+        // `return` anywhere, its name in scope after it; or an optional local (`_optional_local`).
+        static void _optional_statement(_state_t *state, uint32_t depth)
+        {
+            uint32_t pick = _below(state, 3);
+            type_t type = _value_type(state);
+            if (pick == 0 && depth < state->options.statement_depth)
+            {
+                for (bool chained = false; !chained || _below(state, 3) == 0; chained = true)
+                {
+                    uint32_t number = _name(state);
+                    // In parentheses, since a struct literal in a header needs them (E0612).
+                    _write(state, chained ? " else if " : "if ");
+                    _write_name(state, "v_", number);
+                    _write(state, " := (");
+                    PYCO_SCRIPT_UNUSED(_optional_expression(state, type, 3));
+                    _write(state, ") ");
+                    uint32_t marked = state->scope.count;
+                    _declare_as(state, number, type);
+                    _block(state, depth + 1, 1 + _below(state, 3));
+                    state->scope.count = marked;
+                    _count(state, construct_t::binding_if);
+                    type = _value_type(state);
+                }
+                if (_below(state, 2) == 0)
+                {
+                    _write(state, " else ");
+                    _block(state, depth + 1, 1 + _below(state, 3));
+                    _count(state, construct_t::else_branch);
+                }
+                return;
+            }
+            if (pick == 1 && !state->in_defer)
+            {
+                uint32_t number = _name(state);
+                _write_name(state, "v_", number);
+                _write(state, " := ");
+                PYCO_SCRIPT_UNUSED(_optional_expression(state, type, 3));
+                _write(state, " else {\n");
+                state->indent++;
+                uint32_t marked = state->scope.count;
+                if (_below(state, 2) == 0 && depth < state->options.statement_depth)
+                {
+                    _statements(state, depth + 1, 1);
+                }
+                state->scope.count = marked;
+                _write_indent(state);
+                if (state->loop_depth > 0 && _below(state, 2) == 0)
+                {
+                    bool leaving = _below(state, 2) == 0;
+                    _write(state, leaving ? "break" : "continue");
+                    _count(state, leaving ? construct_t::break_statement : construct_t::continue_statement);
+                }
+                else
+                {
+                    _return_values(state);
+                }
+                _write(state, "\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}");
+                _declare_as(state, number, type);
+                _count(state, construct_t::guard);
+                return;
+            }
+            // Three times in four, where the root's structs have a mutable method `?.` can call, its receiver's type.
+            type_t receiver = {};
+            uint32_t method = _mutable_step_method(state, &receiver);
+            method = method != UINT32_MAX && _below(state, 4) != 0 ? method : UINT32_MAX;
+            _optional_local(state, method != UINT32_MAX ? receiver : type, method);
+        }
+
         static void _statement(_state_t *state, uint32_t depth)
         {
             _write_indent(state);
@@ -2490,6 +3087,10 @@ namespace pyco_script
             else if (pick < 13 && _enums_here(state) && _below(state, 2) == 0)
             {
                 _enum_local(state);
+            }
+            else if (pick < 13 && _optionals_here(state) && _below(state, 2) == 0)
+            {
+                _optional_statement(state, depth);
             }
             else if (pick < 14 && !deep && _has(state, FEATURE_BRANCHES))
             {
@@ -2929,11 +3530,11 @@ namespace pyco_script
 
         // The root's enums, with FEATURE_ENUMS (005/03 R11): one to three, each of two to six cases. One without
         // payloads is over an integer type the mask allows, `int`'s unwritten one time in two, a case's value its
-        // position or, one time in three, a value above every position, so no two have one. One time in two an enum
-        // has payloads instead (R9): its first case of one to three scalar fields, each other of none to three. Then
-        // its plain method, `weight`, a match of `this` giving each case a small integer, or a payload's first `int`
-        // field by its binding, and its mutable one, `next`, which moves `this` to the next case, the last to the
-        // first, a payload's literals with it.
+        // position or, one time in three, a value above every position, so no two have one. One time in two an enum has
+        // payloads instead (R9): its first case of one to three scalar fields, each other of none to three, a root
+        // struct among them one time in three. Then its plain method, `weight`, a match of `this` giving each case a
+        // small integer, or a payload's first `int` field by its binding, and its mutable one, `next`, which moves
+        // `this` to the next case, the last to the first, a payload's literals with it.
         static void _write_enumerations(_state_t *state)
         {
             if (!_has(state, FEATURE_ENUMS))
@@ -2964,7 +3565,10 @@ namespace pyco_script
                         enumerated.field_counts[at] = at == 0 ? 1 + _below(state, _PAYLOAD_FIELDS_MOST) : _below(state, _PAYLOAD_FIELDS_MOST + 1);
                         for (uint32_t field = 0; field < enumerated.field_counts[at]; field++)
                         {
-                            enumerated.fields[at][field] = _type(state, true);
+                            // A root struct one time in three past the first case, so a payload is built from a
+                            // struct literal, a call or a ternary in place (AQ111, AQ112).
+                            enumerated.fields[at][field] = at > 0 && _structures_here(state) && _below(state, 3) == 0 ? _structure_type(state) : _type(state, true);
+                            state->payload_structure = _is_structure(enumerated.fields[at][field]) ? enumerated.fields[at][field] : state->payload_structure;
                             _write(state, field == 0 ? "(" : ", ");
                             _write_name(state, "a_", _name(state));
                             _write(state, " ");
@@ -3087,6 +3691,59 @@ namespace pyco_script
             _write(state, "\n");
         }
 
+        // The root's function returning `?T` by `try` (005/04 R10): `none` passed up from a `checked_*` that overflows,
+        // through a deferred block one time in two, its result a `checked_*` too.
+        static void _write_try_function(_state_t *state)
+        {
+            type_t type = _integer_type(state);
+            state->try_number = _name(state);
+            state->try_type = type;
+            uint32_t first = _name(state);
+            uint32_t second = _name(state);
+            uint32_t sum = _name(state);
+            uint32_t product = _name(state);
+            _write_name(state, "f_", state->try_number);
+            _write(state, " :: function(");
+            _write_name(state, "v_", first);
+            _write(state, " ");
+            _write(state, _type_name(state, type));
+            _write(state, ", ");
+            _write_name(state, "v_", second);
+            _write(state, " ");
+            _write(state, _type_name(state, type));
+            _write(state, ") ?");
+            _write(state, _type_name(state, type));
+            _write(state, " {\n");
+            if (_below(state, 2) == 0)
+            {
+                _write(state, "    defer {\n        assert(");
+                _write_name(state, "v_", first);
+                _write(state, " == ");
+                _write_name(state, "v_", first);
+                _write(state, ")\n    }\n");
+                _count(state, construct_t::defer);
+            }
+            _write(state, "    ");
+            _write_name(state, "v_", sum);
+            _write(state, " := try checked_add(");
+            _write_name(state, "v_", first);
+            _write(state, ", ");
+            _write_name(state, "v_", second);
+            _write(state, ")\n    ");
+            _write_name(state, "v_", product);
+            _write(state, " := try checked_mul(");
+            _write_name(state, "v_", sum);
+            _write(state, ", ");
+            _write_name(state, "v_", second);
+            _write(state, ")\n    return checked_sub(");
+            _write_name(state, "v_", product);
+            _write(state, ", ");
+            _write_name(state, "v_", first);
+            _write(state, ")\n}\n\n");
+            _count(state, construct_t::try_function);
+            _count(state, construct_t::function);
+        }
+
         static void _write_root(_state_t *state, uint32_t modules, uint32_t file_index)
         {
             state->module = 0;
@@ -3099,13 +3756,27 @@ namespace pyco_script
             _write(state, modules > 0 ? "\n" : "");
             _write_constants(state, 0);
             _write_type_definitions(state);
-            _write_enumerations(state);
+            // The structs first, so a payload may hold one.
             _write_structures(state);
+            _write_enumerations(state);
+            if (_has(state, FEATURE_OPTIONALS))
+            {
+                _write_try_function(state);
+            }
             uint32_t count = _has(state, FEATURE_CALLS) ? _below(state, state->options.function_most + 1) : 0;
             for (uint32_t index = 0; index < count && state->kept && !_spent(state); index++)
             {
                 _function_t function = {};
                 _draw_function(state, 0, &function);
+                // The first one time in two gives one of the root's structs, a payload's where one has a struct, so
+                // a call's struct result is built into a payload's field or a wrapping (AQ112): drawn as any other,
+                // about 11 in 400 programs gave one.
+                if (index == 0 && _structures_here(state) && !function.method && _below(state, 2) == 0)
+                {
+                    function.result_count = 1;
+                    function.results[0] = ir::same(state->payload_structure, ir::TYPE_NONE) ? _structure_type(state) : state->payload_structure;
+                    _count(state, construct_t::structure_result);
+                }
                 _add_function(state, function);
                 _write_function(state, state->functions.count - 1);
             }
@@ -3165,6 +3836,26 @@ namespace pyco_script
                     _write(state, "\n");
                     _record(state, first, range_kind_t::statement, {});
                 }
+            }
+            // An optional local changed by a mutable method's `?.`, where the root has a method that fits: few
+            // optional statements are drawn in the root after one, so a run of 400 drew none (005/04 R10).
+            type_t receiver = {};
+            uint32_t method = _optionals_here(state) && state->kept ? _mutable_step_method(state, &receiver) : UINT32_MAX;
+            if (method != UINT32_MAX)
+            {
+                _write_indent(state);
+                uint32_t first = _here(state);
+                _optional_local(state, receiver, method);
+                _write(state, "\n");
+                _record(state, first, range_kind_t::statement, {});
+            }
+            if (state->kept)
+            {
+                _payload_local(state);
+            }
+            if (state->kept && _below(state, 2) == 0)
+            {
+                _optional_enum_local(state);
             }
             _statements(state, 0, 2 + _below(state, 6));
             _write_indent(state);
@@ -3390,6 +4081,9 @@ namespace pyco_script
                               .twin = _twin_mode_t::none,
                               .conditional = 0,
                               .twin_planted = false,
+                              .try_number = 0,
+                              .try_type = {},
+                              .payload_structure = ir::TYPE_NONE,
                               .kept = true};
             // The modules first, so the root's main.pyco is written last but listed first: its file index is 0, and
             // the modules' are 1 up.

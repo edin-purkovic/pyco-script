@@ -131,6 +131,12 @@ namespace pyco_script
             return found ? *found : value_t{0};
         }
 
+        type_t wrapped_of(const model_t *model, uint32_t file, uint32_t node)
+        {
+            const type_t *found = core::find(&core::at(&model->files, file).wraps, node);
+            return found ? *found : TYPE_NONE;
+        }
+
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol)
         {
             return core::at(&model->symbols, symbol._value);
@@ -171,6 +177,7 @@ namespace pyco_script
                 core::destroy(&side.values);
                 core::destroy(&side.resolutions);
                 core::destroy(&side.prefixes);
+                core::destroy(&side.wraps);
             }
             core::destroy(&model->files);
         }

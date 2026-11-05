@@ -350,6 +350,35 @@ namespace pyco_script
             return false;
         }
 
+        // Whether an instruction's access at `index` enters an optional (005/04 R5): a step of its path is one of an
+        // optional's fields. Only a read may: a write into one, or a reference a call may write through, could leave an
+        // empty optional's value not zero.
+        static bool _enters_optional(const _verifier_t *verifier, const instruction_t &row, uint32_t index)
+        {
+            const function_t *function = verifier->function;
+            const access_t &access = function->accesses.data[row.first_access + index];
+            if (access.slot == 0 || access.slot >= function->slots.count || access.first_index + access.index_count > function->path.count)
+            {
+                return false;
+            }
+            type_t type = function->slots.data[access.slot].type;
+            for (uint32_t step = 0; step < access.index_count && is_structure(type) && type._value - TYPE_COUNT < verifier->program->structures.count; step++)
+            {
+                const structure_t &row_type = structure(verifier->program, type);
+                uint32_t field = function->path.data[access.first_index + step];
+                if (row_type.kind == structure_kind_t::optional)
+                {
+                    return true;
+                }
+                if (field >= row_type.field_count)
+                {
+                    return false;
+                }
+                type = verifier->program->fields.data[row_type.first_field + field];
+            }
+            return false;
+        }
+
         // Whether `type` is an enum with payloads, and `payload` its case `which`'s payload struct.
         static bool _case_of(const _verifier_t *verifier, type_t type, uint64_t which, type_t payload)
         {
@@ -504,7 +533,12 @@ namespace pyco_script
             case form_t::binary:
             case form_t::shift:
             case form_t::comparison:
+            case form_t::overflow:
                 operand_count = 2;
+                result_count = 1;
+                break;
+            case form_t::fits:
+                operand_count = 1;
                 result_count = 1;
                 break;
             case form_t::ternary:
@@ -570,6 +604,19 @@ namespace pyco_script
                     return _fail(verifier, block, instruction, "it is no conversion its table holds");
                 }
                 return true;
+            case form_t::overflow:
+                if (!same(_type(function, operands[0]), _type(function, operands[1])) || !_of_types(info.operand_types, _type(function, operands[0])) || !same(result, TYPE_BOOL))
+                {
+                    return _fail(verifier, block, instruction, "an overflow test's operands are not of one integer type, or its result is no bool");
+                }
+                return true;
+            case form_t::fits:
+                // The conversion `convert_checked` makes, so one that may not hold the value (005/04 R7).
+                if (row.immediate >= TYPE_COUNT || !_of_types(info.operand_types, _type(function, operands[0])) || !converts(opcode_t::convert_checked, _type(function, operands[0]), type_t{row.immediate}) || !same(result, TYPE_BOOL))
+                {
+                    return _fail(verifier, block, instruction, "a fit test is of no conversion that may fail, or its result is no bool");
+                }
+                return true;
             case form_t::call:
             {
                 if (row.immediate >= verifier->program->functions.count)
@@ -623,6 +670,28 @@ namespace pyco_script
                 if (operand != row.operand_count || value != row.result_count || access != row.access_count)
                 {
                     return _fail(verifier, block, instruction, "it passes or takes another number of values than its callee's signature");
+                }
+                // A struct the callee may write, a `&mutable` argument or a result, is never a place in an optional.
+                const semantic::parameter_mode_t *modes = verifier->program->modes.data + signature.first_mode;
+                access = 0;
+                for (uint32_t index = 0; index < signature.parameter_count + signature.result_count - signature.write_back_count; index++)
+                {
+                    if (!is_structure(types[index]))
+                    {
+                        continue;
+                    }
+                    bool written = index >= signature.parameter_count || modes[index] == semantic::parameter_mode_t::mutable_reference;
+                    if (written && _enters_optional(verifier, row, access))
+                    {
+                        return _fail(verifier, block, instruction, "it lets its callee write into an optional, which only whole writes do");
+                    }
+                    // A struct result is a whole slot, as bytecode's field_result holds it: codegen marks the slot it
+                    // names written whole.
+                    if (index >= signature.parameter_count && function->accesses.data[row.first_access + access].index_count != 0)
+                    {
+                        return _fail(verifier, block, instruction, "a struct result is a field, not a whole slot");
+                    }
+                    access++;
                 }
                 return true;
             }
@@ -721,13 +790,26 @@ namespace pyco_script
                 {
                     return _fail(verifier, block, instruction, "a store writes into an enum, which only its whole writes do");
                 }
+                if (_enters_optional(verifier, row, 0))
+                {
+                    return _fail(verifier, block, instruction, "a store writes into an optional, which only its whole writes do");
+                }
                 return true;
             }
             case form_t::make_case:
             {
                 type_t type = _access_type(verifier, row, 0);
                 bool tag = false;
-                bool whole = !_enters_enumeration(verifier, row, 0, &tag);
+                bool whole = !_enters_enumeration(verifier, row, 0, &tag) && !_enters_optional(verifier, row, 0);
+                if (is_optional(verifier->program, type))
+                {
+                    // `some`, made from the optional's own payload, its value (005/04 R5).
+                    if (!whole || row.immediate != OPTIONAL_SOME || !same(_access_type(verifier, row, 1), optional_payload(type)))
+                    {
+                        return _fail(verifier, block, instruction, "it makes no `some` of an optional slot from its payload");
+                    }
+                    return true;
+                }
                 const structure_t *enumeration = is_structure(type) && type._value - TYPE_COUNT < verifier->program->structures.count ? &structure(verifier->program, type) : nullptr;
                 bool known = enumeration && enumeration->kind == structure_kind_t::enumeration && row.immediate + 1 < enumeration->field_count;
                 type_t payload = known ? verifier->program->fields.data[enumeration->first_field + 1 + row.immediate] : TYPE_NONE;
@@ -740,6 +822,7 @@ namespace pyco_script
             case form_t::unpack_case:
             {
                 bool tag = false;
+                // A case's payload is of no optional's value type, so no unpack's destination is in one.
                 if (!_case_of(verifier, _access_type(verifier, row, 1), row.immediate, _access_type(verifier, row, 0)) || _enters_enumeration(verifier, row, 1, &tag) || _enters_enumeration(verifier, row, 0, &tag))
                 {
                     return _fail(verifier, block, instruction, "it unpacks no case of an enum slot into that case's payload");
@@ -752,17 +835,29 @@ namespace pyco_script
                 {
                     return _fail(verifier, block, instruction, "its accesses are not of one struct type, or a comparison's result is no bool");
                 }
+                if (info.form == form_t::copy && _enters_optional(verifier, row, 0))
+                {
+                    return _fail(verifier, block, instruction, "a copy writes into an optional, which only its whole writes do");
+                }
                 return true;
             case form_t::copy_constant:
                 if (row.immediate >= verifier->program->constants.count || !same(verifier->program->constants.data[row.immediate].type, _access_type(verifier, row, 0)))
                 {
                     return _fail(verifier, block, instruction, "it copies no constant of its access's type");
                 }
+                if (_enters_optional(verifier, row, 0))
+                {
+                    return _fail(verifier, block, instruction, "a constant's copy writes into an optional, which only its whole writes do");
+                }
                 return true;
             case form_t::zero:
                 if (!is_structure(_access_type(verifier, row, 0)))
                 {
                     return _fail(verifier, block, instruction, "it zeroes no struct");
+                }
+                if (_enters_optional(verifier, row, 0))
+                {
+                    return _fail(verifier, block, instruction, "a zeroing writes into an optional, which only its whole writes do");
                 }
                 return true;
             }

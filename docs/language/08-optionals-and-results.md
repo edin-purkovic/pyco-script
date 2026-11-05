@@ -207,6 +207,22 @@ main :: function() (?int, ?int, int) {
 # expect: 100, none, 3
 ```
 
+An optional of an optional holds an empty inner one as a value, so it is not `none` itself; its text form writes
+`some(...)` around the inner one ([10](10-strings.md)):
+
+```pyco
+main :: function() (??int, ??int, ??int) {
+    held := ?int{}
+    held = 4
+    full := ??int{}
+    full = held
+    empty_inside := ??int{}
+    empty_inside = ?int{}
+    return full, empty_inside, ??int{}
+}
+# expect: some(4), some(none), none
+```
+
 ```pyco
 find_index :: function(target int) ?int {
     for index in 0 ..< 10 {

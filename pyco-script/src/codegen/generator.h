@@ -162,6 +162,11 @@ namespace pyco_script
 
         struct _moves_t;
 
+        // R7's tests in existing rows (expansion.cpp, plans/005-data 04 R16): whether a function holds one, and a copy
+        // of it with each rewritten, from `allocator`, which ir::_destroy_body frees. False when an allocator refused.
+        bool _has_tests(const ir::function_t *function);
+        [[nodiscard]] bool _expand_tests(const allocator_t *allocator, const ir::function_t *function, ir::function_t *expanded);
+
         struct _function_state_t
         {
             const allocator_t *allocator;

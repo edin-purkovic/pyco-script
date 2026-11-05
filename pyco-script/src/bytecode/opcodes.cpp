@@ -108,7 +108,7 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory"};
+        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped"};
 
         core::string_view_t trap_name(trap_t trap)
         {

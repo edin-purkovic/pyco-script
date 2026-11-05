@@ -71,7 +71,7 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory"};
+        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped"};
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -118,6 +118,24 @@ namespace pyco_script
             uint32_t index = static_cast<uint32_t>(opcode);
             PYCO_SCRIPT_ASSERT(index < PYCO_SCRIPT_COUNT_OF(OPERATIONS), "an opcode");
             return OPERATIONS[index];
+        }
+
+        core::operation_t tested_operation(opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case opcode_t::add_overflows:
+                return core::operation_t::add;
+            case opcode_t::subtract_overflows:
+                return core::operation_t::subtract;
+            case opcode_t::multiply_overflows:
+                return core::operation_t::multiply;
+            case opcode_t::convert_fits:
+                return core::operation_t::convert;
+            default:
+                PYCO_SCRIPT_ASSERT(false, "an overflow or a fit test");
+                return core::operation_t::add;
+            }
         }
 
         uint32_t opcode_count()
@@ -242,6 +260,7 @@ namespace pyco_script
             core::destroy(&program->leaves);
             core::destroy(&program->_by_structure);
             core::destroy(&program->_by_constant);
+            core::destroy(&program->_by_optional);
         }
 
         type_t type_in(const program_t *program, semantic::type_t type)
@@ -261,6 +280,21 @@ namespace pyco_script
             const structure_t &row = structure(program, type);
             PYCO_SCRIPT_ASSERT(index < row.field_count, "a field of the struct");
             return core::at(&program->fields, row.first_field + index);
+        }
+
+        bool is_optional(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::optional;
+        }
+
+        type_t optional_payload(type_t optional)
+        {
+            return {optional._value - 1};
+        }
+
+        type_t optional_value(const program_t *program, type_t optional)
+        {
+            return field_type(program, optional_payload(optional), 0);
         }
 
         uint32_t leaf_count(const program_t *program, type_t type)

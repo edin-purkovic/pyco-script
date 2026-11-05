@@ -48,12 +48,18 @@ namespace pyco_script
             return _append(dump, "@") && _number(dump, position.line) && _append(dump, ":") && _number(dump, position.column);
         }
 
-        // A type's name: a scalar's, or a struct's as its definition names it.
+        // A type's name: a scalar's, a struct's as its definition names it, or an optional's as its type is written,
+        // `?int`, its payload's `?int.some` (005/04 U5).
         static bool _type(const _dump_t *dump, type_t type)
         {
             if (is_structure(type) && type._value - TYPE_COUNT < dump->program->structures.count)
             {
-                return core::append(dump->out, core::text_of(dump->interner, semantic::symbol(dump->model, structure(dump->program, type).symbol).name));
+                const structure_t &row = structure(dump->program, type);
+                if (row.optional._value != 0)
+                {
+                    return semantic::append_type_name(dump->out, &dump->model->types, row.optional) && (row.kind == structure_kind_t::optional || _append(dump, ".some"));
+                }
+                return core::append(dump->out, core::text_of(dump->interner, semantic::symbol(dump->model, row.symbol).name));
             }
             return core::append(dump->out, type_name(type));
         }
@@ -218,6 +224,9 @@ namespace pyco_script
                 break;
             case form_t::trap:
                 written = written && _append(dump, " ") && core::append(dump->out, trap_name(static_cast<trap_t>(row.immediate)));
+                break;
+            case form_t::fits:
+                written = written && _append(dump, " ") && _values(dump, operands, row.operand_count) && _append(dump, " to ") && _type(dump, type_t{row.immediate});
                 break;
             default:
                 if (row.operand_count > 0)

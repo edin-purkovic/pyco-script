@@ -108,9 +108,11 @@ namespace pyco_script
             budget_exhausted,
             stack_overflow,
             out_of_memory, // a call whose frame the host's allocator gives no room for (09 R2)
+            none_unwrapped,    // `must` of an empty optional (08, plans/005-data 04 R11)
+            failure_unwrapped, // `must` of a failed result (08)
         };
 
-        constexpr uint32_t TRAP_COUNT = 9;
+        constexpr uint32_t TRAP_COUNT = 11;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -125,6 +127,8 @@ namespace pyco_script
         constexpr uint32_t TRAP_BUDGET_EXHAUSTED = trap_bit(trap_t::budget_exhausted);
         constexpr uint32_t TRAP_STACK_OVERFLOW = trap_bit(trap_t::stack_overflow);
         constexpr uint32_t TRAP_OUT_OF_MEMORY = trap_bit(trap_t::out_of_memory);
+        constexpr uint32_t TRAP_NONE_UNWRAPPED = trap_bit(trap_t::none_unwrapped);
+        constexpr uint32_t TRAP_FAILURE_UNWRAPPED = trap_bit(trap_t::failure_unwrapped);
 
         core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
         // The trap core's evaluator reports, as bytecode names it.
@@ -426,16 +430,23 @@ namespace pyco_script
         // alignment, `payload_offset` when it is not null; the size rounded up to the larger of 4 and that alignment,
         // and one level deeper than its deepest payload.
         layout_t lay_out_enumeration(core::view_t<const layout_t> payloads, uint64_t *payload_offset);
+        // An optional (plans/005-data 04 R5, 20's layout): `struct { T value; uint8 present; }` by C's rules, its value
+        // `value`'s layout at offset 0 and its presence byte at `presence_offset` when it is not null; one level deeper
+        // than its value.
+        layout_t lay_out_optional(layout_t value, uint64_t *presence_offset);
 
         // ---- records and slots (plans/005-data 01 R6, R17) ---------------------------------------------------------
 
         // A record is a struct's field types, each a scalar `type_t` below TYPE_COUNT or RECORD_BASE plus an earlier
         // record's index, so the records come in containment order and none holds itself (R6). It holds no offsets:
         // the loader lays each out with `lay_out_records`, which places each field as `lay_out` does, by the one
-        // definition of a field's place, into the verified program's own table.
-        // An enum with payloads' record (plans/005-data 03 R9, C6) is of its own kind: its fields are its cases'
-        // payloads, each RECORD_BASE plus an earlier struct record, the case's own and no other's, laid out by
-        // `lay_out_enumeration` after its tag, each payload's offset the union's.
+        // definition of a field's place, into the verified program's own table. An enum with payloads' record
+        // (plans/005-data 03 R9, C6) is of its own kind: its fields are its cases' payloads, each RECORD_BASE plus an
+        // earlier struct record, the case's own and no other's, laid out by `lay_out_enumeration` after its tag, each
+        // payload's offset the union's. An optional's record (plans/005-data 04 R5) is of its own too: its one field is
+        // its `some` payload, RECORD_BASE plus an earlier struct record, its value and no other record's payload, at
+        // offset 0, laid out by `lay_out_optional`, its presence byte after it. `make_case` names that payload, its
+        // case OPTIONAL_SOME.
         constexpr uint32_t RECORD_BASE = 16;
         // A record's index fits the extended rows' 24 bits (R17), and a record's size and a frame's memory are below
         // 2^31 bytes (R12: E9915 and E9916).
@@ -449,9 +460,12 @@ namespace pyco_script
         {
             structure = 0,
             enumeration,
+            optional,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 2;
+        constexpr uint32_t RECORD_KIND_COUNT = 3;
+        // The case `make_case` makes an optional's of its payload: its value, present.
+        constexpr uint32_t OPTIONAL_SOME = 1;
 
         struct record_t
         {
@@ -824,9 +838,12 @@ namespace pyco_script
         layout_t record_layout(const verified_program_t *verified, uint32_t record);
         uint32_t field_offset(const verified_program_t *verified, uint32_t record, uint32_t field);
         bool record_plain(const verified_program_t *verified, uint32_t record);
-        // A payload record's enum record and its case there, which `make_case` and `unpack_case` name it by (C6).
+        // A payload record's enum record and its case there, which `make_case` and `unpack_case` name it by (C6), or
+        // its optional's record and OPTIONAL_SOME (plans/005-data 04 R5).
         uint32_t payload_enumeration(const verified_program_t *verified, uint32_t record);
         uint32_t payload_case(const verified_program_t *verified, uint32_t record);
+        // An optional record's presence byte's offset: its payload's size, just past it.
+        uint32_t presence_offset(const verified_program_t *verified, uint32_t record);
         void destroy(verified_program_t *verified);
 
         // The most scratch `verify` takes from its allocator (R19), every array of it sized exactly: for a program

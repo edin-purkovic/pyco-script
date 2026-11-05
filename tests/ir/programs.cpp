@@ -155,18 +155,24 @@ static bool _structure(const built_program_t *built, core::string_builder_t *out
     {
         open_t &top = open.data[open.count - 1];
         const ir::structure_t &row = ir::structure(&built->ir, top.type);
-        if (top.next == 0)
+        // An optional as its type is written, its `some` payload its value alone: `?int { 5, true }` (005/04 U5).
+        bool some = row.kind == ir::structure_kind_t::payload && row.optional._value != 0;
+        if (top.next == 0 && row.optional._value != 0 && !some)
+        {
+            written = semantic::append_type_name(out, &built->model.types, row.optional) && core::append(out, core::text(" {"));
+        }
+        else if (top.next == 0 && !some)
         {
             written = core::append(out, core::text_of(&built->interner, semantic::symbol(&built->model, row.symbol).name)) && core::append(out, core::text(" {"));
         }
         if (written && top.next == row.field_count)
         {
-            written = core::append(out, row.field_count == 0 ? core::text("}") : core::text(" }"));
+            written = some || core::append(out, row.field_count == 0 ? core::text("}") : core::text(" }"));
             open.count--;
             continue;
         }
         ir::type_t field = built->ir.fields.data[row.first_field + top.next];
-        written = written && core::append(out, top.next == 0 ? core::text(" ") : core::text(", "));
+        written = written && (some || core::append(out, top.next == 0 ? core::text(" ") : core::text(", ")));
         top.next++;
         written = written && (ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0}) : (*leaf < outcome->results.count && _scalar(out, outcome->results.data[(*leaf)++], field)));
     }

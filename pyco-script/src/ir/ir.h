@@ -65,8 +65,8 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        // Every trap an operation may raise in M3 (R3): 03's four, 04's `assertion_failed`, and the limits' three, a
-        // call's room among them (plans/003 09 R2).
+        // Every trap an operation may raise (R3): 03's four, 04's `assertion_failed`, the limits' three, a call's room
+        // among them (plans/003 09 R2), and 08's two, appended at the end (005/04 R11).
         enum class trap_t : uint32_t
         {
             none = 0,
@@ -78,6 +78,8 @@ namespace pyco_script
             budget_exhausted,
             stack_overflow,
             out_of_memory, // a call whose frame the host's allocator gives no room for (09 R2)
+            none_unwrapped,    // `must` of an empty optional (08)
+            failure_unwrapped, // `must` of a failed result (08)
         };
 
         constexpr uint32_t trap_bit(trap_t trap)
@@ -93,6 +95,8 @@ namespace pyco_script
         constexpr uint32_t TRAP_BUDGET_EXHAUSTED = trap_bit(trap_t::budget_exhausted);
         constexpr uint32_t TRAP_STACK_OVERFLOW = trap_bit(trap_t::stack_overflow);
         constexpr uint32_t TRAP_OUT_OF_MEMORY = trap_bit(trap_t::out_of_memory);
+        constexpr uint32_t TRAP_NONE_UNWRAPPED = trap_bit(trap_t::none_unwrapped);
+        constexpr uint32_t TRAP_FAILURE_UNWRAPPED = trap_bit(trap_t::failure_unwrapped);
 
         core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
         // The trap core's evaluator reports, as the IR names it.
@@ -116,6 +120,8 @@ namespace pyco_script
             ternary,       // three operands of one type, one result of it
             shift,         // a value and a count of any integer type; one result of the value's type
             comparison,    // two operands of one type; a bool
+            overflow,      // two integer operands of one type; a bool: whether its tested operation traps on them
+            fits,          // one operand; a bool: whether its conversion to the immediate's scalar type holds it
             conversion,    // one operand; one result of the type converted to
             step,          // nothing: a count of V14's
             call,          // the callee's parameters; its results, write-backs included; the immediate is its index
@@ -160,6 +166,10 @@ namespace pyco_script
         };
 
         const operation_info_t &operation_info(opcode_t opcode);
+        // The operation of core's evaluator an `overflow` or `fits` instruction tests, whose meaning is whether that
+        // operation traps (005/04 R7): `add`, `subtract`, `multiply` or `convert`. Its row's `evaluated` is false,
+        // since its result is no value the operation computes.
+        core::operation_t tested_operation(opcode_t opcode);
         uint32_t opcode_count();
         bool is_terminator(opcode_t opcode);
         // Whether an instruction of it has an effect beyond its results, so DCE keeps it whether or not they are used
@@ -364,17 +374,25 @@ namespace pyco_script
         // enum with payloads, whose fields are its tag, a uint32, and then each case's payload in case order, every
         // case's apart, so the interpreter never overlaps them and a VM that reads a stale byte of the union differs
         // from it. Only `make_case`, `unpack_case`, the tag's `load` at [0] and an enum's whole writes reach one.
+        //
+        // An optional (005/04 R5) is 20's `{ T value; uint8 present; }`: its fields are its `some` payload, the row
+        // before it, a struct of one field, the value, then its presence, a bool, as bytecode's record holds it. Any
+        // load into it is plain, the value's at [0, 0], the presence's at [1]; it is written only whole, by a whole
+        // write or `make_case` of case 1 from that payload, so an empty optional's value is all zero (W3), and no
+        // access that writes, or that a call may write through, enters it.
         enum class structure_kind_t : uint32_t
         {
             structure = 0,
             payload,
             enumeration,
+            optional,
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
         // case's), and its fields' types from `first_field` on in the program's `fields`, each with the number of
         // scalars before it in `field_leaves`, so a struct is `leaves` scalars in field order however it nests: how the
-        // interpreter holds it, by field index, never the runtime's bytes.
+        // interpreter holds it, by field index, never the runtime's bytes. An optional and its payload have no symbol:
+        // the checker's optional type names both (005/04 U5).
         struct structure_t
         {
             semantic::symbol_t symbol;
@@ -382,6 +400,7 @@ namespace pyco_script
             uint32_t field_count;
             uint32_t leaves;
             structure_kind_t kind;
+            semantic::type_t optional; // an optional's and its payload's checker type; 0 for any other
         };
 
         // A struct constant a `copy_constant` reads: its type, and its scalars in field order from `first_leaf` on in
@@ -406,6 +425,7 @@ namespace pyco_script
             core::array_t<uint64_t> leaves;                     // their scalars
             core::hash_map_t<uint32_t, uint32_t> _by_structure; // a checker's struct type to its type here
             core::hash_map_t<uint32_t, uint32_t> _by_constant;  // a checker's struct value to its constant here
+            core::hash_map_t<uint32_t, uint32_t> _by_optional;  // a checker's type to the IR's type of its optional
             core::array_t<type_t> types;                        // the signatures'
             core::array_t<semantic::parameter_mode_t> modes;    // the signatures' parameters', one each
             core::array_t<char> module_paths;                   // every module's dotted path but the root's, once each
@@ -448,6 +468,15 @@ namespace pyco_script
         // A struct type's row, and the type of its field at `index`.
         const structure_t &structure(const program_t *program, type_t type);
         type_t field_type(const program_t *program, type_t type, uint32_t index);
+        // An optional's fields and its one case (005/04 R5): its `some` payload at [0], which holds its value as its
+        // field 0, its presence at [1], and `make_case` of case 1 writing it present.
+        constexpr uint32_t OPTIONAL_PAYLOAD = 0;
+        constexpr uint32_t OPTIONAL_PRESENCE = 1;
+        constexpr uint32_t OPTIONAL_SOME = 1;
+        // Whether a type is an optional, an optional's `some` payload, the row before it, and its value's type.
+        bool is_optional(const program_t *program, type_t type);
+        type_t optional_payload(type_t optional);
+        type_t optional_value(const program_t *program, type_t optional);
         // The scalars a type is: 1 for a scalar, a struct's leaves.
         uint32_t leaf_count(const program_t *program, type_t type);
         // The type an access reaches through its path, and the scalars before it in its slot; TYPE_NONE for a path that

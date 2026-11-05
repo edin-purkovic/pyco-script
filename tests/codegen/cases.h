@@ -12,6 +12,8 @@ void structs_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void methods_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void distinct_types_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void enums_and_matches_run_alike_on_bytecode(pyco_script::test::context_t *context);
+void checked_functions_run_alike_on_bytecode(pyco_script::test::context_t *context);
+void optionals_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void a_branch_with_both_edges_to_one_block_runs_alike(pyco_script::test::context_t *context);
 void a_bytecode_run_is_alike_only_whole(pyco_script::test::context_t *context);
 

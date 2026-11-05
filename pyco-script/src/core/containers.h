@@ -147,6 +147,21 @@ namespace pyco_script
             return capacity <= array->capacity || _set_capacity(array, capacity);
         }
 
+        // Room for `count` elements, grown as push grows, doubling, so a reserve of a few more before each of many
+        // appends costs linear time in all, where reserve's exact capacity copies the array each time (005/04-1: the
+        // type table's, quadratic where the allocator could not extend in place). False past the containers' limit or
+        // when the allocator refused.
+        template <typename T>
+        [[nodiscard]] bool reserve_grown(array_t<T> *array, uint64_t count)
+        {
+            if (count <= array->capacity)
+            {
+                return true;
+            }
+            uint32_t capacity = grown_capacity(array->capacity, count);
+            return capacity >= count && _set_capacity(array, capacity);
+        }
+
         // Makes the count `count`. New elements are zero, every type's default here; growing past the capacity
         // allocates exactly what is needed. Shrinking keeps the capacity.
         template <typename T>

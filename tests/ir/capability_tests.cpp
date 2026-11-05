@@ -101,13 +101,14 @@ void capabilities_are_read_from_the_ir(test::context_t *context)
 void every_trap_kind_needs_its_capability(test::context_t *context)
 {
     // From the operation table, not from programs picked by hand: each operation in turn as the one instruction of
-    // `main`, which uses what its row's kinds need, `traps` for 03's four and 04's `assertion_failed`, and `counts` for
-    // V14's budget and depth and a call's room. Every kind is one or the other, and some row gives each, so each is
-    // held.
-    const uint32_t trapping = ir::TRAP_INTEGER_OVERFLOW | ir::TRAP_DIVISION_BY_ZERO | ir::TRAP_SHIFT_OUT_OF_RANGE | ir::TRAP_CONVERSION_OUT_OF_RANGE | ir::TRAP_ASSERTION_FAILED;
+    // `main`, which uses what its row's kinds need, `traps` for 03's four, 04's `assertion_failed` and 08's two
+    // (005/04 R11), and `counts` for V14's budget and depth and a call's room. Every kind is one or the other, and some
+    // row gives each, so each is held.
+    const uint32_t trapping = ir::TRAP_INTEGER_OVERFLOW | ir::TRAP_DIVISION_BY_ZERO | ir::TRAP_SHIFT_OUT_OF_RANGE | ir::TRAP_CONVERSION_OUT_OF_RANGE | ir::TRAP_ASSERTION_FAILED | ir::TRAP_NONE_UNWRAPPED |
+                              ir::TRAP_FAILURE_UNWRAPPED;
     const uint32_t counting = ir::TRAP_BUDGET_EXHAUSTED | ir::TRAP_STACK_OVERFLOW | ir::TRAP_OUT_OF_MEMORY;
     uint32_t every = 0;
-    for (uint32_t kind = static_cast<uint32_t>(ir::trap_t::integer_overflow); kind <= static_cast<uint32_t>(ir::trap_t::out_of_memory); kind++)
+    for (uint32_t kind = static_cast<uint32_t>(ir::trap_t::integer_overflow); kind <= static_cast<uint32_t>(ir::trap_t::failure_unwrapped); kind++)
     {
         every |= ir::trap_bit(static_cast<ir::trap_t>(kind));
     }

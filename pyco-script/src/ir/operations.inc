@@ -27,6 +27,14 @@ PYCO_SCRIPT_OPERATION(shift_right, "shift_right", shift, integers, TRAP_SHIFT_OU
 // any float.
 PYCO_SCRIPT_OPERATION(convert_checked, "convert_checked", conversion, numeric, TRAP_CONVERSION_OUT_OF_RANGE, convert)
 
+// The tests `checked_add`, `checked_sub`, `checked_mul`, `checked_neg` and `checked_convert` branch on (005/04 R7):
+// each whether its operation traps, by core's evaluator (`tested_operation`), so each oracle's meaning is core's. A
+// `fits` row's immediate is the scalar type it converts to, and the conversion one `convert_checked` takes.
+PYCO_SCRIPT_OPERATION(add_overflows, "add_overflows", overflow, integers, 0, none)
+PYCO_SCRIPT_OPERATION(subtract_overflows, "subtract_overflows", overflow, integers, 0, none)
+PYCO_SCRIPT_OPERATION(multiply_overflows, "multiply_overflows", overflow, integers, 0, none)
+PYCO_SCRIPT_OPERATION(convert_fits, "convert_fits", fits, numeric, 0, none)
+
 // Floats' arithmetic, which never traps (03): an overflow is an infinity, and 0 / 0 a NaN.
 PYCO_SCRIPT_OPERATION(float_add, "float_add", binary, floats, 0, add)
 PYCO_SCRIPT_OPERATION(float_subtract, "float_subtract", binary, floats, 0, subtract)
@@ -102,4 +110,5 @@ PYCO_SCRIPT_OPERATION(jump, "jump", jump, none, 0, none)
 PYCO_SCRIPT_OPERATION(branch, "branch", branch, bools, 0, none)
 PYCO_SCRIPT_OPERATION(switch_branch, "switch", switch_branch, integers, 0, none)
 PYCO_SCRIPT_OPERATION(return_values, "return", return_values, none, 0, none)
-PYCO_SCRIPT_OPERATION(trap, "trap", trap, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE, none) // its immediate names its trap: an `assert`'s, or an enum's conversion's (005/03 R3)
+// Its immediate names its trap: an `assert`'s, an enum's conversion's (005/03 R3), or `must`'s (005/04 R11).
+PYCO_SCRIPT_OPERATION(trap, "trap", trap, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none)

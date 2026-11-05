@@ -385,10 +385,10 @@ what the fix does, and which kind it is.
 | E9912 | A function whose bytecode would pass 2^30 words, a branch's reach. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9913 | A program whose bytecode would pass 4 GiB. Reported at the entry's name, or at the first function's when there is no entry. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9914 | A struct with more than 65,535 fields. Reported at the struct's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
-| E9915 | A struct whose size, as 06 lays it out, would reach 2^31 bytes. Reported at the name of the first struct, in containment order, that reaches it: the structs that hold it are not reported again. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9915 | A struct, an enum with payloads or an optional whose size, as 06, 07 and 20 lay it out, would reach 2^31 bytes. Reported at the name of the first struct or enum, in containment order, that reaches it, the structs that hold it not reported again, or at a written optional type that reaches it where no struct or enum holds it: a local's, a parameter's, a result's or a type definition's. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9916 | A function whose places for its struct values, as E9917 counts them, would need 2^31 bytes or more of its frame's memory, each laid out at its alignment. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9917 | A function needing more than 32,763 places for its struct values: for each struct type, the most of its values live at once; then one for each struct parameter and result; and one for each struct a reference reaches through a field path. Two values of one struct type whose lives do not meet share a place, so a function's length alone never reaches it. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
-| E9918 | A struct that nests more than 64 deep: a struct of scalar fields alone, or of none, is 1 deep, and any other is 1 more than its deepest struct field. Reported at the name of the first struct, in containment order, that reaches 65: the structs that hold it are not reported again. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9918 | A type that nests more than 64 deep: a struct is 1 more than its deepest field, an enum with payloads or an optional 2 more than the deepest value it holds, its record and its case's or its value's payload, and a scalar, an enum without payloads among them, adds none; so a struct of scalar fields alone, or of none, is 1 deep, and `?int` 2. Reported at the name of the first struct or enum, in containment order, that reaches 65, the structs that hold it not reported again, or at a written optional type that reaches it where no struct or enum holds it: a local's, a parameter's, a result's or a type definition's. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9919 | An enum with more than 65,535 cases. Reported at the enum's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
@@ -416,13 +416,13 @@ byte's count too (E9910), a branch reaches 2^30 words either way (E9912), and a 
 bits (E9913). There is no limit of a function's own on its constants: each is named by a whole word, so the code's size
 bounds them first. Written code stays far below each limit.
 
-E9914, E9915 and E9918 are a struct's limits ([06](06-structs-and-methods.md#struct-definitions)): a field is named
-in the compiled program by its place, which 16 bits hold, and an offset into a struct is held in 31 bits. Structs that
-hold one another can double a size at every level, so a few lines of source could ask for a struct of 2^40 bytes; the
-size is computed in 64 bits, saturating, and the first struct past the limit is the one reported. A struct nests at
-most 64 deep, so that reading or comparing a field takes at most 64 steps however the structs are written, and no
-program's loader does more than that for each of its accesses. No value's size causes E9909 (a struct lives in memory,
-D19).
+E9914, E9915 and E9918 are a struct's limits ([06](06-structs-and-methods.md#struct-definitions)), and E9915 and E9918
+an enum's and an optional's too: a field is named in the compiled program by its place, which 16 bits hold, and an
+offset into a struct is held in 31 bits. Structs that hold one another can double a size at every level, so a few lines
+of source could ask for a struct of 2^40 bytes; the size is computed in 64 bits, saturating, and the first struct past
+the limit is the one reported. A type nests at most 64 deep, so that reading or comparing a field takes at most 64 steps
+however the types are written, and no program's loader does more than that for each of its accesses. No value's size
+causes E9909 (a struct lives in memory, D19).
 
 E9919 is an enum's limit ([07](07-enums-and-match.md#enum-definitions)), on its cases as E9914 is on a struct's fields:
 a case is named by its place in 16 bits, as a field is.

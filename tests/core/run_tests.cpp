@@ -184,6 +184,7 @@ static const test::case_t CASES[] = {
     {"array_grows_by_doubling", array_grows_by_doubling},
     {"array_edits_keep_their_order", array_edits_keep_their_order},
     {"array_reserve_and_resize_are_exact", array_reserve_and_resize_are_exact},
+    {"array_reserve_grown_doubles", array_reserve_grown_doubles},
     {"array_push_of_its_own_element", array_push_of_its_own_element},
     {"view_reads_and_writes_an_array", view_reads_and_writes_an_array},
     {"array_in_an_arena_grows_in_place", array_in_an_arena_grows_in_place},

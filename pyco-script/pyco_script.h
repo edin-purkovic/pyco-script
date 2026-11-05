@@ -289,6 +289,8 @@ namespace pyco_script
         budget_exhausted,
         stack_overflow,
         out_of_memory, // a call's frame, or an entry's, that the context's allocator gave no room for
+        none_unwrapped,    // `must` of an empty optional
+        failure_unwrapped, // `must` of a failed result
     };
 
     // A trap, or one frame of its call stack: the function, the offset of its instruction that trapped or of its call

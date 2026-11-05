@@ -333,10 +333,102 @@ namespace pyco_script
             return operand;
         }
 
+        // A value of `type` whose every bit is zero, as an empty optional holds it (005/04 R5): a scalar's 0, a
+        // struct's every field's zero, an enum with payloads' first case, tag 0, with its payload's zeros, an enum
+        // without payloads' 0 of its underlying type, as a case's value is typed, which no case need have, since
+        // nothing reads an empty optional's value, an optional's `none`; 0 for a type in error. A field's type nests at
+        // most E9918's depth, and an optional's the parser's.
+        static value_t _zero_value(_checker_t *checker, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            type = representation(types, type);
+            if (is_optional(types, type))
+            {
+                return _none_value(checker, type);
+            }
+            if (is_enumeration(types, type) && !has_payloads(types, type))
+            {
+                return _typed_value(checker, enumeration_underlying(types, type), 0);
+            }
+            // An enum is no scalar to ask: one with payloads is a record, below (AQ120: is_scalar asserted on it).
+            if (!is_enumeration(types, type) && is_scalar(types, type))
+            {
+                return _typed_value(checker, type, 0);
+            }
+            uint32_t first = 0;
+            uint32_t count = 0;
+            value_t tag = {0};
+            if (is_structure(types, type))
+            {
+                symbol_t structure = _structure_of(checker, type);
+                if (_row(checker, structure).flags & SYMBOL_ERRONEOUS)
+                {
+                    return {0};
+                }
+                first = structure._value + 1;
+                count = _row(checker, structure).field_count;
+            }
+            else if (is_enumeration(types, type))
+            {
+                symbol_t enumeration = {enumeration_symbol(types, type)};
+                const symbol_row_t &taken = _row(checker, {enumeration._value + 1});
+                if (_row(checker, enumeration).field_count == 0 || (taken.flags & SYMBOL_ERRONEOUS))
+                {
+                    return {0};
+                }
+                if (taken.field_count == 0)
+                {
+                    return taken.value;
+                }
+                tag = taken.value; // a case with a payload: its own value is its tag
+                first = taken.first_field;
+                count = taken.field_count;
+            }
+            else
+            {
+                return {0};
+            }
+            core::array_t<value_t> members = {.allocator = checker->allocator};
+            bool kept = tag._value == 0 || core::push(&members, tag);
+            for (uint32_t index = 0; index < count && kept; index++)
+            {
+                const symbol_row_t &field = _row(checker, {first + index});
+                value_t value = (field.flags & SYMBOL_ERRONEOUS) ? value_t{0} : _zero_value(checker, field.type);
+                if (value._value == 0)
+                {
+                    core::destroy(&members);
+                    return {0};
+                }
+                kept = core::push(&members, value);
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            value_t value = kept ? _structure_value(checker, type, {.data = members.data, .count = members.count}) : value_t{0};
+            core::destroy(&members);
+            return value;
+        }
+
+        value_t _none_value(_checker_t *checker, type_t optional)
+        {
+            value_t zero = _zero_value(checker, optional_value(&checker->model->types, optional));
+            if (zero._value == 0)
+            {
+                return {0};
+            }
+            const value_t members[] = {zero, _typed_value(checker, TYPE_BOOL, 0)};
+            return _structure_value(checker, optional, {.data = members, .count = 2});
+        }
+
         value_t _default_value(_checker_t *checker, type_t type)
         {
             // A distinct type's is its representation's, a value of the representation's type (005/02 R4).
             type = representation(&checker->model->types, type);
+            if (is_optional(&checker->model->types, type))
+            {
+                return _none_value(checker, type); // `?T{}` is `none` (08)
+            }
             if (is_enumeration(&checker->model->types, type))
             {
                 // Its first case (07), resolved already: `T{}` and a field without a default depend on its enum. One
@@ -439,7 +531,7 @@ namespace pyco_script
                 _adapted_t adapted = same(operand.type, TYPE_ERROR) ? _adapted_t::failed : _adapt(checker, context, node, _range(context, node), &operand, row.type);
                 if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, row.type)))
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, node));
+                    diagnostics::report(checker->diagnostics, _mismatch_code(checker, operand.type, row.type, code_t::e0316), _range(context, node));
                 }
                 else if (adapted == _adapted_t::adapted && operand.value._value == 0)
                 {

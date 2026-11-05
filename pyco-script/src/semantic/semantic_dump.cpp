@@ -59,20 +59,25 @@ namespace pyco_script
 
         static bool _append_scalar(core::string_builder_t *out, const model_t *model, value_t value);
 
-        // Whether a value is a record's: a struct's, or an enum's with payloads (005/03 R9).
+        // Whether a value is a record's: a struct's, an enum's with payloads (005/03 R9), or an optional's (005/04 R8).
         static bool _record_value(const model_t *model, value_t value)
         {
             type_t type = constant(model, value).type;
-            return is_structure(&model->types, type) || (is_enumeration(&model->types, type) && has_payloads(&model->types, type));
+            return is_structure(&model->types, type) || (is_enumeration(&model->types, type) && has_payloads(&model->types, type)) || is_optional(&model->types, type);
         }
 
-        // A record value's members: a struct's fields, or an enum's tag and then its case's payload fields.
+        // A record value's members: a struct's fields, an enum's tag and then its case's payload fields, or an
+        // optional's value and then its presence.
         static uint32_t _record_members(const model_t *model, value_t value)
         {
             type_t type = constant(model, value).type;
             if (is_structure(&model->types, type))
             {
                 return symbol(model, {structure_symbol(&model->types, type)}).field_count;
+            }
+            if (is_optional(&model->types, type))
+            {
+                return 2;
             }
             uint64_t tag = constant(model, member(model, value, 0)).bits;
             return 1 + symbol(model, {enumeration_symbol(&model->types, type) + 1 + static_cast<uint32_t>(tag)}).field_count;

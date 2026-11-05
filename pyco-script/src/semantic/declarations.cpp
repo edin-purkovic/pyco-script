@@ -244,6 +244,14 @@ namespace pyco_script
             }
         }
 
+        void _record_wrap(_checker_t *checker, const _context_t &context, uint32_t node, type_t value)
+        {
+            if (!core::insert(&context.side->wraps, node, value))
+            {
+                _refused(checker);
+            }
+        }
+
         // The status names the earliest construct beyond the subset in program order, whichever pass meets it (05 R9):
         // the program's files are in its order, and a file's constructs by their place.
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range)
@@ -1945,6 +1953,21 @@ namespace pyco_script
 
         // ---- enums --------------------------------------------------------------------------------------------------
 
+        type_t _optional_type(_checker_t *checker, type_t value)
+        {
+            if (same(value, TYPE_ERROR))
+            {
+                return TYPE_ERROR;
+            }
+            type_t optional = TYPE_ERROR;
+            if (!intern_optional(&checker->model->types, value, &optional))
+            {
+                _refused(checker);
+                return TYPE_ERROR;
+            }
+            return optional;
+        }
+
         type_t _enumeration_type(_checker_t *checker, symbol_t enumeration)
         {
             _declared_t &declared = core::at(&checker->declared, enumeration._value);
@@ -2090,7 +2113,7 @@ namespace pyco_script
         }
 
         // The record a field holds by value, a struct or an enum with payloads, or 0 (06: `[]T` and `[K: V]` hold
-        // theirs elsewhere; `?T` and `[N]T` join in stages 04 and 06).
+        // theirs elsewhere; an optional holds its value's, 005/04 R1; `[N]T` joins in stage 06).
         static symbol_t _held_record(_checker_t *checker, symbol_t field)
         {
             const symbol_row_t &row = _row(checker, field);
@@ -2100,6 +2123,10 @@ namespace pyco_script
             {
                 return {0};
             }
+            while (is_optional(types, held))
+            {
+                held = representation(types, optional_value(types, held));
+            }
             if (is_structure(types, held))
             {
                 return _structure_of(checker, held);
@@ -2107,11 +2134,19 @@ namespace pyco_script
             return is_enumeration(types, held) && has_payloads(types, held) ? symbol_t{enumeration_symbol(types, held)} : symbol_t{0};
         }
 
-        // A field's layout: a scalar's, or an earlier record's, alignment 0 when it has none (R12).
-        static bytecode::layout_t _field_layout(_checker_t *checker, const symbol_row_t &member, core::array_t<bytecode::layout_t> *layouts)
+        // A type's layout as a field holds it: a scalar's, an earlier record's, or an optional's around its value's
+        // (005/04 R5), alignment 0 when it has none (R12). An optional is laid out as bytecode lays it out, around its
+        // `some` payload, a struct of its value, so it is two levels deeper than its value (R17), as an enum with
+        // payloads is. An optional's nesting is the parser's, which bounds it.
+        static bytecode::layout_t _type_layout(_checker_t *checker, type_t type, core::array_t<bytecode::layout_t> *layouts)
         {
             const type_table_t *types = &checker->model->types;
-            type_t held = lowered(types, member.type); // a distinct type's is its base's, a plain enum's its integer's
+            type_t held = lowered(types, type); // a distinct type's is its base's, a plain enum's its integer's
+            if (is_optional(types, held))
+            {
+                bytecode::layout_t value = _type_layout(checker, optional_value(types, held), layouts);
+                return value.alignment == 0 ? value : bytecode::lay_out_optional(bytecode::lay_out({.data = &value, .count = 1}, nullptr), nullptr);
+            }
             if (is_structure(types, held))
             {
                 return core::at(layouts, _structure_of(checker, held)._value);
@@ -2141,7 +2176,7 @@ namespace pyco_script
                 for (uint32_t field = first; field < first + holder.field_count && laid_out; field++)
                 {
                     const symbol_row_t &member = _row(checker, {field});
-                    bytecode::layout_t layout = (member.flags & SYMBOL_ERRONEOUS) ? bytecode::layout_t{.size = 0, .alignment = 0} : _field_layout(checker, member, layouts);
+                    bytecode::layout_t layout = (member.flags & SYMBOL_ERRONEOUS) ? bytecode::layout_t{.size = 0, .alignment = 0} : _type_layout(checker, member.type, layouts);
                     laid_out = layout.alignment != 0;
                     if (laid_out && !core::push(fields, layout))
                     {
@@ -2171,8 +2206,10 @@ namespace pyco_script
         // A finished component of containment by value: E0603 once when it holds a cycle (R1), at its first field in
         // program order that is on it, labelled at each other struct's first such field, each member then in error with
         // its fields; else its one struct laid out, and E9918 when it nests past the limit (R21), or E9915 when its
-        // size reaches it (R12), its holders quiet.
-        static void _finish_structures(_checker_t *checker, core::view_t<symbol_t> component, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
+        // size reaches it (R12), its holders quiet. `stacked` marks Tarjan's stack, whose marks a field of a member
+        // reaches only on the component itself, since any other record it holds is finished: so a field is tested in
+        // constant time, and a cycle of n structs costs n, not n squared (005/04-1's R13 case found the scan).
+        static void _finish_structures(_checker_t *checker, core::view_t<symbol_t> component, const core::array_t<bool> *stacked, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
         {
             bool cycle = component.count > 1;
             symbol_t first = {UINT32_MAX};
@@ -2183,11 +2220,7 @@ namespace pyco_script
                 for (uint32_t field = from; field < from + count; field++)
                 {
                     symbol_t held = _held_record(checker, {field});
-                    bool inside = false;
-                    for (uint32_t other = 0; other < component.count && held._value != 0; other++)
-                    {
-                        inside = inside || component.data[other]._value == held._value;
-                    }
+                    bool inside = held._value != 0 && stacked->data[held._value];
                     cycle = cycle || (inside && held._value == component.data[member]._value);
                     first = inside && field < first._value ? symbol_t{field} : first;
                 }
@@ -2222,11 +2255,7 @@ namespace pyco_script
                 for (uint32_t field = from; field < from + count && structure._value != reported_owner._value; field++)
                 {
                     symbol_t held = _held_record(checker, {field});
-                    bool inside = false;
-                    for (uint32_t other = 0; other < component.count && held._value != 0; other++)
-                    {
-                        inside = inside || component.data[other]._value == held._value;
-                    }
+                    bool inside = held._value != 0 && stacked->data[held._value];
                     if (inside)
                     {
                         const symbol_row_t &labelled = _row(checker, {field});
@@ -2324,14 +2353,14 @@ namespace pyco_script
                         }
                         base--;
                         core::view_t<symbol_t> component = {.data = stack.data + base, .count = stack.count - base};
-                        for (uint32_t member = 0; member < component.count; member++)
-                        {
-                            stacked.data[component.data[member]._value] = false;
-                        }
                         kept = component.count < 2 || core::stable_sort(component, _symbol_less, nullptr, checker->allocator);
                         if (kept)
                         {
-                            _finish_structures(checker, component, &layouts, &fields);
+                            _finish_structures(checker, component, &stacked, &layouts, &fields);
+                        }
+                        for (uint32_t member = 0; member < component.count; member++)
+                        {
+                            stacked.data[component.data[member]._value] = false;
                         }
                         stack.count = base;
                     }
@@ -2351,8 +2380,26 @@ namespace pyco_script
             core::destroy(&stacked);
             core::destroy(&stack);
             core::destroy(&frames);
-            core::destroy(&layouts);
             core::destroy(&fields);
+            // Kept for the optional types written after containment (R17).
+            core::destroy(&checker->layouts);
+            checker->layouts = layouts;
+        }
+
+        type_t _held_optional(_checker_t *checker, type_t optional, source::range_t range)
+        {
+            if (checker->layouts.count == 0 || !is_optional(&checker->model->types, optional))
+            {
+                return optional;
+            }
+            bytecode::layout_t layout = _type_layout(checker, optional, &checker->layouts);
+            bool deep = layout.depth > bytecode::RECORD_DEPTH_MAXIMUM;
+            if (layout.alignment == 0 || (!deep && layout.size <= STRUCT_BYTES_MAXIMUM))
+            {
+                return optional;
+            }
+            diagnostics::report(checker->diagnostics, deep ? code_t::e9918 : code_t::e9915, range);
+            return TYPE_ERROR;
         }
 
         // ---- signatures ---------------------------------------------------------------------------------------------
@@ -2842,6 +2889,17 @@ namespace pyco_script
             {
                 _check_containment(checker, collected);
             }
+            // An alias's or a distinct type's optional, resolved before containment laid the records out (R17).
+            for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
+            {
+                symbol_row_t &row = core::at(&model->symbols, index);
+                if ((row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type) && !(row.flags & SYMBOL_ERRONEOUS) &&
+                    same(_held_optional(checker, lowered(&model->types, row.type), _range(_context(checker, row.file), _right_of(checker, row))), TYPE_ERROR))
+                {
+                    row.type = TYPE_ERROR;
+                    row.flags |= SYMBOL_ERRONEOUS;
+                }
+            }
             // Signatures, then constants in dependency order, then the module level's statements.
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
@@ -2944,7 +3002,7 @@ namespace pyco_script
             {
                 file_model_t &side = core::at(&model->files, file);
                 uint32_t nodes = core::at(&program->files, file)->nodes.count;
-                side = {.symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}, .prefixes = {.allocator = model->allocator, .seed = seed}};
+                side = {.symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}, .prefixes = {.allocator = model->allocator, .seed = seed}, .wraps = {.allocator = model->allocator, .seed = seed}};
                 if (!core::resize(&side.symbols, nodes) || !core::resize(&side.types, nodes) || !core::resize(&side.values, nodes) || !core::resize(&side.resolutions, nodes))
                 {
                     return false;
@@ -3011,6 +3069,7 @@ namespace pyco_script
             core::destroy(&checker->last_method);
             core::destroy(&checker->earlier_method);
             core::destroy(&checker->definitions_path);
+            core::destroy(&checker->layouts);
             core::destroy(&checker->parameter_names);
             core::destroy(&checker->definition_uses);
             core::destroy(&checker->unreachable);
@@ -3073,6 +3132,7 @@ namespace pyco_script
                 .earlier_method = {.allocator = allocator, .seed = options.map_seed},
                 .definitions_path = {.allocator = allocator},
                 .gathered_enumeration = {0},
+                .layouts = {.allocator = allocator},
             };
             if (!_start(&checker))
             {

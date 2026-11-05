@@ -82,7 +82,8 @@ namespace pyco_script
         // 005/01-1, 06's codes for structs, E1709 for a private struct in a public face, and the limits E9914 and E9915
         // (AQ63); from 005/01-2, E9918 (R21); from 005/02-1, 06's codes for methods and `this`, and E1708; from
         // 005/02-2, 16's E1601 and E1602; from 005/03-1, 07's codes for enums without payloads, `match` and `is`, and
-        // E9919 (E0709 and E0711, which only a payload gives, are 03-2's).
+        // E9919 (E0709 and E0711, which only a payload gives, are 03-2's); from 005/04-1, 08's E0801 to E0807 (E0808,
+        // which a result's `try` gives too, is 04-2's).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -144,6 +145,13 @@ namespace pyco_script
             case code_t::e0711:
             case code_t::w0701:
             case code_t::e9919:
+            case code_t::e0801:
+            case code_t::e0802:
+            case code_t::e0803:
+            case code_t::e0804:
+            case code_t::e0805:
+            case code_t::e0806:
+            case code_t::e0807:
                 return true;
             default:
                 return false;
@@ -633,8 +641,9 @@ namespace pyco_script
 
         // A struct's scalars from `*leaf` on in 10's form, `point { .x = 1, .y = 2 }`, a field of a struct its own; an
         // enum with payloads in 07's, `shape.circle(2.0)` or `shape.empty`, its tag's case alone, its payload's values
-        // positional, every other case's leaves zero and passed over (005/03 R9): on a stack of the struct and its next
-        // field, whatever the nesting's depth.
+        // positional, every other case's leaves zero and passed over (005/03 R9); an optional in 10's, `none` or its
+        // value's text, `some(...)` around a value that is an optional itself (005/04): on a stack of the struct and
+        // its next field, whatever the nesting's depth.
         static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, uint32_t *leaf)
         {
             struct open_t
@@ -643,7 +652,7 @@ namespace pyco_script
                 uint32_t next;
                 uint32_t opened; // a distinct struct field's parentheses, closed after it
                 bool payload;    // a case's payload, positional, its enum's later cases' leaves `skipped` after it
-                uint32_t skipped;
+                uint32_t skipped; // its leaves passed over once it ends: a payload's later cases', an optional's presence
             };
             core::array_t<open_t> open = {.allocator = compiled->allocator};
             bool written = core::push(&open, {.type = type, .next = 0, .opened = 0, .payload = false, .skipped = 0});
@@ -651,6 +660,43 @@ namespace pyco_script
             {
                 open_t &top = open.data[open.count - 1];
                 const ir::structure_t &row = ir::structure(&compiled->ir, top.type);
+                if (top.next == 0 && row.kind == ir::structure_kind_t::optional)
+                {
+                    // Its presence after its value's leaves.
+                    uint64_t present = *leaf + row.leaves - 1 < results.count ? results.data[*leaf + row.leaves - 1] : 2;
+                    if (present > 1)
+                    {
+                        written = false; // a presence neither 0 nor 1, which no verified program makes
+                        break;
+                    }
+                    uint32_t opened = top.opened;
+                    uint32_t skipped = top.skipped;
+                    if (present == 0)
+                    {
+                        *leaf += row.leaves + skipped;
+                        written = core::append(out, core::text("none")) && _close(out, opened);
+                        open.count--;
+                        continue;
+                    }
+                    ir::type_t value = ir::optional_value(&compiled->ir, top.type);
+                    semantic::type_t declared = semantic::optional_value(&compiled->model.types, row.optional);
+                    bool nested = ir::is_optional(&compiled->ir, value);
+                    // `some(` closed with the value, beside its distinct types' own parentheses, which _open_distinct
+                    // counts afresh (AQ121: its count replaced this one, so `some(4` was written unclosed).
+                    written = !nested || core::append(out, core::text("some("));
+                    uint32_t distincts = 0;
+                    written = written && _open_distinct(out, compiled, declared, &distincts);
+                    opened += (nested ? 1 : 0) + distincts;
+                    if (written && ir::is_structure(value))
+                    {
+                        top = {.type = value, .next = 0, .opened = opened, .payload = false, .skipped = skipped + 1};
+                        continue;
+                    }
+                    written = written && _append_declared(out, compiled, declared, results.data[(*leaf)++], value) && _close(out, opened);
+                    *leaf += 1 + skipped;
+                    open.count--;
+                    continue;
+                }
                 if (top.next == 0 && !top.payload && row.kind == ir::structure_kind_t::enumeration)
                 {
                     uint64_t tag = *leaf < results.count ? results.data[(*leaf)++] : UINT64_MAX;
@@ -689,7 +735,7 @@ namespace pyco_script
                 }
                 if (written && top.next == row.field_count)
                 {
-                    *leaf += top.payload ? top.skipped : 0;
+                    *leaf += top.skipped;
                     written = core::append(out, top.payload ? core::text(")") : (row.field_count == 0 ? core::text("}") : core::text(" }"))) && _close(out, top.opened);
                     open.count--;
                     continue;

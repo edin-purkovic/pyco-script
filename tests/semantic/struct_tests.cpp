@@ -31,6 +31,12 @@ void struct_definitions_are_checked(test::context_t *context)
         _one("three in a cycle, entered from its last",
              "outside :: struct { held third }\nfirst :: struct { b second }\nsecond :: struct { c third }\nthird :: struct { d first }\n\nmain :: function() int {\n    spot := outside{}\n    return 0\n}\n",
              "E0603 main.pyco:2 `second`\n  label main.pyco:3 `third` in the cycle\n  label main.pyco:4 `first` in the cycle\n"),
+        // Two cycles finished in one walk, `third` and `fourth`'s first: `first`'s field of `third` then holds a
+        // finished record, no member of `first`'s cycle, so E0603 is at its field of `second` (005/04-1, AQ114: a mark
+        // left set on the finished cycle would put it at `third`).
+        _one("two cycles finished in one walk",
+             "first :: struct { c third, b second }\nsecond :: struct { a first }\nthird :: struct { d fourth }\nfourth :: struct { c third }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0603 main.pyco:1 `second`\n  label main.pyco:2 `first` in the cycle\nE0603 main.pyco:3 `fourth`\n  label main.pyco:4 `third` in the cycle\n"),
         _one("two of the same fields", "first :: struct { x int }\nsecond :: struct { x int }\n\nmain :: function() bool {\n    a := first{}\n    b := second{}\n    return a == b\n}\n",
              "E0301 main.pyco:7 `a == b`\n  label main.pyco:7 `a` this is `first`\n  label main.pyco:7 `b` this is `second`\n"),
         _one("an unknown field type", "point :: struct { x vector }\n\nmain :: function() int {\n    return 0\n}\n", "E0315 main.pyco:1 `vector`\n"),

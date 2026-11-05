@@ -11,8 +11,11 @@
 # the debug preset is the table's gate, the others run beside the table, design §10). PRESETS_GATE=1 starts each
 # preset's build only at memory pressure level 1 with swap not grown across two readings a minute apart, as the
 # table's workers join (the auditor's cut at 01-3), each wait said.
-# The log directory holds every log, the summary as presets.log; build/<preset> is the repository's own. Crash reports
-# are counted by our binaries' exact names.
+# The log directory holds every log, the summary as presets.log; build/<preset> is the repository's own. Each suite's
+# verdict is lldb's (lldb_verdict.sh, AQ118: under lldb no crash report is written): `  <suite>: passed` or
+# `  <suite>: FAILED (...)` before its lines. Crash reports are still counted by our binaries' exact names, for a run
+# outside lldb (ctest's entries, until their launcher).
+source "$(dirname "$0")/lldb_verdict.sh"
 set -u
 mkdir -p "$1" || exit 1
 LOGS=$(cd "$1" && pwd); TITLE="$2"; shift 2; extra=("$@")
@@ -83,7 +86,7 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     for suite in $suites; do
         perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 1200 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-$suite-tests" --case-times ${extra[@]+"${extra[@]}"} < /dev/null > "$LOGS/$preset-$suite.log" 2>&1
         line=$(grep -E "^FAIL|pyco-script-$suite-tests: [0-9]+ cases|pyco-script-$suite-tests: peak memory |pyco-script-$suite-tests: 464|stop reason|PYCO_SCRIPT_ASSERT|past its" "$LOGS/$preset-$suite.log" | head -9 | tr '\n' ' ')
-        echo "  $suite: $line"
+        echo "  $suite: $(lldb_verdict "$LOGS/$preset-$suite.log" "pyco-script-$suite-tests"): $line"
         reap "build/$preset/bin/pyco-script-$suite-tests"
     done
     if [ -n "${SUITES:-}" ] || [ "$preset" = "debug-switch" ]; then

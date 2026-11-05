@@ -525,8 +525,10 @@ static bool _bytes_of(const bytecode::verified_program_t *program, core::string_
 }
 
 // `example` compiled through the internal pipeline as the API compiles, every map the compilation makes seeded with
-// `seed` and everything allocated from `allocator`: resolved, checked with `main` required, built, generated with
-// debug info, then optimized and generated again. False when an allocator refused.
+// `seed` and everything allocated from `allocator`: resolved, checked with `main` required, built, each function
+// verified as built (api/compiler.cpp), generated with debug info, then optimized and generated again. False when an
+// allocator refused, or when the verifier refused a function, its message printed, so codegen never reads a program
+// the API would not give it (AQ113).
 static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out)
 {
     _mutated_example_t files = {.specification = specification, .example = example, .mutated_file = UINT32_MAX, .mutated_text = {}};
@@ -544,6 +546,14 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
     kept = kept && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}));
     bool generating = compiled && kept && !diagnostics::has_errors(&list);
+    for (uint32_t function = 0; generating && kept && function < built.functions.count; function++)
+    {
+        kept = !built.functions.data[function].built || ir::verify(&built, function, &message) == ir::verified_t::held;
+        if (!kept)
+        {
+            printf("example #%.*s: the IR verifier refused function %u as built: %.*s\n", static_cast<int>(example->anchor.length), example->anchor.data, function, static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+    }
     const codegen::options_t options = {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = seed};
     for (uint32_t level = 0; level < 2 && generating && kept; level++)
     {

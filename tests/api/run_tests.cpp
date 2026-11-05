@@ -14,6 +14,7 @@ static const test::case_t CASES[] = {
     {"an_unsupported_construct_is_named", an_unsupported_construct_is_named},
     {"a_function_with_a_struct_is_found_by_no_host", a_function_with_a_struct_is_found_by_no_host},
     {"a_methods_receiver_counts_toward_e9910", a_methods_receiver_counts_toward_e9910},
+    {"nested_optionals_compile_to_their_limit", nested_optionals_compile_to_their_limit},
     {"a_method_is_found_by_no_host", a_method_is_found_by_no_host},
     {"a_distinct_scalar_is_called_as_its_base", a_distinct_scalar_is_called_as_its_base},
     {"a_function_with_an_enum_is_found_by_no_host", a_function_with_an_enum_is_found_by_no_host},

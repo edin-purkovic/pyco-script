@@ -32,6 +32,7 @@ void array_zero_value_uses_the_heap(pyco_script::test::context_t *context);
 void array_grows_by_doubling(pyco_script::test::context_t *context);
 void array_edits_keep_their_order(pyco_script::test::context_t *context);
 void array_reserve_and_resize_are_exact(pyco_script::test::context_t *context);
+void array_reserve_grown_doubles(pyco_script::test::context_t *context);
 void array_push_of_its_own_element(pyco_script::test::context_t *context);
 void view_reads_and_writes_an_array(pyco_script::test::context_t *context);
 void array_in_an_arena_grows_in_place(pyco_script::test::context_t *context);

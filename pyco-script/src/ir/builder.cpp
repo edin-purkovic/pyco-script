@@ -44,13 +44,21 @@ namespace pyco_script
             return type_in(ir, semantic::lowered(&model->types, type));
         }
 
-        // Whether a signature holds an enum, a distinct enum's included, which no host calls until M5 (005/03 R10).
-        static bool _holds_enumeration(const semantic::type_table_t *types, semantic::type_t signature)
+        // Whether a type is one no host passes or takes until M5: an enum (005/03 R10) or an optional (005/04 R9), a
+        // distinct one's included.
+        static bool _off_the_host(const semantic::type_table_t *types, semantic::type_t type)
+        {
+            type = semantic::representation(types, type);
+            return semantic::is_enumeration(types, type) || semantic::is_optional(types, type);
+        }
+
+        // Whether a signature holds such a type.
+        static bool _holds_off_the_host(const semantic::type_table_t *types, semantic::type_t signature)
         {
             uint32_t parameters = semantic::parameter_count(types, signature);
             for (uint32_t index = 0; index < parameters; index++)
             {
-                if (semantic::is_enumeration(types, semantic::representation(types, semantic::parameter_type(types, signature, index))))
+                if (_off_the_host(types, semantic::parameter_type(types, signature, index)))
                 {
                     return true;
                 }
@@ -58,11 +66,11 @@ namespace pyco_script
             semantic::type_t result = semantic::result_type(types, signature);
             if (semantic::kind_of(types, result) != semantic::type_kind_t::results)
             {
-                return semantic::is_enumeration(types, semantic::representation(types, result));
+                return _off_the_host(types, result);
             }
             for (uint32_t index = 0; index < semantic::result_count(types, result); index++)
             {
-                if (semantic::is_enumeration(types, semantic::representation(types, semantic::result_at(types, result, index))))
+                if (_off_the_host(types, semantic::result_at(types, result, index)))
                 {
                     return true;
                 }
@@ -70,9 +78,9 @@ namespace pyco_script
             return false;
         }
 
-        // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, its fields'
-        // types, and its scalars, each struct's after those of the structs it holds: a walk on an explicit stack (K3),
-        // which ends since no struct holds itself (E0603) in a program that compiled.
+        // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, then each
+        // optional (005/04 U5), its fields' types, and its scalars, each struct's after those of the structs it holds:
+        // a walk on an explicit stack (K3), which ends since no struct holds itself (E0603) in a program that compiled.
         static bool _declare_structures(const semantic::model_t *model, program_t *ir)
         {
             bool kept = true;
@@ -99,6 +107,21 @@ namespace pyco_script
                            core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
                 }
             }
+            // Each optional of the checker's table, in its order, which interns a type's operands first, so its value's
+            // type is the IR's already: its `some` payload, then itself (R5). One whose value the IR has no type for is
+            // in no program that compiled.
+            const semantic::type_table_t *types = &model->types;
+            for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
+            {
+                if (semantic::kind_of(types, {type}) != semantic::type_kind_t::optional || same(_lowered(model, ir, semantic::optional_value(types, {type})), TYPE_NONE))
+                {
+                    continue;
+                }
+                uint32_t index = ir->structures.count + 1;
+                kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::payload, .optional = {type}}) &&
+                       core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 2, .leaves = 0, .kind = structure_kind_t::optional, .optional = {type}}) &&
+                       core::insert(&ir->_by_structure, type, TYPE_COUNT + index) && core::insert(&ir->_by_optional, semantic::optional_value(types, {type})._value, TYPE_COUNT + index);
+            }
             for (uint32_t index = 0; index < ir->structures.count && kept; index++)
             {
                 structure_t &row = ir->structures.data[index];
@@ -112,11 +135,16 @@ namespace pyco_script
                         type = _lowered(model, ir, semantic::symbol(model, {row.symbol._value + 1 + field}).type);
                         break;
                     case structure_kind_t::payload:
-                        type = _lowered(model, ir, semantic::symbol(model, {semantic::symbol(model, row.symbol).first_field + field}).type);
+                        // A case's field, or an optional's value.
+                        type = row.optional._value != 0 ? _lowered(model, ir, semantic::optional_value(types, row.optional)) : _lowered(model, ir, semantic::symbol(model, {semantic::symbol(model, row.symbol).first_field + field}).type);
                         break;
                     case structure_kind_t::enumeration:
                         // The tag, then case k's payload, the structs just before the enum's own row.
                         type = field == 0 ? TYPE_UINT32 : type_t{TYPE_COUNT + index - (row.field_count - 1) + field - 1};
+                        break;
+                    case structure_kind_t::optional:
+                        // Its `some` payload, the row before it, which holds its value, then its presence (20).
+                        type = field == OPTIONAL_PAYLOAD ? type_t{TYPE_COUNT + index - 1} : TYPE_BOOL;
                         break;
                     }
                     kept = core::push(&ir->fields, type) && core::push(&ir->field_leaves, 0u);
@@ -170,6 +198,7 @@ namespace pyco_script
             ir->leaves.allocator = ir->allocator;
             ir->_by_structure = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->_by_constant = {.allocator = ir->allocator, .seed = options.map_seed};
+            ir->_by_optional = {.allocator = ir->allocator, .seed = options.map_seed};
             if (!_declare_structures(model, ir))
             {
                 return false;
@@ -219,7 +248,7 @@ namespace pyco_script
                     .symbol = {symbol},
                     .file = row.file,
                     .name = name,
-                    .callable = module == 0 && !method && !_holds_enumeration(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10)
+                    .callable = module == 0 && !method && !_holds_off_the_host(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10) or an optional (005/04 R9)
                     .module_path_first = module < path_first.count ? path_first.data[module] : 0,
                     .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
                     .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
@@ -427,6 +456,9 @@ namespace pyco_script
             bool returns_through_chain;
             // A declaration's slot, which the next call takes as its one struct result's address, and clears (AQ82).
             _place_t destination;
+            // The node the checker wrapped (005/04 R2) whose value is being built as its own type's, inside its
+            // wrapping, or 0.
+            uint32_t unwrapped;
             // Variables: by symbol, each one's type, the depth of the block that declares it, and its current value.
             core::hash_map_t<uint32_t, uint32_t> variables;
             core::array_t<type_t> variable_types;
@@ -527,10 +559,12 @@ namespace pyco_script
             return semantic::symbol_of(builder->model, builder->file, node);
         }
 
-        // A node's IR type: its use type, after any adaptation (05 R7).
+        // A node's IR type: its use type, after any adaptation (05 R7), but its own value's while the builder builds
+        // the value a wrapping takes (005/04 R2).
         static type_t _type(const _builder_t *builder, uint32_t node)
         {
-            return _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, node));
+            semantic::type_t type = node != 0 && node == builder->unwrapped ? semantic::wrapped_of(builder->model, builder->file, node) : semantic::type_of(builder->model, builder->file, node);
+            return _lowered(builder->model, builder->ir, type);
         }
 
         // A struct local's or parameter's slot, or 0.
@@ -725,6 +759,26 @@ namespace pyco_script
             }
         }
 
+        // A declaration's names, each a variable of its type or a struct slot, declared at `depth`, which writes it.
+        static void _walk_names(_builder_t *builder, uint32_t bindings, uint32_t depth)
+        {
+            for (uint32_t index = 0; index < _count(builder, bindings); index++)
+            {
+                uint32_t binding = _child(builder, bindings, index);
+                if (_kind(builder, binding) == node_kind_t::name)
+                {
+                    semantic::symbol_t symbol = _symbol(builder, binding);
+                    type_t type = _lowered(builder->model, builder->ir, semantic::symbol(builder->model, symbol).type);
+                    if (is_structure(type))
+                    {
+                        _declare_structure(builder, symbol, type, slot_kind_t::local, 0);
+                        continue;
+                    }
+                    _write(builder, _declare_variable(builder, symbol, type, depth));
+                }
+            }
+        }
+
         static void _walk_expression(_builder_t *builder, uint32_t node, uint32_t depth)
         {
             if (_stopped(builder))
@@ -750,7 +804,41 @@ namespace pyco_script
                 _write(builder, _variable(builder, _symbol(builder, _child(builder, node, 0))));
                 return;
             }
-            bool construct = kind == node_kind_t::ternary || kind == node_kind_t::logic_and || kind == node_kind_t::logic_or || kind == node_kind_t::match;
+            if (kind == node_kind_t::binding_condition)
+            {
+                // `if value := maybe`: its value, then its names, its block's (005/04 R3).
+                _walk_expression(builder, _child(builder, node, 1), depth);
+                _walk_names(builder, _child(builder, node, 0), depth);
+                return;
+            }
+            if (kind == node_kind_t::try_expression && _walk_passes_chain(builder, UINT32_MAX))
+            {
+                // A `try` that returns `none` passes a defer chain as a `return` does (005/04 R4).
+                builder->returns_through_chain = true;
+                _write(builder, _SELECTOR_VARIABLE);
+            }
+            if (kind == node_kind_t::postfix)
+            {
+                // Each `?.` step a construct of its own, its method's arguments within it (005/04 R3).
+                uint32_t count = _count(builder, node);
+                for (uint32_t index = 0; index < count && !_stopped(builder); index++)
+                {
+                    uint32_t suffix = _child(builder, node, index);
+                    if (index == 0 || _kind(builder, suffix) != node_kind_t::selector || _token(builder, _node(builder, suffix).first_token) != token_kind_t::question_dot)
+                    {
+                        _walk_expression(builder, suffix, depth);
+                        continue;
+                    }
+                    _walk_open(builder, suffix, false, depth);
+                    if (index + 1 < count && _kind(builder, _child(builder, node, index + 1)) == node_kind_t::arguments)
+                    {
+                        _walk_expression(builder, _child(builder, node, ++index), depth);
+                    }
+                    _walk_close(builder, true);
+                }
+                return;
+            }
+            bool construct = kind == node_kind_t::ternary || kind == node_kind_t::logic_and || kind == node_kind_t::logic_or || kind == node_kind_t::match || kind == node_kind_t::fallback;
             if (construct)
             {
                 _walk_open(builder, node, false, depth);
@@ -779,24 +867,18 @@ namespace pyco_script
             switch (_kind(builder, node))
             {
             case node_kind_t::declaration:
-            {
-                uint32_t bindings = _child(builder, node, 0);
                 _walk_expression(builder, _child(builder, node, 1), depth);
-                for (uint32_t index = 0; index < _count(builder, bindings); index++)
-                {
-                    uint32_t binding = _child(builder, bindings, index);
-                    if (_kind(builder, binding) == node_kind_t::name)
-                    {
-                        semantic::symbol_t symbol = _symbol(builder, binding);
-                        type_t type = _lowered(builder->model, builder->ir, semantic::symbol(builder->model, symbol).type);
-                        if (is_structure(type))
-                        {
-                            _declare_structure(builder, symbol, type, slot_kind_t::local, 0);
-                            continue;
-                        }
-                        _write(builder, _declare_variable(builder, symbol, type, depth));
-                    }
-                }
+                _walk_names(builder, _child(builder, node, 0), depth);
+                break;
+            case node_kind_t::guard_declaration:
+            {
+                // Its value, then its block, a branch of its own, then its names, the enclosing block's (005/04 R3).
+                uint32_t declaration = _child(builder, node, 0);
+                _walk_expression(builder, _child(builder, _child(builder, declaration, 1), 0), depth);
+                _walk_open(builder, node, false, depth);
+                _walk_block(builder, _child(builder, node, 1), depth + 1);
+                _walk_close(builder, true);
+                _walk_names(builder, _child(builder, declaration, 0), depth);
                 break;
             }
             case node_kind_t::assignment:
@@ -1577,27 +1659,40 @@ namespace pyco_script
         static _place_t _place(_builder_t *builder, uint32_t node);
         static _place_t _match_into(_builder_t *builder, uint32_t node, _place_t result);
         static void _branch(_builder_t *builder, value_t condition, uint32_t otherwise, bool otherwise_on_true, value_t extra, source::range_t range);
+        static _place_t _result_place(const _builder_t *builder, const _values_t &values, uint32_t index);
+        // Optionals' (005/04), below.
+        static bool _wraps(const _builder_t *builder, uint32_t node);
+        static void _wrapped_into(_builder_t *builder, uint32_t node, _place_t destination);
+        static value_t _fallback(_builder_t *builder, uint32_t node, const _place_t *into);
+        static _place_t _try(_builder_t *builder, uint32_t node);
+        static type_t _place_type(const _builder_t *builder, _place_t place);
+        static _place_t _optional_value(_builder_t *builder, _place_t optional);
 
         static _place_t _no_place(const _builder_t *builder)
         {
             return {.slot = 0, .first = builder->path.count, .count = 0};
         }
 
-        // Whether a model's value is a record's: a struct's, or an enum's with payloads (005/03 R9).
+        // Whether a model's value is a record's: a struct's, an enum's with payloads (005/03 R9) or an optional's
+        // (005/04 R8).
         static bool _record_value(const semantic::model_t *model, semantic::value_t value)
         {
             semantic::type_t type = semantic::representation(&model->types, semantic::constant(model, value).type);
-            return semantic::is_structure(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
+            return semantic::is_structure(&model->types, type) || semantic::is_optional(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
         }
 
-        // A record value's members in the model: a struct's fields, or an enum's tag and then its case's payload
-        // fields.
+        // A record value's members in the model: a struct's fields, an optional's value and then its presence, as the
+        // IR holds it, or an enum's tag and then its case's payload fields.
         static uint32_t _value_members(const semantic::model_t *model, semantic::value_t value)
         {
             semantic::type_t type = semantic::representation(&model->types, semantic::constant(model, value).type);
             if (semantic::is_structure(&model->types, type))
             {
                 return semantic::symbol(model, {semantic::structure_symbol(&model->types, type)}).field_count;
+            }
+            if (semantic::is_optional(&model->types, type))
+            {
+                return 2;
             }
             uint64_t tag = semantic::constant(model, semantic::member(model, value, 0)).bits;
             return 1 + semantic::symbol(model, {semantic::enumeration_symbol(&model->types, type) + 1 + static_cast<uint32_t>(tag)}).field_count;
@@ -1814,7 +1909,8 @@ namespace pyco_script
         }
 
         // `point { .x = 1 }` (06): its type's default value in `place`, then each value it gives, in the order written,
-        // into its field (R7).
+        // into its field (R7): a field of `place` itself, which may be a path, a case's payload field's or a wrapping's
+        // value's (005/04-1: building from the slot alone stored past a payload's field when a value did not fold).
         PYCO_SCRIPT_NOINLINE static _place_t _literal_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
         {
             source::range_t range = _range(builder, node);
@@ -1828,12 +1924,12 @@ namespace pyco_script
                 if (is_structure(written))
                 {
                     _place_t source = _place(builder, value);
-                    _copy(builder, _field_of(builder, {.slot = place.slot, .first = builder->path.count, .count = 0}, semantic::field_index(builder->model, field)), source, _range(builder, part));
+                    _copy(builder, _field_of(builder, place, semantic::field_index(builder->model, field)), source, _range(builder, part));
                 }
                 else
                 {
                     value_t given = _value(builder, value);
-                    _store(builder, _field_of(builder, {.slot = place.slot, .first = builder->path.count, .count = 0}, semantic::field_index(builder->model, field)), given, _range(builder, part));
+                    _store(builder, _field_of(builder, place, semantic::field_index(builder->model, field)), given, _range(builder, part));
                 }
             }
             return place;
@@ -1851,6 +1947,10 @@ namespace pyco_script
             uint32_t from = end;
             while (from > 1 && _kind(builder, _child(builder, node, from - 1)) == node_kind_t::selector)
             {
+                if (_token(builder, _node(builder, _child(builder, node, from - 1)).first_token) == token_kind_t::question_dot)
+                {
+                    break; // a `?.` step, its own (005/04 R3)
+                }
                 semantic::symbol_t symbol = _symbol(builder, _child(builder, node, from - 1));
                 if (symbol._value == 0 || semantic::symbol(builder->model, symbol).kind != semantic::symbol_kind_t::field)
                 {
@@ -1960,6 +2060,12 @@ namespace pyco_script
                 return _no_place(builder);
             }
             type_t type = _type(builder, node);
+            if (_wraps(builder, node))
+            {
+                _place_t wrapped = _temporary(builder, type);
+                _wrapped_into(builder, node, wrapped);
+                return wrapped;
+            }
             semantic::value_t folded = semantic::value_of(builder->model, builder->file, node);
             if (folded._value != 0)
             {
@@ -1978,6 +2084,14 @@ namespace pyco_script
                 return _ternary_place(builder, node, type);
             case node_kind_t::match:
                 return _match_into(builder, node, _temporary(builder, type));
+            case node_kind_t::fallback:
+            {
+                _place_t place = _temporary(builder, type);
+                _fallback(builder, node, &place);
+                return place;
+            }
+            case node_kind_t::try_expression:
+                return _try(builder, node);
             case node_kind_t::postfix:
             {
                 uint32_t from = _fields_from(builder, node, _count(builder, node));
@@ -1999,6 +2113,11 @@ namespace pyco_script
         // in.
         static void _place_into(_builder_t *builder, uint32_t node, _place_t destination)
         {
+            if (!_stopped(builder) && builder->current != NO_BLOCK && _wraps(builder, node))
+            {
+                _wrapped_into(builder, node, destination);
+                return;
+            }
             while (!_stopped(builder) && builder->current != NO_BLOCK && _kind(builder, node) == node_kind_t::parenthesized && semantic::value_of(builder->model, builder->file, node)._value == 0)
             {
                 node = _child(builder, node, 0);
@@ -2026,8 +2145,13 @@ namespace pyco_script
             case node_kind_t::match:
                 _match_into(builder, node, destination);
                 return;
+            case node_kind_t::fallback:
+                _fallback(builder, node, &destination);
+                return;
             case node_kind_t::postfix:
-                if (_fields_from(builder, node, _count(builder, node)) == _count(builder, node))
+                // A call's struct result goes into a whole slot only, never a field (bytecode's field_result): a
+                // wrapping's value is its payload's field, so a call there is copied in (005/04-1).
+                if (destination.count == 0 && _fields_from(builder, node, _count(builder, node)) == _count(builder, node))
                 {
                     builder->destination = destination;
                     _values_t results = _postfix_until(builder, node, _count(builder, node));
@@ -2409,8 +2533,15 @@ namespace pyco_script
         // A case pattern's bindings, as its arm or its `if`'s or `while`'s block begins (R5): the case's payload
         // unpacked from the subject's place into a temporary of its own (R9's (i)), then each binding's variable loaded
         // from its field, or its struct slot copied from it. A pattern that binds no name unpacks nothing.
+        static void _bind_taken(_builder_t *builder, uint32_t bindings, _place_t value);
+
         static void _bind_case(_builder_t *builder, uint32_t pattern, _place_t subject, type_t type)
         {
+            if (!_stopped(builder) && builder->current != NO_BLOCK && pattern != 0 && _kind(builder, pattern) == node_kind_t::binding_condition)
+            {
+                _bind_taken(builder, _child(builder, pattern, 0), _optional_value(builder, subject)); // `if value := maybe` (005/04 R3)
+                return;
+            }
             if (_stopped(builder) || builder->current == NO_BLOCK || !_binds_a_name(builder, pattern) || !_has_payloads(builder, type))
             {
                 return;
@@ -2663,6 +2794,14 @@ namespace pyco_script
         {
             uint32_t test = _binding_test(builder, condition);
             *bound = {.pattern = 0, .place = _no_place(builder), .type = TYPE_NONE};
+            if (_kind(builder, condition) == node_kind_t::binding_condition)
+            {
+                // `if value := maybe` (005/04 R3): the optional's presence, and its place, whose value the block binds.
+                bound->pattern = condition;
+                bound->place = _place(builder, _child(builder, condition, 1));
+                bound->type = _place_type(builder, bound->place);
+                return _load(builder, _field_of(builder, bound->place, OPTIONAL_PRESENCE), TYPE_BOOL, _range(builder, condition));
+            }
             if (test == 0)
             {
                 return _value(builder, condition);
@@ -2734,25 +2873,35 @@ namespace pyco_script
         // `priority(n)` at run time (07): `conversion_out_of_range` unless some case has `value`, the integer in the
         // enum's underlying type already. A dense set of values is one range check; a sparse one a `switch` whose every
         // case goes on and whose default traps.
-        static void _enumeration_check(_builder_t *builder, value_t value, semantic::type_t enumeration, source::range_t range)
+        // An enum's cases' values, in its underlying type's order, into `values`; none when the builder stopped.
+        static void _case_values(_builder_t *builder, semantic::type_t enumeration, core::array_t<uint64_t> *values)
         {
             const semantic::model_t *model = builder->model;
-            const semantic::type_table_t *types = &model->types;
-            semantic::symbol_t symbol = {semantic::enumeration_symbol(types, enumeration)};
+            semantic::symbol_t symbol = {semantic::enumeration_symbol(&model->types, enumeration)};
             uint32_t cases = semantic::symbol(model, symbol).field_count;
-            type_t type = _lowered(model, builder->ir, enumeration);
-            core::array_t<uint64_t> values = {.allocator = builder->allocator};
-            bool kept = core::resize(&values, cases);
+            bool kept = core::resize(values, cases);
             for (uint32_t index = 0; index < cases && kept; index++)
             {
-                values.data[index] = semantic::constant(model, semantic::symbol(model, {symbol._value + 1 + index}).value).bits;
+                values->data[index] = semantic::constant(model, semantic::symbol(model, {symbol._value + 1 + index}).value).bits;
             }
-            bool signed_type = is_signed(type);
-            kept = kept && core::stable_sort(core::view_t<uint64_t>{.data = values.data, .count = values.count}, _bits_before, &signed_type, builder->allocator);
+            bool signed_type = is_signed(_lowered(model, builder->ir, enumeration));
+            kept = kept && core::stable_sort(core::view_t<uint64_t>{.data = values->data, .count = values->count}, _bits_before, &signed_type, builder->allocator);
             if (!kept)
             {
-                core::destroy(&values);
+                values->count = 0;
                 _refused(builder);
+            }
+        }
+
+        static void _enumeration_check(_builder_t *builder, value_t value, semantic::type_t enumeration, source::range_t range)
+        {
+            type_t type = _lowered(builder->model, builder->ir, enumeration);
+            core::array_t<uint64_t> values = {.allocator = builder->allocator};
+            _case_values(builder, enumeration, &values);
+            uint32_t cases = values.count;
+            if (cases == 0)
+            {
+                core::destroy(&values);
                 return;
             }
             // The values differ (E0703), so they are dense when their span is their count.
@@ -2886,6 +3035,12 @@ namespace pyco_script
                 return opcode_t::bit_cast;
             case semantic::built_in_t::none:
             case semantic::built_in_t::assertion:
+            case semantic::built_in_t::checked_add: // optionals' (005/04), which `_checked` and `_must` build
+            case semantic::built_in_t::checked_sub:
+            case semantic::built_in_t::checked_mul:
+            case semantic::built_in_t::checked_neg:
+            case semantic::built_in_t::checked_convert:
+            case semantic::built_in_t::must:
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "a scalar function");
@@ -3055,9 +3210,13 @@ namespace pyco_script
 
         // `shape.circle(2.0)` (07, 005/03 R9), its case recorded at the selector before its payload's values: the
         // values into a temporary of the case's payload, zeroed whole first, field by field in order, then the enum's
-        // temporary written whole by `make_case` from it, every other case's payload zero (C6).
+        // temporary, or a declaration's slot, written whole by `make_case` from it, every other case's payload zero
+        // (C6). The declaration's slot is the case's, taken before its values, so no call among them has it (AQ82;
+        // 005/04-1: a call's struct in a payload was given it, a slot of the enum's type).
         PYCO_SCRIPT_NOINLINE static _values_t _case_value(_builder_t *builder, uint32_t node, uint32_t end)
         {
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
             semantic::symbol_t member = _symbol(builder, _child(builder, node, end - 2));
             uint32_t arguments = _child(builder, node, end - 1);
             // Its enum's type, not the postfix's: a method may follow, `shape.circle(2.0).area()`.
@@ -3086,10 +3245,480 @@ namespace pyco_script
                     _store(builder, field, _value(builder, argument), _range(builder, argument));
                 }
             }
-            _place_t made = _temporary(builder, type);
+            _place_t made = destination.slot != 0 ? destination : _temporary(builder, type);
             const _place_t places[2] = {made, fields};
             _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, which, range, places, 2);
             return {{0}, 1, made.slot, nullptr};
+        }
+
+        // ---- optionals (005/04) -------------------------------------------------------------------------------------
+
+        static void _return_out(_builder_t *builder, uint32_t base, source::range_t range);
+
+        // Whether a postfix's suffix is a `?.` step's selector (08).
+        static bool _is_optional_step(const _builder_t *builder, uint32_t suffix)
+        {
+            return _kind(builder, suffix) == node_kind_t::selector && _token(builder, _node(builder, suffix).first_token) == token_kind_t::question_dot;
+        }
+
+        // Whether a postfix's suffixes before `end` end in a `?.` step: its selector, or its method's arguments.
+        static bool _ends_in_step(const _builder_t *builder, uint32_t node, uint32_t end)
+        {
+            uint32_t last = _child(builder, node, end - 1);
+            return _is_optional_step(builder, last) || (end >= 3 && _kind(builder, last) == node_kind_t::arguments && _is_optional_step(builder, _child(builder, node, end - 2)));
+        }
+
+        // Whether the checker wrapped a node's `T` where a `?T` is expected (R2), and it is not the one being built as
+        // its own value.
+        static bool _wraps(const _builder_t *builder, uint32_t node)
+        {
+            return node != builder->unwrapped && semantic::wrapped_of(builder->model, builder->file, node)._value != semantic::TYPE_NONE._value;
+        }
+
+        // The type a place reaches through its path.
+        static type_t _place_type(const _builder_t *builder, _place_t place)
+        {
+            if (place.slot == 0 || _stopped(builder))
+            {
+                return TYPE_NONE;
+            }
+            type_t type = core::at(&builder->function->slots, place.slot).type;
+            for (uint32_t at = 0; at < place.count && is_structure(type); at++)
+            {
+                type = field_type(builder->ir, type, core::at(&builder->path, place.first + at));
+            }
+            return type;
+        }
+
+        // The checker's optional of a checker type, as the IR's: the type itself when it is an optional, since a `?.`
+        // step's result is never nested further (08).
+        static type_t _optional_of(const _builder_t *builder, semantic::type_t type)
+        {
+            if (semantic::is_optional(&builder->model->types, type))
+            {
+                return _lowered(builder->model, builder->ir, type);
+            }
+            const uint32_t *found = core::find(&builder->ir->_by_optional, type._value);
+            return found ? type_t{*found} : TYPE_NONE;
+        }
+
+        // An optional's presence, a `bool` loaded at [1], and its value's place at [0], read in place, as only a read
+        // may (R5).
+        static value_t _presence(_builder_t *builder, _place_t optional, source::range_t range)
+        {
+            return _load(builder, _field_of(builder, optional, OPTIONAL_PRESENCE), TYPE_BOOL, range);
+        }
+
+        static _place_t _optional_value(_builder_t *builder, _place_t optional)
+        {
+            return _field_of(builder, _field_of(builder, optional, OPTIONAL_PAYLOAD), 0);
+        }
+
+        // The optional at `into`, of `type`, made present (R5): its `some` payload a temporary, zeroed whole, its value
+        // a scalar's `value` stored or the struct at `source` copied into it, then `make_case` of case 1 from it.
+        static void _make_some(_builder_t *builder, _place_t into, type_t type, value_t value, _place_t source, source::range_t range)
+        {
+            if (!is_optional(builder->ir, type))
+            {
+                return; // nothing a compiled program holds: the verifier names the write it lacks
+            }
+            type_t payload = optional_payload(type);
+            _place_t some = _temporary(builder, payload);
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &some, 1);
+            _place_t field = _field_of(builder, some, 0);
+            if (is_structure(field_type(builder->ir, payload, 0)))
+            {
+                _copy(builder, field, source, range);
+            }
+            else
+            {
+                _store(builder, field, value, range);
+            }
+            const _place_t places[2] = {into, {.slot = some.slot, .first = builder->path.count, .count = 0}};
+            _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
+        }
+
+        // A `T` where a `?T` is expected (R2), into `destination`: built as a `T` straight into the field of its
+        // `some` payload, zeroed whole first, then made present. A constant's wrapping is its constant.
+        static void _wrapped_into(_builder_t *builder, uint32_t node, _place_t destination)
+        {
+            source::range_t range = _range(builder, node);
+            semantic::value_t folded = semantic::value_of(builder->model, builder->file, node);
+            if (folded._value != 0)
+            {
+                _constant_into(builder, folded, destination, range);
+                return;
+            }
+            type_t type = _type(builder, node);
+            if (!is_optional(builder->ir, type))
+            {
+                return; // nothing a compiled program holds
+            }
+            type_t payload = optional_payload(type);
+            _place_t some = _temporary(builder, payload);
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &some, 1);
+            uint32_t outer = builder->unwrapped;
+            builder->unwrapped = node;
+            _place_t field = _field_of(builder, some, 0);
+            if (is_structure(field_type(builder->ir, payload, 0)))
+            {
+                _place_into(builder, node, field);
+            }
+            else
+            {
+                _store(builder, field, _value(builder, node), range);
+            }
+            builder->unwrapped = outer;
+            const _place_t places[2] = {destination, {.slot = some.slot, .first = builder->path.count, .count = 0}};
+            _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
+        }
+
+        // `a ?? b ?? c` (08), one list left to right (U6): each optional's presence tested in turn, the first present
+        // one's value taken, else the last operand's, each evaluated only when needed and every one jumping to the
+        // merge: a scalar's as the merge's value, a struct's copied into `into`, which is zeroed first (005/01 R18).
+        PYCO_SCRIPT_NOINLINE static value_t _fallback(_builder_t *builder, uint32_t node, const _place_t *into)
+        {
+            uint32_t count = _count(builder, node);
+            _range_t variables = _written(builder, node);
+            type_t type = _type(builder, node);
+            if (into)
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), into, 1);
+            }
+            uint32_t merge = _join(builder, builder->region, variables, into ? 0 : 1, into ? TYPE_NONE : type, 0);
+            uint32_t selection = UINT32_MAX;
+            for (uint32_t index = 0; index + 1 < count && !_stopped(builder) && builder->current != NO_BLOCK; index++)
+            {
+                source::range_t range = _token_range(builder, syntax::operator_token(builder->tree, node, index + 1));
+                _place_t optional = _place(builder, _child(builder, node, index));
+                value_t present = _presence(builder, optional, range);
+                if (selection == UINT32_MAX)
+                {
+                    selection = _open_region(builder, region_kind_t::selection, builder->current);
+                }
+                uint32_t otherwise = _join(builder, selection, variables, 0, TYPE_NONE, 0);
+                _branch(builder, present, otherwise, false, value_t{0}, range);
+                _place_t value = _optional_value(builder, optional);
+                value_t taken = {0};
+                if (into)
+                {
+                    _copy(builder, *into, value, range);
+                }
+                else
+                {
+                    taken = _load(builder, value, type, range);
+                }
+                uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, range);
+                _edge_to_join(builder, edge, merge, taken);
+                _start_join(builder, otherwise);
+            }
+            uint32_t last = _child(builder, node, count - 1);
+            value_t taken = {0};
+            if (into)
+            {
+                _place_into(builder, last, *into);
+            }
+            else
+            {
+                taken = _value(builder, last);
+            }
+            uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, _range(builder, last));
+            _edge_to_join(builder, edge, merge, taken);
+            if (selection != UINT32_MAX)
+            {
+                _close_region(builder, selection, NO_BLOCK);
+            }
+            if (!_start_join(builder, merge))
+            {
+                return {0};
+            }
+            if (selection != UINT32_MAX)
+            {
+                core::at(&builder->function->regions, selection).merge = builder->current;
+            }
+            return into ? value_t{0} : builder->extra;
+        }
+
+        // One `?.` step (08), from the optional at `optional`: `into`, an optional of `type`, zeroed, then, when a
+        // value is there, its field read or its method called, and the result made present (R5). A method's receiver is
+        // the value in place, read only, but a mutable method's is a copy of it in a `some` payload, written back whole
+        // by `make_case` (U4). `into` is null for a method that returns nothing.
+        PYCO_SCRIPT_NOINLINE static void _optional_step(_builder_t *builder, uint32_t node, uint32_t selector, _place_t optional, const _place_t *into, type_t type)
+        {
+            uint32_t suffix = _child(builder, node, selector);
+            bool called = selector + 1 < _count(builder, node) && _kind(builder, _child(builder, node, selector + 1)) == node_kind_t::arguments;
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, _child(builder, node, called ? selector + 1 : selector)).end;
+            if (into)
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, into, 1);
+            }
+            uint32_t merge = _join(builder, builder->region, _written(builder, suffix), 0, TYPE_NONE, 0);
+            value_t present = _presence(builder, optional, range);
+            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            _branch(builder, present, merge, false, value_t{0}, range);
+            semantic::symbol_t member = _symbol(builder, suffix);
+            const semantic::symbol_row_t row = semantic::symbol(builder->model, member);
+            type_t optional_type = _place_type(builder, optional);
+            _place_t value = _optional_value(builder, optional);
+            if (row.kind == semantic::symbol_kind_t::field)
+            {
+                type_t value_type = optional_value(builder->ir, optional_type);
+                uint32_t index = semantic::field_index(builder->model, member);
+                _place_t field = _field_of(builder, value, index);
+                type_t read = field_type(builder->ir, value_type, index);
+                if (is_optional(builder->ir, read))
+                {
+                    _copy(builder, *into, field, range); // a `?T` field, kept at one level
+                }
+                else
+                {
+                    _make_some(builder, *into, type, is_structure(read) ? value_t{0} : _load(builder, field, read, range), field, range);
+                }
+            }
+            else if (!_stopped(builder))
+            {
+                bool mutating = (row.flags & semantic::SYMBOL_MUTABLE) != 0;
+                type_t receiver_type = _lowered(builder->model, builder->ir, semantic::symbol(builder->model, {member._value + 1}).type);
+                _place_t some = _no_place(builder);
+                if (mutating)
+                {
+                    some = _temporary(builder, optional_payload(optional_type));
+                    _copy(builder, some, _field_of(builder, optional, OPTIONAL_PAYLOAD), range);
+                    value = _field_of(builder, some, 0);
+                    some.first = builder->path.count;
+                    some.count = 0;
+                }
+                _receiver_t receiver = {.place = _no_place(builder), .value = {0}, .scalar = !is_structure(receiver_type), .written_back = false, .variable = _NO_VARIABLE, .field = _no_place(builder)};
+                if (!receiver.scalar)
+                {
+                    receiver.place = value;
+                }
+                else
+                {
+                    receiver.value = _load(builder, value, receiver_type, range);
+                    receiver.written_back = mutating;
+                    receiver.field = value;
+                }
+                builder->destination = _no_place(builder);
+                _values_t results = _call(builder, range, suffix, _child(builder, node, selector + 1), &receiver);
+                if (mutating)
+                {
+                    const _place_t places[2] = {optional, some};
+                    _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
+                }
+                if (into && results.count == 1 && results.types)
+                {
+                    type_t result = results.types[0];
+                    if (is_optional(builder->ir, result))
+                    {
+                        _copy(builder, *into, _result_place(builder, results, 0), range);
+                    }
+                    else
+                    {
+                        _make_some(builder, *into, type, is_structure(result) ? value_t{0} : _result_value(results, 0), is_structure(result) ? _result_place(builder, results, 0) : _no_place(builder), range);
+                    }
+                }
+            }
+            uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, range);
+            _edge_to_join(builder, edge, merge, value_t{0});
+            _close_region(builder, selection, NO_BLOCK);
+            if (_start_join(builder, merge))
+            {
+                core::at(&builder->function->regions, selection).merge = builder->current;
+            }
+        }
+
+        static _place_t _prefix_place(_builder_t *builder, uint32_t node, uint32_t end, type_t type);
+
+        // A postfix's `?.` steps ending at suffix `end` (08): the value before the first, then each step in turn, left
+        // to right without recursion (K3), each into an optional of its own, the last into a declaration's slot when
+        // it is given one (AQ82). Its values: the last step's optional, or none for a method that returns nothing.
+        PYCO_SCRIPT_NOINLINE static _values_t _optional_steps(_builder_t *builder, uint32_t node, uint32_t end)
+        {
+            const semantic::type_table_t *types = &builder->model->types;
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
+            uint32_t first = 1;
+            while (first < end && !_is_optional_step(builder, _child(builder, node, first)))
+            {
+                first++;
+            }
+            semantic::value_t folded = first > 1 ? semantic::value_of(builder->model, builder->file, _child(builder, node, first - 1)) : semantic::value_t{0};
+            type_t folded_type = folded._value != 0 ? _lowered(builder->model, builder->ir, semantic::constant(builder->model, folded).type) : TYPE_NONE;
+            _place_t optional = _prefix_place(builder, node, first, folded_type);
+            _values_t values = {{0}, 0, 0, nullptr};
+            for (uint32_t selector = first; selector < end && !_stopped(builder) && builder->current != NO_BLOCK;)
+            {
+                bool called = selector + 1 < end && _kind(builder, _child(builder, node, selector + 1)) == node_kind_t::arguments;
+                uint32_t next = selector + (called ? 2 : 1);
+                const semantic::symbol_row_t &row = semantic::symbol(builder->model, _symbol(builder, _child(builder, node, selector)));
+                semantic::type_t result = row.kind == semantic::symbol_kind_t::field ? row.type : semantic::result_type(types, row.type);
+                bool nothing = row.kind != semantic::symbol_kind_t::field && semantic::kind_of(types, result) == semantic::type_kind_t::results;
+                type_t type = nothing ? TYPE_NONE : _optional_of(builder, result);
+                _place_t into = nothing ? _no_place(builder) : (next == end && destination.slot != 0 ? destination : _temporary(builder, type));
+                _optional_step(builder, node, selector, optional, nothing ? nullptr : &into, type);
+                optional = into;
+                values = nothing ? _values_t{{0}, 0, 0, nullptr} : _values_t{{0}, 1, into.slot, nullptr};
+                selector = next;
+            }
+            return values;
+        }
+
+        // `try maybe` on an optional (08): its value's place when one is there, else `none` returned, the result's
+        // slot zeroed, through the defer chains as `return` goes (R4): a branch to a block of its own, its region a
+        // selection's, as an `assert`'s trap block is.
+        PYCO_SCRIPT_NOINLINE static _place_t _try(_builder_t *builder, uint32_t node)
+        {
+            source::range_t range = _range(builder, node);
+            _place_t optional = _place(builder, _child(builder, node, 0));
+            value_t present = _presence(builder, optional, range);
+            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            if (_stopped(builder) || builder->current == NO_BLOCK || builder->result_slots.count == 0)
+            {
+                return _no_place(builder); // the region may not be there to read; a compiled `try` has a result
+            }
+            uint32_t failed = _new_block(builder, selection, 0);
+            uint32_t passed = _new_block(builder, core::at(&builder->function->regions, selection).parent, 0);
+            uint32_t edge = _terminate(builder, opcode_t::branch, &present, 1, 2, 0, range);
+            _edge_to_block(builder, edge, passed, nullptr, 0);
+            _edge_to_block(builder, edge == UINT32_MAX ? edge : edge + 1, failed, nullptr, 0);
+            _start(builder, failed);
+            // The chain's selector is this exit's, and the passed path's is what it was.
+            value_t selector = core::at(&builder->values, _SELECTOR_VARIABLE);
+            _place_t result = {.slot = core::at(&builder->result_slots, 0), .first = builder->path.count, .count = 0};
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &result, 1);
+            _return_out(builder, builder->scratch.count, range);
+            core::at(&builder->values, _SELECTOR_VARIABLE) = selector;
+            _close_region(builder, selection, passed);
+            _start(builder, passed);
+            return _optional_value(builder, optional);
+        }
+
+        // `must(maybe)` (08): the optional's value's place, after a branch to a block that holds only `trap
+        // none_unwrapped`, at the call (R11).
+        static _place_t _must(_builder_t *builder, uint32_t node, uint32_t arguments)
+        {
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, arguments).end;
+            _place_t optional = _place(builder, _argument_node(builder, _child(builder, arguments, 0)));
+            _trap_unless(builder, _presence(builder, optional, range), trap_t::none_unwrapped, range);
+            return _optional_value(builder, optional);
+        }
+
+        static void _case_values(_builder_t *builder, semantic::type_t enumeration, core::array_t<uint64_t> *values);
+
+        // `checked_add(a, b)` and its kin (03, R7), into an optional temporary or a declaration's slot: zeroed, then a
+        // branch on each test, the overflow's, a conversion's fit and an enum's case, to the merge when it fails, and
+        // where every one passes, the wrapped or converted value made present (R5).
+        PYCO_SCRIPT_NOINLINE static uint32_t _checked(_builder_t *builder, uint32_t node, semantic::built_in_t built_in, uint32_t arguments)
+        {
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, arguments).end;
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
+            type_t type = _suffix_type(builder, node, arguments);
+            if (_stopped(builder) || !is_optional(builder->ir, type))
+            {
+                return 0;
+            }
+            _place_t into = destination.slot != 0 ? destination : _temporary(builder, type);
+            type_t value_type = optional_value(builder->ir, type);
+            uint32_t argument = _argument_node(builder, _child(builder, arguments, 0));
+            value_t operands[2] = {_value(builder, argument), {0}};
+            if (_count(builder, arguments) > 1)
+            {
+                operands[1] = _value(builder, _argument_node(builder, _child(builder, arguments, 1)));
+            }
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &into, 1);
+            uint32_t merge = _join(builder, builder->region, _range_t{0, 0}, 0, TYPE_NONE, 0);
+            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            value_t value = {0};
+            if (built_in == semantic::built_in_t::checked_convert)
+            {
+                type_t from = _type(builder, argument);
+                value = operands[0];
+                if (!same(from, value_type) && converts(opcode_t::convert, from, value_type))
+                {
+                    value = _unary_operation(builder, opcode_t::convert, value, value_type, range);
+                }
+                else if (!same(from, value_type))
+                {
+                    uint32_t instruction = _emit(builder, opcode_t::convert_fits, &value, 1, &TYPE_BOOL, 1, value_type._value, range);
+                    value_t fits = instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+                    _branch(builder, fits, merge, false, value_t{0}, range);
+                    value = _unary_operation(builder, opcode_t::convert_checked, value, value_type, range);
+                }
+                // An integer to an enum: one of its cases' values (005/03 R3), tested as `T(x)` tests it, but to the
+                // merge where that traps.
+                const semantic::type_table_t *types = &builder->model->types;
+                semantic::type_t target = semantic::representation(types, semantic::optional_value(types, semantic::representation(types, _suffix_semantic_type(builder, node, arguments))));
+                if (semantic::is_enumeration(types, target) && !semantic::is_enumeration(types, semantic::representation(types, semantic::type_of(builder->model, builder->file, argument))))
+                {
+                    core::array_t<uint64_t> values = {.allocator = builder->allocator};
+                    _case_values(builder, target, &values);
+                    if (!_stopped(builder) && values.count > 0 && values.data[values.count - 1] - values.data[0] == values.count - 1)
+                    {
+                        _branch(builder, _in_range(builder, value, value_type, values.data[0], values.data[values.count - 1], range), merge, false, value_t{0}, range);
+                    }
+                    else if (!_stopped(builder) && values.count > 0)
+                    {
+                        uint32_t base = builder->scratch.count;
+                        _push(builder, &builder->scratch, value);
+                        for (uint32_t index = 0; index < values.count; index++)
+                        {
+                            _push(builder, &builder->scratch, _constant(builder, value_type, values.data[index]));
+                        }
+                        uint32_t passed = _new_block(builder, builder->region, 0);
+                        uint32_t edge = _terminate(builder, opcode_t::switch_branch, builder->scratch.data + base, values.count + 1, values.count + 1, 0, range);
+                        builder->scratch.count = base;
+                        for (uint32_t index = 0; index < values.count && edge != UINT32_MAX; index++)
+                        {
+                            _edge_to_block(builder, edge + index, passed, nullptr, 0);
+                        }
+                        _edge_to_join(builder, edge == UINT32_MAX ? edge : edge + values.count, merge, value_t{0});
+                        _start(builder, passed);
+                    }
+                    core::destroy(&values);
+                }
+            }
+            else
+            {
+                opcode_t test = opcode_t::add_overflows;
+                opcode_t wrapped = opcode_t::wrapping_add;
+                switch (built_in)
+                {
+                case semantic::built_in_t::checked_sub:
+                    test = opcode_t::subtract_overflows;
+                    wrapped = opcode_t::wrapping_subtract;
+                    break;
+                case semantic::built_in_t::checked_mul:
+                    test = opcode_t::multiply_overflows;
+                    wrapped = opcode_t::wrapping_multiply;
+                    break;
+                case semantic::built_in_t::checked_neg:
+                    // `0 - x`, which overflows where a negation does, a signed minimum's or any unsigned but 0.
+                    operands[1] = operands[0];
+                    operands[0] = _constant(builder, value_type, 0);
+                    test = opcode_t::subtract_overflows;
+                    wrapped = opcode_t::wrapping_subtract;
+                    break;
+                default:
+                    break;
+                }
+                value_t overflows = _binary_operation(builder, test, operands[0], operands[1], TYPE_BOOL, range);
+                _branch(builder, overflows, merge, true, value_t{0}, range);
+                value = _binary_operation(builder, wrapped, operands[0], operands[1], value_type, range);
+            }
+            _make_some(builder, into, type, value, _no_place(builder), range);
+            uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, range);
+            _edge_to_join(builder, edge, merge, value_t{0});
+            _close_region(builder, selection, NO_BLOCK);
+            if (_start_join(builder, merge))
+            {
+                core::at(&builder->function->regions, selection).merge = builder->current;
+            }
+            return into.slot;
         }
 
         PYCO_SCRIPT_NOINLINE static _values_t _postfix_until(_builder_t *builder, uint32_t node, uint32_t end)
@@ -3110,6 +3739,10 @@ namespace pyco_script
                 return {{0}, 0, 0, nullptr};
             }
             uint32_t last = _child(builder, node, end - 1);
+            if (_ends_in_step(builder, node, end))
+            {
+                return _optional_steps(builder, node, end);
+            }
             if (end > 2 && semantic::resolution_of(builder->model, builder->file, last) == semantic::resolution_t::case_value)
             {
                 return _case_value(builder, node, end);
@@ -3190,6 +3823,27 @@ namespace pyco_script
                 {
                     _assertion(builder, node, suffix);
                     return {{0}, 0, 0, nullptr};
+                }
+                if (built_in == semantic::built_in_t::must)
+                {
+                    // The value's place, a struct's copied out whole into a temporary or a declaration's slot.
+                    _place_t destination = builder->destination;
+                    builder->destination = _no_place(builder);
+                    _place_t value = _must(builder, node, suffix);
+                    type_t type = _place_type(builder, value);
+                    source::range_t range = _range(builder, node);
+                    if (!is_structure(type))
+                    {
+                        return {_load(builder, value, type, range), 1, 0, nullptr};
+                    }
+                    _place_t copy = destination.slot != 0 ? destination : _temporary(builder, type);
+                    _copy(builder, copy, value, range);
+                    return {{0}, 1, copy.slot, nullptr};
+                }
+                if (built_in == semantic::built_in_t::checked_add || built_in == semantic::built_in_t::checked_sub || built_in == semantic::built_in_t::checked_mul || built_in == semantic::built_in_t::checked_neg ||
+                    built_in == semantic::built_in_t::checked_convert)
+                {
+                    return {{0}, 1, _checked(builder, node, built_in, suffix), nullptr};
                 }
                 return {_built_in(builder, node, built_in, suffix), 1, 0, nullptr};
             }
@@ -3286,6 +3940,10 @@ namespace pyco_script
                 return _match(builder, node, true);
             case node_kind_t::is_test:
                 return _is(builder, node);
+            case node_kind_t::fallback:
+                return _fallback(builder, node, nullptr);
+            case node_kind_t::try_expression:
+                return _load(builder, _try(builder, node), _type(builder, node), _range(builder, node));
             case node_kind_t::postfix:
             {
                 uint32_t from = _fields_from(builder, node, _count(builder, node));
@@ -3464,6 +4122,54 @@ namespace pyco_script
             {
                 core::at(&builder->values, variable) = next;
             }
+        }
+
+        // The names an `if :=` or a guard binds (005/04 R3), from the value at `value` as its block or what follows the
+        // guard begins: variables as `:=` makes them, a scalar's loaded and a struct's slot copied into, `_` none.
+        static void _bind_taken(_builder_t *builder, uint32_t bindings, _place_t value)
+        {
+            for (uint32_t index = 0; index < _count(builder, bindings) && !_stopped(builder) && builder->current != NO_BLOCK; index++)
+            {
+                uint32_t binding = _child(builder, bindings, index);
+                if (_kind(builder, binding) != node_kind_t::name)
+                {
+                    continue;
+                }
+                semantic::symbol_t symbol = _symbol(builder, binding);
+                uint32_t slot = _structure_slot(builder, symbol);
+                if (slot != 0)
+                {
+                    _copy(builder, {.slot = slot, .first = builder->path.count, .count = 0}, value, _range(builder, binding));
+                    continue;
+                }
+                uint32_t variable = _variable(builder, symbol);
+                if (variable != _NO_VARIABLE)
+                {
+                    core::at(&builder->values, variable) = _load(builder, value, core::at(&builder->variable_types, variable), _range(builder, binding));
+                }
+            }
+        }
+
+        // `name := maybe else { ... }` (08): a branch on the optional's presence, its block where there is none, which
+        // never falls through (E0807), in a selection whose merge is what follows, where the names take the value.
+        PYCO_SCRIPT_NOINLINE static void _guard(_builder_t *builder, uint32_t node)
+        {
+            uint32_t declaration = _child(builder, node, 0);
+            uint32_t block = _child(builder, node, 1);
+            uint32_t value = _child(builder, _child(builder, declaration, 1), 0);
+            source::range_t range = _range(builder, value);
+            _place_t optional = _place(builder, value);
+            value_t present = _load(builder, _field_of(builder, optional, OPTIONAL_PRESENCE), TYPE_BOOL, range);
+            uint32_t continuation = _join(builder, builder->region, _written(builder, node), 0, TYPE_NONE, 0);
+            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            _branch(builder, present, continuation, true, value_t{0}, range);
+            _block(builder, block);
+            _close_region(builder, selection, NO_BLOCK);
+            if (_start_join(builder, continuation))
+            {
+                core::at(&builder->function->regions, selection).merge = builder->current;
+            }
+            _bind_taken(builder, _child(builder, declaration, 0), _optional_value(builder, optional));
         }
 
         // `if`, its `else if`s and its `else` (04): each condition, a branch to its block and to the next part, which
@@ -3731,6 +4437,13 @@ namespace pyco_script
                     }
                 }
             }
+            _return_out(builder, base, range);
+        }
+
+        // A return's way out once its values are made, its scalars' from `base` on in `scratch`: through each chain to
+        // the function's return, or straight out with every `&mutable` parameter's write-back.
+        static void _return_out(_builder_t *builder, uint32_t base, source::range_t range)
+        {
             uint32_t scope = _chain_scope(builder, builder->scopes.count, UINT32_MAX);
             if (scope != UINT32_MAX)
             {
@@ -3799,6 +4512,9 @@ namespace pyco_script
             {
             case node_kind_t::declaration:
                 _declaration(builder, _child(builder, node, 0), _child(builder, node, 1));
+                break;
+            case node_kind_t::guard_declaration:
+                _guard(builder, node);
                 break;
             case node_kind_t::assignment:
                 _assignment(builder, _child(builder, node, 0), _child(builder, node, 1));
@@ -4081,6 +4797,7 @@ namespace pyco_script
                 .scalar_results = 0,
                 .returns_through_chain = false,
                 .destination = {.slot = 0, .first = 0, .count = 0},
+                .unwrapped = 0,
                 .variables = {.allocator = allocator, .seed = ir->map_seed},
                 .variable_types = {.allocator = allocator},
                 .variable_depths = {.allocator = allocator},

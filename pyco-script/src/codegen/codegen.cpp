@@ -367,11 +367,24 @@ namespace pyco_script
             generated_t generated = state.moves == nullptr ? generated_t::refused : generated_t::generated;
             for (uint32_t index = 0; index < ir->functions.count && generated == generated_t::generated; index++)
             {
-                state.function = &ir->functions.data[index];
+                // A function with R7's tests is laid out from a copy of it with each in existing rows (005/04 R16).
+                const ir::function_t *function = &ir->functions.data[index];
+                ir::function_t expanded = {};
+                bool expanding = function->built && _has_tests(function);
+                if (expanding && !_expand_tests(allocator, function, &expanded))
+                {
+                    generated = generated_t::refused;
+                    break;
+                }
+                state.function = expanding ? &expanded : function;
                 state.index = index;
                 state.refused = false;
                 _function_result_t result = _function(&state, registry, diagnostics, &parameters, &modes, &results, &name);
                 generated = result == _function_result_t::kept ? generated_t::generated : (result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted));
+                if (expanding)
+                {
+                    ir::_destroy_body(&expanded);
+                }
             }
             if (generated == generated_t::generated)
             {

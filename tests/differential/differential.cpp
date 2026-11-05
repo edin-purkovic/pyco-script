@@ -157,7 +157,17 @@ namespace pyco_script
                 uint32_t held = records[depth - 1];
                 bytecode::record_t row = bytecode::record(block, held);
                 core::view_t<const uint32_t> types = row.fields;
-                if (fields[depth - 1] == types.count)
+                if (row.kind == bytecode::record_kind_t::optional && fields[depth - 1] == types.count)
+                {
+                    // An optional as the IR holds it (005/04 R5): its payload's leaves, then its presence.
+                    fields[depth - 1]++;
+                    if (!core::push(leaves, zeros[depth - 1] ? uint64_t{0} : uint64_t{bytes[bases[depth - 1] + bytecode::presence_offset(program, held)]}))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                if (fields[depth - 1] >= types.count)
                 {
                     depth--;
                     continue;

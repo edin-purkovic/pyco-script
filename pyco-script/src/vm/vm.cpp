@@ -586,6 +586,13 @@ namespace pyco_script
         // entry a nesting level (K3): a plain record, with no float and no padding, by its bytes; an enum by its tag,
         // then its case's payload alone, in its entry's place (plans/005-data 03 R9). A record nests at most
         // RECORD_DEPTH_MAXIMUM deep (R21, record_depth), so the stack is that many entries, never allocated.
+        // Whether a record is an optional's (005/04 R5), which the case rows' bodies ask, a macro's parameter named
+        // `kind` among theirs.
+        static bool _is_optional_record(const bytecode::verified_program_t *verified, uint32_t record)
+        {
+            return bytecode::record(bytecode::program(verified), record).kind == bytecode::record_kind_t::optional;
+        }
+
         static bool _records_equal(const bytecode::verified_program_t *verified, uint32_t record, const uint8_t *left, const uint8_t *right)
         {
             const bytecode::program_t *program = bytecode::program(verified);
@@ -609,6 +616,22 @@ namespace pyco_script
                 if (top.field == fields.count)
                 {
                     depth--;
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::optional)
+                {
+                    // By presence, then the value where both have one (plans/005-data 04 R6).
+                    uint64_t presence = top.offset + bytecode::presence_offset(verified, top.record);
+                    if (left[presence] != right[presence])
+                    {
+                        return false;
+                    }
+                    if (left[presence] == 0)
+                    {
+                        depth--;
+                        continue;
+                    }
+                    top = {.record = fields.data[0] - bytecode::RECORD_BASE, .field = 0, .offset = top.offset};
                     continue;
                 }
                 if (row.kind == bytecode::record_kind_t::enumeration)
@@ -1217,6 +1240,7 @@ namespace pyco_script
 // An enum's case (005/03 R9, C6), named by its payload's record: `make_case` writes the enum whole, its tag the case,
 // the payload into its union and every other byte zero; `unpack_case` writes the payload whole, the enum's when its tag
 // is the case and zeros when it is not. The verifier holds the two slots apart: nothing is addressed within an enum.
+// An optional's `some` (005/04 R5) is `make_case` of its payload: its value at 0, its presence byte 1, the rest zero.
 #define PYCO_SCRIPT_VM_BODY_memory_case(format, page, result, operands, evaluation, kind, other)                                                       \
     {                                                                                                                                                \
         _check<format_t::memory_case, page_t::extended, type_class_t::none>(net, pc, registers);                                                     \
@@ -1224,10 +1248,17 @@ namespace pyco_script
         uint32_t enumeration = bytecode::payload_enumeration(context->program, payload);                                                             \
         uint32_t which = bytecode::payload_case(context->program, payload);                                                                          \
         uint64_t size = bytecode::record_layout(context->program, payload).size;                                                                     \
-        uint32_t offset = bytecode::field_offset(context->program, enumeration, which);                                                              \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                                              \
         const uint8_t *from = reinterpret_cast<const uint8_t *>(registers[_b(word)]);                                                                \
-        if ((word >> 24) == bytecode::code_of(opcode_t::make_case))                                                                                  \
+        bool optional = _is_optional_record(context->program, enumeration);                                                                          \
+        uint32_t offset = optional ? 0 : bytecode::field_offset(context->program, enumeration, which);                                               \
+        if (optional)                                                                                                                                \
+        {                                                                                                                                            \
+            memset(to, 0, bytecode::record_layout(context->program, enumeration).size);                                                              \
+            memcpy(to, from, size);                                                                                                                  \
+            to[bytecode::presence_offset(context->program, enumeration)] = 1;                                                                        \
+        }                                                                                                                                            \
+        else if ((word >> 24) == bytecode::code_of(opcode_t::make_case))                                                                            \
         {                                                                                                                                            \
             memset(to, 0, bytecode::record_layout(context->program, enumeration).size);                                                              \
             memcpy(to + offset, from, size);                                                                                                         \

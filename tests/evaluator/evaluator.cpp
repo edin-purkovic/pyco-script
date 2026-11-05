@@ -428,8 +428,11 @@ namespace pyco_script
                 {
                     return true;
                 }
+                // An enum's cases' payloads, and an optional's one, its value (005/04 R5), each an earlier struct's
+                // that no other lists.
                 bool enumeration = row.kind == bytecode::record_kind_t::enumeration;
-                if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)))
+                bool optional = row.kind == bytecode::record_kind_t::optional;
+                if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)) || !_assumed(machine, assumption_t::memory, !optional || types.count == 1))
                 {
                     return true;
                 }
@@ -437,11 +440,11 @@ namespace pyco_script
                 {
                     uint32_t type = types.data[field];
                     bool earlier = type >= bytecode::RECORD_BASE && type - bytecode::RECORD_BASE < index;
-                    if (!_assumed(machine, assumption_t::memory, earlier || (!enumeration && type < bytecode::TYPE_COUNT)))
+                    if (!_assumed(machine, assumption_t::memory, earlier || (!enumeration && !optional && type < bytecode::TYPE_COUNT)))
                     {
                         return true;
                     }
-                    if (enumeration)
+                    if (enumeration || optional)
                     {
                         uint32_t payload = type - bytecode::RECORD_BASE;
                         if (!_assumed(machine, assumption_t::memory, bytecode::record(program, payload).kind == bytecode::record_kind_t::structure && machine->payload_enumerations.data[payload] == bytecode::NO_RECORD))
@@ -449,7 +452,7 @@ namespace pyco_script
                             return true;
                         }
                         machine->payload_enumerations.data[payload] = index;
-                        machine->payload_cases.data[payload] = field;
+                        machine->payload_cases.data[payload] = optional ? bytecode::OPTIONAL_SOME : field;
                     }
                 }
                 fields += types.count;
@@ -480,8 +483,25 @@ namespace pyco_script
             return bytecode::record(machine->program, record).kind == bytecode::record_kind_t::enumeration;
         }
 
+        static bool _is_optional(const _machine_t *machine, uint32_t record)
+        {
+            return bytecode::record(machine->program, record).kind == bytecode::record_kind_t::optional;
+        }
+
+        // An optional's presence byte, just past its payload (005/04 R5, 20's layout), and its payload record.
+        static uint32_t _payload_of(const _machine_t *machine, uint32_t record)
+        {
+            return bytecode::record(machine->program, record).fields.data[0] - bytecode::RECORD_BASE;
+        }
+
+        static uint64_t _presence_of(const _machine_t *machine, uint32_t record)
+        {
+            return _record_size(machine, _payload_of(machine, record));
+        }
+
         // Whether `offset` in a struct of `record` is a field of `type`, a scalar, at any depth; within an enum only
-        // its tag, a uint32 at its start, which a load reads and no store writes (005/03 R9).
+        // its tag, a uint32 at its start, which a load reads and no store writes (005/03 R9); within an optional any
+        // load, its presence a bool's or a uint8's, and no store (005/04 R5).
         static bool _field_at(const _machine_t *machine, uint32_t record, uint64_t offset, uint32_t type, bool store)
         {
             for (;;)
@@ -489,6 +509,17 @@ namespace pyco_script
                 if (_is_enumeration(machine, record))
                 {
                     return !store && offset == 0 && type == static_cast<uint32_t>(bytecode::type_t::uint32);
+                }
+                if (_is_optional(machine, record))
+                {
+                    if (store)
+                    {
+                        return false;
+                    }
+                    if (offset == _presence_of(machine, record))
+                    {
+                        return type == static_cast<uint32_t>(bytecode::type_t::boolean) || type == static_cast<uint32_t>(bytecode::type_t::uint8);
+                    }
                 }
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, record).fields;
                 bool descended = false;
@@ -691,7 +722,17 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
-                if (field == types.count)
+                if (field == types.count && _is_optional(machine, held))
+                {
+                    // An optional as the IR holds it: its payload's leaves, then its presence (005/04 R5).
+                    top++;
+                    if (!core::push(leaves, base == _ZEROS ? uint64_t{0} : uint64_t{bytes[base + _presence_of(machine, held)]}))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                if (field >= types.count)
                 {
                     machine->walk_count -= 2;
                     continue;
@@ -735,7 +776,39 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
-                if (field == types.count)
+                if (_is_optional(machine, held) && field < 2)
+                {
+                    // Its presence 0 or 1, its value walked when it is 1, all zero when 0, then the presence byte
+                    // itself (005/04 R5).
+                    uint64_t presence = base + _presence_of(machine, held);
+                    top++;
+                    for (uint64_t padding = covered; padding < (field == 0 ? base : presence) && *canonical; padding++)
+                    {
+                        *canonical = bytes[padding] == 0;
+                    }
+                    if (!*canonical || bytes[presence] > 1)
+                    {
+                        *canonical = false;
+                        return true;
+                    }
+                    if (field == 1)
+                    {
+                        covered = presence + 1;
+                        continue;
+                    }
+                    if (bytes[presence] == 0)
+                    {
+                        for (uint64_t padding = base; padding < presence && *canonical; padding++)
+                        {
+                            *canonical = bytes[padding] == 0;
+                        }
+                        covered = presence;
+                        continue;
+                    }
+                    _push_walk(machine, uint64_t(types.data[0] - bytecode::RECORD_BASE) << 32, base);
+                    continue;
+                }
+                if (field >= types.count)
                 {
                     machine->walk_count -= 2;
                     continue;
@@ -787,7 +860,8 @@ namespace pyco_script
 
         // Two structs of `record` equal field by field, in declaration order, a float by IEEE (11 "Equality"): every
         // field walked, with no shortcut by bytes, so the VM's byte compare of a plain record has an independent check.
-        // Two enums equal by their tags, then their case's payloads (005/03 R9).
+        // Two enums equal by their tags, then their case's payloads (005/03 R9), and two optionals by their presence,
+        // then their values where both have one (005/04 R6).
         static bool _equal(_machine_t *machine, uint32_t record, const uint8_t *left, const uint8_t *right, bool *equal)
         {
             *equal = true;
@@ -803,6 +877,17 @@ namespace pyco_script
                 if (field == types.count)
                 {
                     machine->walk_count -= 2;
+                    continue;
+                }
+                if (_is_optional(machine, held))
+                {
+                    top = uint64_t(held) << 32 | types.count;
+                    uint64_t presence = base + _presence_of(machine, held);
+                    *equal = left[presence] == right[presence];
+                    if (*equal && left[presence] != 0)
+                    {
+                        _push_walk(machine, uint64_t(types.data[0] - bytecode::RECORD_BASE) << 32, base);
+                    }
                     continue;
                 }
                 if (_is_enumeration(machine, held))
@@ -1415,8 +1500,21 @@ namespace pyco_script
                     {
                         break;
                     }
-                    uint64_t offset = machine.offsets.data[machine.field_first.data[enumeration] + which];
                     size_t size = static_cast<size_t>(_record_size(&machine, payload));
+                    if (_is_optional(&machine, enumeration))
+                    {
+                        // `some` (005/04 R5): its value at 0, its presence 1, the rest zero; nothing unpacks one.
+                        if (!_assumed(&machine, assumption_t::memory, making))
+                        {
+                            break;
+                        }
+                        memset(target.bytes, 0, static_cast<size_t>(_record_size(&machine, enumeration)));
+                        memmove(target.bytes, source.bytes, size);
+                        target.bytes[_presence_of(&machine, enumeration)] = 1;
+                        *target.written = 1;
+                        break;
+                    }
+                    uint64_t offset = machine.offsets.data[machine.field_first.data[enumeration] + which];
                     if (making)
                     {
                         memset(target.bytes, 0, static_cast<size_t>(_record_size(&machine, enumeration)));
@@ -1446,8 +1544,10 @@ namespace pyco_script
                     uint32_t record = referred.record;
                     uint64_t offset = instruction.word;
                     uint32_t found = UINT32_MAX;
+                    bool within = false; // an optional's value, read-only (005/04 R5)
                     for (uint32_t level = 0; level <= bytecode::RECORD_DEPTH_MAXIMUM && found == UINT32_MAX && !_is_enumeration(&machine, record); level++)
                     {
+                        within = within || _is_optional(&machine, record);
                         bytecode::record_t row = bytecode::record(program, record);
                         uint32_t field = UINT32_MAX;
                         for (uint32_t index = 0; index < row.fields.count; index++)
@@ -1485,7 +1585,7 @@ namespace pyco_script
                         break;
                     }
                     registers[instruction.a] = uint64_t(_FIELD_SERIAL) << 32 | (machine.fields.count - 1);
-                    shadows[instruction.a] = shadows[instruction.b];
+                    shadows[instruction.a] = within ? _READ_ONLY : shadows[instruction.b];
                     break;
                 }
                 case format_t::memory_compare:

@@ -69,7 +69,8 @@ namespace pyco_script
             }
             uint32_t handle = table->rows.count;
             uint32_t first = table->operands.count;
-            if (!core::reserve(&table->operands, first + operands.count) || !core::reserve(&table->rows, handle + 1) || !core::reserve(&table->_same_hash, handle + 1) ||
+            // Grown as push grows, so a program of many types interns them in linear time.
+            if (!core::reserve_grown(&table->operands, uint64_t{first} + operands.count) || !core::reserve_grown(&table->rows, uint64_t{handle} + 1) || !core::reserve_grown(&table->_same_hash, uint64_t{handle} + 1) ||
                 !core::insert(&table->_by_hash, hash, handle))
             {
                 return false;
@@ -156,6 +157,12 @@ namespace pyco_script
             return _intern(table, type_kind_t::enumeration, {.data = operands, .count = 2}, enumeration) && _name(table, *enumeration, name);
         }
 
+        bool intern_optional(type_table_t *table, type_t value, type_t *optional)
+        {
+            const uint32_t operands[] = {value._value};
+            return _intern(table, type_kind_t::optional, {.data = operands, .count = 1}, optional);
+        }
+
         type_kind_t kind_of(const type_table_t *table, type_t type)
         {
             return core::at(&table->rows, type._value).kind;
@@ -226,6 +233,17 @@ namespace pyco_script
         bool has_payloads(const type_table_t *table, type_t enumeration)
         {
             return same(enumeration_underlying(table, enumeration), TYPE_NONE);
+        }
+
+        bool is_optional(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::optional;
+        }
+
+        type_t optional_value(const type_table_t *table, type_t optional)
+        {
+            PYCO_SCRIPT_ASSERT(is_optional(table, optional), "an optional");
+            return {_operand(table, optional, 0)};
         }
 
         type_t lowered(const type_table_t *table, type_t type)
@@ -346,6 +364,7 @@ namespace pyco_script
             case type_kind_t::structure:
             case type_kind_t::distinct:
             case type_kind_t::enumeration:
+            case type_kind_t::optional:
                 return 0;
             }
             return 0;
@@ -391,6 +410,7 @@ namespace pyco_script
             case type_kind_t::structure:
             case type_kind_t::distinct:
             case type_kind_t::enumeration:
+            case type_kind_t::optional:
                 return {};
             }
             return {};
@@ -433,6 +453,10 @@ namespace pyco_script
             if (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration)
             {
                 return core::append(out, core::at(&table->names, type._value));
+            }
+            if (kind == type_kind_t::optional)
+            {
+                return core::append(out, core::text("?")) && append_type_name(out, table, optional_value(table, type));
             }
             if (kind != type_kind_t::signature)
             {

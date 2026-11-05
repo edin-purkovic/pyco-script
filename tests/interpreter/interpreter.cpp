@@ -31,7 +31,6 @@ namespace pyco_script
             core::array_t<uint64_t> moved; // an edge's arguments, read before any parameter is written
             core::array_t<uint32_t> bindings;
             core::array_t<uint64_t> leaves;
-            core::array_t<ir::type_t> types; // a comparison's scalars' types, scratch
         };
 
         // The leaf an instruction's access at `index` reaches.
@@ -51,28 +50,66 @@ namespace pyco_script
             return ir::access_type(machine->program, &function, function.accesses.data[row.first_access + index], &leaf);
         }
 
-        // A struct's scalars' types, in field order, on a stack of the struct and its next field (K3).
-        static bool _leaf_types(const ir::program_t *program, ir::type_t type, core::array_t<ir::type_t> *types)
+        // Whether two records of `type` at leaves `left` and `right` are equal (11 "Equality"): field by field in
+        // declaration order, each scalar by core's `equal`, so a float is IEEE's, but an optional by its presence and
+        // then, when both are present, its value (005/04 R6), so an empty one's value is never read. On a stack of the
+        // records open, their next field and their first leaves (K3).
+        static bool _equal_records(const ir::program_t *program, ir::type_t type, const uint64_t *left, const uint64_t *right, const allocator_t *allocator, bool *equal)
         {
             struct open_t
             {
                 ir::type_t type;
                 uint32_t next;
+                uint32_t leaf; // its first, from `left` and `right`
             };
-            core::array_t<open_t> open = {.allocator = types->allocator};
-            core::clear(types);
-            bool kept = core::push(&open, {.type = type, .next = 0});
-            while (kept && open.count > 0)
+            core::array_t<open_t> open = {.allocator = allocator};
+            bool kept = core::push(&open, {.type = type, .next = 0, .leaf = 0});
+            *equal = true;
+            while (kept && open.count > 0 && *equal)
             {
                 open_t &top = open.data[open.count - 1];
                 const ir::structure_t &row = ir::structure(program, top.type);
+                if (top.next == 0 && row.kind == ir::structure_kind_t::optional)
+                {
+                    // Its presence, then its value only where both have one.
+                    uint32_t presence = top.leaf + program->field_leaves.data[row.first_field + ir::OPTIONAL_PRESENCE];
+                    *equal = left[presence] == right[presence];
+                    if (left[presence] == 0 || !*equal)
+                    {
+                        open.count--;
+                        continue;
+                    }
+                    top.next = row.field_count - 1; // its value alone, below
+                    ir::type_t value = program->fields.data[row.first_field + ir::OPTIONAL_PAYLOAD];
+                    uint32_t at = top.leaf + program->field_leaves.data[row.first_field + ir::OPTIONAL_PAYLOAD];
+                    if (ir::is_structure(value))
+                    {
+                        kept = core::push(&open, {.type = value, .next = 0, .leaf = at});
+                        continue;
+                    }
+                    uint64_t bits[2] = {left[at], right[at]};
+                    uint64_t result = 0;
+                    PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, ir::scalar_kind(value), ir::scalar_kind(value), {.data = bits, .count = 2}, &result)); // equality never traps
+                    *equal = result != 0;
+                    continue;
+                }
                 if (top.next == row.field_count)
                 {
                     open.count--;
                     continue;
                 }
-                ir::type_t field = program->fields.data[row.first_field + top.next++];
-                kept = ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0}) : core::push(types, field);
+                uint32_t field = top.next++;
+                ir::type_t field_type = program->fields.data[row.first_field + field];
+                uint32_t at = top.leaf + program->field_leaves.data[row.first_field + field];
+                if (ir::is_structure(field_type))
+                {
+                    kept = core::push(&open, {.type = field_type, .next = 0, .leaf = at});
+                    continue;
+                }
+                uint64_t bits[2] = {left[at], right[at]};
+                uint64_t result = 0;
+                PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, ir::scalar_kind(field_type), ir::scalar_kind(field_type), {.data = bits, .count = 2}, &result));
+                *equal = result != 0;
             }
             core::destroy(&open);
             return kept;
@@ -213,8 +250,7 @@ namespace pyco_script
                                   .values = {.allocator = allocator},
                                   .moved = {.allocator = allocator},
                                   .bindings = {.allocator = allocator},
-                                  .leaves = {.allocator = allocator},
-                                  .types = {.allocator = allocator}};
+                                  .leaves = {.allocator = allocator}};
             ran_t ran = ran_t::ran;
             const ir::function_t &entry = program->functions.data[function];
             // The entry's struct parameters and results are the host's: leaves of their own, below every frame's, a
@@ -410,10 +446,18 @@ namespace pyco_script
                 }
                 case ir::form_t::make_case:
                 {
-                    // The tag, the case's payload into its own field, and every other case's payload zero (R9).
+                    // The tag, the case's payload into its own field, and every other case's payload zero (R9); an
+                    // optional's payload, its value, from the one given, and its presence 1 (005/04 R5).
                     uint32_t to = _leaf(&machine, *frame, row, 0);
                     ir::type_t type = _access_type(&machine, *frame, row, 0);
                     const ir::structure_t &enumeration = ir::structure(program, type);
+                    if (enumeration.kind == ir::structure_kind_t::optional)
+                    {
+                        uint32_t value = to + program->field_leaves.data[enumeration.first_field + ir::OPTIONAL_PAYLOAD];
+                        memmove(machine.leaves.data + value, machine.leaves.data + _leaf(&machine, *frame, row, 1), sizeof(uint64_t) * ir::leaf_count(program, _access_type(&machine, *frame, row, 1)));
+                        machine.leaves.data[to + program->field_leaves.data[enumeration.first_field + ir::OPTIONAL_PRESENCE]] = 1;
+                        break;
+                    }
                     memset(machine.leaves.data + to, 0, sizeof(uint64_t) * enumeration.leaves);
                     machine.leaves.data[to] = row.immediate;
                     if (row.access_count == 2)
@@ -442,24 +486,28 @@ namespace pyco_script
                 }
                 case ir::form_t::compare:
                 {
-                    // Field by field in declaration order, each scalar by core's `equal`, so a float is IEEE's.
                     uint32_t left = _leaf(&machine, *frame, row, 0);
                     uint32_t right = _leaf(&machine, *frame, row, 1);
-                    if (!_leaf_types(program, _access_type(&machine, *frame, row, 0), &machine.types))
+                    bool equal = true;
+                    if (!_equal_records(program, _access_type(&machine, *frame, row, 0), machine.leaves.data + left, machine.leaves.data + right, allocator, &equal))
                     {
                         ran = ran_t::refused;
                         break;
                     }
-                    bool equal = true;
-                    for (uint32_t leaf = 0; leaf < machine.types.count && equal; leaf++)
-                    {
-                        uint64_t bits[2] = {machine.leaves.data[left + leaf], machine.leaves.data[right + leaf]};
-                        uint64_t result = 0;
-                        core::scalar_kind_t kind = ir::scalar_kind(machine.types.data[leaf]);
-                        PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, kind, kind, {.data = bits, .count = 2}, &result)); // equality never traps
-                        equal = result != 0;
-                    }
                     machine.values.data[frame->base + row.first_result] = (equal == (row.opcode == ir::opcode_t::equal_structures)) ? 1 : 0;
+                    break;
+                }
+                case ir::form_t::overflow:
+                case ir::form_t::fits:
+                {
+                    // Whether its operation traps, as core's evaluator says (005/04 R7): an overflow's is true, a fit's
+                    // false, then.
+                    uint64_t bits[2] = {_read(&machine, *frame, operands[0]), row.operand_count > 1 ? _read(&machine, *frame, operands[1]) : 0};
+                    ir::type_t first = _type(&machine, *frame, operands[0]);
+                    core::scalar_kind_t kind = info.form == ir::form_t::fits ? ir::scalar_kind(ir::type_t{row.immediate}) : ir::scalar_kind(first);
+                    uint64_t result = 0;
+                    bool trapped = core::evaluate(ir::tested_operation(row.opcode), kind, ir::scalar_kind(first), {.data = bits, .count = row.operand_count}, &result) != core::scalar_trap_t::none;
+                    machine.values.data[frame->base + row.first_result] = trapped == (info.form == ir::form_t::overflow) ? 1 : 0;
                     break;
                 }
                 default:
@@ -481,7 +529,6 @@ namespace pyco_script
             core::destroy(&machine.moved);
             core::destroy(&machine.bindings);
             core::destroy(&machine.leaves);
-            core::destroy(&machine.types);
             core::destroy(&places);
             return ran;
         }

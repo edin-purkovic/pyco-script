@@ -90,6 +90,16 @@ namespace pyco_script
                     subject = ERROR_OPERAND;
                 }
             }
+            if (is_optional(&checker->model->types, subject.type))
+            {
+                // An optional is taken apart by 08's forms, not by its cases (E0806), at the `match` or the `is`; its
+                // patterns are then quiet.
+                uint32_t token = _kind(context, node) == syntax::node_kind_t::match ? _node(context, node).first_token : _node(context, syntax::child(context.tree, node, 0)).last_token + 1;
+                diagnostics::report(checker->diagnostics, code_t::e0806, _token_range(context, token));
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("bind its value with `if value := maybe`"));
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("test its empty case with `maybe == none`"));
+                subject = ERROR_OPERAND;
+            }
             match->node = node;
             match->subject = subject;
             match->failed = same(subject.type, TYPE_ERROR);
@@ -674,6 +684,8 @@ namespace pyco_script
             bool failed = false;
             bool any_float = false;
             type_t type = TYPE_NONE;
+            type_t optional = TYPE_NONE; // the first arm's type that is an optional, which the others take (005/04 R2)
+            bool deferred = false;
             for (uint32_t index = 1; index < count && !checker->refused; index++)
             {
                 uint32_t arm = syntax::child(context.tree, node, index);
@@ -692,6 +704,12 @@ namespace pyco_script
                     continue;
                 }
                 uint32_t expression = syntax::child(context.tree, result, 0);
+                if (_defers_none(checker, context, expression, expected))
+                {
+                    deferred = true; // checked once the arms give it a type, with nothing of the arm's in it
+                    core::at(&values, index) = {.type = TYPE_NONE, .value = {0}};
+                    continue;
+                }
                 _open_arm(checker, context, arm);
                 _operand_t operand = _results_or_value(checker, context, expression, expected);
                 _close_arm(checker, context);
@@ -712,6 +730,22 @@ namespace pyco_script
                 else if (same(type, TYPE_NONE))
                 {
                     type = operand.type;
+                }
+                optional = same(optional, TYPE_NONE) && is_optional(&checker->model->types, operand.type) ? operand.type : optional;
+            }
+            type = same(optional, TYPE_NONE) ? type : optional;
+            for (uint32_t index = 1; index < count && deferred; index++)
+            {
+                uint32_t arm = syntax::child(context.tree, node, index);
+                if (_kind(context, arm) != syntax::node_kind_t::match_arm || _kind(context, syntax::child(context.tree, arm, 1)) != syntax::node_kind_t::expression_statement)
+                {
+                    continue;
+                }
+                uint32_t expression = syntax::child(context.tree, syntax::child(context.tree, arm, 1), 0);
+                if (_defers_none(checker, context, expression, expected))
+                {
+                    core::at(&values, index) = _expression(checker, context, expression, type);
+                    failed = failed || same(core::at(&values, index).type, TYPE_ERROR);
                 }
             }
             uint32_t taken = failed ? UINT32_MAX : _taken(checker, &match);

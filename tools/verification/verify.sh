@@ -1,18 +1,21 @@
 #!/bin/bash
 # tools/verification/verify.sh: a snapshot's verification, once, after every fix (CLAUDE.md): first the preflight (the
-# rows' edits); then the gate, the debug preset's own run (presets.sh's first part: debug from empty, every suite, the
-# stacks and ctest in full; design §10, where the gate's ctest and the presets' debug ctest had run twice on the same
-# bytes); only if both pass, the reversion table (reversions.py, given the table's options) and the other presets
-# (presets.sh's second part: dev, release, sanitize, debug-switch the suites linking vm::run, fuzz and coverage) at
-# once, sharing the machine (CLAUDE.md, the second amendment of 2026-11-03: a growth failure or a limit hit while
-# sharing reruns alone before it counts; the table's catches are judged by their marks). It ends with the table's and
-# the presets' results; a table with a row unapplied, unbuilt or unrun, or a base failing, or a preset failing, is said.
-# The long fuzzes are not run here: they run on the committed bytes, after the commit, by long_fuzzes.py (CLAUDE.md,
-# the user's amendment of 2026-10-29).
+# rows' edits); then the checks, the debug and sanitize presets (presets.sh: debug from empty, every suite, the stacks
+# and ctest in full; then sanitize's), every snapshot's (CLAUDE.md, the amendment of 2026-11-04, evening). Given table
+# options, a stage's last half: the reversion table (reversions.py) starts with the checks, its second worker held
+# (`held:1`, added unless the options give one), and the checks' end hands it its slot: `join_1` made when they pass,
+# the table stopped when they fail (03-2d's time account: the slot idle while the join waited on a hand). The other
+# presets (dev, release, debug-switch the suites linking vm::run, fuzz and coverage) start once a slot of pyco-script's
+# is free, which is when the table's last two-worker column ends, and share the machine with its pass 2 (CLAUDE.md,
+# the second amendment of 2026-11-03: a growth failure or a limit hit while sharing reruns alone before it counts; the
+# table's catches are judged by their marks). It ends with the results; a table with a row unapplied, unbuilt or unrun,
+# or a base failing, or a preset failing, is said. The long fuzzes are not run here: they run on the committed bytes,
+# after the commit, by long_fuzzes.py.
 # Usage: bash tools/verification/verify.sh <scratch directory> <title> [table option...]
-#   e.g. bash tools/verification/verify.sh /tmp/s/verify "004-00's verification" rows:WD2,NA1 trial
-# The scratch directory holds verify.log, the table's trees, builds and log (table/), the presets' logs (presets/debug/
-# and presets/rest/), and the watchdog's list of logs in flight (runs_in_flight.txt).
+#   e.g. bash tools/verification/verify.sh /tmp/s/verify "005-04-2's verification" rows:A1,A2 workers:2
+#   With no table option, the checks alone: an ordinary snapshot's verification.
+# The scratch directory holds verify.log, the table's trees, builds and log (table/), the presets' logs
+# (presets/checks/ and presets/rest/), and the watchdog's list of logs in flight (runs_in_flight.txt).
 # pyco-script's heavy runs in use (AQ88): the table's running workers while its log has not ended (AQ96), and each of
 # the logs named (our other heavy runs) not yet at RUN ENDED. Arguments: the table's log, its workers, then the other
 # logs.
@@ -31,7 +34,20 @@ slots_in_use() {
     done
     echo $used
 }
-# `verify.sh self-test`: slots_in_use on logs and counts made for it; prints `verify self-test: passed` or what failed.
+# Whether the checks' log shows both presets' ctest passed and the run ended: `yes` or `no`.
+# The checks passed: both presets' ctest in full, no suite's verdict under lldb FAILED (lldb_verdict.sh, AQ118: a crash
+# under lldb writes no report to count), and the run ended.
+checks_passed() {
+    local log=$1
+    if [ "$(grep -cE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-9]+ ?$' "$log" 2>/dev/null)" = 2 ] && ! grep -qE '^[0-9-]+ [0-9:]+   [a-z-]+: FAILED' "$log" 2>/dev/null &&
+        tail -1 "$log" 2>/dev/null | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$'; then
+        echo yes
+    else
+        echo no
+    fi
+}
+# `verify.sh self-test`: slots_in_use on logs and counts made for it, and checks_passed on checks' logs made for it;
+# prints `verify self-test: passed` or what failed.
 if [ "${1:-}" = self-test ]; then
     D=$(mktemp -d)
     printf 'x\n' > $D/running; printf 'x\nRUN ENDED\n' > $D/ended
@@ -49,6 +65,19 @@ if [ "${1:-}" = self-test ]; then
     EXPECTED=2 check $D/table/reversions.log 3 $D/running
     printf 'x\nRUN ENDED\n' > $D/table/reversions.log
     EXPECTED=0 check $D/table/reversions.log 3
+    # The checks' hand-off: both ctest lines and the end pass; one ctest line, or no end, does not.
+    pass='2026-11-05 03:28:00   ctest: 100% tests passed, 0 tests failed out of 50'
+    printf '%s\n%s\n2026-11-05 03:35:20 RUN ENDED\n' "$pass" "${pass/50/52}" > $D/checks
+    [ "$(checks_passed $D/checks)" = yes ] || { echo "verify self-test: FAILED: checks with both ctest lines and RUN ENDED must pass"; failed=1; }
+    printf '%s\n2026-11-05 03:28:00   ctest: 98%% tests passed, 1 tests failed out of 52\n2026-11-05 03:35:20 RUN ENDED\n' "$pass" > $D/checks
+    [ "$(checks_passed $D/checks)" = no ] || { echo "verify self-test: FAILED: checks with a ctest failure must not pass"; failed=1; }
+    printf '%s\n%s\n' "$pass" "${pass/50/52}" > $D/checks
+    [ "$(checks_passed $D/checks)" = no ] || { echo "verify self-test: FAILED: checks with no RUN ENDED must not pass"; failed=1; }
+    # AQ118: a suite whose run under lldb stopped, both ctest lines passing, does not pass.
+    printf '2026-11-05 03:20:00   spec: FAILED (exit none, stops 1, summary 0): stop reason = EXC_BREAKPOINT\n%s\n%s\n2026-11-05 03:35:20 RUN ENDED\n' "$pass" "${pass/50/52}" > $D/checks
+    [ "$(checks_passed $D/checks)" = no ] || { echo "verify self-test: FAILED: checks with a suite's FAILED verdict must not pass"; failed=1; }
+    printf '2026-11-05 03:20:00   spec: passed: pyco-script-spec-tests: 40 cases\n%s\n%s\n2026-11-05 03:35:20 RUN ENDED\n' "$pass" "${pass/50/52}" > $D/checks
+    [ "$(checks_passed $D/checks)" = yes ] || { echo "verify self-test: FAILED: checks with a suite's passed verdict must pass"; failed=1; }
     rm -rf $D
     [ $failed = 0 ] && echo "verify self-test: passed"
     exit $failed
@@ -61,7 +90,7 @@ TOOLS=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$TOOLS/../.." && pwd)
 L=$V/verify.log
 T=$V/table/reversions.log
-P1=$V/presets/debug/presets.log
+P1=$V/presets/checks/presets.log
 P2=$V/presets/rest/presets.log
 FLIGHT=$V/runs_in_flight.txt
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $L; }
@@ -70,8 +99,9 @@ say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $L; }
 ours() {
     ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-'
 }
-mkdir -p $V/table $V/presets/debug $V/presets/rest
-say "RUN BEGINS: $TITLE: the preflight, the gate (the debug preset), then the table and the other presets at once; this log; table options: $*; crash reports (ours) before: $(ours)"
+mkdir -p $V/table $V/presets/checks $V/presets/rest
+with_table=$([ $# -gt 0 ] && echo yes || echo no)
+say "RUN BEGINS: $TITLE: the preflight, then the checks (debug and sanitize)$([ $with_table = yes ] && echo ' with the table, then the other presets'); this log; table options: ${*:-none}; crash reports (ours) before: $(ours)"
 # The preflight first, in a second (004-01b: the gate ran four minutes before a preflight that failed): the column check
 # and every row's edit applying once, by the harness's own rows file.
 mkdir -p $V/preflight
@@ -85,33 +115,52 @@ if [ $preflight -ne 0 ] || ! grep -qE '^[0-9-]+ [0-9:]+ the preflight: .*PREFLIG
     exit 1
 fi
 say "$(grep -E '^[0-9-]+ [0-9:]+ the preflight: ' $V/preflight/reversions.log | sed 's/^[0-9-]* [0-9:]* //')"
-# The gate (AQ57, design §10): the debug preset's own run, from empty, before the table, so a suite the snapshot broke
-# stops the run in minutes.
-echo $P1 > $FLIGHT
-say "the gate: the debug preset, from empty, every suite and ctest (its log presets/debug/presets.log)"
-PRESETS=debug bash $TOOLS/presets.sh $V/presets/debug "$TITLE: the debug preset, the gate" > $V/presets/debug/stdout.log 2>&1
+# The table, in a process group of its own, beside the checks, its second worker held until they end.
+if [ $with_table = yes ]; then
+    options=("$@")
+    printf '%s\n' "$@" | grep -q '^held:' || options+=("held:1")
+    printf '%s\n%s\n' $P1 $T > $FLIGHT
+    perl -e 'setpgrp(0,0); exec @ARGV' python3 -I $TOOLS/reversions.py $TREE $V/table "${options[@]}" > $V/table/main.out 2>&1 &
+    table=$!
+    say "the table begins beside the checks (pid $table, its own group): ${options[*]}"
+else
+    echo $P1 > $FLIGHT
+fi
+say "the checks: the debug preset from empty, then sanitize, every suite and ctest (presets/checks/presets.log)"
+PRESETS="debug sanitize" bash $TOOLS/presets.sh $V/presets/checks "$TITLE: the checks" > $V/presets/checks/stdout.log 2>&1
 # The presets driver stamps its lines through a process of its own, which may still be writing when it exits
 # (003-10-3-3b): wait for its last line.
 for second in $(seq 1 60); do
     tail -1 $P1 | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' && break
     sleep 1
 done
-if ! grep -qE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-9]+ ?$' $P1; then
-    say "the gate failed: $(grep -E 'build failed|configure failed|  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';'), so the table does not start"
+if [ "$(checks_passed $P1)" != yes ]; then
+    say "the checks failed: $(grep -E 'build failed|configure failed|  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')$([ $with_table = yes ] && echo ', so the table is stopped')"
+    if [ $with_table = yes ]; then
+        kill -TERM $table 2>/dev/null
+        wait $table
+    fi
     say "crash reports (ours) after: $(ours)"
+    say "THE VERIFICATION DID NOT PASS"
     say "RUN ENDED"
     : > $FLIGHT
     exit 1
 fi
-say "the gate passed: $(grep -E '  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* *//')"
-# The table and the other presets at once.
+say "the checks passed: $(grep -E '  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* *//' | tr '\n' ';')"
+if [ $with_table = no ]; then
+    say "crash reports (ours) after: $(ours)"
+    say "RUN ENDED"
+    : > $FLIGHT
+    exit 0
+fi
+# The checks' slot to the table's held worker.
+touch $V/table/join_1
+say "join_1 made: the table's second worker takes the checks' slot"
 printf '%s\n%s\n' $T $P2 > $FLIGHT
-python3 -I $TOOLS/reversions.py $TREE $V/table "$@" > $V/table/main.out 2>&1 &
-table=$!
 # The other presets start once a slot of pyco-script's is free: PRESETS_SLOTS of them (2), against the table's running
-# workers while it runs and each of PRESETS_AFTER's logs (our other heavy runs, space-separated, such as the long fuzzes on the
-# commit before) not yet at RUN ENDED. AQ88: they had waited on the long fuzzes' end at 02-1, when the table's end had
-# freed a slot two hours before.
+# workers while it runs and each of PRESETS_AFTER's logs (our other heavy runs, space-separated, such as the long fuzzes
+# on the commit before) not yet at RUN ENDED. AQ88: they had waited on the long fuzzes' end at 02-1, when the table's
+# end had freed a slot two hours before.
 workers=$(printf '%s\n' "$@" | sed -n 's/^workers://p' | tail -1)
 workers=${workers:-3}
 (
@@ -123,7 +172,7 @@ workers=${workers:-3}
         done
         say "the other presets begin: $(slots_in_use $T $workers ${PRESETS_AFTER:-}) of pyco-script's $slots slots in use"
     fi
-    PRESETS="dev release sanitize debug-switch fuzz coverage" PRESETS_GATE=1 bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets, beside the table" > $V/presets/rest/stdout.log 2>&1
+    PRESETS="dev release debug-switch fuzz coverage" PRESETS_GATE=1 bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets, beside the table" > $V/presets/rest/stdout.log 2>&1
 ) &
 presets=$!
 wait $table

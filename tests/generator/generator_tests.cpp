@@ -247,7 +247,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     census->slowest = milliseconds > census->slowest ? milliseconds : census->slowest;
 }
 
-static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory"};
+static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TRAP_NAMES) == generator::TRAP_KINDS, "a name for each trap kind");
 
 // The mix's gates over a run of the fuzz.

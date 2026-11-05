@@ -856,11 +856,13 @@ namespace pyco_script
 
         // An operation's result from its operands' states: varying if any is, unknown if any is, and otherwise what
         // core's evaluator computes, varying when it reports a trap (03: an operation that would trap runs, and traps).
+        // An overflow or fit test's is whether its operation traps (005/04 R7).
         static void _fold(_constants_t *pass, const instruction_t &row)
         {
             const function_t *function = pass->function;
             const operation_info_t &info = operation_info(row.opcode);
-            if (!info.evaluated || row.result_count != 1 || row.operand_count > 3)
+            bool tested = info.form == form_t::overflow || info.form == form_t::fits;
+            if ((!info.evaluated && !tested) || row.result_count != 1 || row.operand_count > 3)
             {
                 for (uint32_t index = 0; index < row.result_count; index++)
                 {
@@ -899,8 +901,19 @@ namespace pyco_script
                 kind = scalar_kind(function->values.data[row.first_result].type);
                 other = scalar_kind(first);
             }
+            else if (info.form == form_t::fits)
+            {
+                kind = scalar_kind(type_t{row.immediate});
+                other = scalar_kind(first);
+            }
             uint64_t result = 0;
-            if (core::evaluate(info.evaluation, kind, other, {.data = bits, .count = row.operand_count}, &result) != core::scalar_trap_t::none)
+            core::scalar_trap_t trap = core::evaluate(tested ? tested_operation(row.opcode) : info.evaluation, kind, other, {.data = bits, .count = row.operand_count}, &result);
+            if (tested)
+            {
+                _lower(pass, row.first_result, _lattice_t::constant, (trap != core::scalar_trap_t::none) == (info.form == form_t::overflow) ? 1 : 0);
+                return;
+            }
+            if (trap != core::scalar_trap_t::none)
             {
                 _lower(pass, row.first_result, _lattice_t::varying, 0);
                 return;

@@ -275,3 +275,61 @@ const hand_function_t ENUM_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {ENUM_RESULTS, 5}, .write_back_count = 0, .frame_size = 11, .constants = {}, .table = {ENUM_TABLE, 3}, .table_low = 0, .table_default = 1,
      .code = {ENUM_CODE, PYCO_SCRIPT_COUNT_OF(ENUM_CODE)}, .name_range = {}, .modes = {}, .slots = {ENUM_SLOTS, 5}, .memory_size = 104},
 };
+
+// ---- an optional program (plans/005-data 04 R5) --------------------------------------------------------------------
+//
+// Records: 0 point { int32, int32 }; 1 some { point }, its payload; 2 the optional ?point [some], its presence at 8,
+// 12 bytes; 3 holder { int32 n, ?point o }, o at 4, 16 bytes. Constants: 0 ?point present { 3, 4 }; 1 ?point empty,
+// all zero. `main() (int32, bool, bool, int32, int32)`: s0 at 0 from constant 0, its value's x loaded and its
+// presence, a bool; some s1 at 12 zeroed, its x stored; s2 at 20 made `some` from s1; s2 == s0; holder h at 32 zeroed,
+// its o addressed and made from s1, its value's x loaded; s0's value addressed, read-only, and its y loaded through
+// it: (3, true, false, 3, 4).
+
+namespace
+{
+    constexpr uint8_t OPTIONAL_INT32_BYTE = static_cast<uint8_t>(type_t::int32);
+    constexpr uint8_t OPTIONAL_BOOL_BYTE = static_cast<uint8_t>(type_t::boolean);
+
+    const uint32_t SPOT_FIELDS[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const uint32_t SOME_FIELDS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t MAYBE_FIELDS[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t BOX_FIELDS[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + 2};
+    const hand_record_t OPTIONAL_RECORDS[] = {{{SPOT_FIELDS, 2}}, {{SOME_FIELDS, 1}}, {{MAYBE_FIELDS, 1}, bytecode::record_kind_t::optional}, {{BOX_FIELDS, 2}}};
+    const uint8_t PRESENT_BYTES[] = {3, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0};
+    const uint8_t EMPTY_BYTES[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t OPTIONAL_CONSTANTS[] = {{2, {PRESENT_BYTES, 12}}, {2, {EMPTY_BYTES, 12}}};
+
+    const type_t OPTIONAL_RESULTS[] = {type_t::int32, type_t::boolean, type_t::boolean, type_t::int32, type_t::int32};
+    const bytecode::slot_t OPTIONAL_SLOTS[] = {{slot_kind_t::memory, 2, 0}, {slot_kind_t::memory, 1, 12}, {slot_kind_t::memory, 2, 20}, {slot_kind_t::memory, 3, 32}};
+    const instruction_t OPTIONAL_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 1, .b = OPTIONAL_INT32_BYTE, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 2, .b = OPTIONAL_BOOL_BYTE, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 12},
+        {.opcode = opcode_t::zero, .a = 3, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::store_frame, .a = 1, .b = OPTIONAL_INT32_BYTE, .c = 0, .d = 0, .word = 12},
+        {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 20},
+        {.opcode = opcode_t::make_case, .a = 4, .b = 3, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::equal_records, .a = 5, .b = 4, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::address_of, .a = 6, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::zero, .a = 6, .b = 0, .c = 0, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::address_field, .a = 7, .b = 6, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::make_case, .a = 7, .b = 3, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_frame, .a = 8, .b = OPTIONAL_INT32_BYTE, .c = 0, .d = 0, .word = 36},
+        {.opcode = opcode_t::address_field, .a = 9, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_through, .a = 10, .b = 9, .c = OPTIONAL_INT32_BYTE, .d = 0, .word = 4},
+        {.opcode = opcode_t::move, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 2, .b = 5, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 3, .b = 8, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 4, .b = 10, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 5, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t OPTIONAL_MEMORY = {{OPTIONAL_RECORDS, 4}, {OPTIONAL_CONSTANTS, 2}};
+const hand_function_t OPTIONAL_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {OPTIONAL_RESULTS, 5}, .write_back_count = 0, .frame_size = 11, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {OPTIONAL_CODE, PYCO_SCRIPT_COUNT_OF(OPTIONAL_CODE)}, .name_range = {}, .modes = {}, .slots = {OPTIONAL_SLOTS, 4}, .memory_size = 48},
+};

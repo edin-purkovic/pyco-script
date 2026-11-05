@@ -15,16 +15,20 @@
 // expression of typed literals written twice, for the oracle to judge as side programs of their own (R15). With
 // FEATURE_STRUCTS the root declares structs, nested and with defaults, which its functions take in each mode and
 // return, and whose fields are read, assigned, passed `&mutable` and compared (plans/005-data 01 R13). With
-// FEATURE_METHODS some of the root's functions are its structs' methods, plain and mutable, called on paths, `this`
-// and temporaries, `this` passed on in them (plans/005-data 02 R9). With FEATURE_DISTINCT the root defines distinct
-// types over its numeric types, whose values its expressions make, combine with their operators and built-in
-// functions, compare and convert back, and aliases of its scalar types, written where their targets go (02 R9). With
-// FEATURE_ENUMS the root defines enums, with payloads and without, each with a plain and a mutable method, whose values
-// its expressions make, a payload's from expressions or literals, convert to their integers and back when they have no
+// FEATURE_METHODS some of the root's functions are its structs' methods, plain and mutable, called on paths, `this` and
+// temporaries, `this` passed on in them (plans/005-data 02 R9). With FEATURE_DISTINCT the root defines distinct types
+// over its numeric types, whose values its expressions make, combine with their operators and built-in functions,
+// compare and convert back, and aliases of its scalar types, written where their targets go (02 R9). With FEATURE_ENUMS
+// the root defines enums, with payloads and without, each with a plain and a mutable method, whose values its
+// expressions make, a payload's from expressions or literals, convert to their integers and back when they have no
 // payloads, compare, take apart by `match`, a payload's fields bound in its plain method, and test by `is`, and its
 // statements hold in locals that a mutable method changes. With FEATURE_MATCH its expressions and statements `match` on
 // integers and bools, by constants and ranges, exhaustive by construction, and test them by `is` (plans/005-data 03
-// R11).
+// R11). With FEATURE_OPTIONALS its expressions make optionals of its scalars, its structs and its enums, by
+// `checked_*`, `checked_convert[T]` and wrapped ternary arms, nested at a rate, and take their values out by `??`, `?.`
+// and `must` of one sure to hold a value, or compare them; its statements take them apart by `if :=` and the `else`
+// guard, and hold them in locals a wrapping assigns and a mutable method changes through `?.`; and the root has a
+// function returning one by `try` through a deferred block, which its expressions call (plans/005-data 04 R10).
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -64,7 +68,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_DISTINCT = 1u << 22;       // the root's distinct types and aliases (02 R9)
         constexpr uint32_t FEATURE_ENUMS = 1u << 23;          // the root's enums, with payloads and without, and their methods (03 R11)
         constexpr uint32_t FEATURE_MATCH = 1u << 24;          // `match` on integers and bools, and `is` (03 R11)
-        constexpr uint32_t FEATURE_ALL = (1u << 25) - 1;
+        constexpr uint32_t FEATURE_OPTIONALS = 1u << 25;      // optionals, their forms, `checked_*` and `try` (04 R10)
+        constexpr uint32_t FEATURE_ALL = (1u << 26) - 1;
 
         struct options_t
         {
@@ -226,11 +231,23 @@ namespace pyco_script
             payload_enumeration,  // an enum with payloads defined (005/03 R9)
             case_value,           // a case with a payload built from its fields' expressions
             binding,              // a payload's field bound by a case pattern and read
+            optional_value,       // a `?T` drawn: a `checked_*`, a `checked_convert[T]`, a wrapped arm or `?T{}` (005/04 R10)
+            nested_optional,      // a `??T`'s value taken back by `??`
+            fallback,             // `a ?? b`, or a chain of them
+            optional_step,        // `?.` of a field or a plain method
+            mutable_step,         // `?.` of a mutable method on an optional local, written back whole (U4)
+            must_call,            // `must` of an optional sure to hold a value, or planted on an empty one
+            optional_comparison,  // `==` or `!=` of two optionals, or of one and `none`
+            binding_if,           // `if value := maybe`, with its `else` or `else if` at a rate
+            guard,                // `value := maybe else { ... }`, its block leaving by `break`, `continue` or `return`
+            optional_local,       // a `?T` local, assigned a `T` by its wrapping, then read by `??`
+            try_function,         // the root's function returning `?T` by `try`, through a deferred block
+            try_call,             // its call, its `none` taken back by `??`
             count,
         };
 
         constexpr uint32_t CONSTRUCT_COUNT = static_cast<uint32_t>(construct_t::count);
-        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::out_of_memory) + 1;
+        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::failure_unwrapped) + 1;
         // The IR's operations, `trap` its table's last row.
         constexpr uint32_t OPCODE_SLOTS = static_cast<uint32_t>(ir::opcode_t::trap) + 1;
 

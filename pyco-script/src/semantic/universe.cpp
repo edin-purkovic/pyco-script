@@ -47,7 +47,7 @@ namespace pyco_script
             {"mat3", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
             {"mat4", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
             // Generic types (08, 11) and the constraints (14).
-            {"optional", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::optionals, SYMBOL_TYPE},
+            {"optional", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
             {"span", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::spans, SYMBOL_TYPE},
             {"comparable", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
             {"ordered", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
@@ -63,10 +63,10 @@ namespace pyco_script
             {"wrapping_sub", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::wrapping_sub, feature_t::none, 0},
             {"wrapping_mul", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::wrapping_mul, feature_t::none, 0},
             {"wrapping_neg", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::wrapping_neg, feature_t::none, 0},
-            {"checked_add", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::optionals, 0},
-            {"checked_sub", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::optionals, 0},
-            {"checked_mul", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::optionals, 0},
-            {"checked_neg", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::optionals, 0},
+            {"checked_add", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::checked_add, feature_t::none, 0},
+            {"checked_sub", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::checked_sub, feature_t::none, 0},
+            {"checked_mul", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::checked_mul, feature_t::none, 0},
+            {"checked_neg", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::checked_neg, feature_t::none, 0},
             {"saturating_add", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::saturating_add, feature_t::none, 0},
             {"saturating_sub", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::saturating_sub, feature_t::none, 0},
             {"saturating_mul", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::saturating_mul, feature_t::none, 0},
@@ -74,13 +74,13 @@ namespace pyco_script
             {"rotate_left", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::rotate_left, feature_t::none, 0},
             {"rotate_right", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::rotate_right, feature_t::none, 0},
             // Deliberate conversions (03).
-            {"checked_convert", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::optionals, 0},
+            {"checked_convert", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::checked_convert, feature_t::none, 0},
             {"saturating_convert", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::saturating_convert, feature_t::none, 0},
             {"wrapping_convert", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::wrapping_convert, feature_t::none, 0},
             {"bit_cast", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::bit_cast, feature_t::none, 0},
             // Checks (04), and `must`, which takes an optional's or a result's value or traps (08).
             {"assert", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::assertion, feature_t::none, 0},
-            {"must", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::optionals, 0},
+            {"must", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::must, feature_t::none, 0},
         };
 
         bool _build_universe(_checker_t *checker)

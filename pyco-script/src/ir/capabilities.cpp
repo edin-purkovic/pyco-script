@@ -35,8 +35,9 @@ namespace pyco_script
             return core::text("?");
         }
 
-        // The traps that are 03's and 04's, and those of the limits a host sets on a call: V14's counts and its room.
-        constexpr uint32_t _TRAPS = TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO | TRAP_SHIFT_OUT_OF_RANGE | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_ASSERTION_FAILED;
+        // The traps that are 03's, 04's and 08's, and those of the limits a host sets on a call: V14's counts and its
+        // room.
+        constexpr uint32_t _TRAPS = TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO | TRAP_SHIFT_OUT_OF_RANGE | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED;
         constexpr uint32_t _COUNTS = TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY;
 
         struct _check_t
@@ -210,12 +211,14 @@ namespace pyco_script
             }
         }
 
-        // A struct's, and an enum's with payloads or a case's payload's too (005/03 R9).
+        // A struct's, and an enum's with payloads or a case's payload's too (005/03 R9). An optional, and its payload,
+        // is a struct's alone (005/04 R5).
         static uint32_t _type_capabilities(const program_t *program, type_t type)
         {
             if (is_structure(type))
             {
-                bool enumeration = type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind != structure_kind_t::structure;
+                const structure_t *row = type._value - TYPE_COUNT < program->structures.count ? &structure(program, type) : nullptr;
+                bool enumeration = row && row->kind != structure_kind_t::structure && row->optional._value == 0;
                 return CAPABILITY_STRUCTURES | (enumeration ? CAPABILITY_ENUMERATIONS : 0);
             }
             if (same(type, TYPE_INT64) || same(type, TYPE_UINT64))

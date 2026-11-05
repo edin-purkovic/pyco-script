@@ -148,6 +148,7 @@ pyco_script_add_module(codegen
     pyco-script/src/codegen/emission.cpp
     pyco-script/src/codegen/check.cpp
     pyco-script/src/codegen/structures.cpp
+    pyco-script/src/codegen/expansion.cpp
     pyco-script/src/codegen/codegen.cpp)
 pyco_script_add_module(api
     pyco-script/src/api/compiler.cpp

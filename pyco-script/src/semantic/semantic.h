@@ -76,6 +76,7 @@ namespace pyco_script
             structure,       // a struct (06): its one operand is its definition's symbol, so two structs are two types
             distinct,        // a distinct type (16): its definition's symbol, then its base, so two are two types (005/02 R4)
             enumeration,     // an enum (07): its definition's symbol, then its underlying integer type (005/03 R1)
+            optional,        // `?T` (08): its one operand, its value's type, so two spellings are one type (005/04 R1)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -109,8 +110,8 @@ namespace pyco_script
         // `results` type's operands are its types. A struct's one operand is its definition's symbol, which makes it
         // nominal (005/01 R1): its fields are the model's, after its symbol. A distinct type's operands are its
         // definition's symbol and its base, nominal by the symbol (005/02 R4). An enum's are its definition's symbol
-        // and its underlying integer type, nominal by the symbol (005/03 R1). M4 adds kinds, interned by their
-        // operands, not a redesign.
+        // and its underlying integer type, nominal by the symbol (005/03 R1). An optional's is its value's type,
+        // structural (005/04 R1). M4 adds kinds, interned by their operands, not a redesign.
         struct type_row_t
         {
             type_kind_t kind;
@@ -154,6 +155,10 @@ namespace pyco_script
         uint32_t enumeration_symbol(const type_table_t *table, type_t enumeration);   // its definition's symbol
         type_t enumeration_underlying(const type_table_t *table, type_t enumeration); // its cases' integer type, `int` unless it names one; TYPE_NONE for an enum with payloads
         bool has_payloads(const type_table_t *table, type_t enumeration);             // a record below the checker (005/03 R9)
+        // `?T` of `value`, interned: one type however it is spelled (005/04 R1).
+        [[nodiscard]] bool intern_optional(type_table_t *table, type_t value, type_t *optional);
+        bool is_optional(const type_table_t *table, type_t type);
+        type_t optional_value(const type_table_t *table, type_t optional); // its value's type, itself an optional for `??T`
         // The type a value is below the checker (005/02 R6, 005/03 R1): its representation, and an enum's
         // representation its underlying integer, or the enum itself when it has payloads, a record (R9). The IR's
         // builder and the API ask it of every type they lower; no checker rule does, since an enum has no integer's
@@ -237,16 +242,22 @@ namespace pyco_script
             wrapping_sub,
             wrapping_mul,
             wrapping_neg,
+            checked_add, // the checked forms, giving `?T` (03, 08; 005/04 R7)
+            checked_sub,
+            checked_mul,
+            checked_neg,
             saturating_add,
             saturating_sub,
             saturating_mul,
             saturating_neg,
             rotate_left,
             rotate_right,
-            saturating_convert, // the deliberate conversions, which take a type argument
+            checked_convert, // the deliberate conversions, which take a type argument
+            saturating_convert,
             wrapping_convert,
             bit_cast,
             assertion, // `assert` (04)
+            must,      // `must` (08), an optional's value or a trap
         };
 
         // A struct's limits (005/01 R12): its fields (E9914), and its size, below 2^31 bytes as 06 lays it out (E9915);
@@ -331,6 +342,9 @@ namespace pyco_script
             // typed operand then gives its type (03): that value in that type, by the chain's node. No node holds the
             // folded operands, so the IR builder reads them here (plans/003 06, found while building).
             core::hash_map_t<uint32_t, value_t> prefixes;
+            // A node whose `T` is wrapped into the `?T` its type records, where a `?T` is expected (08, 005/04 R2): the
+            // value's own type, `T`, by the node. A constant one records the wrapped constant as its value too.
+            core::hash_map_t<uint32_t, type_t> wraps;
         };
 
         // How a compilation ended. **Unsupported is not a catalogue code** (02 R1): the compiler stopped short of a
@@ -489,6 +503,9 @@ namespace pyco_script
         resolution_t resolution_of(const model_t *model, uint32_t file, uint32_t node);
         // A chain node's folded untyped prefix, in the chain's type; 0 when it has none.
         value_t prefix_of(const model_t *model, uint32_t file, uint32_t node);
+        // The type a wrapped node's value has before its wrapping into the optional `type_of` gives; TYPE_NONE for a
+        // node that is not wrapped.
+        type_t wrapped_of(const model_t *model, uint32_t file, uint32_t node);
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol);
         const constant_t &constant(const model_t *model, value_t value);
         // A struct value's field at `index`, a value of its own.

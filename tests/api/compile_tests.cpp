@@ -384,3 +384,77 @@ void compiling_runs_in_pycos_float_environment(test::context_t *context)
     destroy(machine);
     destroy(compiler);
 }
+
+// One way of holding `count` nested optionals of an int, `?` written `count` times: its text into `text`, its form's
+// limit and the line of E9918 one past it.
+struct _nesting_t
+{
+    const char *name;
+    const char *before; // the text before the `?`s
+    const char *after;  // and after them
+    uint32_t limit;
+    uint32_t line;
+};
+
+void nested_optionals_compile_to_their_limit(test::context_t *context)
+{
+    // plans/005-data 04 R17 (AQ115): an optional is two levels deeper than its value, its record and its `some`
+    // payload, as bytecode lays it out, so a local, a parameter, a result and an alias hold 32 nested `?` of an int (64
+    // deep), and a struct's field and an enum's payload 31 (their own levels added); one more is E9918, at the
+    // written type or at the struct or enum, never the bytecode verifier's fault. Then E9915 for an optional whose own
+    // bytes reach 2^31 though its value's don't: a value of 2^31 - 8 bytes, aligned to 8, and its presence byte.
+    static const _nesting_t FORMS[] = {
+        {"a local", "main :: function() int {\n    x := ", "int{}\n    return 0\n}\n", 32, 2},
+        {"a parameter", "take :: function(p ", "int) int {\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n", 32, 1},
+        {"a result", "make :: function() ", "int {\n    return none\n}\n\nmain :: function() int {\n    return 0\n}\n", 32, 1},
+        {"an alias", "t :: ", "int\n\nmain :: function() int {\n    x := t{}\n    return 0\n}\n", 32, 1},
+        {"a field", "s :: struct { f ", "int }\n\nmain :: function() int {\n    v := s{}\n    return 0\n}\n", 31, 1},
+        {"a payload", "e :: enum { c(f ", "int), d }\n\nmain :: function() int {\n    v := e.d\n    return 0\n}\n", 31, 1},
+    };
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    for (const _nesting_t &form : FORMS)
+    {
+        for (uint32_t count = form.limit; count <= form.limit + 1; count++)
+        {
+            static char text[1024];
+            char marks[80] = {};
+            memset(marks, '?', count);
+            snprintf(text, sizeof(text), "%s%s%s", form.before, marks, form.after);
+            compiled_t compiled = compiled_t::none;
+            program_t *program = compile_printed(compiler, text, {}, &compiled);
+            bool limited = false;
+            for (uint32_t index = 0; index < diagnostic_count(compiler); index++)
+            {
+                diagnostic_t shown = diagnostic(compiler, index);
+                limited = limited || (same_text(shown.code, "E9918") && shown.position.line == form.line);
+            }
+            bool right = count == form.limit ? compiled == compiled_t::compiled && program != nullptr && !limited : compiled == compiled_t::failed && program == nullptr && limited;
+            if (!right)
+            {
+                printf("%s of %u: compiled %u, E9918 at line %u %s\n", form.name, count, static_cast<uint32_t>(compiled), form.line, limited ? "reported" : "not reported");
+            }
+            PYCO_SCRIPT_CHECK(context, right);
+            destroy(program);
+        }
+    }
+    // s0 is 8 bytes, each later s{k} two of the one before, and `big` one of each of s0 to s27: 8 * (2^28 - 1) bytes.
+    static char text[8192];
+    size_t written = static_cast<size_t>(snprintf(text, sizeof(text), "s0 :: struct { a int64 }\n"));
+    for (uint32_t index = 1; index < 28; index++)
+    {
+        written += static_cast<size_t>(snprintf(text + written, sizeof(text) - written, "s%u :: struct { a s%u, b s%u }\n", index, index - 1, index - 1));
+    }
+    written += static_cast<size_t>(snprintf(text + written, sizeof(text) - written, "big :: struct {"));
+    for (uint32_t index = 0; index < 28; index++)
+    {
+        written += static_cast<size_t>(snprintf(text + written, sizeof(text) - written, "%s f%u s%u", index == 0 ? "" : ",", index, index));
+    }
+    snprintf(text + written, sizeof(text) - written, " }\n\nmain :: function() int {\n    x := ?big{}\n    return 0\n}\n");
+    compiled_t compiled = compiled_t::none;
+    program_t *program = compile_printed(compiler, text, {}, &compiled);
+    bool sized = diagnostic_count(compiler) == 1 && same_text(diagnostic(compiler, 0).code, "E9915") && diagnostic(compiler, 0).position.line == 32;
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::failed && program == nullptr && sized);
+    destroy(program);
+    destroy(compiler);
+}

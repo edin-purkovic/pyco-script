@@ -26,6 +26,8 @@
 
 #include "semantic.h"
 
+#include "../bytecode/bytecode.h"
+
 namespace pyco_script
 {
     namespace semantic
@@ -260,6 +262,9 @@ namespace pyco_script
             core::hash_map_t<uint32_t, uint32_t> earlier_method; // a method's symbol to its type's method before it
             core::array_t<symbol_t> definitions_path;            // the aliases and distinct types being resolved, outermost first
             symbol_t gathered_enumeration;                       // the enum whose case's value the constants' walk is gathering
+            // Each record's layout by its symbol, once containment has laid them out, so a written optional type is
+            // held to E9918 and E9915 (005/04 R17); empty before.
+            core::array_t<bytecode::layout_t> layouts;
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -353,6 +358,11 @@ namespace pyco_script
         // An enum's type, its underlying type resolved the first time it is asked (005/03 R1): E0710 for one that is no
         // integer type, which leaves the enum `int`'s; E1601 for an underlying type that names the enum.
         type_t _enumeration_type(_checker_t *checker, symbol_t enumeration);
+        // `?T` of `value`, interned (005/04 R1); the error type for an error's optional.
+        type_t _optional_type(_checker_t *checker, type_t value);
+        // A written optional type held to E9918 and E9915 once containment has laid the records out (005/04 R17),
+        // reported at `range`: TYPE_ERROR then, else the type itself. Before containment, a field's is the struct's.
+        type_t _held_optional(_checker_t *checker, type_t optional, source::range_t range);
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row);
         symbol_row_t &_row(_checker_t *checker, symbol_t symbol);
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value);
@@ -360,6 +370,8 @@ namespace pyco_script
         void _record_resolution(const _context_t &context, uint32_t node, resolution_t resolution);
         // A chain's folded untyped prefix, given its type where the chain's first typed operand meets it.
         void _record_prefix(_checker_t *checker, const _context_t &context, uint32_t chain, value_t value);
+        // A node's `T` wrapped into the `?T` recorded as its type (005/04 R2), `value` its own type.
+        void _record_wrap(_checker_t *checker, const _context_t &context, uint32_t node, type_t value);
         // The first construct beyond M3's subset decides the status; checking goes on past every one (R5).
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
         // E0202 at a name nothing declares, once per name at the module level and once per name of a body (V3); in a
@@ -452,6 +464,9 @@ namespace pyco_script
         // `T{}`'s value (06 "Default values"): a scalar's zero, and a struct's every field at its default, each field
         // resolved already; 0 for a type in error, or one of whose fields is.
         value_t _default_value(_checker_t *checker, type_t type);
+        // `none` of an optional type (08), its value all zero, then its presence false (005/04 R5, R8); 0 for an
+        // optional around a type in error.
+        value_t _none_value(_checker_t *checker, type_t optional);
 
         // ---- expressions.cpp ----------------------------------------------------------------------------------------
 
@@ -469,6 +484,15 @@ namespace pyco_script
         _operand_t _binary(_checker_t *checker, const _context_t &context, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range);
         // E0301, labelled with each side's type.
         void _different_types(_checker_t *checker, const _side_t &left, const _side_t &right, source::range_t range);
+        // What a value of `given` where `wanted` is required is: E0802 for an optional where its own value's type is
+        // wanted (08), `otherwise` for anything else.
+        diagnostics::code_t _mismatch_code(const _checker_t *checker, type_t given, type_t wanted, diagnostics::code_t otherwise);
+        // An optional where its value is needed, by an operator, a condition or a conversion (08): E0802 at its node,
+        // with its manual fix, `?? T{}`, and the error operand then; any other operand as it is.
+        _operand_t _valued(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand);
+        // Whether a ternary's or a `match`'s arm is a `none` that nothing expected gives a type: checked after the
+        // other arms, with the type they give (005/04 R2).
+        bool _defers_none(const _checker_t *checker, const _context_t &context, uint32_t arm, type_t expected);
         // E0401 at a condition that is not a `bool`, with the fix that compares an integer with zero.
         void _not_a_condition(_checker_t *checker, const _context_t &context, uint32_t part, _operand_t operand);
         // What a use of `symbol` at `node` gives as a value, `symbol` being what the name or qualified name means: a
@@ -493,8 +517,10 @@ namespace pyco_script
 
         _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
         // `T(x)` of an operand already checked (03 "Conversions"), each error at `call`: E0310 for a number to `bool`,
-        // E0304 where a constant's conversion would trap, E0309 for a float64 constant beyond float32 (C2).
-        _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call);
+        // E0304 where a constant's conversion would trap, E0309 for a float64 constant beyond float32 (C2). Given
+        // `trapped`, a constant's conversion that would trap is no error: `*trapped` is set and the operand is of
+        // `target` with no value, as `checked_convert` takes it (005/04 R7).
+        _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call, bool *trapped = nullptr);
 
         // ---- patterns.cpp -------------------------------------------------------------------------------------------
 

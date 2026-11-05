@@ -118,15 +118,34 @@ namespace pyco_script
             return layout;
         }
 
+        layout_t lay_out_optional(layout_t value, uint64_t *presence_offset)
+        {
+            const layout_t fields[] = {value, scalar_layout(type_t::uint8)};
+            uint64_t offsets[2] = {};
+            layout_t layout = lay_out({.data = fields, .count = 2}, offsets);
+            if (presence_offset)
+            {
+                *presence_offset = offsets[1];
+            }
+            return layout;
+        }
+
         void lay_out_records(const program_t *program, layout_t *layouts, uint64_t *offsets)
         {
             // Each field's layout from its type, a scalar's or an earlier record's (containment order), placed as
-            // lay_out places it; an enum's payloads each at its union's offset (plans/005-data 03 R9).
+            // lay_out places it; an enum's payloads each at its union's offset (plans/005-data 03 R9), and an
+            // optional's payload at 0 (plans/005-data 04 R5).
             uint32_t count = record_count(program);
             uint32_t at = 0;
             for (uint32_t index = 0; index < count; index++)
             {
                 record_t row = record(program, index);
+                if (row.kind == record_kind_t::optional)
+                {
+                    layouts[index] = lay_out_optional(layouts[row.fields.data[0] - RECORD_BASE], nullptr);
+                    offsets[at++] = 0;
+                    continue;
+                }
                 if (row.kind == record_kind_t::enumeration)
                 {
                     layout_t joined = {.size = 0, .alignment = 1, .depth = 0};

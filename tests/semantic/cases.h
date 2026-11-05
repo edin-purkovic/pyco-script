@@ -93,6 +93,11 @@ void matches_cover_their_subjects(pyco_script::test::context_t *context);
 void matches_claim_their_arms_flow(pyco_script::test::context_t *context);
 void is_tests_one_pattern(pyco_script::test::context_t *context);
 void payloads_are_checked(pyco_script::test::context_t *context);
+// optional_tests.cpp: optionals (plans/005-data 04, R1-R3, R6-R8, R11, R13).
+void optionals_are_types_of_their_own(pyco_script::test::context_t *context);
+void optionals_compare_and_need_their_values(pyco_script::test::context_t *context);
+void optionals_give_their_values(pyco_script::test::context_t *context);
+void an_optionals_constant_dumps(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);
@@ -111,6 +116,9 @@ void a_rename_of_many_uses_scales_linearly(pyco_script::test::context_t *context
 void rendering_scales_linearly(pyco_script::test::context_t *context);
 void struct_fields_scale_linearly(pyco_script::test::context_t *context);
 void struct_chains_scale_linearly(pyco_script::test::context_t *context);
+void fallback_chains_scale_linearly(pyco_script::test::context_t *context);
+void optional_cycles_scale_linearly(pyco_script::test::context_t *context);
+void struct_cycles_scale_linearly(pyco_script::test::context_t *context);
 void enum_cases_scale_linearly(pyco_script::test::context_t *context);
 void an_enum_past_its_limit_is_e9919(pyco_script::test::context_t *context);
 void match_arms_scale_linearly(pyco_script::test::context_t *context);

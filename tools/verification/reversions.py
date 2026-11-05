@@ -63,6 +63,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_skip  # noqa: E402
 import carry  # noqa: E402
+import processes  # noqa: E402
 
 # The options the table passes on to every worker it starts: the carry's, and `held:` and `alone`, which a worker reads
 # as the table does (AQ90: `held:` was left out, so a worker's HELD was its WORKERS and none was ever held).
@@ -180,10 +181,10 @@ def worker_self_test():
     print("reversions self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
     return 1 if failures else 0
 
-# `reversions.py self-test`: the carry's decision on entries made for it (carry.py), and the workers' options, nothing
-# built or run.
+# `reversions.py self-test`: the carry's decision on entries made for it (carry.py), the workers' options, and the
+# groups' kill and the pause file (processes.py), nothing built or run.
 if sys.argv[1:] == ["self-test"]:
-    sys.exit(carry.self_test() | worker_self_test())
+    sys.exit(carry.self_test() | worker_self_test() | processes.self_test())
 
 source, scratch = sys.argv[1], sys.argv[2]
 mode = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3].startswith(("worker:", "fuzz:", "generator:", "recorder:")) else "main"
@@ -374,7 +375,9 @@ def joined(k, phase, keys):
     return False
 
 def steady(k, phase, keys):
-    # Before a row: worker 0 goes on; another waits while the level is not 1, or until no row is left.
+    # Before a row: every worker waits while the pause file is there (AQ109); then worker 0 goes on, and another waits
+    # while the level is not 1, or until no row is left.
+    processes.wait_while_paused(scratch, say)
     waited = 0
     while k != 0 and _left(phase, keys):
         level, used = _pressure()
@@ -489,7 +492,7 @@ def suite(name, *arguments, preset="debug", growth=True, fuzzing=False, row_key=
     try:
         stdout, stderr = process.communicate(timeout=330)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        processes.kill_group(process.pid, signal.SIGKILL)
         stdout, stderr = process.communicate()
     # A run its limit ended, though it printed a line first, as the bytecode fuzz's census is (003-08-2's table).
     limited = time.time() - started >= 299 and not any(line.startswith(f"pyco-script-{name}-tests:") and "cases" in line for line in stdout.split("\n"))
@@ -802,7 +805,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_03_2.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_04_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1184,7 +1187,7 @@ def main():
         wait_for(workers)
     except SystemExit:
         for process in workers:
-            os.killpg(process.pid, signal.SIGTERM)
+            processes.kill_group(process.pid, signal.SIGTERM)
         raise
     # A worker that ended in a fault of its own leaves its rows unrun: said, with its error's last line.
     for k, process in enumerate(workers):
@@ -1216,6 +1219,7 @@ def main():
         if others:
             prepare(carry.fixed_root(scratch, "tree"), debug=False)
             for entry in others:
+                processes.wait_while_paused(scratch, say)
                 run(["cmake", "--preset", entry["preset"]])
                 failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
                 snapshot(entry["preset"])
@@ -1239,7 +1243,7 @@ def main():
         wait_for(columns)
     except SystemExit:
         for process in columns:
-            os.killpg(process.pid, signal.SIGTERM)
+            processes.kill_group(process.pid, signal.SIGTERM)
         raise
     column = {}
     for k in range(0 if nofuzz else WORKERS):
@@ -1263,7 +1267,7 @@ def main():
         wait_for(generators)
     except SystemExit:
         for process in generators:
-            os.killpg(process.pid, signal.SIGTERM)
+            processes.kill_group(process.pid, signal.SIGTERM)
         raise
     generator_column = {}
     for k in range(0 if nogenerator else WORKERS):
@@ -1302,6 +1306,7 @@ def main():
         say("THE BASE DOES NOT PASS, so pass 2 runs no row")
     else:
         for entry in second:
+            processes.wait_while_paused(scratch, say)
             loaded = load_shown()
             say(f"ROW {entry['name']} (pass 2): {run_row(entry, growth=True)}{loaded}")
         if build_row_runs("RU5"):
@@ -1447,6 +1452,7 @@ def main():
                       "the library's old namespace")
         # The rows that run on another preset alone, sanitize's and debug-switch's, each after its suite's base there.
         for entry in (entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)):
+            processes.wait_while_paused(scratch, say)
             run(["cmake", "--preset", entry["preset"]])
             failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
             snapshot(entry["preset"])

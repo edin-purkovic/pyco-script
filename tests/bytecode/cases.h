@@ -34,7 +34,7 @@ struct hand_function_t
 struct hand_record_t
 {
     pyco_script::core::view_t<const uint32_t> fields;
-    pyco_script::bytecode::record_kind_t kind = pyco_script::bytecode::record_kind_t::structure; // an enum's for its cases' payloads (005/03 C6)
+    pyco_script::bytecode::record_kind_t kind = pyco_script::bytecode::record_kind_t::structure; // an enum's for its cases' payloads (005/03 C6), an optional's for its payload (005/04 R5)
 };
 
 struct hand_constant_t
@@ -61,6 +61,11 @@ extern const hand_function_t STRUCT_FUNCTIONS[2];
 // a struct holding one, and `main`, which makes, unpacks, compares and loads tags and returns (1, 7, true, 0, 1).
 extern const hand_memory_t ENUM_MEMORY;
 extern const hand_function_t ENUM_FUNCTIONS[1];
+// The optional program of programs.cpp (plans/005-data 04 R5): an optional of a struct, its payload and a struct
+// holding one, and `main`, which copies a constant into one, loads within it, makes one, compares two, makes one in a
+// field and reads one through a read-only reference, and returns (3, true, false, 3, 4).
+extern const hand_memory_t OPTIONAL_MEMORY;
+extern const hand_function_t OPTIONAL_FUNCTIONS[1];
 // build_hand() unverified, for a program malformed on purpose, which its case says.
 bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr);
 // The program's disassembly is `expected`, printed when it is not.

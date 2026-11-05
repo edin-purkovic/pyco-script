@@ -280,7 +280,7 @@ namespace pyco_script
             _adapted_t adapted = _adapt(checker, context, node, _range(context, node), &operand, type);
             if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, type)))
             {
-                diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, node));
+                diagnostics::report(checker->diagnostics, _mismatch_code(checker, operand.type, type, code_t::e0316), _range(context, node));
             }
         }
 
@@ -783,7 +783,7 @@ namespace pyco_script
                     type_t wanted = core::at(&types, index);
                     if (!same(given, TYPE_ERROR) && !same(wanted, TYPE_ERROR) && !same(wanted, TYPE_NONE) && !same(given, wanted))
                     {
-                        diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, value));
+                        diagnostics::report(checker->diagnostics, _mismatch_code(checker, given, wanted, code_t::e0316), _range(context, value));
                         break;
                     }
                 }
@@ -985,32 +985,55 @@ namespace pyco_script
             }
         }
 
-        // `if names := value { }` (08), which binds an optional's value, or a result's success, in its block: M4's. The
-        // names are declared in error, so their uses are quiet, and the value is checked.
+        // What an `if :=` or a guard takes out (08): one optional (E0803 at the value for anything else) and a name for
+        // its value (E0515 at the names otherwise); its value's type, or the error type.
+        static type_t _taken_value(_checker_t *checker, const _context_t &context, uint32_t bindings, uint32_t value)
+        {
+            _operand_t operand = _expression(checker, context, value, TYPE_NONE);
+            if (same(operand.type, TYPE_ERROR))
+            {
+                return TYPE_ERROR;
+            }
+            if (!is_optional(&checker->model->types, operand.type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0803, _range(context, value));
+                return TYPE_ERROR;
+            }
+            if (syntax::child_count(context.tree, bindings) != 1)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0515, _range(context, bindings));
+                return TYPE_ERROR;
+            }
+            return optional_value(&checker->model->types, operand.type);
+        }
+
+        // The names an `if :=` or a guard at `node` declares, each a local as `:=` makes one (R3): assignable, of the
+        // value's type, under the shadowing ban, E0614 in a method; a `_` declares nothing.
+        static void _declare_taken(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t bindings, type_t type)
+        {
+            uint32_t define = _node(context, bindings).last_token + 1;
+            for (uint32_t index = 0; index < syntax::child_count(context.tree, bindings) && !checker->refused; index++)
+            {
+                uint32_t binding = syntax::child(context.tree, bindings, index);
+                if (_kind(context, binding) == syntax::node_kind_t::name)
+                {
+                    _declare(checker, context, binding, _local_row(context, symbol_kind_t::local, node, binding, {.type = type, .value = {0}}), define);
+                }
+            }
+        }
+
+        // `if names := value { }` (08), its `else if` too: the value of an optional bound in the block alone, a copy
+        // taken as the block begins (11).
         PYCO_SCRIPT_NOINLINE static bool _binding_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
         {
-            _unsupported(checker, feature_t::optionals, context.file, _range(context, condition));
-            _expression(checker, context, syntax::child(context.tree, condition, 1), TYPE_NONE);
+            uint32_t bindings = syntax::child(context.tree, condition, 0);
+            type_t type = _taken_value(checker, context, bindings, syntax::child(context.tree, condition, 1));
             _open_block(checker, context, block);
             if (checker->refused)
             {
                 return true;
             }
-            uint32_t bindings = syntax::child(context.tree, condition, 0);
-            for (uint32_t index = 0; index < syntax::child_count(context.tree, bindings) && !checker->refused; index++)
-            {
-                uint32_t binding = syntax::child(context.tree, bindings, index);
-                if (_kind(context, binding) != syntax::node_kind_t::name)
-                {
-                    continue;
-                }
-                core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, binding).first_token).payload};
-                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::local, .name = name, .module = context.module, .file = context.file, .node = condition, .name_node = binding, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
-                if (symbol._value != 0 && !core::find(&context.body->names, name) && (!core::insert(&context.body->names, name, symbol) || !core::push(&context.body->declared, symbol)))
-                {
-                    _refused(checker);
-                }
-            }
+            _declare_taken(checker, context, condition, bindings, type);
             bool runs = _statements(checker, context, block);
             _close_block(checker, context);
             return runs;
@@ -1521,23 +1544,20 @@ namespace pyco_script
             context.body->defers--;
         }
 
-        // `names := value else { }`, the `else` guard (08): M4's. The value is checked, then the block, where the names
-        // are not yet visible, and then the names are declared in error, so their uses are quiet.
+        // `names := value else { }`, the `else` guard (08): the value, then the block, where the names are not yet
+        // visible, which may not reach its end (E0807 at its `}`, by 003/05's flow), and then the names, visible to
+        // the end of the enclosing block. The code after it runs, on the value's path.
         PYCO_SCRIPT_NOINLINE static void _guard(_checker_t *checker, const _context_t &context, uint32_t node)
         {
-            _unsupported(checker, feature_t::optionals, context.file, _range(context, node));
             uint32_t declaration = syntax::child(context.tree, node, 0);
             uint32_t bindings = syntax::child(context.tree, declaration, 0);
-            _expression(checker, context, syntax::child(context.tree, syntax::child(context.tree, declaration, 1), 0), TYPE_NONE);
-            PYCO_SCRIPT_UNUSED(_block(checker, context, syntax::child(context.tree, node, 1)));
-            for (uint32_t index = 0; index < syntax::child_count(context.tree, bindings); index++)
+            type_t type = _taken_value(checker, context, bindings, syntax::child(context.tree, syntax::child(context.tree, declaration, 1), 0));
+            uint32_t block = syntax::child(context.tree, node, 1);
+            if (_block(checker, context, block))
             {
-                uint32_t binding = syntax::child(context.tree, bindings, index);
-                if (_kind(context, binding) == syntax::node_kind_t::name)
-                {
-                    _declare(checker, context, binding, _local_row(context, symbol_kind_t::local, declaration, binding, {.type = TYPE_ERROR, .value = {0}}), _node(context, bindings).last_token + 1);
-                }
+                diagnostics::report(checker->diagnostics, code_t::e0807, _token_range(context, _node(context, block).last_token));
             }
+            _declare_taken(checker, context, node, bindings, type);
         }
 
         // One statement, checked: whether the code after it can run. `return`, `break` and `continue` end it, as do an

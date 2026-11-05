@@ -182,7 +182,9 @@ void each_counter_is_registered_once(test::context_t *context)
 
 void the_dictionary_is_the_token_tables(test::context_t *context)
 {
-    // R18: every token the lexer spells in backquotes is a word, without them, and nothing else is.
+    // R18: every token the lexer spells in backquotes is a word, without them, and then the universe's names a stage
+    // adds (005/04 R10: `must` and the `checked_*` functions), and nothing else is.
+    const char *const NAMES[] = {"must", "checked_add", "checked_sub", "checked_mul", "checked_neg", "checked_convert"};
     uint32_t count = 0;
     const core::string_view_t *words = fuzzer::pyco_dictionary(&count);
     uint32_t spelled = 0;
@@ -202,7 +204,11 @@ void the_dictionary_is_the_token_tables(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, found);
         spelled++;
     }
-    PYCO_SCRIPT_CHECK(context, count == spelled && count > 40);
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(NAMES) && count >= PYCO_SCRIPT_COUNT_OF(NAMES); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, core::equal(words[count - PYCO_SCRIPT_COUNT_OF(NAMES) + index], core::text(NAMES[index])));
+    }
+    PYCO_SCRIPT_CHECK(context, count == spelled + PYCO_SCRIPT_COUNT_OF(NAMES) && spelled > 40);
 }
 
 void a_merge_keeps_what_adds_coverage(test::context_t *context)

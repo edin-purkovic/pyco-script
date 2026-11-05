@@ -7,6 +7,10 @@
 # Usage: python3 -I tools/verification/fuzz_run.py <preset> <suite> <case> <iterations> <limit seconds> <log> [arg...]
 import os, signal, subprocess, sys, time
 
+sys.dont_write_bytecode = True  # no __pycache__ in the tree
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import processes  # noqa: E402
+
 preset, suite, case, iterations, limit, log_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6]
 extra = sys.argv[7:]
 tree = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,7 +45,7 @@ while True:
         break
     except subprocess.TimeoutExpired:
         if time.time() - started > limit + 60:
-            os.killpg(process.pid, signal.SIGKILL)
+            processes.kill_group(process.pid, signal.SIGKILL)
             out, _ = process.communicate()
             output.append(out)
             say("past its limit: its group killed")

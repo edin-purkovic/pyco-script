@@ -347,16 +347,13 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"f :: function() {\n    name := \"ana\"\n    count := name + 1\n}\n", "strings", ""},
         {"f :: function() {\n    ready := true\n    assert(ready, \"ready\")\n}\n", "strings", ""},
         {"f :: function() {\n    items := []int{1, missing}\n}\n", "arrays", "E0202 main.pyco:2 `missing`\n"},
-        {"f :: function() {\n    nothing := ?int{}\n}\n", "optionals", ""},
+        {"f :: function() {\n    fail 1\n}\n", "results", ""},
         {"f :: function() {\n    for value in 0 ..< 10 by 2 {\n    }\n}\n", "range_steps", ""},
         {"f :: function() {\n    for &value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
         {"f :: function() {\n    for index, value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
-        {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    if value := find() {\n        return value\n    }\n    return 0\n}\n", "optionals", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() {\n    step := square\n}\n", "function_values", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int](2)\n}\n", "generics", ""},
         {"f :: function() {\n    shape :: interface { area :: function() int }\n    spot := shape\n}\n", "interfaces", "E0212 main.pyco:2 `shape`\n"},
-        {"f :: function() int {\n    count := 1\n    return count?.size\n}\n", "optionals", ""},
-        {"point :: struct { x int }\n\nf :: function() int {\n    spot := point{}\n    return spot?.size(missing)\n}\n", "optionals", "E0202 main.pyco:5 `missing`\n"},
         {"f :: function() int {\n    count := 1\n    return count[missing]\n}\n", "arrays", "E0202 main.pyco:3 `missing`\n"},
         // A type's form where a value goes is 06's E0607, M4's, and goes by its form's feature as where a type goes
         // (on 003-05-1's AK2), wherever the value stands.
@@ -364,24 +361,18 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"f :: function() {\n    items := [3]int\n}\n", "arrays", ""},
         // A map literal of type names: its parts' own errors are found (05 R9), each a type where a value goes (06).
         {"f :: function() {\n    table := [int: float]\n}\n", "maps", "E0607 main.pyco:2 `int`\nE0607 main.pyco:2 `float`\n"},
-        {"f :: function() {\n    nothing := ?int\n}\n", "optionals", ""},
         {"f :: function() {\n    step := function(int) int\n}\n", "function_values", ""},
         {"f :: function() {\n    total := uint64(1) + []int\n}\n", "arrays", ""},
         {"show :: function(value int) {\n}\n\nf :: function() {\n    show([]int)\n}\n", "arrays", ""},
         // 08's and 07's forms of 2026-10-25: an `else` guard, whose name is in error after it; `try` and `fail`, whose
         // operands are checked, `fail` ending what follows as `return` does; `must`; `result`; and `is`, whose names
         // exist in error in the block its whole `if` or `while` condition guards.
-        {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    value := find() else {\n        return missing\n    }\n    return value + other\n}\n", "optionals",
-         "E0202 main.pyco:7 `missing`\nE0202 main.pyco:9 `other`\n"},
-        {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    return try find() + missing\n}\n", "results", "E0202 main.pyco:6 `missing`\n"},
+        {"find :: function() int or int {\n    return 1\n}\n\nf :: function() int {\n    return try find() + missing\n}\n", "results", "E0202 main.pyco:6 `missing`\n"},
         {"f :: function() int {\n    fail missing\n}\n", "results", "E0202 main.pyco:2 `missing`\n"},
-        {"f :: function() int {\n    return must(1)\n}\n", "optionals", ""},
         {"f :: function() int or problem {\n    return 1\n}\n", "results", ""},
         {"f :: function() (int, int) or problem {\n    return 1, missing\n}\n", "results", "E0202 main.pyco:2 `missing`\n"},
         {"outcome :: int or problem\n\nf :: function() int {\n    return 1\n}\n", "results", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int or problem](2)\n}\n", "generics", ""},
-        {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    shape, count := find() else {\n        return 0\n    }\n    return shape + count + missing\n}\n", "optionals", "E0202 main.pyco:9 `missing`\n"},
-        {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    if _, size := find() {\n        return size + missing\n    }\n    return 0\n}\n", "optionals", "E0202 main.pyco:7 `missing`\n"},
         // The earliest construct, a body's before a later definition's.
         {"f :: function() {\n    name := \"ana\"\n}\n\npoint :: struct { x int }\n", "strings", ""},
         // A slice is 09's, after any value and as any target or argument, its bounds checked (AQ89: it ended in an

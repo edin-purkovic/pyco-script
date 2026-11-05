@@ -207,6 +207,7 @@ namespace pyco_script
             case type_kind_t::structure:
             case type_kind_t::distinct:
             case type_kind_t::enumeration:
+            case type_kind_t::optional:
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "folding is of scalar types, a distinct type's on its representation");
@@ -280,6 +281,14 @@ namespace pyco_script
                 return core::operation_t::wrapping_multiply;
             case built_in_t::wrapping_neg:
                 return core::operation_t::wrapping_negate;
+            case built_in_t::checked_add:
+                return core::operation_t::add; // its trap is `none`
+            case built_in_t::checked_sub:
+                return core::operation_t::subtract;
+            case built_in_t::checked_mul:
+                return core::operation_t::multiply;
+            case built_in_t::checked_neg:
+                return core::operation_t::negate;
             case built_in_t::saturating_add:
                 return core::operation_t::saturating_add;
             case built_in_t::saturating_sub:
@@ -292,6 +301,8 @@ namespace pyco_script
                 return core::operation_t::rotate_left;
             case built_in_t::rotate_right:
                 return core::operation_t::rotate_right;
+            case built_in_t::checked_convert:
+                return core::operation_t::convert;
             case built_in_t::saturating_convert:
                 return core::operation_t::saturating_convert;
             case built_in_t::wrapping_convert:
@@ -300,6 +311,7 @@ namespace pyco_script
                 return core::operation_t::bit_cast;
             case built_in_t::none:
             case built_in_t::assertion:
+            case built_in_t::must:
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "a scalar function");

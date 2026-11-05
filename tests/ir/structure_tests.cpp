@@ -299,6 +299,24 @@ void payloads_run_as_values(test::context_t *context)
          "main :: function() (shape, bool, bool, float, bool) {\n    r := match UNIT {\n        .circle(radius) => radius\n        .empty => -1.0\n    }\n"
          "    return UNIT, UNIT is .empty, UNIT is .circle(_), r, UNIT == shape.circle(1.5)\n}\n",
          "returned shape { 0, circle { 1.5 }, empty {} }, false, true, 1.5, true"},
+        // A payload's struct built in place (AQ111, AQ112): a literal whose field does not fold, first and second in
+        // its case and within a struct, and a call's struct and a ternary of one, copied in, never the call's result
+        // there.
+        // A declared case of a call's struct (AQ112): the declaration's slot the case's, never the call's among its
+        // values (005/04-1's generator found it with an empty struct).
+        {"a declared case of a call's struct",
+         "empty :: struct {}\npoint :: struct { x int, y int }\nholder :: enum { held(e empty), pair(n int, at point) }\n\n"
+         "make :: function() empty {\n    return empty{}\n}\n\nplace :: function(n int) point {\n    return point { .x = n, .y = 1 }\n}\n\n"
+         "main :: function() (holder, holder, holder) {\n    h := holder.held(make())\n    n := 2\n    p := holder.pair(8, place(n))\n    q := holder.pair(9, if n > 0 then place(n) else point{})\n    return h, p, q\n}\n",
+         "returned holder { 0, held { empty {} }, pair { 0, point { 0, 0 } } }, holder { 1, held { empty {} }, pair { 8, point { 2, 1 } } }, holder { 1, held { empty {} }, pair { 9, point { 2, 1 } } }"},
+        {"payloads of literals, calls and ternaries",
+         "point :: struct { x int, y int }\nwrapper :: struct { p point }\nshape :: enum { dot(at point, size int), pair(size int, at point), held(w wrapper) }\n\n"
+         "make :: function(n int) point {\n    return point { .x = n, .y = n + 1 }\n}\n\n"
+         "main :: function() (shape, shape, shape, shape, shape) {\n    n := 3\n    return shape.dot(point { .x = n, .y = 4 }, 7), shape.pair(7, point { .x = n }), shape.held(wrapper { .p = point { .x = n } }), shape.pair(7, make(n)), "
+         "shape.pair(8, if n > 0 then make(n) else point{})\n}\n",
+         "returned shape { 0, dot { point { 3, 4 }, 7 }, pair { 0, point { 0, 0 } }, held { wrapper { point { 0, 0 } } } }, shape { 1, dot { point { 0, 0 }, 0 }, pair { 7, point { 3, 0 } }, held { wrapper { point { 0, 0 } } } }, "
+         "shape { 2, dot { point { 0, 0 }, 0 }, pair { 0, point { 0, 0 } }, held { wrapper { point { 3, 0 } } } }, shape { 1, dot { point { 0, 0 }, 0 }, pair { 7, point { 3, 4 } }, held { wrapper { point { 0, 0 } } } }, "
+         "shape { 1, dot { point { 0, 0 }, 0 }, pair { 8, point { 3, 4 } }, held { wrapper { point { 0, 0 } } } }"},
     };
     for (const row_t &row : ROWS)
     {

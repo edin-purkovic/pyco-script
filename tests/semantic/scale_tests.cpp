@@ -810,6 +810,84 @@ void struct_chains_scale_linearly(test::context_t *context)
     _scales_linearly(context, "struct chains", _phase_t::check, _write_struct_chain, _struct_chain_ends_right, 10000);
 }
 
+// ---- optionals (plans/005-data 04 R13) -----------------------------------------------------------------------------
+
+static void _write_fallback_chain(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n    maybe := ?int{}\n    return maybe");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, " ?? maybe");
+    }
+    _put(written, " ?? 0\n}\n");
+    _end_part(written);
+}
+
+void fallback_chains_scale_linearly(test::context_t *context)
+{
+    // A `??` chain of 100,000 links (U6): one list, checked from its right end in a loop, so the chain costs no native
+    // stack and no walk per link.
+    _scales_linearly(context, "fallback chains", _phase_t::check, _write_fallback_chain, _compiled_clean, 100000);
+}
+
+// `s0` holds `s{count - 1}`, and each other `s{i}` holds `s{i - 1}`, each by `held` (`?` before its type for an
+// optional's): a cycle through every struct.
+static void _write_cycle(_written_t *written, uint32_t count, const char *held)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "s0 :: struct { held ");
+    _put(written, held);
+    _put(written, "s");
+    _put_number(written, count - 1);
+    _put(written, ", x int }\n");
+    for (uint32_t index = 1; index < count; index++)
+    {
+        _put(written, "s");
+        _put_number(written, index);
+        _put(written, " :: struct { held ");
+        _put(written, held);
+        _put(written, "s");
+        _put_number(written, index - 1);
+        _put(written, ", y int }\n");
+    }
+    _put(written, "\nmain :: function() int {\n    return 0\n}\n");
+    _end_part(written);
+}
+
+static void _write_struct_cycle(_written_t *written, uint32_t count)
+{
+    _write_cycle(written, count, "");
+}
+
+static void _write_optional_cycle(_written_t *written, uint32_t count)
+{
+    _write_cycle(written, count, "?");
+}
+
+// The cycle is E0603 once.
+static bool _cycle_ends_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_SCRIPT_UNUSED(count);
+    return _ends(compiled, semantic::status_t::failed, 1) && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code_t::e0603;
+}
+
+void optional_cycles_scale_linearly(test::context_t *context)
+{
+    // E0603's walk through a cycle of 10,000 structs, each holding the next through an optional (R13): containment's
+    // walk goes through an optional as through a field, on its explicit stack, once per struct.
+    _scales_linearly(context, "optional cycles", _phase_t::check, _write_optional_cycle, _cycle_ends_right, 10000);
+}
+
+void struct_cycles_scale_linearly(test::context_t *context)
+{
+    // The same cycle by value (005/01 R1): each member's fields tested against the component in constant time, by
+    // Tarjan's marks, where a scan of the component per field took 38.6 times for 8 times the structs at 10,000.
+    _scales_linearly(context, "struct cycles", _phase_t::check, _write_struct_cycle, _cycle_ends_right, 10000);
+}
+
 // ---- enums and matches (plans/005-data 03 R13) ----------------------------------------------------------------------
 
 // An enum of `count` cases, positions and every tenth an explicit value past them, and main's match of a value of it

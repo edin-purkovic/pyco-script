@@ -58,7 +58,7 @@ namespace pyco_script
         // A distinct type's conversion (16, 005/02 R4): to and from its base alone, at no cost, its value its
         // representation's; an untyped constant converted to the base first. Any other pairing is E0310, its note
         // writing the conversion through the base.
-        static _operand_t _convert_distinct(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call)
+        static _operand_t _convert_distinct(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call, bool *trapped)
         {
             const type_table_t *types = &checker->model->types;
             if (same(operand.type, target))
@@ -72,7 +72,7 @@ namespace pyco_script
             }
             if (to_distinct && is_untyped(types, operand.type))
             {
-                _operand_t based = _convert(checker, distinct_base(types, target), operand, argument, call);
+                _operand_t based = _convert(checker, distinct_base(types, target), operand, argument, call, trapped);
                 return same(based.type, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = target, .value = based.value};
             }
             if (is_distinct(types, operand.type) && same(target, distinct_base(types, operand.type)))
@@ -92,10 +92,22 @@ namespace pyco_script
             return ERROR_OPERAND;
         }
 
+        // A constant's conversion that would trap: E0304 at `call`, or, given `trapped`, no error but `*trapped` set.
+        static _operand_t _would_trap(_checker_t *checker, type_t target, source::range_t call, bool *trapped)
+        {
+            if (trapped)
+            {
+                *trapped = true;
+                return {.type = target, .value = {0}};
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0304, call);
+            return ERROR_OPERAND;
+        }
+
         // An enum's conversion (07, 005/03 R3): to an integer type, its underlying integer's, checked as that one is;
         // from an integer, `priority(n)`, a constant to its case or E0304 when no case has it, and anything else at run
         // time, trapping there (the IR's). Any other pairing, a float's, a `bool`'s or another enum's, is E0310.
-        static _operand_t _convert_enumeration(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call)
+        static _operand_t _convert_enumeration(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call, bool *trapped)
         {
             const type_table_t *types = &checker->model->types;
             if (same(operand.type, target))
@@ -109,7 +121,7 @@ namespace pyco_script
                     diagnostics::report(checker->diagnostics, code_t::e0310, call);
                     return ERROR_OPERAND;
                 }
-                return _convert(checker, target, {.type = enumeration_underlying(types, operand.type), .value = operand.value}, argument, call);
+                return _convert(checker, target, {.type = enumeration_underlying(types, operand.type), .value = operand.value}, argument, call, trapped);
             }
             bool integer = same(operand.type, TYPE_UNTYPED_INTEGER) || (!is_enumeration(types, operand.type) && is_integer(types, operand.type));
             if (!integer)
@@ -123,10 +135,10 @@ namespace pyco_script
             }
             // A constant: in the underlying type first, then the case that has it.
             type_t underlying = enumeration_underlying(types, target);
-            _operand_t based = _convert(checker, underlying, operand, argument, call);
-            if (same(based.type, TYPE_ERROR))
+            _operand_t based = _convert(checker, underlying, operand, argument, call, trapped);
+            if (same(based.type, TYPE_ERROR) || based.value._value == 0)
             {
-                return ERROR_OPERAND;
+                return same(based.type, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = target, .value = {0}};
             }
             uint64_t bits = _constant(checker, based.value).bits;
             symbol_t enumeration = {enumeration_symbol(types, target)};
@@ -139,23 +151,28 @@ namespace pyco_script
                     return {.type = target, .value = member.value};
                 }
             }
-            diagnostics::report(checker->diagnostics, code_t::e0304, call);
-            return ERROR_OPERAND;
+            return _would_trap(checker, target, call, trapped);
         }
 
-        PYCO_SCRIPT_NOINLINE _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call)
+        PYCO_SCRIPT_NOINLINE _operand_t _convert(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call, bool *trapped)
         {
             if (same(operand.type, TYPE_ERROR) || same(target, TYPE_ERROR))
             {
                 return ERROR_OPERAND;
             }
+            if (is_optional(&checker->model->types, operand.type))
+            {
+                // An optional's value is taken out first (08): E0802 at the argument.
+                diagnostics::report(checker->diagnostics, code_t::e0802, argument);
+                return ERROR_OPERAND;
+            }
             if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
             {
-                return _convert_distinct(checker, target, operand, argument, call);
+                return _convert_distinct(checker, target, operand, argument, call, trapped);
             }
             if (is_enumeration(&checker->model->types, target) || is_enumeration(&checker->model->types, operand.type))
             {
-                return _convert_enumeration(checker, target, operand, argument, call);
+                return _convert_enumeration(checker, target, operand, argument, call, trapped);
             }
             if (same(target, TYPE_BOOL))
             {
@@ -202,8 +219,7 @@ namespace pyco_script
                 }
                 if (!converted)
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e0304, call);
-                    return ERROR_OPERAND;
+                    return _would_trap(checker, target, call, trapped);
                 }
                 return {.type = target, .value = _typed_value(checker, target, bits)};
             }
@@ -224,8 +240,7 @@ namespace pyco_script
                     core::exact_integer_t truncated = {};
                     if (!core::truncate(*detail.decimal, &truncated) || !core::fits(detail.negated ? core::negate(truncated) : truncated, bit_width(&checker->model->types, target), is_signed(&checker->model->types, target), &bits))
                     {
-                        diagnostics::report(checker->diagnostics, code_t::e0304, call);
-                        return ERROR_OPERAND;
+                        return _would_trap(checker, target, call, trapped);
                     }
                     return {.type = target, .value = _typed_value(checker, target, bits)};
                 }
@@ -237,16 +252,14 @@ namespace pyco_script
                 }
                 if (_fold_convert(target, TYPE_FLOAT32, single, &bits) != core::scalar_trap_t::none)
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e0304, call);
-                    return ERROR_OPERAND;
+                    return _would_trap(checker, target, call, trapped);
                 }
                 return {.type = target, .value = _typed_value(checker, target, bits)};
             }
             // A typed constant, converted by the table, as the conversion runs (03).
             if (_fold_convert(target, constant.type, constant.bits, &bits) != core::scalar_trap_t::none)
             {
-                diagnostics::report(checker->diagnostics, code_t::e0304, call);
-                return ERROR_OPERAND;
+                return _would_trap(checker, target, call, trapped);
             }
             if (_is_finite(constant.type, constant.bits) && !_is_finite(target, bits))
             {
@@ -327,7 +340,7 @@ namespace pyco_script
             const syntax::node_t &node = _node(context, selector);
             if (syntax::kind(core::at(&context.tree->tokens.tokens, node.first_token)) == syntax::token_kind_t::question_dot)
             {
-                _unsupported(checker, feature_t::optionals, context.file, _range(context, selector));
+                diagnostics::report(checker->diagnostics, code_t::e0804, _token_range(context, node.first_token)); // a type is no optional (08)
                 return ERROR_OPERAND;
             }
             source::range_t member = _token_range(context, node.last_token);
@@ -376,6 +389,7 @@ namespace pyco_script
             {
             case built_in_t::abs:
             case built_in_t::wrapping_neg:
+            case built_in_t::checked_neg:
             case built_in_t::saturating_neg:
                 return 1;
             case built_in_t::clamp:
@@ -385,6 +399,9 @@ namespace pyco_script
             case built_in_t::wrapping_add:
             case built_in_t::wrapping_sub:
             case built_in_t::wrapping_mul:
+            case built_in_t::checked_add:
+            case built_in_t::checked_sub:
+            case built_in_t::checked_mul:
             case built_in_t::saturating_add:
             case built_in_t::saturating_sub:
             case built_in_t::saturating_mul:
@@ -392,10 +409,12 @@ namespace pyco_script
             case built_in_t::rotate_right:
                 return 2;
             case built_in_t::none:
+            case built_in_t::checked_convert:
             case built_in_t::saturating_convert:
             case built_in_t::wrapping_convert:
             case built_in_t::bit_cast:
             case built_in_t::assertion:
+            case built_in_t::must:
                 return 1;
             }
             return 1;
@@ -489,12 +508,34 @@ namespace pyco_script
                 constant = constant && operands[index].value._value != 0;
                 bits[index] = constant ? _constant(checker, operands[index].value).bits : 0;
             }
+            // A checked form gives `?T` (005/04 R7).
+            bool checked = built_in == built_in_t::checked_add || built_in == built_in_t::checked_sub || built_in == built_in_t::checked_mul || built_in == built_in_t::checked_neg;
+            type_t optional = checked ? _optional_type(checker, type) : TYPE_NONE;
+            if (checked && same(optional, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
             if (!constant)
             {
-                return {.type = type, .value = {0}};
+                return {.type = checked ? optional : type, .value = {0}};
             }
             uint64_t result = 0;
             type_t scalar = operand_representation(types, type);
+            if (checked)
+            {
+                // The exact result, or `none` where the operator would trap; an unsigned `checked_neg(a)` is
+                // `checked_sub(0, a)`, `none` but for 0 (03).
+                bool unsigned_negation = built_in == built_in_t::checked_neg && !is_signed(types, scalar);
+                const uint64_t negated[] = {0, bits[0]};
+                core::scalar_trap_t trap = unsigned_negation ? _fold_built_in(built_in_t::checked_sub, scalar, {.data = negated, .count = 2}, TYPE_NONE, &result)
+                                                             : _fold_built_in(built_in, scalar, {.data = bits, .count = arity}, TYPE_NONE, &result);
+                if (trap != core::scalar_trap_t::none)
+                {
+                    return {.type = optional, .value = _none_value(checker, optional)};
+                }
+                const value_t members[] = {_typed_value(checker, scalar, result), _typed_value(checker, TYPE_BOOL, 1)};
+                return {.type = optional, .value = _structure_value(checker, optional, {.data = members, .count = 2})};
+            }
             if (_fold_built_in(built_in, scalar, {.data = bits, .count = arity}, operand_representation(types, count_type), &result) != core::scalar_trap_t::none)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0308, call);
@@ -577,11 +618,33 @@ namespace pyco_script
         {
             source::range_t value_range = _range(context, value_node);
             uint64_t bits = 0;
+            if (built_in == built_in_t::checked_convert)
+            {
+                // `T(x)` as a `?T`, and `none` where `T(x)` would trap (03): checked as `T(x)` is, a constant's trap
+                // `none` (005/04 R7).
+                bool trapped = false;
+                _operand_t converted = _convert(checker, target, operand, value_range, call, &trapped);
+                type_t optional = same(converted.type, TYPE_ERROR) ? TYPE_ERROR : _optional_type(checker, target);
+                if (same(optional, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
+                if (trapped)
+                {
+                    return {.type = optional, .value = _none_value(checker, optional)};
+                }
+                if (converted.value._value == 0)
+                {
+                    return {.type = optional, .value = {0}};
+                }
+                const value_t members[] = {converted.value, _typed_value(checker, TYPE_BOOL, 1)};
+                return {.type = optional, .value = _structure_value(checker, optional, {.data = members, .count = 2})};
+            }
             // A distinct type at either end converts only where `T(x)` would: to or from its base, at no cost, any
             // other pairing E0310 (005/02 R4).
             if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
             {
-                return _convert_distinct(checker, target, operand, value_range, call);
+                return _convert_distinct(checker, target, operand, value_range, call, nullptr);
             }
             if (is_enumeration(&checker->model->types, target) || is_enumeration(&checker->model->types, operand.type))
             {
@@ -692,9 +755,9 @@ namespace pyco_script
 
         // E0506 at an argument, labelled at its parameter with the type it takes, as its type node writes it: an alias
         // by its own name (005/02 R5).
-        static void _wrong_argument(_checker_t *checker, symbol_t function, uint32_t index, type_t type, source::range_t argument)
+        static void _wrong_argument(_checker_t *checker, symbol_t function, uint32_t index, type_t type, type_t given, source::range_t argument)
         {
-            diagnostics::report(checker->diagnostics, code_t::e0506, argument);
+            diagnostics::report(checker->diagnostics, _mismatch_code(checker, given, type, code_t::e0506), argument);
             const symbol_row_t &row = _row(checker, function);
             _context_t defined = _context(checker, row.file);
             // A method's parameters follow its type's name and its own, and its receiver, parameter 0, is none of them;
@@ -745,7 +808,7 @@ namespace pyco_script
             }
             if (adapted == _adapted_t::mismatch || !same(operand.type, type))
             {
-                _wrong_argument(checker, function, index, type, _range(context, inner));
+                _wrong_argument(checker, function, index, type, operand.type, _range(context, inner));
                 return false;
             }
             if (folded)
@@ -961,7 +1024,7 @@ namespace pyco_script
             }
             if (!same(passed, type))
             {
-                _wrong_argument(checker, function, index, type, _range(context, inner));
+                _wrong_argument(checker, function, index, type, passed, _range(context, inner));
                 return false;
             }
             _record(context, inner, passed, {0});
@@ -1087,6 +1150,47 @@ namespace pyco_script
             return {.type = _no_results(checker), .value = {0}};
         }
 
+        // `must(maybe)` and `must(maybe, message)` (08): an optional's value, E0804 for anything else, and a trap at
+        // run time when there is none; the message a `string`, M4's, as `assert`'s is. Constant when its optional is a
+        // present constant.
+        PYCO_SCRIPT_NOINLINE static _operand_t _must(_checker_t *checker, const _context_t &context, uint32_t arguments, source::range_t call)
+        {
+            _record_resolution(context, arguments, resolution_t::built_in_call);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            if (count < 1 || count > 2)
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, index), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            _operand_t operand = _argument(checker, context, syntax::child(context.tree, arguments, 0), TYPE_NONE);
+            if (count == 2)
+            {
+                // A string, which no scalar is: a string literal ends the compilation `unsupported` in its own check.
+                uint32_t message = syntax::child(context.tree, arguments, 1);
+                _operand_t text = _argument(checker, context, message, TYPE_NONE);
+                if (!same(text.type, TYPE_ERROR))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, message));
+                }
+            }
+            if (same(operand.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            const type_table_t *types = &checker->model->types;
+            if (!is_optional(types, operand.type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0804, call);
+                return ERROR_OPERAND;
+            }
+            bool present = operand.value._value != 0 && constant(checker->model, member(checker->model, operand.value, 1)).bits != 0;
+            return {.type = optional_value(types, operand.type), .value = present ? member(checker->model, operand.value, 0) : value_t{0}};
+        }
+
         // ---- postfix chains -----------------------------------------------------------------------------------------
 
         static source::range_t _through(const _context_t &context, uint32_t node, uint32_t suffix)
@@ -1196,7 +1300,8 @@ namespace pyco_script
             const syntax::node_t &selector = _node(context, first_suffix);
             if (syntax::kind(core::at(&context.tree->tokens.tokens, selector.first_token)) == syntax::token_kind_t::question_dot)
             {
-                _unsupported(checker, feature_t::optionals, context.file, _range(context, first_suffix));
+                diagnostics::report(checker->diagnostics, code_t::e0804, _token_range(context, selector.first_token)); // a type is no optional (08)
+                _suffix_parts(checker, context, node, callee + 1);
                 return ERROR_OPERAND;
             }
             const type_table_t *types = &checker->model->types;
@@ -1286,7 +1391,7 @@ namespace pyco_script
                 _unsupported(checker, feature, context.file, _through(context, node, callee));
                 return ERROR_OPERAND;
             }
-            if (built_in == built_in_t::saturating_convert || built_in == built_in_t::wrapping_convert || built_in == built_in_t::bit_cast)
+            if (built_in == built_in_t::checked_convert || built_in == built_in_t::saturating_convert || built_in == built_in_t::wrapping_convert || built_in == built_in_t::bit_cast)
             {
                 if (suffix_kind != syntax::node_kind_t::bracket || count < callee + 2 || _kind(context, syntax::child(context.tree, node, callee + 1)) != syntax::node_kind_t::arguments)
                 {
@@ -1312,6 +1417,11 @@ namespace pyco_script
                 }
                 *next = callee + 1;
                 return _assertion(checker, context, first_suffix, _through(context, node, callee));
+            }
+            if (built_in == built_in_t::must)
+            {
+                *next = callee + 1;
+                return _must(checker, context, first_suffix, _through(context, node, callee));
             }
             *next = callee + 1;
             return _built_in_call(checker, context, built_in, first_suffix, _through(context, node, callee));
@@ -1400,6 +1510,103 @@ namespace pyco_script
             return result;
         }
 
+        // A plain `.` on an optional (08): `.unwrap()` is E0805, its machine fix `must(...)` around what it unwraps;
+        // anything else E0802 at the optional, whose value is taken out first. The suffixes after it are checked.
+        PYCO_SCRIPT_NOINLINE static void _optional_member(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name)
+        {
+            source::range_t prefix = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
+            bool unwrap = called && core::equal(core::text_of(checker->interner, name), core::text("unwrap")) && syntax::child_count(context.tree, syntax::child(context.tree, node, index + 1)) == 0;
+            if (unwrap)
+            {
+                source::range_t written = _span(_range(context, syntax::child(context.tree, node, index)), _range(context, syntax::child(context.tree, node, index + 1)));
+                diagnostics::report(checker->diagnostics, code_t::e0805, written);
+                core::string_builder_t *fixed = _scratch(checker);
+                if (!core::append(fixed, core::text("must(")) || !core::append(fixed, _text(checker, prefix)) || !core::append(fixed, core::text(")")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write `must`"));
+                diagnostics::edit(checker->diagnostics, _span(prefix, written), core::view(fixed));
+            }
+            else
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0802, prefix);
+            }
+            _suffix_parts(checker, context, node, index + 1);
+        }
+
+        // `maybe?.field` and `maybe?.method()` (08): on an optional alone, E0804 at the `?.` otherwise; its own step,
+        // its value's field read or method called, the result an optional of its type, kept at one level, so a method
+        // giving `?int` gives `?int`. A method that returns nothing is a statement's (E0514 as a value), and one
+        // returning several is E0514 here, having no one value to wrap. A constant's empty optional gives `none`.
+        PYCO_SCRIPT_NOINLINE static _operand_t _optional_step(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, _operand_t value)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t suffix = syntax::child(context.tree, node, index);
+            uint32_t count = syntax::child_count(context.tree, node);
+            bool called = index + 1 < count && _kind(context, syntax::child(context.tree, node, index + 1)) == syntax::node_kind_t::arguments;
+            if (!is_optional(types, value.type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0804, _token_range(context, _node(context, suffix).first_token));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            bool known = value.value._value != 0;
+            bool present = known && constant(checker->model, member(checker->model, value.value, 1)).bits != 0;
+            _operand_t inner = {.type = optional_value(types, value.type), .value = present ? member(checker->model, value.value, 0) : value_t{0}};
+            core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, suffix).last_token).payload};
+            symbol_t found = _type_member(checker, inner.type, name);
+            _operand_t result = ERROR_OPERAND;
+            if (found._value != 0 && _row(checker, found).kind == symbol_kind_t::method)
+            {
+                if (!called)
+                {
+                    _unsupported(checker, feature_t::function_values, context.file, _range(context, suffix)); // a method as a value (12)
+                    _suffix_parts(checker, context, node, index + 1);
+                    return ERROR_OPERAND;
+                }
+                if (index >= 2 && _kind(context, syntax::child(context.tree, node, index - 1)) == syntax::node_kind_t::arguments)
+                {
+                    _record(context, syntax::child(context.tree, node, index - 1), value.type, value.value);
+                }
+                result = _method_call(checker, context, node, index, found);
+            }
+            else
+            {
+                result = _field_read(checker, context, suffix, inner);
+            }
+            if (same(result.type, TYPE_ERROR))
+            {
+                _suffix_parts(checker, context, node, index + (called ? 2 : 1));
+                return ERROR_OPERAND;
+            }
+            if (_is_results(checker, result.type))
+            {
+                if (result_count(types, result.type) == 0)
+                {
+                    return result;
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0514, _through(context, node, index + 1));
+                return ERROR_OPERAND;
+            }
+            type_t type = is_optional(types, result.type) ? result.type : _optional_type(checker, result.type);
+            value_t folded = {0};
+            if (known && !present)
+            {
+                folded = _none_value(checker, type);
+            }
+            else if (result.value._value != 0)
+            {
+                const value_t members[] = {result.value, _typed_value(checker, TYPE_BOOL, 1)};
+                folded = is_optional(types, result.type) ? result.value : _structure_value(checker, type, {.data = members, .count = 2});
+            }
+            if (!called)
+            {
+                _record(context, suffix, type, folded);
+            }
+            return {.type = type, .value = folded};
+        }
+
         // What follows a value, from suffix `next` on: a struct's fields and methods, and nothing of a scalar's, which
         // has no fields, methods or elements and is not a function.
         PYCO_SCRIPT_NOINLINE static _operand_t _value_suffixes(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t next, _operand_t value)
@@ -1415,16 +1622,21 @@ namespace pyco_script
                     return ERROR_OPERAND;
                 case syntax::node_kind_t::selector:
                 {
-                    // A field (06), or a method when it is called; `?.` is 08's.
+                    // A field (06), or a method when it is called; `?.`'s on an optional (08).
                     bool optional = syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::question_dot;
                     bool called = index + 1 < count && _kind(context, syntax::child(context.tree, node, index + 1)) == syntax::node_kind_t::arguments;
                     if (optional)
                     {
-                        _unsupported(checker, feature_t::optionals, context.file, _range(context, suffix));
-                        _suffix_parts(checker, context, node, index + 1);
-                        return ERROR_OPERAND;
+                        value = _optional_step(checker, context, node, index, value);
+                        index += called ? 1 : 0; // its arguments
+                        break;
                     }
                     core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, suffix).last_token).payload};
+                    if (is_optional(&checker->model->types, value.type))
+                    {
+                        _optional_member(checker, context, node, index, called, name);
+                        return ERROR_OPERAND;
+                    }
                     symbol_t member = _type_member(checker, value.type, name);
                     if (member._value != 0 && _row(checker, member).kind == symbol_kind_t::method)
                     {

@@ -59,6 +59,36 @@ void enum_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     }
 }
 
+void optional_programs_run_as_the_evaluator_runs_them(test::context_t *context)
+{
+    // plans/005-data 04 R5, R6: the bytecode suite's optional program, a constant copied into one, a load of its value
+    // and of its presence, `some` made from a payload and into a struct's field through its reference, two compared
+    // by presence and value, and a load through a read-only reference into one's value: (3, true, false, 3, 4), the
+    // evaluator's and the VM's alike.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, OPTIONAL_FUNCTIONS, 1, debug == 1, &program, &OPTIONAL_MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, debug == 1 ? "the optional program with debug info" : "the optional program"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+        const uint64_t expected[] = {3, 1, 0, 3, 4};
+        bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 5;
+        for (uint32_t index = 0; index < 5 && returned; index++)
+        {
+            returned = outcome.results.data[index] == expected[index];
+        }
+        if (!returned)
+        {
+            printf("the optional program: ran %u, trap %u, %u results, broken %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count, static_cast<uint32_t>(outcome.broken));
+        }
+        PYCO_SCRIPT_CHECK(context, returned);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
+}
+
 void deep_records_compare_as_the_evaluator_compares_them(test::context_t *context)
 {
     // R8 and R21: records nested 64 deep, the first a float32 and a float64, each other holding the one before, so no

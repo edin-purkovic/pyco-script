@@ -1,7 +1,9 @@
 // tests/fuzzer/dictionary.cpp - Pyco Script's words for the source target (fuzzer.h, plans/003 10 R18): every token the
 // lexer's table (pyco-script/src/syntax/tokens.inc) spells in backquotes, a keyword, an operator or a piece of
 // punctuation, without the backquotes. The table is read through its own macro, so a token the table gains is a word
-// here, and the fuzzer suite's case holds the words to the syntax module's `token_spelling` of every kind.
+// here, and the fuzzer suite's case holds the words to the syntax module's `token_spelling` of every kind. Then the
+// universe's names no token spells that a stage's forms rest on: `must` and the `checked_*` functions, which give an
+// optional (plans/005-data 04 R10; `none`, `??`, `?.`, `?`, `try`, `fail` and `or` are tokens).
 
 #include "fuzzer.h"
 
@@ -17,7 +19,9 @@ namespace pyco_script
 #undef PYCO_SCRIPT_TOKEN
             };
 
-            core::string_view_t _words[PYCO_SCRIPT_COUNT_OF(_SPELLINGS)];
+            const char *const _NAMES[] = {"must", "checked_add", "checked_sub", "checked_mul", "checked_neg", "checked_convert"};
+
+            core::string_view_t _words[PYCO_SCRIPT_COUNT_OF(_SPELLINGS) + PYCO_SCRIPT_COUNT_OF(_NAMES)];
             uint32_t _word_count = 0;
             bool _made = false;
         } // namespace
@@ -33,6 +37,10 @@ namespace pyco_script
                     {
                         _words[_word_count++] = {.data = spelling.data + 1, .length = spelling.length - 2};
                     }
+                }
+                for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_NAMES); index++)
+                {
+                    _words[_word_count++] = core::text(_NAMES[index]);
                 }
                 _made = true;
             }

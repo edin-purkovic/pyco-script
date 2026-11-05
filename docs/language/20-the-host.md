@@ -543,6 +543,7 @@ A type is **shareable** when it is made only of the kinds below other than spans
 | An enum without payloads | Its underlying integer type, `int` unless the enum names another ([07](07-enums-and-match.md#enums-without-payloads)). A value read from host memory that no case has traps with `conversion_out_of_range` where it is read, so a `match` never meets a case that does not exist |
 | An enum with payloads | A C struct of a `uint32` tag, the case's position from 0, and a union of each case's payload laid out as a struct |
 | `?T` | `struct { T value; uint8 present; }`, laid out by C's rules |
+| `T or E` | As an enum with payloads of two cases ([08](08-optionals-and-results.md#results)): `ok`, its success values laid out as a struct, then `failed`, its error |
 | A struct | C's layout of its fields ([06](06-structs-and-methods.md#struct-definitions)) |
 | `[N]T` | `N` elements inline, as a C array |
 | A string, an array, a map | One opaque value the size and alignment of a pointer. A host reads and builds them only through the API, never by layout. All zero bits are the empty value: `""`, `[]T{}`, the empty map |

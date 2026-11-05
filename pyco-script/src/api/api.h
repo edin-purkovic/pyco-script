@@ -75,7 +75,7 @@ namespace pyco_script
         static_assert(static_cast<uint32_t>(parameter_mode_t::mutable_reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::mutable_reference) &&
                           static_cast<uint32_t>(parameter_mode_t::reference) == static_cast<uint32_t>(bytecode::parameter_mode_t::reference),
                       "the header's modes numbered as the block's");
-        static_assert(static_cast<uint32_t>(trap_kind_t::out_of_memory) == static_cast<uint32_t>(bytecode::trap_t::out_of_memory) && static_cast<uint32_t>(trap_kind_t::out_of_memory) + 1 == bytecode::TRAP_COUNT,
+        static_assert(static_cast<uint32_t>(trap_kind_t::failure_unwrapped) == static_cast<uint32_t>(bytecode::trap_t::failure_unwrapped) && static_cast<uint32_t>(trap_kind_t::failure_unwrapped) + 1 == bytecode::TRAP_COUNT,
                       "the header's trap kinds numbered as the bytecode's");
 
         inline value_type_t value_type(bytecode::type_t type)

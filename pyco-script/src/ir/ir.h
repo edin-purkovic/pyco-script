@@ -131,6 +131,10 @@ namespace pyco_script
             copy_constant, // one access to a struct; the immediate is the program's constant of its type
             zero,          // one access to a struct, every scalar of it made zero (005/01 R18)
             compare,       // two accesses of one struct type; a bool
+            make_case,     // an access to an enum slot, written whole, then one to the case's payload slot, an empty one's
+                           // too, as bytecode's row names the case by it (005/03 R9, C6); the immediate is the case
+            unpack_case,   // an access to a payload slot, written whole, then one to an enum slot; the immediate is the
+                           // case, whose payload it copies when the tag is that case, and zeros otherwise
         };
 
         // What an operation's value operands may be.
@@ -356,16 +360,28 @@ namespace pyco_script
         void _empty_body(function_t *function, const allocator_t *allocator, uint64_t map_seed);
         void _destroy_body(function_t *function);
 
-        // A program's struct (005/01 R3): its definition's symbol, for its name and its module's, and its fields'
-        // types from `first_field` on in the program's `fields`, each with the number of scalars before it in
-        // `field_leaves`, so a struct is `leaves` scalars in field order however it nests: how the interpreter holds
-        // it, by field index, never the runtime's bytes.
+        // What a program's struct row is (005/03 R9): a struct; a case's payload, a struct of the case's fields; or an
+        // enum with payloads, whose fields are its tag, a uint32, and then each case's payload in case order, every
+        // case's apart, so the interpreter never overlaps them and a VM that reads a stale byte of the union differs
+        // from it. Only `make_case`, `unpack_case`, the tag's `load` at [0] and an enum's whole writes reach one.
+        enum class structure_kind_t : uint32_t
+        {
+            structure = 0,
+            payload,
+            enumeration,
+        };
+
+        // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
+        // case's), and its fields' types from `first_field` on in the program's `fields`, each with the number of
+        // scalars before it in `field_leaves`, so a struct is `leaves` scalars in field order however it nests: how the
+        // interpreter holds it, by field index, never the runtime's bytes.
         struct structure_t
         {
             semantic::symbol_t symbol;
             uint32_t first_field;
             uint32_t field_count;
             uint32_t leaves;
+            structure_kind_t kind;
         };
 
         // A struct constant a `copy_constant` reads: its type, and its scalars in field order from `first_leaf` on in
@@ -494,13 +510,13 @@ namespace pyco_script
         constexpr uint32_t CAPABILITY_COUNTS = 1u << 3;     // V14's counts: a step, and a call's budget, depth and room
         constexpr uint32_t CAPABILITY_RECURSION = 1u << 4;  // a call in a cycle of the call graph
         constexpr uint32_t CAPABILITY_EXITS = 1u << 5;      // an exit R2's merge-block model has no form for
-        constexpr uint32_t CAPABILITY_STRUCTURES = 1u << 6; // a struct: a slot, or a type of the signature (005/01 R3)
-        constexpr uint32_t CAPABILITY_COUNT = 7;
+        constexpr uint32_t CAPABILITY_STRUCTURES = 1u << 6;   // a struct: a slot, or a type of the signature (005/01 R3)
+        constexpr uint32_t CAPABILITY_ENUMERATIONS = 1u << 7; // an enum with payloads: a slot of one or of a payload (005/03 R9)
+        constexpr uint32_t CAPABILITY_COUNT = 8;
         // Bytecode, the one target built, declares every capability, structs' since stage 01's compiler (005/01 R20's
-        // 01-3): a struct's slots are frame memory and references (R17, R19, R22).
+        // 01-3): a struct's slots are frame memory and references (R17, R19, R22); an enum with payloads' since 03-2's
+        // (005/03 R9), its record of its cases' payloads, made and unpacked by `make_case` and `unpack_case`.
         constexpr uint32_t CAPABILITIES_BYTECODE = (1u << CAPABILITY_COUNT) - 1;
-        // The feature of the checker's a capability a target lacks stands for: structs' for structs, none for M3's.
-        semantic::feature_t capability_feature(uint32_t capability);
 
         core::string_view_t capability_name(uint32_t capability); // one CAPABILITY_* bit, as a message names it: "float64"
 

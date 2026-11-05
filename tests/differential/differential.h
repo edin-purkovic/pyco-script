@@ -92,8 +92,9 @@ namespace pyco_script
         bool same(const evaluator::outcome_t *bytecode, vm::ran_t ran, const vm::context_t *context, const uint64_t *results, core::string_builder_t *difference);
 
         // A struct's scalars in field order from its bytes, laid out by its record in `program`, appended to `leaves`,
-        // each its field's canonical bits, as the IR's interpreter holds them: the records' walk on a stack of
-        // RECORD_DEPTH_MAXIMUM levels (R21, K3). False when the allocator refused.
+        // each its field's canonical bits, as the IR's interpreter holds them: an enum's tag and then every case's
+        // payload, all but its tag's case zero (005/03 R9); the records' walk on a stack of RECORD_DEPTH_MAXIMUM levels
+        // (R21, K3). False when the allocator refused.
         [[nodiscard]] bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves);
         // The entry's arguments as a host gives them when it passes none: a zero for each of its bytecode parameters,
         // a struct parameter's or result's address among them, which the runs replace with an area of their own (01-3,

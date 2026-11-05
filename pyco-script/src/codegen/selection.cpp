@@ -260,7 +260,8 @@ namespace pyco_script
                 selection.shape = _shape_t::fused;
                 return selection;
             }
-            if (info.form == ir::form_t::load || info.form == ir::form_t::store || info.form == ir::form_t::copy || info.form == ir::form_t::copy_constant || info.form == ir::form_t::zero || info.form == ir::form_t::compare)
+            if (info.form == ir::form_t::load || info.form == ir::form_t::store || info.form == ir::form_t::copy || info.form == ir::form_t::copy_constant || info.form == ir::form_t::zero || info.form == ir::form_t::compare ||
+                info.form == ir::form_t::make_case || info.form == ir::form_t::unpack_case)
             {
                 selection.shape = _shape_t::memory;
                 return selection;

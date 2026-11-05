@@ -223,10 +223,15 @@ namespace pyco_script
             return {_operand(table, enumeration, 1)};
         }
 
+        bool has_payloads(const type_table_t *table, type_t enumeration)
+        {
+            return same(enumeration_underlying(table, enumeration), TYPE_NONE);
+        }
+
         type_t lowered(const type_table_t *table, type_t type)
         {
             type = representation(table, type);
-            return is_enumeration(table, type) ? enumeration_underlying(table, type) : type;
+            return is_enumeration(table, type) && !has_payloads(table, type) ? enumeration_underlying(table, type) : type;
         }
 
         type_t operand_representation(const type_table_t *table, type_t type)

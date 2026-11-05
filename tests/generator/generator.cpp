@@ -119,7 +119,7 @@ namespace pyco_script
                                                        "structs", "struct values", "struct results", "field reads", "field writes", "copies changed", "struct comparisons", "field references", "NaN fields",
                                                        "methods", "mutable methods", "method calls", "mutable method calls", "distinct types", "aliases", "alias uses", "distinct conversions",
                                                        "distinct operations", "enums", "enum conversions", "enum comparisons", "enum method calls", "enum mutable method calls", "match expressions",
-                                                       "match statements", "match ranges", "matches by whole ranges", "is tests"};
+                                                       "match statements", "match ranges", "matches by whole ranges", "is tests", "enums with payloads", "case values", "bindings"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -205,8 +205,10 @@ namespace pyco_script
         };
 
         // An enum of the root, with FEATURE_ENUMS (005/03 R11): its name's number, its underlying integer type, and its
-        // cases, each with its name's number and its value, a position or one above every position.
+        // cases, each with its name's number and its value, a position or one above every position. One with payloads
+        // has none of those but its cases' fields, each a scalar, and its `weight`'s type, `int`, as its underlying.
         constexpr uint32_t _CASES_MOST = 6;
+        constexpr uint32_t _PAYLOAD_FIELDS_MOST = 3;
 
         struct _enumeration_t
         {
@@ -215,6 +217,9 @@ namespace pyco_script
             uint32_t case_count;
             uint32_t cases[_CASES_MOST];
             uint64_t values[_CASES_MOST];
+            bool payloads;
+            uint32_t field_counts[_CASES_MOST];
+            type_t fields[_CASES_MOST][_PAYLOAD_FIELDS_MOST];
         };
 
         // A module constant: untyped, an integer from 0 to 100 or a float, adapting to the operand beside it.
@@ -1388,10 +1393,29 @@ namespace pyco_script
             return _has(state, FEATURE_MATCH) && state->twin == _twin_mode_t::none;
         }
 
+        // A case, `e.c`, its payload literals when it has one, `e.c(1, true)`: a constant (005/03 R3).
         static void _write_case(_state_t *state, const _enumeration_t &enumeration, uint32_t index)
         {
             _write_name(state, "e_", enumeration.number);
             _write_name(state, ".c_", enumeration.cases[index]);
+            for (uint32_t field = 0; field < enumeration.field_counts[index]; field++)
+            {
+                _write(state, field == 0 ? "(" : ", ");
+                _literal(state, enumeration.fields[index][field]);
+                _write(state, field + 1 == enumeration.field_counts[index] ? ")" : "");
+            }
+        }
+
+        // A case's pattern, `.c` or `.c(_, _)`, binding nothing.
+        static void _write_pattern(_state_t *state, const _enumeration_t &enumeration, uint32_t index)
+        {
+            _write(state, ".");
+            _write_name(state, "c_", enumeration.cases[index]);
+            for (uint32_t field = 0; field < enumeration.field_counts[index]; field++)
+            {
+                _write(state, field == 0 ? "(_" : ", _");
+                _write(state, field + 1 == enumeration.field_counts[index] ? ")" : "");
+            }
         }
 
         // The first `count` of `0 .. count - 1` in a drawn order, into `order`.
@@ -1442,7 +1466,8 @@ namespace pyco_script
         // `match (subject) { ... }` (07): over one of the root's enums, every case in a drawn order or some of them
         // then `_`; over a `bool`, both values or one then `_`; over an integer type, a few of its small values and
         // ranges then `_`, or a byte type's whole range by two ranges. Exhaustive by construction, and no arm covers
-        // another's values, so no program meets E0704 or W0701. Whether it varies.
+        // another's values, so no program meets E0704 or W0701. Whether it varies: never when its subject does not,
+        // since the checker folds a match on a constant to its arm when that arm is constant, whatever the others hold.
         static bool _match(_state_t *state, const _arm_t &arm, uint32_t depth)
         {
             uint32_t kind = _enums_here(state) && _below(state, 3) == 0 ? 0 : 1 + _below(state, 2); // an enum, a bool, an integer
@@ -1450,6 +1475,7 @@ namespace pyco_script
             uint32_t enumeration = kind == 0 ? _below(state, state->enumerations.count) : 0;
             _write(state, "match (");
             bool varying = kind == 0 ? _enum_value(state, enumeration, depth) : _expression(state, subject, depth);
+            bool subject_varies = varying;
             _write(state, ") {");
             state->indent++;
             if (kind == 0)
@@ -1461,8 +1487,7 @@ namespace pyco_script
                 for (uint32_t index = 0; index < listed; index++)
                 {
                     _arm_line(state);
-                    _write(state, ".");
-                    _write_name(state, "c_", enumerated.cases[order[index]]);
+                    _write_pattern(state, enumerated, order[index]);
                     varying = _arm_result(state, arm) || varying;
                 }
                 if (listed < enumerated.case_count)
@@ -1523,7 +1548,7 @@ namespace pyco_script
             state->indent--;
             _arm_line(state);
             _write(state, "}");
-            return varying;
+            return subject_varies && varying;
         }
 
         // `value is pattern` (07): a case of an enum value, a value or a range of an integer, or a `bool`'s value.
@@ -1536,8 +1561,8 @@ namespace pyco_script
                 uint32_t enumeration = _below(state, state->enumerations.count);
                 const _enumeration_t enumerated = state->enumerations.data[enumeration];
                 varying = _enum_value(state, enumeration, depth);
-                _write(state, " is .");
-                _write_name(state, "c_", enumerated.cases[_below(state, enumerated.case_count)]);
+                _write(state, " is ");
+                _write_pattern(state, enumerated, _below(state, enumerated.case_count));
             }
             else
             {
@@ -1551,13 +1576,28 @@ namespace pyco_script
         }
 
         // A value of the root's enum `enumeration` (07): a case; its integer converted back, `e(U(value))`, which the
-        // run checks against the cases' values; a match on an integer giving cases; or a ternary of two. Whether it
-        // varies.
+        // run checks against the cases' values, for one without payloads; a case of one with them built from
+        // expressions of its fields' types (005/03 R9); a match on an integer giving cases; or a ternary of two.
+        // Whether it varies.
         static bool _enum_value(_state_t *state, uint32_t enumeration, uint32_t depth)
         {
             const _enumeration_t enumerated = state->enumerations.data[enumeration];
             uint32_t choice = depth == 0 || _spent(state) ? 0 : _below(state, 5);
             bool varying = false;
+            if (choice == 1 && enumerated.payloads)
+            {
+                uint32_t index = _below(state, enumerated.case_count);
+                _write_name(state, "e_", enumerated.number);
+                _write_name(state, ".c_", enumerated.cases[index]);
+                for (uint32_t field = 0; field < enumerated.field_counts[index]; field++)
+                {
+                    _write(state, field == 0 ? "(" : ", ");
+                    varying = _expression(state, enumerated.fields[index][field], depth - 1) || varying;
+                    _write(state, field + 1 == enumerated.field_counts[index] ? ")" : "");
+                }
+                _count(state, construct_t::case_value);
+                return varying;
+            }
             switch (choice)
             {
             case 1:
@@ -1632,7 +1672,7 @@ namespace pyco_script
             }
             if (enumeration != UINT32_MAX && _below(state, 2) == 0)
             {
-                bool method = _below(state, 3) == 0;
+                bool method = state->enumerations.data[enumeration].payloads || _below(state, 3) == 0;
                 if (method)
                 {
                     _write(state, "(");
@@ -2401,15 +2441,25 @@ namespace pyco_script
             uint32_t number = _name(state);
             _write_name(state, "v_", number);
             _write(state, " := ");
-            _write(state, _type_name(state, enumerated.underlying));
-            _write(state, "(");
-            _write_name(state, "l_", local);
-            _write(state, ")");
+            if (enumerated.payloads)
+            {
+                // No conversion takes an enum with payloads apart (E0310): its weight.
+                _write_name(state, "l_", local);
+                _write(state, ".weight()");
+                _count(state, construct_t::enum_method_call);
+            }
+            else
+            {
+                _write(state, _type_name(state, enumerated.underlying));
+                _write(state, "(");
+                _write_name(state, "l_", local);
+                _write(state, ")");
+                _count(state, construct_t::enum_conversion);
+            }
             _variable_t variable = {.number = number, .type = enumerated.underlying, .assignable = true};
             state->kept = state->kept && core::push(&state->scope, variable);
             _count_type(state, enumerated.underlying);
             _count(state, construct_t::enum_mutable_call);
-            _count(state, construct_t::enum_conversion);
         }
 
         static void _statement(_state_t *state, uint32_t depth)
@@ -2877,11 +2927,13 @@ namespace pyco_script
             _write(state, "\n");
         }
 
-        // The root's enums, with FEATURE_ENUMS (005/03 R11): one to three, each of two to six cases over an integer
-        // type the mask allows, `int`'s unwritten one time in two, a case's value its position or, one time in three, a
-        // value above every position, so no two have one; then its plain method, `weight`, a match of `this` giving
-        // each case a small integer, and its mutable one, `next`, which moves `this` to the next case, the last to the
-        // first.
+        // The root's enums, with FEATURE_ENUMS (005/03 R11): one to three, each of two to six cases. One without
+        // payloads is over an integer type the mask allows, `int`'s unwritten one time in two, a case's value its
+        // position or, one time in three, a value above every position, so no two have one. One time in two an enum
+        // has payloads instead (R9): its first case of one to three scalar fields, each other of none to three. Then
+        // its plain method, `weight`, a match of `this` giving each case a small integer, or a payload's first `int`
+        // field by its binding, and its mutable one, `next`, which moves `this` to the next case, the last to the
+        // first, a payload's literals with it.
         static void _write_enumerations(_state_t *state)
         {
             if (!_has(state, FEATURE_ENUMS))
@@ -2891,10 +2943,11 @@ namespace pyco_script
             uint32_t count = 1 + _below(state, 3);
             for (uint32_t index = 0; index < count && state->kept; index++)
             {
-                _enumeration_t enumerated = {.number = _name(state), .underlying = _integer_type(state), .case_count = 2 + _below(state, _CASES_MOST - 1)};
+                bool payloads = _below(state, 2) == 0;
+                _enumeration_t enumerated = {.number = _name(state), .underlying = payloads ? ir::TYPE_INT32 : _integer_type(state), .case_count = 2 + _below(state, _CASES_MOST - 1), .payloads = payloads};
                 _write_name(state, "e_", enumerated.number);
                 _write(state, " :: enum");
-                if (!ir::same(enumerated.underlying, ir::TYPE_INT32) || _below(state, 2) == 0)
+                if (!payloads && (!ir::same(enumerated.underlying, ir::TYPE_INT32) || _below(state, 2) == 0))
                 {
                     _write(state, " ");
                     _write(state, _type_name(state, enumerated.underlying));
@@ -2904,6 +2957,22 @@ namespace pyco_script
                 {
                     enumerated.cases[at] = _name(state);
                     enumerated.values[at] = at;
+                    if (payloads)
+                    {
+                        _write(state, at == 0 ? "" : ", ");
+                        _write_name(state, "c_", enumerated.cases[at]);
+                        enumerated.field_counts[at] = at == 0 ? 1 + _below(state, _PAYLOAD_FIELDS_MOST) : _below(state, _PAYLOAD_FIELDS_MOST + 1);
+                        for (uint32_t field = 0; field < enumerated.field_counts[at]; field++)
+                        {
+                            enumerated.fields[at][field] = _type(state, true);
+                            _write(state, field == 0 ? "(" : ", ");
+                            _write_name(state, "a_", _name(state));
+                            _write(state, " ");
+                            _write_type(state, enumerated.fields[at][field]);
+                            _write(state, field + 1 == enumerated.field_counts[at] ? ")" : "");
+                        }
+                        continue;
+                    }
                     if (_below(state, 3) == 0)
                     {
                         uint64_t value = enumerated.case_count + _below(state, 90);
@@ -2930,10 +2999,38 @@ namespace pyco_script
                 _write(state, " {\n    return match this {\n");
                 for (uint32_t at = 0; at < enumerated.case_count; at++)
                 {
+                    // A payload's first `int` field bound and given, its others `_` (005/03 R5).
+                    uint32_t bound = UINT32_MAX;
+                    for (uint32_t field = 0; field < enumerated.field_counts[at] && bound == UINT32_MAX; field++)
+                    {
+                        bound = ir::same(enumerated.fields[at][field], ir::TYPE_INT32) ? field : UINT32_MAX;
+                    }
+                    uint32_t binding = bound == UINT32_MAX ? 0 : _name(state);
                     _write(state, "        .");
                     _write_name(state, "c_", enumerated.cases[at]);
+                    for (uint32_t field = 0; field < enumerated.field_counts[at]; field++)
+                    {
+                        _write(state, field == 0 ? "(" : ", ");
+                        if (field == bound)
+                        {
+                            _write_name(state, "b_", binding);
+                        }
+                        else
+                        {
+                            _write(state, "_");
+                        }
+                        _write(state, field + 1 == enumerated.field_counts[at] ? ")" : "");
+                    }
                     _write(state, " => ");
-                    _write_unsigned(state, 3 * at + 1);
+                    if (bound != UINT32_MAX)
+                    {
+                        _write_name(state, "b_", binding);
+                        _count(state, construct_t::binding);
+                    }
+                    else
+                    {
+                        _write_unsigned(state, 3 * at + 1);
+                    }
                     _write(state, "\n");
                 }
                 _write(state, "    }\n}\n\n");
@@ -2941,15 +3038,15 @@ namespace pyco_script
                 _write(state, ".next :: mutable function() {\n    this = match this {\n");
                 for (uint32_t at = 0; at < enumerated.case_count; at++)
                 {
-                    _write(state, "        .");
-                    _write_name(state, "c_", enumerated.cases[at]);
+                    _write(state, "        ");
+                    _write_pattern(state, enumerated, at);
                     _write(state, " => ");
                     _write_case(state, enumerated, (at + 1) % enumerated.case_count);
                     _write(state, "\n");
                 }
                 _write(state, "    }\n}\n\n");
                 state->kept = state->kept && core::push(&state->enumerations, enumerated);
-                _count(state, construct_t::enumeration);
+                _count(state, payloads ? construct_t::payload_enumeration : construct_t::enumeration);
                 _count(state, construct_t::method);
                 _count(state, construct_t::mutable_method);
                 _count(state, construct_t::match_expression);

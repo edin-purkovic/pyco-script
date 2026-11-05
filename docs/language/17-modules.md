@@ -398,8 +398,8 @@ export measure :: function(of size) int {   # expect error E1709 at "size"
 ```pyco
 import shapes
 
-main :: function() int {
-    return 1
+main :: function() shapes.outline {
+    return shapes.outline.empty
 }
 # file: shapes.pyco
 size :: struct { width int }

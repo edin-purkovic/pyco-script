@@ -1610,6 +1610,9 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"X :: spawn(count = 3)", code_t::e0517, 1, 12, "count = 3", nullptr, false},
     {"X :: g[function() (int)]", code_t::e0523, 1, 19, "(int)", "X :: g[function() int]", true},
     {"X :: a.match", code_t::e0119, 1, 8, "match", nullptr, false},
+    // An enum holds a case at least (grammar.md), with or without an underlying type (AQ107).
+    {"nothing :: enum { }", code_t::e0121, 1, 19, "}", nullptr, false},
+    {"layer :: enum uint8 {}", code_t::e0121, 1, 22, "}", nullptr, false},
     {"match :: 1", code_t::e0119, 1, 1, "match", nullptr, false},
     {"X :: 1 +", code_t::e0121, 1, 9, "", nullptr, false},
     {"X :: )", code_t::e0121, 1, 6, ")", nullptr, false},

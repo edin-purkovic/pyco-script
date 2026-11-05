@@ -251,7 +251,7 @@ void the_pages_hold_their_rows(test::context_t *context)
 {
     // Each row has a code on its page, the next in the table's order, and the page gives the row back; `extended` is
     // primary, and every extended row is of a format the extended encoding has (R3): ab, abc, abc_count, or a memory
-    // row's (plans/005-data 01 R17).
+    // row's (plans/005-data 01 R17, 03 R9).
     uint32_t counts[2] = {};
     bool held = true;
     for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
@@ -263,7 +263,8 @@ void the_pages_hold_their_rows(test::context_t *context)
         held = held && info.code == counts[page] && bytecode::opcode_at(info.page, info.code, &found) && found == opcode;
         counts[page]++;
         held = held && (info.page == bytecode::page_t::primary || info.format == format_t::ab || info.format == format_t::abc || info.format == format_t::abc_count || info.format == format_t::memory_copy ||
-                        info.format == format_t::memory_constant || info.format == format_t::memory_zero || info.format == format_t::memory_compare || info.format == format_t::memory_field);
+                        info.format == format_t::memory_constant || info.format == format_t::memory_zero || info.format == format_t::memory_compare || info.format == format_t::memory_field ||
+                        info.format == format_t::memory_case);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));

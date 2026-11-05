@@ -24,12 +24,10 @@ namespace pyco_script
             refused, // an allocator refused, which is no fault of the input (D8)
             limited, // a function passes one of the encoding's limits, reported into the diagnostics at its name:
                      // E9909, E9910, E9912, or E9913 at the entry's name
-            faulted, // the compiler's own fault: a function not built, the structural check found a violation, or
-                     // the bytecode verifier rejected the program (plans/003 08 R6), its text in `message`; a caller
+            faulted, // the compiler's own fault: a function not built, a capability bytecode does not declare
+                     // (ir::CAPABILITIES_BYTECODE, every one since 005/03-2), the structural check found a violation,
+                     // or the bytecode verifier rejected the program (plans/003 08 R6), its text in `message`; a caller
                      // makes it an internal error, never a diagnostic
-            lacking, // the program uses a capability bytecode does not declare (ir::CAPABILITIES_BYTECODE): a
-                     // struct's, until 005/01's second half (R16). Nothing is generated, and nothing is wrong: the
-                     // API ends the compile `unsupported`, and a test runs the program on the IR's interpreter alone
         };
 
         struct options_t

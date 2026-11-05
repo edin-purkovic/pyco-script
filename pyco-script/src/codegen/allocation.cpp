@@ -287,7 +287,8 @@ namespace pyco_script
         // copy, a zero, a comparison and a call do; a load and a store name a memory slot by its offset.
         static bool _takes_references(ir::form_t form)
         {
-            return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || form == ir::form_t::call;
+            return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || form == ir::form_t::call || form == ir::form_t::make_case ||
+                   form == ir::form_t::unpack_case;
         }
 
         // Each IR local's and temporary's interval over the layout's positions, from its first access to its last, and
@@ -666,6 +667,8 @@ namespace pyco_script
                     case ir::form_t::copy_constant:
                     case ir::form_t::zero:
                     case ir::form_t::compare:
+                    case ir::form_t::make_case:
+                    case ir::form_t::unpack_case:
                         break;
                     case ir::form_t::branch:
                     {

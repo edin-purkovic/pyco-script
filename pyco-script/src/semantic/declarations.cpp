@@ -766,9 +766,58 @@ namespace pyco_script
             }
         }
 
-        // An enum's cases (07), each a symbol of its own right after the enum's, in declaration order, and each payload
-        // field after its case (005/03 R1): its name's case, two of one name E0701, and its value left for the
-        // constants' walk. A payload field is positional, so it is in no member table.
+        // A case's payload fields (07), each a `field` symbol whose `target` is its case, after every case of its enum,
+        // a case's after the case before's (005/03 R1): its name's case, and two of one name in one case E0201, since
+        // a payload is declared like a parameter list. A payload field is positional, so it is in no member table, and
+        // its type is left for _field_types.
+        static void _collect_payload(_checker_t *checker, const _context_t &context, symbol_t member)
+        {
+            uint32_t node = _row(checker, member).node;
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t fields = 0;
+            symbol_t first = {static_cast<uint32_t>(checker->model->symbols.count)};
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                uint32_t field_node = syntax::child(context.tree, node, index);
+                if (_kind(context, field_node) != syntax::node_kind_t::payload_field)
+                {
+                    continue;
+                }
+                uint32_t name_node = syntax::child(context.tree, field_node, 0);
+                core::name_t name = _name(context, name_node);
+                _check_name(checker, context, name_node, false);
+                symbol_t field = _add_symbol(checker, {.kind = symbol_kind_t::field, .name = name, .module = context.module, .file = context.file, .node = field_node, .name_node = name_node, .type = TYPE_ERROR, .target = member});
+                if (field._value == 0)
+                {
+                    return;
+                }
+                PYCO_SCRIPT_ASSERT(field._value == first._value + fields, "a case's fields follow one another");
+                fields++;
+                _record_symbol(context, name_node, field);
+                for (uint32_t earlier = first._value; earlier < field._value; earlier++)
+                {
+                    if (_row(checker, {earlier}).name._value == name._value)
+                    {
+                        source::range_t range = _range(context, name_node);
+                        diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+                        diagnostics::label(checker->diagnostics, _range(context, _row(checker, {earlier}).name_node), core::text("declared here first"));
+                        _row(checker, field).flags |= SYMBOL_ERRONEOUS;
+                        break;
+                    }
+                }
+            }
+            _row(checker, member).first_field = first._value;
+            _row(checker, member).field_count = fields;
+            if (fields > STRUCT_FIELDS_MAXIMUM)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e9914, _range(context, _row(checker, member).name_node));
+                _row(checker, member).flags |= SYMBOL_ERRONEOUS;
+            }
+        }
+
+        // An enum's cases (07), each a symbol of its own right after the enum's, in declaration order, and the
+        // payloads' fields after them (005/03 R1, _collect_payload): its name's case, two of one name E0701, and its
+        // value left for the constants' walk.
         static void _collect_cases(_checker_t *checker, const _context_t &context, symbol_t enumeration, uint32_t first)
         {
             uint32_t count = syntax::child_count(context.tree, _row(checker, enumeration).node);
@@ -805,6 +854,11 @@ namespace pyco_script
                 }
             }
             _row(checker, enumeration).field_count = cases;
+            _row(checker, enumeration).first_field = static_cast<uint32_t>(checker->model->symbols.count);
+            for (uint32_t index = 0; index < cases && !checker->refused; index++)
+            {
+                _collect_payload(checker, context, {enumeration._value + 1 + index});
+            }
             if (cases > ENUM_CASES_MAXIMUM)
             {
                 diagnostics::report(checker->diagnostics, code_t::e9919, _range(context, _row(checker, enumeration).name_node));
@@ -869,11 +923,10 @@ namespace pyco_script
                 row.flags |= SYMBOL_TYPE;
                 break;
             case syntax::node_kind_t::enum_definition:
-                if ((name_index + 1 < count && _kind(context, syntax::child(context.tree, item, name_index + 1)) == syntax::node_kind_t::type_parameters) || _has_payload(context, item))
+                if (name_index + 1 < count && _kind(context, syntax::child(context.tree, item, name_index + 1)) == syntax::node_kind_t::type_parameters)
                 {
-                    // A generic enum is 14's, and an enum with a payload 03-2's (005/03 R14).
-                    feature_t feature = _has_payload(context, item) ? feature_t::enums : feature_t::generics;
-                    row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature, .flags = row.flags | SYMBOL_TYPE};
+                    // A generic enum is 14's.
+                    row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::generics, .flags = row.flags | SYMBOL_TYPE};
                     break;
                 }
                 row.kind = symbol_kind_t::enumeration;
@@ -1920,11 +1973,17 @@ namespace pyco_script
             const symbol_row_t &row = _row(checker, enumeration);
             _context_t context = _context(checker, row.file);
             // The underlying type: a name after the enum's, `int` without one; E0710 for one that is not an integer
-            // type, the enum then `int`'s so its cases are still checked (V3).
+            // type, the enum then `int`'s so its cases are still checked (V3). An enum with payloads has none (R9): a
+            // name there is E0710 too, its cases unnumbered.
             uint32_t name_index = _past_annotations(checker, context, row.node);
             uint32_t written = name_index + 1 < syntax::child_count(context.tree, row.node) ? syntax::child(context.tree, row.node, name_index + 1) : 0;
-            type_t underlying = TYPE_INT32;
-            if (written != 0 && _kind(context, written) == syntax::node_kind_t::name)
+            bool payloads = _has_payload(context, row.node);
+            type_t underlying = payloads ? TYPE_NONE : TYPE_INT32;
+            if (payloads && written != 0 && _kind(context, written) == syntax::node_kind_t::name)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0710, _range(context, written));
+            }
+            else if (written != 0 && _kind(context, written) == syntax::node_kind_t::name)
             {
                 symbol_t owner = checker->owner;
                 checker->owner = enumeration;
@@ -1962,26 +2021,43 @@ namespace pyco_script
 
         // ---- structs ------------------------------------------------------------------------------------------------
 
+        // One past an enum's last payload field: its last case's fields' end (each case's `first_field` is set, its
+        // fields or none), or its own first field when it has no case.
+        static uint32_t _payload_end(_checker_t *checker, symbol_t enumeration)
+        {
+            const symbol_row_t &row = _row(checker, enumeration);
+            if (row.field_count == 0)
+            {
+                return row.first_field;
+            }
+            const symbol_row_t &last = _row(checker, {enumeration._value + row.field_count});
+            return last.first_field + last.field_count;
+        }
+
         // A field's type node: past its annotations and its name.
         static uint32_t _field_type_node(_checker_t *checker, const _context_t &context, uint32_t field)
         {
             return syntax::child(context.tree, field, _past_annotations(checker, context, field) + 1);
         }
 
-        // Each struct's fields typed (06), the struct the owner of what a field's type names, for W0203. A field of a
-        // type in error is in error itself, so its uses are quiet.
+        // Each struct's fields typed (06), and each enum's payload fields (07), the struct or the enum the owner of
+        // what a field's type names, for W0203. A field of a type in error is in error itself, so its uses are quiet. A
+        // payload field's type follows its name (`radius float`), as a struct field's does.
         static void _field_types(_checker_t *checker, uint32_t collected)
         {
             for (uint32_t index = checker->model->first_declared; index < collected && !checker->refused; index++)
             {
-                if (core::at(&checker->model->symbols, index).kind != symbol_kind_t::structure)
+                symbol_kind_t kind = core::at(&checker->model->symbols, index).kind;
+                if (kind != symbol_kind_t::structure && kind != symbol_kind_t::enumeration)
                 {
                     continue;
                 }
                 const symbol_row_t structure = core::at(&checker->model->symbols, index);
                 _context_t context = _context(checker, structure.file);
                 checker->owner = {index};
-                for (uint32_t field = index + 1; field <= index + structure.field_count; field++)
+                uint32_t first = kind == symbol_kind_t::structure ? index + 1 : structure.first_field;
+                uint32_t last = kind == symbol_kind_t::structure ? index + structure.field_count : _payload_end(checker, {index}) - 1;
+                for (uint32_t field = first; field <= last && field >= first; field++)
                 {
                     type_t type = _resolve_type(checker, context, _field_type_node(checker, context, _row(checker, {field}).node));
                     symbol_row_t &row = _row(checker, {field});
@@ -1992,50 +2068,104 @@ namespace pyco_script
             }
         }
 
-        // The struct a field holds by value, or 0 (06: `[]T` and `[K: V]` hold theirs elsewhere; `?T` and `[N]T` join
-        // in stages 04 and 06).
-        static symbol_t _held_struct(_checker_t *checker, symbol_t field)
+        // A record's fields by value, the symbols from `*first` (005/03 R1): a struct's, right after it, and an enum's,
+        // every case's payload fields, after its cases, the first case's first.
+        static uint32_t _record_fields(_checker_t *checker, symbol_t record, uint32_t *first)
         {
-            const symbol_row_t &row = _row(checker, field);
-            type_t held = representation(&checker->model->types, row.type); // a distinct struct holds its base
-            return !(row.flags & SYMBOL_ERRONEOUS) && is_structure(&checker->model->types, held) ? _structure_of(checker, held) : symbol_t{0};
+            const symbol_row_t &row = _row(checker, record);
+            if (row.kind == symbol_kind_t::structure)
+            {
+                *first = record._value + 1;
+                return row.field_count;
+            }
+            *first = row.first_field;
+            return _payload_end(checker, record) - row.first_field;
         }
 
-        // A struct's layout from its fields' (R12), each a scalar's or an earlier struct's; false when a field is in
-        // error or holds a struct that has none, so a struct around an error is not reported again.
-        static bool _layout(_checker_t *checker, symbol_t structure, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
+        // The record a field is one of: a struct, or a payload field's case's enum.
+        static symbol_t _owner_record(_checker_t *checker, symbol_t field)
         {
-            const symbol_row_t &row = _row(checker, structure);
-            core::clear(fields);
-            for (uint32_t field = structure._value + 1; field <= structure._value + row.field_count; field++)
+            symbol_t target = _row(checker, field).target;
+            return _row(checker, target).kind == symbol_kind_t::enum_case ? _row(checker, target).target : target;
+        }
+
+        // The record a field holds by value, a struct or an enum with payloads, or 0 (06: `[]T` and `[K: V]` hold
+        // theirs elsewhere; `?T` and `[N]T` join in stages 04 and 06).
+        static symbol_t _held_record(_checker_t *checker, symbol_t field)
+        {
+            const symbol_row_t &row = _row(checker, field);
+            const type_table_t *types = &checker->model->types;
+            type_t held = representation(types, row.type); // a distinct struct holds its base
+            if (row.flags & SYMBOL_ERRONEOUS)
             {
-                const symbol_row_t &member = _row(checker, {field});
-                if (member.flags & SYMBOL_ERRONEOUS)
+                return {0};
+            }
+            if (is_structure(types, held))
+            {
+                return _structure_of(checker, held);
+            }
+            return is_enumeration(types, held) && has_payloads(types, held) ? symbol_t{enumeration_symbol(types, held)} : symbol_t{0};
+        }
+
+        // A field's layout: a scalar's, or an earlier record's, alignment 0 when it has none (R12).
+        static bytecode::layout_t _field_layout(_checker_t *checker, const symbol_row_t &member, core::array_t<bytecode::layout_t> *layouts)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t held = lowered(types, member.type); // a distinct type's is its base's, a plain enum's its integer's
+            if (is_structure(types, held))
+            {
+                return core::at(layouts, _structure_of(checker, held)._value);
+            }
+            if (is_enumeration(types, held))
+            {
+                return core::at(layouts, enumeration_symbol(types, held));
+            }
+            return bytecode::scalar_layout(static_cast<bytecode::type_t>(held._value - TYPE_BOOL._value));
+        }
+
+        // A record's layout from its fields' (R12), each a scalar's or an earlier record's; false when a field is in
+        // error or holds a record that has none, so a record around an error is not reported again. An enum's is 20's
+        // (005/03 R9): each case's payload laid out as a struct, then `lay_out_enumeration` over them.
+        static bool _layout(_checker_t *checker, symbol_t record, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
+        {
+            const symbol_row_t &row = _row(checker, record);
+            bool enumeration = row.kind == symbol_kind_t::enumeration;
+            uint32_t groups = enumeration ? row.field_count : 1;
+            core::array_t<bytecode::layout_t> payloads = {.allocator = checker->allocator};
+            bool laid_out = true;
+            for (uint32_t group = 0; group < groups && laid_out; group++)
+            {
+                const symbol_row_t &holder = enumeration ? _row(checker, {record._value + 1 + group}) : row;
+                uint32_t first = enumeration ? holder.first_field : record._value + 1;
+                core::clear(fields);
+                for (uint32_t field = first; field < first + holder.field_count && laid_out; field++)
                 {
-                    return false;
+                    const symbol_row_t &member = _row(checker, {field});
+                    bytecode::layout_t layout = (member.flags & SYMBOL_ERRONEOUS) ? bytecode::layout_t{.size = 0, .alignment = 0} : _field_layout(checker, member, layouts);
+                    laid_out = layout.alignment != 0;
+                    if (laid_out && !core::push(fields, layout))
+                    {
+                        _refused(checker);
+                        laid_out = false;
+                    }
                 }
-                bytecode::layout_t layout = {.size = 0, .alignment = 0};
-                type_t held = lowered(&checker->model->types, member.type); // a distinct type's is its base's, an enum's its integer's
-                if (is_structure(&checker->model->types, held))
-                {
-                    layout = core::at(layouts, _structure_of(checker, held)._value);
-                }
-                else
-                {
-                    layout = bytecode::scalar_layout(static_cast<bytecode::type_t>(held._value - TYPE_BOOL._value));
-                }
-                if (layout.alignment == 0)
-                {
-                    return false;
-                }
-                if (!core::push(fields, layout))
+                bytecode::layout_t laid = bytecode::lay_out({.data = fields->data, .count = fields->count}, nullptr);
+                if (laid_out && enumeration && holder.field_count > 0 && !core::push(&payloads, laid))
                 {
                     _refused(checker);
-                    return false;
+                    laid_out = false;
+                }
+                if (laid_out && !enumeration)
+                {
+                    core::at(layouts, record._value) = laid;
                 }
             }
-            core::at(layouts, structure._value) = bytecode::lay_out({.data = fields->data, .count = fields->count}, nullptr);
-            return true;
+            if (laid_out && enumeration)
+            {
+                core::at(layouts, record._value) = bytecode::lay_out_enumeration({.data = payloads.data, .count = payloads.count}, nullptr);
+            }
+            core::destroy(&payloads);
+            return laid_out;
         }
 
         // A finished component of containment by value: E0603 once when it holds a cycle (R1), at its first field in
@@ -2048,10 +2178,11 @@ namespace pyco_script
             symbol_t first = {UINT32_MAX};
             for (uint32_t member = 0; member < component.count; member++)
             {
-                const symbol_row_t &row = _row(checker, component.data[member]);
-                for (uint32_t field = component.data[member]._value + 1; field <= component.data[member]._value + row.field_count; field++)
+                uint32_t from = 0;
+                uint32_t count = _record_fields(checker, component.data[member], &from);
+                for (uint32_t field = from; field < from + count; field++)
                 {
-                    symbol_t held = _held_struct(checker, {field});
+                    symbol_t held = _held_record(checker, {field});
                     bool inside = false;
                     for (uint32_t other = 0; other < component.count && held._value != 0; other++)
                     {
@@ -2080,15 +2211,17 @@ namespace pyco_script
             }
             const symbol_row_t &reported = _row(checker, first);
             _context_t context = _context(checker, reported.file);
-            const symbol_row_t &owner = _row(checker, reported.target);
+            symbol_t reported_owner = _owner_record(checker, first);
+            const symbol_row_t &owner = _row(checker, reported_owner);
             diagnostics::report(checker->diagnostics, code_t::e0603, _range(context, _field_type_node(checker, context, reported.node)), core::text_of(checker->interner, owner.name));
             for (uint32_t member = 0; member < component.count; member++)
             {
                 symbol_t structure = component.data[member];
-                const symbol_row_t &row = _row(checker, structure);
-                for (uint32_t field = structure._value + 1; field <= structure._value + row.field_count && structure._value != reported.target._value; field++)
+                uint32_t from = 0;
+                uint32_t count = _record_fields(checker, structure, &from);
+                for (uint32_t field = from; field < from + count && structure._value != reported_owner._value; field++)
                 {
-                    symbol_t held = _held_struct(checker, {field});
+                    symbol_t held = _held_record(checker, {field});
                     bool inside = false;
                     for (uint32_t other = 0; other < component.count && held._value != 0; other++)
                     {
@@ -2106,8 +2239,10 @@ namespace pyco_script
             for (uint32_t member = 0; member < component.count; member++)
             {
                 symbol_t structure = component.data[member];
-                uint32_t count = _row(checker, structure).field_count;
-                for (uint32_t field = structure._value; field <= structure._value + count; field++)
+                uint32_t from = 0;
+                uint32_t count = _record_fields(checker, structure, &from);
+                _row(checker, structure).flags |= SYMBOL_ERRONEOUS;
+                for (uint32_t field = from; field < from + count; field++)
                 {
                     _row(checker, {field}).flags |= SYMBOL_ERRONEOUS;
                 }
@@ -2127,10 +2262,11 @@ namespace pyco_script
             uint32_t next;
         };
 
-        // E0603, E9915 and E9918 (06, 005/01 R1, R12 and R21): Tarjan's algorithm over the structs, a struct reaching
-        // each struct a field holds by value, on explicit stacks (K3), so it is linear in the fields however deep the
-        // nesting. A component is finished after every one it reaches, so each struct is laid out after the structs it
-        // holds.
+        // E0603, E9915 and E9918 (06, 005/01 R1, R12 and R21): Tarjan's algorithm over the records, the structs and the
+        // enums with payloads (005/03 R1), a record reaching each record a field holds by value, an enum's fields its
+        // payloads', on explicit stacks (K3), so it is linear in the fields however deep the nesting. A component is
+        // finished after every one it reaches, so each record is laid out after the records it holds, and an enum
+        // counts as a level of depth (E9918).
         static void _check_containment(_checker_t *checker, uint32_t collected)
         {
             core::array_t<uint32_t> order = {.allocator = checker->allocator}; // Tarjan's index, from 1
@@ -2144,7 +2280,9 @@ namespace pyco_script
             uint32_t visits = 0;
             for (uint32_t start = checker->model->first_declared; start < collected && kept && !checker->refused; start++)
             {
-                if (core::at(&checker->model->symbols, start).kind != symbol_kind_t::structure || order.data[start] != 0)
+                const symbol_row_t &started = core::at(&checker->model->symbols, start);
+                bool record = started.kind == symbol_kind_t::structure || (started.kind == symbol_kind_t::enumeration && is_enumeration(&checker->model->types, started.type) && has_payloads(&checker->model->types, started.type));
+                if (!record || order.data[start] != 0)
                 {
                     continue;
                 }
@@ -2155,9 +2293,10 @@ namespace pyco_script
                 {
                     _containment_frame_t &frame = frames.data[frames.count - 1];
                     uint32_t current = frame.structure._value;
-                    if (frame.next < _row(checker, frame.structure).field_count)
+                    uint32_t from = 0;
+                    if (frame.next < _record_fields(checker, frame.structure, &from))
                     {
-                        symbol_t held = _held_struct(checker, {current + 1 + frame.next});
+                        symbol_t held = _held_record(checker, {from + frame.next});
                         frame.next++;
                         if (held._value == 0)
                         {
@@ -2433,9 +2572,12 @@ namespace pyco_script
                 {
                     PYCO_SCRIPT_UNUSED(_public_type(checker, context, row.name_node, row.type));
                 }
-                else if (row.kind == symbol_kind_t::structure)
+                else if (row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::enumeration)
                 {
-                    for (uint32_t field = index + 1; field <= index + row.field_count; field++)
+                    // A struct's fields, and an enum's payload fields, which its cases export with it (17, 005/03).
+                    uint32_t first = 0;
+                    uint32_t count = _record_fields(checker, {index}, &first);
+                    for (uint32_t field = first; field < first + count; field++)
                     {
                         const symbol_row_t &member = _row(checker, {field});
                         PYCO_SCRIPT_UNUSED(_public_type(checker, context, _field_type_node(checker, context, member.node), member.type));

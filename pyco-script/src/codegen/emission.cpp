@@ -594,6 +594,27 @@ namespace pyco_script
                 _read(state, _register(state, source), source);
                 return !state->refused;
             }
+            case ir::form_t::make_case:
+            case ir::form_t::unpack_case:
+            {
+                // The case named by its payload's record (005/03 R9, C6): a make's second access, an unpack's first.
+                uint32_t source = state->access_feeds.data[row.first_access + 1];
+                bool making = row.opcode == ir::opcode_t::make_case;
+                uint32_t payload = record;
+                if (making && !_record_of(state, ir::access_type(state->ir, function, function->accesses.data[row.first_access + 1], &payload), &payload))
+                {
+                    state->refused = true;
+                    return false;
+                }
+                bytecode::opcode_t opcode = making ? bytecode::opcode_t::make_case : bytecode::opcode_t::unpack_case;
+                if (!_put(state, {.opcode = opcode, .a = _register(state, feed), .b = _register(state, source), .c = 0, .d = 0, .word = payload << 8}, row.range))
+                {
+                    return false;
+                }
+                _read(state, _register(state, feed), feed);
+                _read(state, _register(state, source), source);
+                return !state->refused;
+            }
             case ir::form_t::compare:
             {
                 uint32_t other = state->access_feeds.data[row.first_access + 1];

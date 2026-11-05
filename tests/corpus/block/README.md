@@ -17,4 +17,5 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   left `debug_paths_past_their_size.block` at version 2, rejected by `version` and checking nothing until 01-2c), each
   keeping its defect and its verdict. That block, remade at version 3 by hand: each function's record given its three
   new words, zero (slots_first, slots_count, memory_size), the five new sections empty after `paths`, which stays
-  five bytes, so a read past it still runs past the block.
+  five bytes, so a read past it still runs past the block. At version 4 (005/03-2: a record's third word, its kind)
+  its version byte alone changed, since its records section is empty.

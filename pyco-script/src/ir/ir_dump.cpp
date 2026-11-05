@@ -199,6 +199,10 @@ namespace pyco_script
             case form_t::copy_constant:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", constant ") && _number(dump, row.immediate);
                 break;
+            case form_t::make_case:
+            case form_t::unpack_case:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", case ") && _number(dump, row.immediate);
+                break;
             case form_t::jump:
                 written = written && _append(dump, " ") && _edge(dump, row.first_edge);
                 break;

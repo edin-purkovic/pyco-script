@@ -34,6 +34,7 @@ struct hand_function_t
 struct hand_record_t
 {
     pyco_script::core::view_t<const uint32_t> fields;
+    pyco_script::bytecode::record_kind_t kind = pyco_script::bytecode::record_kind_t::structure; // an enum's for its cases' payloads (005/03 C6)
 };
 
 struct hand_constant_t
@@ -56,6 +57,10 @@ bool build_hand(const pyco_script::allocator_t *allocator, const hand_function_t
 // `main` returns (true, 2), every memory row run on the way.
 extern const hand_memory_t STRUCT_MEMORY;
 extern const hand_function_t STRUCT_FUNCTIONS[2];
+// The enum program of programs.cpp (plans/005-data 03 R9, C6): enums with payloads, each case its own payload record,
+// a struct holding one, and `main`, which makes, unpacks, compares and loads tags and returns (1, 7, true, 0, 1).
+extern const hand_memory_t ENUM_MEMORY;
+extern const hand_function_t ENUM_FUNCTIONS[1];
 // build_hand() unverified, for a program malformed on purpose, which its case says.
 bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr);
 // The program's disassembly is `expected`, printed when it is not.

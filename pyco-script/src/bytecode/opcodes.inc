@@ -390,6 +390,10 @@ PYCO_SCRIPT_OPCODE(copy_constant, memory_constant, extended, none, address, 0, n
 PYCO_SCRIPT_OPCODE(zero, memory_zero, extended, none, address, 0, none, none, none, "a's slot = zeros, the record's bytes")
 PYCO_SCRIPT_OPCODE(equal_records, memory_compare, extended, boolean, address, 0, none, none, none, "a = b's slot == c's slot, field by field")
 PYCO_SCRIPT_OPCODE(not_equal_records, memory_compare, extended, boolean, address, 0, none, none, none, "a = b's slot != c's slot, field by field")
+// An enum with payloads (plans/005-data 03 R9, C6), each row naming a case by its payload's record: one slot is the
+// enum's, the other the payload's, and each writes its `a` whole.
+PYCO_SCRIPT_OPCODE(make_case, memory_case, extended, none, address, 0, none, none, none, "a's enum = the payload's case, its tag that case, its payload b's slot, the rest of its union zero")
+PYCO_SCRIPT_OPCODE(unpack_case, memory_case, extended, none, address, 0, none, none, none, "a's payload = b's enum's payload when its tag is the payload's case, else zeros")
 // A reference to a field of a reference's record (plans/005-data 01 R22, R22a): the field the offset begins, the
 // shallowest record there, its reference mutable only when b's is. It keeps b's slot, so the slot's written bit and its
 // dominance are as they were, and writing the field needs the slot written.

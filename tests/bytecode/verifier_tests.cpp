@@ -645,7 +645,7 @@ static bytecode::slot_t *_slots(bytecode::program_t *program, uint32_t function)
 // pair's fields one word on: its first field's index not where point's ended.
 static void _record_fields_shifted(bytecode::program_t *program)
 {
-    _record_words(program)[2] += 1;
+    _record_words(program)[3] += 1;
 }
 
 // pair's first field its own record, which is no earlier one.
@@ -707,7 +707,7 @@ static void _result_slot_first(bytecode::program_t *program)
 // pair one field short, its bool a field past the last record's.
 static void _fields_past_the_last_record(bytecode::program_t *program)
 {
-    _record_words(program)[3] -= 1;
+    _record_words(program)[4] -= 1;
 }
 
 // point's constant of pair's record, its 8 bytes not pair's 24.
@@ -892,6 +892,115 @@ static void _result_never_written(bytecode::program_t *program)
 {
     _set_byte(&_code(program, 0)[4], 1, 1);
 }
+
+// ---- the enum base's patches (plans/005-data 03 R9, C6) ------------------------------------------------------------
+//
+// The bytecode suite's enum program (programs.cpp): records a, b, c, the enum shape [a, b, c] (record 3, its words
+// 9-11, its cases' fields 3-5), d, the enum other [d] (record 5, its case's field 7) and holder; constants shape's b at
+// byte 0 and shape's a at byte 24, its union at 32. `main`'s words: make_case at 12, the tag's load_frame at 16 and
+// address_field at 28.
+
+// shape of kind 2, no kind.
+static void _record_of_no_kind(bytecode::program_t *program)
+{
+    _record_words(program)[11] = 2;
+}
+
+// shape's first case an int32, not a payload's record.
+static void _case_of_a_scalar(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[3] = static_cast<uint32_t>(type_t::int32);
+}
+
+// shape with no case.
+static void _enum_of_no_case(bytecode::program_t *program)
+{
+    _record_words(program)[10] = 0;
+}
+
+// other's case shape, an enum's record.
+static void _payload_an_enum(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[7] = bytecode::RECORD_BASE + 3;
+}
+
+// shape's second case a, its first case's payload too.
+static void _payload_listed_twice(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[4] = bytecode::RECORD_BASE + 0;
+}
+
+// other's case a, which shape lists.
+static void _payload_of_two_enums(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[7] = bytecode::RECORD_BASE + 0;
+}
+
+// main's make_case naming shape, which no enum lists as a payload.
+static void _case_of_no_payload(bytecode::program_t *program)
+{
+    _code(program, 0)[13] = 3u << 8;
+}
+
+// main's make_case into p1, the payload, from s2, the enum.
+static void _case_made_into_its_payload(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[12], 1, 1);
+    _set_byte(&_code(program, 0)[12], 2, 3);
+}
+
+// main's load of s0's tag made a store to it.
+static void _tag_stored(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[16], 0, bytecode::code_of(opcode_t::store_frame));
+}
+
+// main's load of s0's tag at 8, inside its union.
+static void _load_past_the_tag(bytecode::program_t *program)
+{
+    _code(program, 0)[17] = 8;
+}
+
+// main's address_field at 16, inside h's shape.
+static void _field_within_an_enum(bytecode::program_t *program)
+{
+    _code(program, 0)[29] = 16;
+}
+
+// The first constant's tag 3, past shape's three cases.
+static void _tag_of_no_case(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[0] = 3;
+}
+
+// The second constant's byte past its case's payload, a's 4 bytes, inside its union.
+static void _union_past_its_payload(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[24 + 12] = 1;
+}
+
+// The first constant's byte between its tag and its union.
+static void _gap_after_the_tag(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[4] = 1;
+}
+
+static const _rule_case_t ENUM_CASES[] = {
+    {"a record of no kind", bytecode::rule_t::record_kind, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_of_no_kind},
+    {"an enum's case a scalar", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _case_of_a_scalar},
+    {"an enum of no case", bytecode::rule_t::record_case, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _enum_of_no_case},
+    {"a payload an enum", bytecode::rule_t::record_case, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _payload_an_enum},
+    {"a payload one enum lists twice", bytecode::rule_t::record_case, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _payload_listed_twice},
+    {"a payload two enums list", bytecode::rule_t::record_case, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _payload_of_two_enums},
+    {"a case of a record no enum lists", bytecode::rule_t::record_index, 0, 12, false, _case_of_no_payload},
+    {"a case made into its payload", bytecode::rule_t::reference_record, 0, 12, false, _case_made_into_its_payload},
+    {"a tag stored", bytecode::rule_t::memory_access, 0, 16, false, _tag_stored},
+    {"a load inside an enum's union", bytecode::rule_t::memory_access, 0, 16, false, _load_past_the_tag},
+    {"a field addressed within an enum", bytecode::rule_t::field_offset, 0, 28, false, _field_within_an_enum},
+    {"a constant's tag of no case", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _tag_of_no_case},
+    {"a constant's union past its case's payload", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _union_past_its_payload},
+    {"a constant's byte between its tag and its union", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _gap_after_the_tag},
+};
 
 // The rules the memory programs below break, which no patch of a base reaches: a record's size, an argument's
 // reference, R18's dominance and R22a's field references, each on a program built for it.
@@ -1086,6 +1195,25 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
+    // The enum base's, each breaking one rule of an enum's alone (plans/005-data 03 R9, C6).
+    for (const _rule_case_t &rule_case : ENUM_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, ENUM_FUNCTIONS, 1, rule_case.debug, &program, &ENUM_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
     // Paths in a block without debug info, which no patch of the base reaches: a program of one function that can't
     // trap, so it has no entries, built with debug info, then its flag and its name's range and position cleared.
     {
@@ -1137,6 +1265,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
         for (const _rule_case_t &rule_case : STRUCT_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
+        for (const _rule_case_t &rule_case : ENUM_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }

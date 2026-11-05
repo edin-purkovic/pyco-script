@@ -21,12 +21,7 @@ namespace pyco_script
 {
     namespace ir
     {
-        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs"};
-
-        semantic::feature_t capability_feature(uint32_t capability)
-        {
-            return capability == CAPABILITY_STRUCTURES ? semantic::feature_t::structs : semantic::feature_t::none;
-        }
+        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums"};
 
         core::string_view_t capability_name(uint32_t capability)
         {
@@ -215,11 +210,13 @@ namespace pyco_script
             }
         }
 
-        static uint32_t _type_capabilities(type_t type)
+        // A struct's, and an enum's with payloads or a case's payload's too (005/03 R9).
+        static uint32_t _type_capabilities(const program_t *program, type_t type)
         {
             if (is_structure(type))
             {
-                return CAPABILITY_STRUCTURES;
+                bool enumeration = type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind != structure_kind_t::structure;
+                return CAPABILITY_STRUCTURES | (enumeration ? CAPABILITY_ENUMERATIONS : 0);
             }
             if (same(type, TYPE_INT64) || same(type, TYPE_UINT64))
             {
@@ -228,12 +225,12 @@ namespace pyco_script
             return same(type, TYPE_FLOAT64) ? CAPABILITY_FLOAT64 : 0;
         }
 
-        static uint32_t _values_capabilities(const function_t &row, const value_t *values, uint32_t count)
+        static uint32_t _values_capabilities(const program_t *program, const function_t &row, const value_t *values, uint32_t count)
         {
             uint32_t capabilities = 0;
             for (uint32_t index = 0; index < count; index++)
             {
-                capabilities |= _type_capabilities(row.values.data[values[index]._value].type);
+                capabilities |= _type_capabilities(program, row.values.data[values[index]._value].type);
             }
             return capabilities;
         }
@@ -247,23 +244,29 @@ namespace pyco_script
             const signature_t &signature = row.signature;
             for (uint32_t index = 0; index < signature.parameter_count + signature.result_count; index++)
             {
-                _use(check, _type_capabilities(program->types.data[signature.first_type + index]), function, row.name);
+                _use(check, _type_capabilities(program, program->types.data[signature.first_type + index]), function, row.name);
             }
             for (uint32_t instruction = 0; instruction < row.instructions.count; instruction++)
             {
                 const instruction_t &held = row.instructions.data[instruction];
                 const operation_info_t &info = operation_info(held.opcode);
-                uint32_t capabilities = _values_capabilities(row, row.operands.data + held.first_operand, held.operand_count);
+                uint32_t capabilities = _values_capabilities(program, row, row.operands.data + held.first_operand, held.operand_count);
                 for (uint32_t index = 0; index < held.result_count; index++)
                 {
-                    capabilities |= _type_capabilities(row.values.data[held.first_result + index].type);
+                    capabilities |= _type_capabilities(program, row.values.data[held.first_result + index].type);
                 }
                 for (uint32_t edge = held.first_edge; edge < held.first_edge + held.edge_count; edge++)
                 {
                     const edge_t &passed = row.edges.data[edge];
-                    capabilities |= _values_capabilities(row, row.arguments.data + passed.first_argument, passed.argument_count);
+                    capabilities |= _values_capabilities(program, row, row.arguments.data + passed.first_argument, passed.argument_count);
                 }
                 capabilities |= held.access_count > 0 ? CAPABILITY_STRUCTURES : 0;
+                for (uint32_t access = 0; access < held.access_count; access++)
+                {
+                    // Each slot's type, an enum's or a payload's, whatever the path reaches into it.
+                    uint32_t slot = row.accesses.data[held.first_access + access].slot;
+                    capabilities |= slot < row.slots.count ? _type_capabilities(program, row.slots.data[slot].type) : 0;
+                }
                 capabilities |= (info.traps & _TRAPS) != 0 ? CAPABILITY_TRAPS : 0;
                 capabilities |= (info.traps & _COUNTS) != 0 ? CAPABILITY_COUNTS : 0;
                 if (_calls(held, program->functions.count))

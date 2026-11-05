@@ -221,9 +221,7 @@ namespace pyco_script
             // The run the tags are judged by (plans/003 09): the entry's bytecode at O0 on the VM as a host runs it,
             // its results' bits, in `outcome`'s types, or its trap at its range. The IR interpreter's run and the
             // evaluator's are held to it, through differential::run_alike. A program that uses a capability the
-            // bytecode target lacks in 005/01's first half, structs, is `interpreted`: the interpreter's runs at O0
-            // and optimized are judged, the one alike to the other, and nothing of bytecode is made (005/01 R15, R16).
-            bool interpreted;
+            // bytecode target lacks is `internal`: bytecode declares every one since 005/03-2 (C7).
             core::array_t<uint64_t> vm_results;
             bytecode::trap_t vm_trap;
             source::range_t vm_range;

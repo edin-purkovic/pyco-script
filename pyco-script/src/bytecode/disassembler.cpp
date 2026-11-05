@@ -271,6 +271,7 @@ namespace pyco_script
                 _place(disassembly, false, 0, -1, instruction.word);
                 return;
             case format_t::memory_copy:
+            case format_t::memory_case:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
                 _text(disassembly, core::text(", "));
@@ -499,16 +500,27 @@ namespace pyco_script
             return true;
         }
 
-        // The records and the struct constants (plans/005-data 01 R17): `record 1: record 0, float64, bool`, and
-        // `struct constant 0: record 0, 01 00 00 00 02 00 00 00`.
+        // The records and the struct constants (plans/005-data 01 R17): `record 1: record 0, float64, bool`, an enum's
+        // `record 3: enum of record 0, record 1` (03 R9), and `struct constant 0: record 0, 01 00 00 00 02 00 00 00`.
         static void _records(_disassembly_t *disassembly)
         {
             for (uint32_t index = 0; index < record_count(disassembly->program); index++)
             {
-                core::view_t<const uint32_t> fields = record(disassembly->program, index).fields;
+                record_t row = record(disassembly->program, index);
+                core::view_t<const uint32_t> fields = row.fields;
                 _text(disassembly, core::text("record "));
                 _unsigned(disassembly, index);
                 _text(disassembly, core::text(":"));
+                if (row.kind == record_kind_t::enumeration)
+                {
+                    _text(disassembly, core::text(" enum of"));
+                }
+                else if (row.kind != record_kind_t::structure)
+                {
+                    _text(disassembly, core::text(" kind "));
+                    _unsigned(disassembly, static_cast<uint32_t>(row.kind));
+                    _text(disassembly, core::text(","));
+                }
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     _text(disassembly, core::text(field == 0 ? " " : ", "));

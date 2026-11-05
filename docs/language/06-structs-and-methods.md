@@ -114,7 +114,7 @@ main :: function() int {
 | `?T` | `none` ([08](08-optionals-and-results.md#optionals)) |
 | `[]T`, `[K: V]` | Empty ([09](09-arrays-and-maps.md)) |
 | `[N]T` | `N` elements, each `T{}` |
-| An enum without payloads | Its first case ([07](07-enums-and-match.md)) |
+| An enum | Its first case, each payload field at its type's default ([07](07-enums-and-match.md)) |
 | `vec2`, `vec3`, `vec4` and the integer vectors | Every component zero |
 | `quat`, `mat3`, `mat4` | The identity ([15](15-vectors-and-matrices.md)) |
 

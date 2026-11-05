@@ -12,7 +12,8 @@ namespace pyco_script
     namespace bytecode
     {
         constexpr uint32_t _MAGIC = 0x42435950; // "PYCB"
-        constexpr uint32_t _VERSION = 3;        // 3 from 005/01-2: records, slots and struct constants (plans/005-data 01 R17)
+        constexpr uint32_t _VERSION = 4;        // 3 from 005/01-2: records, slots and struct constants (plans/005-data 01 R17); 4
+                                                // from 005/03-2: a record's kind (plans/005-data 03 R9)
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
 
         enum class _section_t : uint32_t
@@ -28,7 +29,7 @@ namespace pyco_script
             debug,
             modes,
             paths,
-            records,          // two words a record: its first field in record_fields and its field count
+            records,          // three words a record: its first field in record_fields, its field count and its kind
             record_fields,    // a word a field: its type, a scalar or RECORD_BASE plus a record's index
             slots,            // slot_t's three words a slot, each function's from its record's slots_first
             memory_constants, // three words a struct constant: its record, its first byte in memory_bytes and its size

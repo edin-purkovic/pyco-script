@@ -87,6 +87,7 @@ static instruction_t _sample(opcode_t opcode)
         instruction.word = 0x7FFFFFFF;
         break;
     case format_t::memory_copy:
+    case format_t::memory_case:
         instruction.a = 3;
         instruction.b = 254;
         instruction.word = 0xABCDEF00; // a record above a zero low byte
@@ -205,6 +206,7 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::memory_constant:
         return {true, false, false, 2, UINT32_MAX};
     case format_t::memory_copy:
+    case format_t::memory_case:
         return {true, true, false, 2, 0xFFFFFF00};
     case format_t::memory_zero:
         return {true, false, false, 2, 0xFFFFFF00};
@@ -340,6 +342,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 3u << 8}, "1", "", -1},
         {{.opcode = opcode_t::equal_records, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
         {{.opcode = opcode_t::address_field, .a = 1, .b = 2, .c = 0, .d = 0, .word = 8}, "2", "1", -1},
+        {{.opcode = opcode_t::make_case, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
     };
     bytecode::registers_t registers = {};
     uint32_t reads[32] = {};

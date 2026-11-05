@@ -250,6 +250,7 @@ namespace pyco_script
             core::hash_map_t<uint64_t, core::string_view_t> sibling_names; // a directory and a name to the first file defining it
             core::hash_map_t<core::name_t, _parameter_name_t> parameter_names;
             uint32_t calls;                                 // the calls checked so far, each one's serial
+            uint32_t binding_test;                          // the `is` that is the whole condition of the `if` or `while` being checked, whose names bind (005/03 R7); 0 for none
             core::array_t<_held_t> held;                    // the open calls' paths passed by reference, in argument order
             core::array_t<uint32_t> held_fields;            // their fields, each path's a run
             core::hash_map_t<uint32_t, uint32_t> held_last; // a variable's last held path, plus 1

@@ -137,6 +137,54 @@ function 1 main () -> (bool, int32), frame 16, memory 48
 )text",
                                                "the struct program"));
     bytecode::destroy(&program);
+    // The enum program (plans/005-data 03 R9, C6): its enum records listing their cases' payloads, and `make_case` and
+    // `unpack_case` naming a case by its payload's record.
+    bytecode::program_t enumerated = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, ENUM_FUNCTIONS, 1, false, &enumerated, &ENUM_MEMORY));
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, &enumerated, R"text(record 0: int32
+record 1: int64, int64
+record 2:
+record 3: enum of record 0, record 1, record 2
+record 4: int32
+record 5: enum of record 4
+record 6: int32, record 3
+struct constant 0: record 3, 01 00 00 00 00 00 00 00 07 00 00 00 00 00 00 00 09 00 00 00 00 00 00 00
+struct constant 1: record 3, 00 00 00 00 00 00 00 00 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+function 0 main () -> (uint32, int64, bool, int32, uint32), frame 11, memory 104
+  slot 0: memory, record 3 at 0
+  slot 1: memory, record 1 at 24
+  slot 2: memory, record 3 at 40
+  slot 3: memory, record 0 at 64
+  slot 4: memory, record 6 at 72
+  table 0: from 0, default 1, entries 0 1 0
+     0  address_of r0, [frame + 0]
+     2  copy_constant r0, struct constant 0
+     4  address_of r1, [frame + 24]
+     6  unpack_case r1, r0, record 1
+     8  load_frame r2, int64 [frame + 24]
+    10  address_of r3, [frame + 40]
+    12  make_case r3, r1, record 1
+    14  equal_records r4, r3, r0, record 3
+    16  load_frame r5, uint32 [frame + 0]
+    18  address_of r6, [frame + 64]
+    20  unpack_case r6, r0, record 0
+    22  load_frame r7, int32 [frame + 64]
+    24  address_of r8, [frame + 72]
+    26  zero r8, record 6
+    28  address_field r9, r8 + 8
+    30  make_case r9, r1, record 1
+    32  load_frame r10, uint32 [frame + 80]
+    34  jump_table r5, table 0
+    36  move r5, r10
+    37  move r0, r5
+    38  move r1, r2
+    39  move r2, r4
+    40  move r3, r7
+    41  move r4, r10
+    42  return_values r0, 5
+)text",
+                                               "the enum program"));
+    bytecode::destroy(&enumerated);
 }
 
 // ---- a malformed program's fallbacks (AQ68) -----------------------------------------------------------------------

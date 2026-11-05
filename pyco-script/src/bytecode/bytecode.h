@@ -168,6 +168,8 @@ namespace pyco_script
             memory_zero,     // extended: a a mutable reference, read; the record above the low byte
             memory_compare,  // extended: a written, a bool; b and c references read, c the low byte; the record above it
             memory_field,    // extended: a written, a reference; b a reference read; the second word an offset in b's record
+            memory_case,     // extended: a a mutable reference, b a reference, read; a payload record above the low byte
+                             // (plans/005-data 03 R9, C6): one slot an enum's, the other its case's payload's
         };
 
         enum class page_t : uint8_t
@@ -346,6 +348,7 @@ namespace pyco_script
             case format_t::memory_constant:
                 return {.a = true, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::memory_copy:
+            case format_t::memory_case:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
             case format_t::memory_zero:
                 return {.a = true, .b = false, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
@@ -418,6 +421,11 @@ namespace pyco_script
         layout_t scalar_layout(type_t type);
         // The struct of `fields`' layouts, in order: each one's offset into `offsets`, when it is not null.
         layout_t lay_out(core::view_t<const layout_t> fields, uint64_t *offsets);
+        // An enum with payloads (plans/005-data 03 R9, 20's layout): a uint32 tag at offset 0, then the union of its
+        // cases' payloads, each `payloads`' layout of a case's struct (a case without one gives none), at the union's
+        // alignment, `payload_offset` when it is not null; the size rounded up to the larger of 4 and that alignment,
+        // and one level deeper than its deepest payload.
+        layout_t lay_out_enumeration(core::view_t<const layout_t> payloads, uint64_t *payload_offset);
 
         // ---- records and slots (plans/005-data 01 R6, R17) ---------------------------------------------------------
 
@@ -425,15 +433,30 @@ namespace pyco_script
         // record's index, so the records come in containment order and none holds itself (R6). It holds no offsets:
         // the loader lays each out with `lay_out_records`, which places each field as `lay_out` does, by the one
         // definition of a field's place, into the verified program's own table.
+        // An enum with payloads' record (plans/005-data 03 R9, C6) is of its own kind: its fields are its cases'
+        // payloads, each RECORD_BASE plus an earlier struct record, the case's own and no other's, laid out by
+        // `lay_out_enumeration` after its tag, each payload's offset the union's.
         constexpr uint32_t RECORD_BASE = 16;
         // A record's index fits the extended rows' 24 bits (R17), and a record's size and a frame's memory are below
         // 2^31 bytes (R12: E9915 and E9916).
         constexpr uint32_t RECORDS_MAXIMUM = 1u << 24;
+        constexpr uint32_t NO_RECORD = UINT32_MAX;
         constexpr uint64_t MEMORY_BYTES_MAXIMUM = (1ull << 31) - 1;
+        // An enum's cases (plans/005-data 03 R13): its tag's values, the checker's limit.
+        constexpr uint32_t CASES_MAXIMUM = 65535;
+
+        enum class record_kind_t : uint32_t
+        {
+            structure = 0,
+            enumeration,
+        };
+
+        constexpr uint32_t RECORD_KIND_COUNT = 2;
 
         struct record_t
         {
             core::view_t<const uint32_t> fields;
+            record_kind_t kind;
         };
 
         // A function's slot (R3, R17): a struct its frame's memory holds, at its byte offset there, or a struct
@@ -670,9 +693,9 @@ namespace pyco_script
         [[nodiscard]] bool add_constant(builder_t *builder, uint64_t bits, uint32_t *index);
         // Adds a jump table to the open function and gives its index there.
         [[nodiscard]] bool add_table(builder_t *builder, uint64_t low, core::view_t<const int32_t> offsets, int32_t default_offset, uint32_t *index);
-        // Adds a record of `fields`, each a scalar type or RECORD_BASE plus an earlier record's index, and gives its
-        // index. Limited past RECORDS_MAXIMUM.
-        [[nodiscard]] built_t add_record(builder_t *builder, core::view_t<const uint32_t> fields, uint32_t *index);
+        // Adds a record of `kind` and `fields`, each a scalar type or RECORD_BASE plus an earlier record's index (an
+        // enum's each a payload's struct record), and gives its index. Limited past RECORDS_MAXIMUM.
+        [[nodiscard]] built_t add_record(builder_t *builder, record_kind_t kind, core::view_t<const uint32_t> fields, uint32_t *index);
         // Declares a slot of the open function, in the order the function's slots are numbered.
         [[nodiscard]] bool add_slot(builder_t *builder, const slot_t &slot);
         // A struct constant of `record`, its bytes laid out by it, and its index, interned by record and bytes.
@@ -783,6 +806,10 @@ namespace pyco_script
             // padding is zero, a call's result written by these), a field store writes only its own bytes, and no host
             // passes a struct area (R10). A host's copy-in (M5) must zero padding before anything relies on this.
             bool *_plain;
+            // Each record's: a payload's, its enum's record and its case there (plans/005-data 03 C6), and NO_RECORD
+            // for a record no enum lists.
+            uint32_t *_payload_enumerations;
+            uint32_t *_payload_cases;
             const allocator_t *_allocator;
             uint32_t _record_count;
             uint32_t _field_count;
@@ -797,6 +824,9 @@ namespace pyco_script
         layout_t record_layout(const verified_program_t *verified, uint32_t record);
         uint32_t field_offset(const verified_program_t *verified, uint32_t record, uint32_t field);
         bool record_plain(const verified_program_t *verified, uint32_t record);
+        // A payload record's enum record and its case there, which `make_case` and `unpack_case` name it by (C6).
+        uint32_t payload_enumeration(const verified_program_t *verified, uint32_t record);
+        uint32_t payload_case(const verified_program_t *verified, uint32_t record);
         void destroy(verified_program_t *verified);
 
         // The most scratch `verify` takes from its allocator (R19), every array of it sized exactly: for a program
@@ -805,16 +835,16 @@ namespace pyco_script
         // instruction: each block's 588, of which 512 are its states, two bytes a register since a reference names its
         // slot (plans/005-data 01 R17), 64 its sets and 12 its indexes, the write graph's 62 for an instruction, the
         // walks' 21 for a word, and the slots' dominance's 76 a block and 4 an edge (R18)), 8 a table's entry (its
-        // edge's 4 among them) and 1 a table; for the program's records and their fields, a record's layout (16) and a
-        // field's offset (8); for the largest function's slots, each one's written depth and log (8); and
-        // VERIFY_SCRATCH_FIXED, 1,040 of it the walk a constant's fields take, two words a level of
-        // RECORD_DEPTH_MAXIMUM and one (R21). No function is larger than its block's code, tables and slots, and the
-        // records are the block's, so a host loading a block (D18) can give an allocator of 188 bytes a byte of the
-        // block and 1,120 more, and a refusal is `refused` (D8).
+        // edge's 4 among them) and 1 a table; for the program's records and their fields, a record's layout (16) and
+        // its enum, a payload's (4, plans/005-data 03 C6), and a field's offset (8); for the largest function's slots,
+        // each one's written depth and log (8); and VERIFY_SCRATCH_FIXED, 1,040 of it the walk a constant's fields
+        // take, two words a level of RECORD_DEPTH_MAXIMUM and one (R21). No function is larger than its block's code,
+        // tables and slots, and the records are the block's, so a host loading a block (D18) can give an allocator of
+        // 188 bytes a byte of the block and 1,120 more, and a refusal is `refused` (D8).
         constexpr uint64_t VERIFY_SCRATCH_PER_WORD = 751;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE_ENTRY = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE = 1;
-        constexpr uint64_t VERIFY_SCRATCH_PER_RECORD = 16;
+        constexpr uint64_t VERIFY_SCRATCH_PER_RECORD = 20;
         constexpr uint64_t VERIFY_SCRATCH_PER_FIELD = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_SLOT = 8;
         constexpr uint64_t VERIFY_SCRATCH_FIXED = 1120;

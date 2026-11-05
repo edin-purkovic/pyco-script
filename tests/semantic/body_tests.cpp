@@ -382,11 +382,6 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int or problem](2)\n}\n", "generics", ""},
         {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    shape, count := find() else {\n        return 0\n    }\n    return shape + count + missing\n}\n", "optionals", "E0202 main.pyco:9 `missing`\n"},
         {"find :: function() int {\n    return 1\n}\n\nf :: function() int {\n    if _, size := find() {\n        return size + missing\n    }\n    return 0\n}\n", "optionals", "E0202 main.pyco:7 `missing`\n"},
-        // 005/03 R14: a payload's bindings are 03-2's, so the subject is an enum with a payload, unsupported.
-        {"event :: enum { key_pressed(code int, other int) }\n\nf :: function(value event) int {\n    if value is .key_pressed(code, _) {\n        return code\n    }\n    return 0\n}\n", "enums", ""},
-        {"event :: enum { key_pressed(code int) }\n\nf :: function(value event) int {\n    while value is .key_pressed(code) {\n        return code + missing\n    }\n    return 0\n}\n", "enums", "E0202 main.pyco:5 `missing`\n"},
-        {"event :: enum { key_pressed(code int) }\n\nf :: function(value event) bool {\n    return value is .key_pressed(_) && missing\n}\n", "enums", "E0202 main.pyco:4 `missing`\n"},
-        {"event :: enum { key_pressed(code int) }\n\nf :: function(value event) bool {\n    return value is _\n}\n", "enums", ""},
         // The earliest construct, a body's before a later definition's.
         {"f :: function() {\n    name := \"ana\"\n}\n\npoint :: struct { x int }\n", "strings", ""},
         // A slice is 09's, after any value and as any target or argument, its bounds checked (AQ89: it ended in an

@@ -27,6 +27,15 @@ void enums_are_their_cases(test::context_t *context)
         _one("cases and values", "priority :: enum { low = 1, normal = 5, high = 10 }\n\nmain :: function() int {\n    return int(priority.high) + int(priority.low) + int(priority{})\n}\n", ""),
         _one("positions", "layer :: enum uint8 { ground, water = 4, air }\n\nmain :: function() uint8 {\n    return uint8(layer.ground) + uint8(layer.air)\n}\n", ""),
         _one("two cases of one name", "color :: enum { red, red }\n\nmain :: function() int {\n    return 1\n}\n", "E0701 main.pyco:1 `red`\n  label main.pyco:1 `red` declared here first\n"),
+        // An enum of no case is the parser's E0121, its definition dropped (AQ107); the checker, which may still meet
+        // one, reads no first case for it (AQ106). Its uses are no further report.
+        _one("an enum of no case, declared last", "main :: function() int {\n    return 1\n}\n\nnothing :: enum {}\n", "E0121 main.pyco:5 `}`\n"),
+        _one("an enum of no case, declared first", "nothing :: enum {}\n\nmain :: function() int {\n    return 1\n}\n", "E0121 main.pyco:1 `}`\n"),
+        _one("an enum of no case, its default", "nothing :: enum { }\n\nmain :: function() int {\n    value := nothing{}\n    return 1\n}\n", "E0121 main.pyco:1 `}`\n"),
+        _one("an enum of no case, a field of it", "nothing :: enum { }\nholder :: struct { inside nothing }\n\nmain :: function() int {\n    h := holder{}\n    return 1\n}\n", "E0121 main.pyco:1 `}`\n"),
+        // A match of no arm (AQ108): E0704, every case missing.
+        _one("a match of no arm, as an expression", "color :: enum { red, green }\n\nmain :: function() int {\n    c := color.red\n    return match c { }\n}\n", "E0704 main.pyco:5 `match`\n  note missing: `.red`, `.green`\n"),
+        _one("a match of no arm, as a statement", "color :: enum { red, green }\n\nmain :: function() int {\n    c := color.red\n    match c { }\n    return 1\n}\n", "E0704 main.pyco:5 `match`\n  note missing: `.red`, `.green`\n"),
         _one("a value that is no integer", "priority :: enum { low = 1.5 }\n\nmain :: function() int {\n    return 1\n}\n", "E0703 main.pyco:1 `1.5`\n"),
         _one("a value past its type", "layer :: enum uint8 { ground, deep = 300 }\n\nmain :: function() int {\n    return 1\n}\n", "E0703 main.pyco:1 `300`\n"),
         _one("a value of another integer type", "BASE :: int64(3)\npriority :: enum { low = BASE }\n\nmain :: function() int {\n    return 1\n}\n", "E0703 main.pyco:2 `BASE`\n"),
@@ -128,7 +137,7 @@ void matches_cover_their_subjects(test::context_t *context)
         _one("a bool against an integer", "main :: function() int {\n    n := 7\n    return match n {\n        true => 1\n        _ => 2\n    }\n}\n", "E0706 main.pyco:4 `true`\n"),
         _one("a constant against a float", "main :: function() int {\n    x := 1.0\n    return match x {\n        1 => 1\n        _ => 2\n    }\n}\n", "E0706 main.pyco:4 `1`\n"),
         _one("`_` alone against a float", "main :: function() int {\n    x := 1.0\n    return match x {\n        _ => 2\n    }\n}\n", ""),
-        _one("bindings a case has not", "priority :: enum { low, high }\n\nmain :: function() int {\n    p := priority.low\n    return match p {\n        .low(level) => 1\n        _ => 2\n    }\n}\n", "E0705 main.pyco:6 `.low(level)`\n"),
+        _one("bindings a case has not", "priority :: enum { low, high }\n\nmain :: function() int {\n    p := priority.low\n    return match p {\n        .low(level) => 1\n        _ => 2\n    }\n}\n", "E0705 main.pyco:6 `.low(level)`\n  label main.pyco:1 `low` the case is declared here\n"),
         _one("arms of two types", "main :: function() int {\n    n := 7\n    return match n {\n        0 => 1\n        _ => true\n    }\n}\n", "E0708 main.pyco:4 `1`\n"),
         _one("a block arm in an expression", "main :: function() int {\n    n := 7\n    return match n {\n        0 => 1\n        _ => {\n            n += 1\n        }\n    }\n}\n", "E0708 main.pyco:5 `{\n            n += 1\n        }`\n"),
         _one("untyped arms take the expected type", "main :: function() int64 {\n    n := 7\n    return match n {\n        0 => 1\n        _ => 2\n    }\n}\n", ""),
@@ -168,4 +177,60 @@ void is_tests_one_pattern(test::context_t *context)
         _one("a case against a bool", "main :: function() bool {\n    ready := true\n    return ready is .low\n}\n", "E0706 main.pyco:3 `.low`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void payloads_are_checked(test::context_t *context)
+{
+    // 03-2, R1, R2, R5, R7 and R9's checker side: payload fields after the cases, E0201 for two of one name in a case,
+    // E0603 through an enum, E0703 and E0710 on an enum with payloads; a value's payload positional and all required
+    // (E0505, E0506 labelled at the field), and `T{}` the first case with its payload's defaults; patterns' bindings,
+    // read-only copies of the fields (E0705, E0408, W0201 with its `_` fix, E0614 in a method, E0201), `_` for a field
+    // not read; `is` binding only as the whole condition of an `if` or a `while`, parentheses kept whole (U8), and
+    // E0711 elsewhere; equality by case and payload; and E1709 for an exported enum's payload field of a private type.
+    const program_case_t PROGRAMS[] = {
+        _one("a value and its match", "shape :: enum { circle(radius float), rectangle(width float, height float), empty }\n\nmain :: function() float {\n    s := shape.rectangle(2.0, 3.0)\n    match s {\n        .circle(radius) => return radius\n        .rectangle(width, height) => return width * height\n        .empty => return 0.0\n    }\n}\n", ""),
+        _one("a field not read", "shape :: enum { rectangle(width float, height float), empty }\n\nmain :: function() float {\n    s := shape.rectangle(2.0, 3.0)\n    return match s {\n        .rectangle(width, _) => width\n        .empty => 0.0\n    }\n}\n", ""),
+        _one("two fields of one name", "shape :: enum { rectangle(side float, side float) }\n\nmain :: function() int {\n    return 1\n}\n", "E0201 main.pyco:1 `side`\n  label main.pyco:1 `side` declared here first\n"),
+        // R16 C1: a field named like another case's field, a case, a method or a module definition stands.
+        _one("fields named like other names", "area :: function() int {\n    return 1\n}\n\nshape :: enum { circle(radius float), ring(radius float, circle float, area float), empty }\n\nshape.radius :: function() float {\n    return 0.0\n}\n\nmain :: function() float {\n    return shape.ring(1.0, 2.0, 3.0).radius() + float(area())\n}\n", ""),
+        _one("an enum holding itself", "tree :: enum { leaf, branch(left tree, right tree) }\n\nmain :: function() int {\n    return 1\n}\n", "E0603 main.pyco:1 `tree`\n"),
+        _one("a value on an enum with payloads", "shape :: enum { circle(radius float) = 1, empty }\n\nmain :: function() int {\n    return 1\n}\n", "E0703 main.pyco:1 `1`\n"),
+        _one("an underlying type on an enum with payloads", "shape :: enum uint8 { circle(radius float), empty }\n\nmain :: function() int {\n    return 1\n}\n", "E0710 main.pyco:1 `uint8`\n"),
+        _one("a payload left out", "shape :: enum { circle(radius float), empty }\n\nmain :: function() shape {\n    return shape.circle\n}\n",
+             "E0505 main.pyco:4 `shape.circle`\n  label main.pyco:1 `circle` the case is declared here\n  note the case `circle` takes 1 value\n"),
+        _one("a payload of another count", "shape :: enum { circle(radius float), empty }\n\nmain :: function() shape {\n    return shape.circle(1.0, 2.0)\n}\n",
+             "E0505 main.pyco:4 `shape.circle(1.0, 2.0)`\n  label main.pyco:1 `circle` the case is declared here\n  note the case `circle` takes 1 value\n"),
+        _one("a payload of another type", "shape :: enum { circle(radius float), empty }\n\nmain :: function() shape {\n    return shape.circle(true)\n}\n",
+             "E0506 main.pyco:4 `true`\n  label main.pyco:1 `radius` this parameter takes `float`\n"),
+        _one("the default's payload", "shape :: enum { circle(radius float), empty }\n\nmain :: function() bool {\n    return shape{} == shape.circle(0.0)\n}\n", ""),
+        _one("bindings of another count", "shape :: enum { circle(radius float), empty }\n\nmain :: function() float {\n    s := shape.empty\n    return match s {\n        .circle(radius, extra) => radius\n        .empty => 0.0\n    }\n}\n",
+             "E0705 main.pyco:6 `.circle(radius, extra)`\n  label main.pyco:1 `circle` the case is declared here\n"),
+        _one("a binding assigned", "shape :: enum { circle(radius float), empty }\n\nmain :: function() float {\n    s := shape.empty\n    match s {\n        .circle(radius) => {\n            radius = 2.0\n            return radius\n        }\n        .empty => return 0.0\n    }\n}\n",
+             "E0408 main.pyco:7 `radius`\n"),
+        _one("a binding never read", "shape :: enum { circle(radius float), empty }\n\nmain :: function() int {\n    s := shape.empty\n    match s {\n        .circle(radius) => return 1\n        .empty => return 0\n    }\n}\n",
+             "W0201 main.pyco:6 `radius`\n"),
+        _one("a binding named like a member", "shape :: enum { circle(radius float), empty }\nbox :: struct { radius float }\n\nbox.grow :: mutable function(s shape) {\n    match s {\n        .circle(radius) => this.radius = radius\n        .empty => {}\n    }\n}\n\nmain :: function() float {\n    b := box{}\n    b.grow(shape.circle(1.0))\n    return b.radius\n}\n",
+             "E0614 main.pyco:6 `radius`\n"),
+        _one("a binding as a condition", "event :: enum { key(code int), closed }\n\nmain :: function() int {\n    e := event.key(7)\n    if e is .key(code) {\n        return code\n    }\n    if (e is .key(again)) {\n        return again\n    }\n    while e is .key(next) {\n        e = event.key(next - 1)\n    }\n    return 0\n}\n", ""),
+        _one("a binding elsewhere", "event :: enum { key(code int), closed }\n\nmain :: function() bool {\n    e := event.key(7)\n    return e is .key(code)\n}\n",
+             "E0711 main.pyco:5 `code`\n"),
+        _one("payloads compared", "shape :: enum { circle(radius float), empty }\n\nmain :: function() bool {\n    a := shape.circle(1.0)\n    b := shape.empty\n    return a == b || a != shape.circle(2.0)\n}\n", ""),
+        _one("a payload of a private type", "size :: struct { side float }\nexport outline :: enum { boxed(of size), empty }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E1709 main.pyco:2 `size`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // An unused binding's W0201 writes `_` for it, a machine fix.
+    const program_file_t files[] = {{"main.pyco", "shape :: enum { circle(radius float), empty }\n\nmain :: function() int {\n    s := shape.empty\n    match s {\n        .circle(radius) => return 1\n        .empty => return 0\n    }\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    bool right = compiled.checked && diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == diagnostics::code_t::w0201 && fixed_text(&compiled, 0, &out) &&
+                 same_text(core::view(&out), "machine `write `_` for a field the arm does not read`\nshape :: enum { circle(radius float), empty }\n\nmain :: function() int {\n    s := shape.empty\n    match s {\n        .circle(_) => return 1\n        .empty => return 0\n    }\n}\n");
+    if (!right)
+    {
+        printf("the binding's fix is: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, right);
+    core::destroy(&out);
+    destroy_program(&compiled);
 }

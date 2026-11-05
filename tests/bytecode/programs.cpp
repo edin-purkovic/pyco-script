@@ -53,7 +53,7 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     for (uint32_t index = 0; memory && index < memory->records.count && kept; index++)
     {
         uint32_t at = 0;
-        kept = bytecode::add_record(&builder, memory->records.data[index].fields, &at) == bytecode::built_t::kept && at == index;
+        kept = bytecode::add_record(&builder, memory->records.data[index].kind, memory->records.data[index].fields, &at) == bytecode::built_t::kept && at == index;
     }
     for (uint32_t index = 0; memory && index < memory->constants.count && kept; index++)
     {
@@ -203,4 +203,75 @@ const hand_function_t STRUCT_FUNCTIONS[2] = {
      .code = {SHIFT_CODE, PYCO_SCRIPT_COUNT_OF(SHIFT_CODE)}, .name_range = {}, .modes = {SHIFT_MODES, 3}, .slots = {SHIFT_SLOTS, 3}, .memory_size = 0},
     {.name = "main", .parameters = {}, .results = {MAIN_RESULTS, 2}, .write_back_count = 0, .frame_size = 16, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {MAIN_CODE, PYCO_SCRIPT_COUNT_OF(MAIN_CODE)}, .name_range = {}, .modes = {}, .slots = {MAIN_SLOTS, 4}, .memory_size = 48},
+};
+
+// ---- an enum program (plans/005-data 03 R9, C6) --------------------------------------------------------------------
+//
+// Records: 0 a { int32 }, 1 b { int64, int64 }, 2 c {}, 3 the enum shape [a, b, c], its tag at 0 and its union at 8,
+// 24 bytes; 4 d { int32 }, 5 the enum other [d], its union at 4, 8 bytes; 6 holder { int32 n, shape s }, s at 8, 32
+// bytes. Constants: 0 shape's b { 7, 9 }; 1 shape's a { 5 }, the rest of its union zero.
+// `main() (uint32, int64, bool, int32, uint32)`: shape s0 at 0 from constant 0; b p1 at 24 unpacked from it, its first
+// field loaded; shape s2 at 40 made from p1; s2 == s0; s0's tag loaded; a p3 at 64 unpacked from s0, whose tag is b's,
+// so zeros, and its field loaded (R9's (i)); holder h at 72 zeroed, its s addressed and made from p1, and its tag
+// loaded; a jump_table on s0's tag, its cases 0 and 2 running a move of h's tag into the first result, case 1 passing
+// it, so the bytecode fuzz swaps a switch on a tag (C10): (1, 7, true, 0, 1).
+
+namespace
+{
+    constexpr uint8_t INT64_BYTE = static_cast<uint8_t>(type_t::int64);
+    constexpr uint8_t UINT32_BYTE = static_cast<uint8_t>(type_t::uint32);
+
+    const uint32_t A_FIELDS[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t B_FIELDS[] = {static_cast<uint32_t>(type_t::int64), static_cast<uint32_t>(type_t::int64)};
+    const uint32_t SHAPE_CASES[] = {bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 1, bytecode::RECORD_BASE + 2};
+    const uint32_t D_FIELDS[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t OTHER_CASES[] = {bytecode::RECORD_BASE + 4};
+    const uint32_t HOLDER_FIELDS[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + 3};
+    const hand_record_t ENUM_RECORDS[] = {{{A_FIELDS, 1}},
+                                          {{B_FIELDS, 2}},
+                                          {{nullptr, 0}},
+                                          {{SHAPE_CASES, 3}, bytecode::record_kind_t::enumeration},
+                                          {{D_FIELDS, 1}},
+                                          {{OTHER_CASES, 1}, bytecode::record_kind_t::enumeration},
+                                          {{HOLDER_FIELDS, 2}}};
+    const uint8_t SHAPE_B_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t SHAPE_A_BYTES[] = {0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t ENUM_CONSTANTS[] = {{3, {SHAPE_B_BYTES, 24}}, {3, {SHAPE_A_BYTES, 24}}};
+    const int32_t ENUM_TABLE[] = {0, 1, 0};
+
+    const type_t ENUM_RESULTS[] = {type_t::uint32, type_t::int64, type_t::boolean, type_t::int32, type_t::uint32};
+    const bytecode::slot_t ENUM_SLOTS[] = {{slot_kind_t::memory, 3, 0}, {slot_kind_t::memory, 1, 24}, {slot_kind_t::memory, 3, 40}, {slot_kind_t::memory, 0, 64}, {slot_kind_t::memory, 6, 72}};
+    const instruction_t ENUM_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::unpack_case, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_frame, .a = 2, .b = INT64_BYTE, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 40},
+        {.opcode = opcode_t::make_case, .a = 3, .b = 1, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::equal_records, .a = 4, .b = 3, .c = 0, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::load_frame, .a = 5, .b = UINT32_BYTE, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 6, .b = 0, .c = 0, .d = 0, .word = 64},
+        {.opcode = opcode_t::unpack_case, .a = 6, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::load_frame, .a = 7, .b = INT32_BYTE, .c = 0, .d = 0, .word = 64},
+        {.opcode = opcode_t::address_of, .a = 8, .b = 0, .c = 0, .d = 0, .word = 72},
+        {.opcode = opcode_t::zero, .a = 8, .b = 0, .c = 0, .d = 0, .word = 6u << 8},
+        {.opcode = opcode_t::address_field, .a = 9, .b = 8, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::make_case, .a = 9, .b = 1, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_frame, .a = 10, .b = UINT32_BYTE, .c = 0, .d = 0, .word = 80},
+        {.opcode = opcode_t::jump_table, .a = 5, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 5, .b = 10, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 0, .b = 5, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 2, .b = 4, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 3, .b = 7, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 4, .b = 10, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 5, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t ENUM_MEMORY = {{ENUM_RECORDS, 7}, {ENUM_CONSTANTS, 2}};
+const hand_function_t ENUM_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {ENUM_RESULTS, 5}, .write_back_count = 0, .frame_size = 11, .constants = {}, .table = {ENUM_TABLE, 3}, .table_low = 0, .table_default = 1,
+     .code = {ENUM_CODE, PYCO_SCRIPT_COUNT_OF(ENUM_CODE)}, .name_range = {}, .modes = {}, .slots = {ENUM_SLOTS, 5}, .memory_size = 104},
 };

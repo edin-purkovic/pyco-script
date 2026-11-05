@@ -319,7 +319,48 @@ namespace pyco_script
             return true;
         }
 
-        // An access's type, or TYPE_NONE for one out of range or whose path leaves its type.
+        // An access's type, or TYPE_NONE for one out of range or whose path leaves its type. Whether an instruction's
+        // access at `index` enters an enum slot (005/03 R9), and if so whether it reads exactly the tag, the path's
+        // step after the enum being its last and 0: the only path into an enum a `load` may take.
+        static bool _enters_enumeration(const _verifier_t *verifier, const instruction_t &row, uint32_t index, bool *tag)
+        {
+            const function_t *function = verifier->function;
+            const access_t &access = function->accesses.data[row.first_access + index];
+            *tag = false;
+            if (access.slot == 0 || access.slot >= function->slots.count || access.first_index + access.index_count > function->path.count)
+            {
+                return false;
+            }
+            type_t type = function->slots.data[access.slot].type;
+            for (uint32_t step = 0; step < access.index_count && is_structure(type) && type._value - TYPE_COUNT < verifier->program->structures.count; step++)
+            {
+                const structure_t &row_type = structure(verifier->program, type);
+                uint32_t field = function->path.data[access.first_index + step];
+                if (row_type.kind == structure_kind_t::enumeration)
+                {
+                    *tag = field == 0 && step + 1 == access.index_count;
+                    return true;
+                }
+                if (field >= row_type.field_count)
+                {
+                    return false;
+                }
+                type = verifier->program->fields.data[row_type.first_field + field];
+            }
+            return false;
+        }
+
+        // Whether `type` is an enum with payloads, and `payload` its case `which`'s payload struct.
+        static bool _case_of(const _verifier_t *verifier, type_t type, uint64_t which, type_t payload)
+        {
+            if (!is_structure(type) || type._value - TYPE_COUNT >= verifier->program->structures.count)
+            {
+                return false;
+            }
+            const structure_t &row = structure(verifier->program, type);
+            return row.kind == structure_kind_t::enumeration && which + 1 < row.field_count && same(verifier->program->fields.data[row.first_field + 1 + which], payload);
+        }
+
         static type_t _access_type(const _verifier_t *verifier, const instruction_t &row, uint32_t index)
         {
             const function_t *function = verifier->function;
@@ -449,6 +490,10 @@ namespace pyco_script
                 break;
             case form_t::compare:
                 result_count = 1;
+                access_count = 2;
+                break;
+            case form_t::make_case:
+            case form_t::unpack_case:
                 access_count = 2;
                 break;
             case form_t::unary:
@@ -653,17 +698,54 @@ namespace pyco_script
             case form_t::jump:
                 return true;
             case form_t::load:
+            {
+                bool tag = false;
                 if (!is_scalar(_access_type(verifier, row, 0)) || !same(_access_type(verifier, row, 0), result))
                 {
                     return _fail(verifier, block, instruction, "a load reads no scalar of its result's type");
                 }
+                if (_enters_enumeration(verifier, row, 0, &tag) && !tag)
+                {
+                    return _fail(verifier, block, instruction, "a load reads into an enum past its tag");
+                }
                 return true;
+            }
             case form_t::store:
+            {
+                bool tag = false;
                 if (!is_scalar(_access_type(verifier, row, 0)) || !same(_access_type(verifier, row, 0), _type(function, operands[0])))
                 {
                     return _fail(verifier, block, instruction, "a store writes no scalar of its operand's type");
                 }
+                if (_enters_enumeration(verifier, row, 0, &tag))
+                {
+                    return _fail(verifier, block, instruction, "a store writes into an enum, which only its whole writes do");
+                }
                 return true;
+            }
+            case form_t::make_case:
+            {
+                type_t type = _access_type(verifier, row, 0);
+                bool tag = false;
+                bool whole = !_enters_enumeration(verifier, row, 0, &tag);
+                const structure_t *enumeration = is_structure(type) && type._value - TYPE_COUNT < verifier->program->structures.count ? &structure(verifier->program, type) : nullptr;
+                bool known = enumeration && enumeration->kind == structure_kind_t::enumeration && row.immediate + 1 < enumeration->field_count;
+                type_t payload = known ? verifier->program->fields.data[enumeration->first_field + 1 + row.immediate] : TYPE_NONE;
+                if (!known || !whole || !same(_access_type(verifier, row, 1), payload))
+                {
+                    return _fail(verifier, block, instruction, "it makes no case of an enum slot from that case's payload");
+                }
+                return true;
+            }
+            case form_t::unpack_case:
+            {
+                bool tag = false;
+                if (!_case_of(verifier, _access_type(verifier, row, 1), row.immediate, _access_type(verifier, row, 0)) || _enters_enumeration(verifier, row, 1, &tag) || _enters_enumeration(verifier, row, 0, &tag))
+                {
+                    return _fail(verifier, block, instruction, "it unpacks no case of an enum slot into that case's payload");
+                }
+                return true;
+            }
             case form_t::copy:
             case form_t::compare:
                 if (!is_structure(_access_type(verifier, row, 0)) || !same(_access_type(verifier, row, 0), _access_type(verifier, row, 1)) || (info.form == form_t::compare && !same(result, TYPE_BOOL)))
@@ -1057,7 +1139,7 @@ namespace pyco_script
                         form_t form = operation_info(held.opcode).form;
                         // The accesses read, from `reads`, and those written whole after them, from `whole`.
                         uint32_t first_whole = held.access_count;
-                        if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero)
+                        if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case)
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }

@@ -16,6 +16,9 @@ name, with its payload declared like a parameter list. As with struct fields, th
 the braces are a literal's.
 
 - Two cases with one name are an error (E0701).
+- Two payload fields with one name in one case are an error (E0201), as two parameters are. A field may share its
+  name with another case's field, a case, a method or a module-level definition: a payload's fields are positional,
+  never looked up by name.
 - An enum may not contain itself by value, as a struct may not (E0603); `[]tree` gives the indirection a recursive
   enum needs.
 - Methods may be defined on an enum like on a struct ([06](06-structs-and-methods.md#methods)), and `this` is the enum
@@ -24,7 +27,9 @@ the braces are a literal's.
 **A value is built by naming its enum and its case:** `shape.circle(2.0)`, `shape.empty`. The payload's values are
 positional and all required, like a call's arguments (E0505, E0506), and a case without a payload is written without
 parentheses, as its pattern is: `shape.empty()` is an error (E0505). A case without its enum's name in an expression
-(`.circle(2.0)`) is an error (E0702) whose fix adds it: the leading-dot form is for patterns only.
+(`.circle(2.0)`) is an error (E0702) whose fix adds it: the leading-dot form is for patterns only. An enum's default
+value, `shape{}`, is its first case, each payload field at its type's default: `shape.circle(0.0)`
+([06](06-structs-and-methods.md#default-values)).
 
 ```pyco
 color :: enum { red, red }   # expect error E0701 at "red" (2)
@@ -120,7 +125,7 @@ main :: function() int {
 ## match
 
 ```grammar
-match    = "match" expression "{" arm { line_end arm } [ line_end ] "}" .
+match    = "match" expression "{" [ arm { line_end arm } [ line_end ] ] "}" .
 arm      = pattern "=>" ( expression | statement | block ) .
 pattern  = "." member_name [ "(" binding { "," binding } [ "," ] ")" ] | constant [ ( "..<" | "..=" ) constant ]
            | "_" .
@@ -151,7 +156,8 @@ is a block, so each arm stands on a line of its own ([01](01-lexical.md#how-stat
 **Exhaustiveness.** A `match` must cover every value its subject can have: every case of an enum, both values of a
 `bool`, and the whole range of an integer type, which its constants and ranges may cover without a `_`; a match on
 strings needs a `_` arm. One that does not is an error (E0704) that lists what is
-missing, with a fix that adds those arms. An arm that can never be reached, because an earlier arm or `_` already
+missing, with a fix that adds those arms; a `match` with no arm yet, `match value { }`, is one, its fix writing an arm
+for every case. An arm that can never be reached, because an earlier arm or `_` already
 covers everything it matches, or because its range is empty (`5 ..= 3`), is a warning (W0701).
 
 On an enum that will grow, prefer listing every case to writing `_`: when a case is added, every `match` without `_`
@@ -182,6 +188,27 @@ main :: function() (float, float, float) {
     return shape.circle(1.0).area(), shape.rectangle(2.0, 3.0).area(), shape.empty.area()
 }
 # expect: 3.14159, 6.0, 0.0
+```
+
+An arm may build a new value from its bindings, which is written in its text form as it is built
+([10](10-strings.md#the-text-form-of-a-value)):
+
+```pyco
+shape :: enum { circle(radius float), rectangle(width float, height float), empty }
+
+grown :: function(s shape, by_much float) shape {
+    return match s {
+        .circle(radius) => shape.circle(radius + by_much)
+        .rectangle(width, height) => shape.rectangle(width + by_much, height + by_much)
+        .empty => shape.empty
+    }
+}
+
+main :: function() (shape, shape, shape, bool) {
+    still := grown(shape.empty, 2.0)
+    return grown(shape.circle(1.0), 0.5), grown(shape.rectangle(2.0, 3.0), 1.0), still, still == shape.circle(0.0)
+}
+# expect: shape.circle(1.5), shape.rectangle(3.0, 4.0), shape.empty, false
 ```
 
 ```pyco

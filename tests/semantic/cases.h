@@ -92,6 +92,7 @@ void enums_have_methods_and_names(pyco_script::test::context_t *context);
 void matches_cover_their_subjects(pyco_script::test::context_t *context);
 void matches_claim_their_arms_flow(pyco_script::test::context_t *context);
 void is_tests_one_pattern(pyco_script::test::context_t *context);
+void payloads_are_checked(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);

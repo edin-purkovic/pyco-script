@@ -255,10 +255,10 @@ bool optimizes_alike(test::context_t *context, built_program_t *built, const int
         return false;
     }
     // Capabilities are checked on the IR as built, and the passes only remove what a program uses (R8); bytecode lacks
-    // only a struct's, until 005/01's second half (R16).
+    // none.
     ir::capabilities_t built_uses = {};
     ir::capabilities_t optimized_uses = {};
-    if (!ir::check_capabilities(&built->ir, ir::CAPABILITIES_BYTECODE, &built_uses) || (built_uses.lacking != 0 && built_uses.lacking != ir::CAPABILITY_STRUCTURES))
+    if (!ir::check_capabilities(&built->ir, ir::CAPABILITIES_BYTECODE, &built_uses) || built_uses.lacking != 0)
     {
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("bytecode lacks a capability the program uses, or the check refused")));
         return false;

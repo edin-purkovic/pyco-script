@@ -149,12 +149,14 @@ namespace pyco_script
             uint32_t records[bytecode::RECORD_DEPTH_MAXIMUM] = {};
             uint32_t fields[bytecode::RECORD_DEPTH_MAXIMUM] = {};
             uint64_t bases[bytecode::RECORD_DEPTH_MAXIMUM] = {};
+            bool zeros[bytecode::RECORD_DEPTH_MAXIMUM] = {}; // an enum's case other than its tag's, all zero as the IR holds it
             uint32_t depth = 1;
             records[0] = record;
             while (depth > 0)
             {
                 uint32_t held = records[depth - 1];
-                core::view_t<const uint32_t> types = bytecode::record(block, held).fields;
+                bytecode::record_t row = bytecode::record(block, held);
+                core::view_t<const uint32_t> types = row.fields;
                 if (fields[depth - 1] == types.count)
                 {
                     depth--;
@@ -163,19 +165,44 @@ namespace pyco_script
                 uint32_t field = fields[depth - 1]++;
                 uint64_t at = bases[depth - 1] + bytecode::field_offset(program, held, field);
                 uint32_t type = types.data[field];
+                if (row.kind == bytecode::record_kind_t::enumeration)
+                {
+                    // An enum as the IR holds it (005/03 R9): its tag, then every case's payload, its tag's case from
+                    // the union and every other zero.
+                    uint32_t tag = 0;
+                    if (!zeros[depth - 1])
+                    {
+                        memcpy(&tag, bytes + bases[depth - 1], sizeof(tag));
+                    }
+                    if (field == 0 && !core::push(leaves, uint64_t{tag}))
+                    {
+                        return false;
+                    }
+                    PYCO_SCRIPT_ASSERT(depth < bytecode::RECORD_DEPTH_MAXIMUM, "a verified record at most RECORD_DEPTH_MAXIMUM deep");
+                    records[depth] = type - bytecode::RECORD_BASE;
+                    fields[depth] = 0;
+                    bases[depth] = at;
+                    zeros[depth] = zeros[depth - 1] || field != tag;
+                    depth++;
+                    continue;
+                }
                 if (type >= bytecode::TYPE_COUNT)
                 {
                     PYCO_SCRIPT_ASSERT(depth < bytecode::RECORD_DEPTH_MAXIMUM, "a verified record at most RECORD_DEPTH_MAXIMUM deep");
                     records[depth] = type - bytecode::RECORD_BASE;
                     fields[depth] = 0;
                     bases[depth] = at;
+                    zeros[depth] = zeros[depth - 1];
                     depth++;
                     continue;
                 }
                 bytecode::type_t scalar = static_cast<bytecode::type_t>(type);
                 uint32_t width = static_cast<uint32_t>(bytecode::scalar_layout(scalar).size);
                 uint64_t bits = 0;
-                memcpy(&bits, bytes + at, width);
+                if (!zeros[depth - 1])
+                {
+                    memcpy(&bits, bytes + at, width);
+                }
                 if (bytecode::is_signed(scalar) && width < 8 && ((bits >> (8 * width - 1)) & 1) != 0)
                 {
                     bits |= ~uint64_t{0} << (8 * width);
@@ -321,9 +348,6 @@ namespace pyco_script
                 return compared_t::limited;
             case codegen::generated_t::faulted:
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" (codegen's structural check)")));
-                return compared_t::different;
-            case codegen::generated_t::lacking:
-                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("bytecode lacks a capability the program uses")));
                 return compared_t::different;
             }
             return compared_t::different;

@@ -83,22 +83,72 @@ namespace pyco_script
             return _finish(placing, fields.count);
         }
 
+        // 20's C layout of an enum with payloads: `struct { uint32_t tag; union { ... } payload; }`, the union as large
+        // as its largest payload and as aligned as its most aligned, so the tag is a field and the union a field after
+        // it. The union so far grown by a payload:
+        static void _join(layout_t *joined, const layout_t &payload)
+        {
+            joined->size = payload.size > joined->size ? payload.size : joined->size;
+            joined->alignment = payload.alignment > joined->alignment ? payload.alignment : joined->alignment;
+            joined->depth = payload.depth > joined->depth ? payload.depth : joined->depth;
+        }
+
+        // The enum of a joined union: its layout, and the union's offset.
+        static layout_t _enumeration(const layout_t &joined, uint64_t *payload_offset)
+        {
+            _placing_t placing = {.size = 0, .alignment = 1, .depth = 0};
+            _place(&placing, scalar_layout(type_t::uint32));
+            *payload_offset = _place(&placing, joined);
+            return _finish(placing, 2);
+        }
+
+        layout_t lay_out_enumeration(core::view_t<const layout_t> payloads, uint64_t *payload_offset)
+        {
+            layout_t joined = {.size = 0, .alignment = 1, .depth = 0};
+            for (uint32_t index = 0; index < payloads.count; index++)
+            {
+                _join(&joined, payloads.data[index]);
+            }
+            uint64_t offset = 0;
+            layout_t layout = _enumeration(joined, &offset);
+            if (payload_offset)
+            {
+                *payload_offset = offset;
+            }
+            return layout;
+        }
+
         void lay_out_records(const program_t *program, layout_t *layouts, uint64_t *offsets)
         {
             // Each field's layout from its type, a scalar's or an earlier record's (containment order), placed as
-            // lay_out places it.
+            // lay_out places it; an enum's payloads each at its union's offset (plans/005-data 03 R9).
             uint32_t count = record_count(program);
             uint32_t at = 0;
             for (uint32_t index = 0; index < count; index++)
             {
-                core::view_t<const uint32_t> fields = record(program, index).fields;
-                _placing_t placing = {.size = 0, .alignment = 1, .depth = 0};
-                for (uint32_t field = 0; field < fields.count; field++)
+                record_t row = record(program, index);
+                if (row.kind == record_kind_t::enumeration)
                 {
-                    uint32_t type = fields.data[field];
+                    layout_t joined = {.size = 0, .alignment = 1, .depth = 0};
+                    for (uint32_t field = 0; field < row.fields.count; field++)
+                    {
+                        _join(&joined, layouts[row.fields.data[field] - RECORD_BASE]);
+                    }
+                    uint64_t offset = 0;
+                    layouts[index] = _enumeration(joined, &offset);
+                    for (uint32_t field = 0; field < row.fields.count; field++)
+                    {
+                        offsets[at++] = offset;
+                    }
+                    continue;
+                }
+                _placing_t placing = {.size = 0, .alignment = 1, .depth = 0};
+                for (uint32_t field = 0; field < row.fields.count; field++)
+                {
+                    uint32_t type = row.fields.data[field];
                     offsets[at++] = _place(&placing, type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)) : layouts[type - RECORD_BASE]);
                 }
-                layouts[index] = _finish(placing, fields.count);
+                layouts[index] = _finish(placing, row.fields.count);
             }
         }
     } // namespace bytecode

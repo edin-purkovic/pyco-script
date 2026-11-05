@@ -19,8 +19,9 @@
 // and temporaries, `this` passed on in them (plans/005-data 02 R9). With FEATURE_DISTINCT the root defines distinct
 // types over its numeric types, whose values its expressions make, combine with their operators and built-in
 // functions, compare and convert back, and aliases of its scalar types, written where their targets go (02 R9). With
-// FEATURE_ENUMS the root defines enums without payloads, each with a plain and a mutable method, whose values its
-// expressions make, convert to their integers and back, compare, take apart by `match` and test by `is`, and its
+// FEATURE_ENUMS the root defines enums, with payloads and without, each with a plain and a mutable method, whose values
+// its expressions make, a payload's from expressions or literals, convert to their integers and back when they have no
+// payloads, compare, take apart by `match`, a payload's fields bound in its plain method, and test by `is`, and its
 // statements hold in locals that a mutable method changes. With FEATURE_MATCH its expressions and statements `match` on
 // integers and bools, by constants and ranges, exhaustive by construction, and test them by `is` (plans/005-data 03
 // R11).
@@ -61,7 +62,7 @@ namespace pyco_script
         constexpr uint32_t FEATURE_STRUCTS = 1u << 20;        // the root's structs and their fields (plans/005-data 01 R13)
         constexpr uint32_t FEATURE_METHODS = 1u << 21;        // the root's structs' methods, with FEATURE_STRUCTS (02 R9)
         constexpr uint32_t FEATURE_DISTINCT = 1u << 22;       // the root's distinct types and aliases (02 R9)
-        constexpr uint32_t FEATURE_ENUMS = 1u << 23;          // the root's enums without payloads and their methods (03 R11)
+        constexpr uint32_t FEATURE_ENUMS = 1u << 23;          // the root's enums, with payloads and without, and their methods (03 R11)
         constexpr uint32_t FEATURE_MATCH = 1u << 24;          // `match` on integers and bools, and `is` (03 R11)
         constexpr uint32_t FEATURE_ALL = (1u << 25) - 1;
 
@@ -222,6 +223,9 @@ namespace pyco_script
             match_range,          // a range among a match's patterns
             match_whole_range,    // an integer match covering its type by ranges alone, with no `_`
             is_test,              // `value is pattern`
+            payload_enumeration,  // an enum with payloads defined (005/03 R9)
+            case_value,           // a case with a payload built from its fields' expressions
+            binding,              // a payload's field bound by a case pattern and read
             count,
         };
 

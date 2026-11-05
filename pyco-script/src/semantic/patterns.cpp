@@ -185,14 +185,37 @@ namespace pyco_script
                     return;
                 }
                 _record_symbol(context, pattern, found);
-                // A case without a payload names no bindings (005/03 R14: payloads are 03-2's).
-                if (syntax::child_count(context.tree, pattern) != 0)
+                // A binding for each of its payload's fields, `_` for one it does not read, and none for a case
+                // without a payload (005/03 R5).
+                const symbol_row_t &row = _row(checker, found);
+                if (syntax::child_count(context.tree, pattern) == 0 && row.field_count > 0)
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e0705, _range(context, pattern));
+                    // `.circle` for a case with a payload: E0709, whose machine fix writes `_` for each field.
+                    source::range_t range = _range(context, pattern);
+                    diagnostics::report(checker->diagnostics, code_t::e0709, range);
+                    core::string_builder_t *fields = _scratch(checker);
+                    bool written = true;
+                    for (uint32_t field = 0; field < row.field_count && written; field++)
+                    {
+                        written = core::append(fields, core::text(field == 0 ? "(_" : ", _"));
+                    }
+                    if (!written || !core::append(fields, core::text(")")))
+                    {
+                        _refused(checker);
+                        return;
+                    }
+                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write `_` for each field"));
+                    diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::view(fields));
                     match->failed = true;
                     return;
                 }
-                const symbol_row_t &row = _row(checker, found);
+                if (syntax::child_count(context.tree, pattern) != row.field_count)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0705, _range(context, pattern));
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, row.file), row.name_node), core::text("the case is declared here"));
+                    match->failed = true;
+                    return;
+                }
                 if (row.flags & SYMBOL_ERRONEOUS)
                 {
                     match->failed = true;
@@ -478,7 +501,14 @@ namespace pyco_script
                     }
                     else
                     {
-                        built = built && core::append(arms, core::text(".")) && core::append(arms, core::text_of(checker->interner, _row(checker, {match->enumeration._value + 1 + static_cast<uint32_t>(point)}).name));
+                        // A case with a payload names each field `_` (005/03 R4).
+                        const symbol_row_t &missing = _row(checker, {match->enumeration._value + 1 + static_cast<uint32_t>(point)});
+                        built = built && core::append(arms, core::text(".")) && core::append(arms, core::text_of(checker->interner, missing.name));
+                        for (uint32_t field = 0; field < missing.field_count && built; field++)
+                        {
+                            built = core::append(arms, core::text(field == 0 ? "(_" : ", _"));
+                        }
+                        built = built && (missing.field_count == 0 || core::append(arms, core::text(")")));
                     }
                     built = built && core::append(arms, core::text(" => ")) && core::append(arms, written_body);
                 }
@@ -577,6 +607,13 @@ namespace pyco_script
             {
             case _subject_kind_t::enumeration:
             {
+                // An enum with payloads' value is a record, its first member its tag, its case's position (005/03 R9).
+                type_t enumeration = _row(checker, match->enumeration).type;
+                if (has_payloads(&checker->model->types, enumeration))
+                {
+                    point = _constant(checker, core::at(&checker->model->members, static_cast<uint32_t>(bits))).bits;
+                    break;
+                }
                 // The case whose value it is.
                 uint32_t cases = _row(checker, match->enumeration).field_count;
                 point = UINT64_MAX;
@@ -711,13 +748,50 @@ namespace pyco_script
 
         // ---- `is` ---------------------------------------------------------------------------------------------------
 
+        // E0711 (07, 005/03 R7): an `is` whose pattern binds a name, anywhere but as the whole condition of an `if` or
+        // a `while`, at its first name; its machine fix writes `_` for each name.
+        static void _binds_nowhere(_checker_t *checker, const _context_t &context, uint32_t pattern)
+        {
+            uint32_t count = _kind(context, pattern) == syntax::node_kind_t::case_pattern ? syntax::child_count(context.tree, pattern) : 0;
+            bool named = false;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                named = named || _kind(context, syntax::child(context.tree, pattern, index)) == syntax::node_kind_t::name;
+            }
+            uint32_t first = 0;
+            for (uint32_t index = 0; index < count && first == 0; index++)
+            {
+                uint32_t binding = syntax::child(context.tree, pattern, index);
+                first = _kind(context, binding) == syntax::node_kind_t::name ? binding : 0;
+            }
+            if (!named)
+            {
+                return;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0711, _range(context, first));
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write `_` for each name"));
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t binding = syntax::child(context.tree, pattern, index);
+                if (_kind(context, binding) == syntax::node_kind_t::name)
+                {
+                    diagnostics::edit(checker->diagnostics, _range(context, binding), core::text("_"));
+                }
+            }
+        }
+
         // `value is pattern` (07, 005/03 R7): a `bool` by one pattern, W0701 for one that always matches; constant when
-        // the value is. Its bindings are 03-2's, with payloads: a pattern here binds nothing (E0705 by the case).
+        // the value is. Its names bind only when it is the whole condition of an `if` or a `while` (_pattern_block),
+        // and are E0711 anywhere else.
         _operand_t _is_test(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             _match_t match = {};
             _match_open(checker, context, node, &match, _expression(checker, context, syntax::child(context.tree, node, 0), TYPE_NONE));
             uint32_t pattern = syntax::child(context.tree, node, 1);
+            if (checker->binding_test != node)
+            {
+                _binds_nowhere(checker, context, pattern);
+            }
             _match_pattern(checker, context, &match, 0, pattern);
             bool failed = match.failed || checker->refused;
             bool always = !failed && match.covers.count == 1 && core::at(&match.covers, 0).low == match.lowest && core::at(&match.covers, 0).high == match.highest;

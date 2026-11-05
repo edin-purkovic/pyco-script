@@ -328,7 +328,7 @@ inline_function = "function" parameters [ results ] block .
 - `inline_function`: [12](12-functions-as-parameters.md#function-types-and-values).
 
 ```grammar
-match    = "match" expression "{" arm { line_end arm } [ line_end ] "}" .
+match    = "match" expression "{" [ arm { line_end arm } [ line_end ] ] "}" .
 arm      = pattern "=>" ( expression | statement | block ) .
 pattern  = "." member_name [ "(" binding { "," binding } [ "," ] ")" ] | constant [ ( "..<" | "..=" ) constant ]
            | "_" .

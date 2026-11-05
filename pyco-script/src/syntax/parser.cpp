@@ -3379,14 +3379,22 @@ namespace pyco_script
         }
 
         // The `{ ... }` of a struct, an enum or an interface, whose line endings are whitespace as a literal's are
-        // (01 rule 1): each entry, made by `entry`, one level below the definition, then a `,` or the `}`.
-        static void _definition_braces(_parser_t *parser, _parse_t entry)
+        // (01 rule 1): each entry, made by `entry`, one level below the definition, then a `,` or the `}`. `required`
+        // names the entry the braces must hold one of, an enum's case (grammar.md: `"{" case { "," case }`), E0121 at
+        // the `}` when they hold none (AQ107); empty for a struct's or an interface's, which may hold none.
+        static void _definition_braces(_parser_t *parser, _parse_t entry, core::string_view_t required)
         {
             if (!_expect(parser, token_kind_t::left_brace))
             {
                 return;
             }
             parser->brackets++;
+            if (required.length > 0 && _kind(parser) == token_kind_t::right_brace)
+            {
+                // As an entry's error inside the braces leaves them: skipped to the definition's end, which drops it.
+                PYCO_SCRIPT_UNUSED(_expected(parser, required));
+                return;
+            }
             uint32_t outer = _follow(parser, ENDS_COMMA | ENDS_BRACE);
             while (!parser->skipping && _kind(parser) != token_kind_t::right_brace)
             {
@@ -3601,7 +3609,7 @@ namespace pyco_script
                 {
                     _pend(parser, _leaf(parser, node_kind_t::name));
                 }
-                _definition_braces(parser, keyword == token_kind_t::keyword_struct ? _struct_field : _enum_case);
+                _definition_braces(parser, keyword == token_kind_t::keyword_struct ? _struct_field : _enum_case, keyword == token_kind_t::keyword_struct ? core::string_view_t{} : core::text("a case"));
                 if (parser->skipping)
                 {
                     return _drop(parser, mark);
@@ -3615,7 +3623,7 @@ namespace pyco_script
             if (keyword == token_kind_t::keyword_interface)
             {
                 _advance(parser);
-                _definition_braces(parser, _interface_member);
+                _definition_braces(parser, _interface_member, core::string_view_t{});
                 return parser->skipping ? _drop(parser, mark) : _list(parser, node_kind_t::interface_definition, mark, first_token, _previous(parser), flags);
             }
             if (keyword == token_kind_t::keyword_function || _misspelled_function(parser))

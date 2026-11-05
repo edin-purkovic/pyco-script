@@ -65,7 +65,10 @@ namespace pyco_script
                 }
                 core::clear(&state->record_words);
                 core::clear(&state->record_layouts);
-                for (uint32_t field = 0; field < row.field_count; field++)
+                // An enum's record lists its cases' payloads, its tag the IR's field 0, which no record field holds
+                // (005/03 R9, C6): each payload's own record, made once, so no other case or enum lists it.
+                bool enumeration = row.kind == ir::structure_kind_t::enumeration;
+                for (uint32_t field = enumeration ? 1 : 0; field < row.field_count; field++)
                 {
                     ir::type_t field_type = ir->fields.data[row.first_field + field];
                     uint32_t word = ir::is_structure(field_type) ? bytecode::RECORD_BASE + state->structure_records.data[_structure_index(field_type)] : static_cast<uint32_t>(type_of(field_type));
@@ -75,14 +78,30 @@ namespace pyco_script
                     }
                 }
                 uint32_t added = 0;
-                bytecode::built_t built = bytecode::add_record(state->builder, {.data = state->record_words.data, .count = state->record_words.count}, &added);
+                bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration : bytecode::record_kind_t::structure;
+                bytecode::built_t built = bytecode::add_record(state->builder, kind, {.data = state->record_words.data, .count = state->record_words.count}, &added);
                 if (built != bytecode::built_t::kept)
                 {
                     state->records_past = built == bytecode::built_t::limited;
                     return false;
                 }
                 state->structure_records.data[top] = added;
-                state->structure_layouts.data[top] = bytecode::lay_out({.data = state->record_layouts.data, .count = state->record_layouts.count}, state->field_offsets.data + row.first_field);
+                if (enumeration)
+                {
+                    // Its tag at 0 and every payload at the union's offset, as the loader's lay_out_records places
+                    // them.
+                    uint64_t offset = 0;
+                    state->structure_layouts.data[top] = bytecode::lay_out_enumeration({.data = state->record_layouts.data, .count = state->record_layouts.count}, &offset);
+                    state->field_offsets.data[row.first_field] = 0;
+                    for (uint32_t field = 1; field < row.field_count; field++)
+                    {
+                        state->field_offsets.data[row.first_field + field] = offset;
+                    }
+                }
+                else
+                {
+                    state->structure_layouts.data[top] = bytecode::lay_out({.data = state->record_layouts.data, .count = state->record_layouts.count}, state->field_offsets.data + row.first_field);
+                }
                 state->record_stack.count--;
             }
             *record = state->structure_records.data[index];
@@ -148,7 +167,8 @@ namespace pyco_script
                 return false;
             }
             // The leaves in field order, each at its field's offset, little-endian, its padding left zero: a stack of
-            // (struct, its offset, its next field), so nesting takes no recursion.
+            // (struct, its offset, its next field), so nesting takes no recursion. An enum's tag, then its case's
+            // payload alone in its union: every other case's leaves are zero in the IR and left out (005/03 U4).
             core::clear(&state->record_stack);
             if (!core::push(&state->record_stack, _structure_index(row.type)) || !core::push(&state->record_stack, 0u) || !core::push(&state->record_stack, 0u))
             {
@@ -164,9 +184,20 @@ namespace pyco_script
                     state->record_stack.count -= 3;
                     continue;
                 }
-                uint32_t field = structure.first_field + top[2]++;
+                uint32_t ordinal = top[2]++;
+                uint32_t field = structure.first_field + ordinal;
                 ir::type_t field_type = ir->fields.data[field];
                 uint64_t at = top[1] + state->field_offsets.data[field];
+                if (structure.kind == ir::structure_kind_t::enumeration && ordinal > 0)
+                {
+                    uint32_t tag = 0;
+                    memcpy(&tag, state->constant_bytes.data + top[1], sizeof(tag));
+                    if (ordinal - 1 != tag)
+                    {
+                        leaf += ir::leaf_count(ir, field_type);
+                        continue;
+                    }
+                }
                 if (ir::is_structure(field_type))
                 {
                     if (!core::push(&state->record_stack, _structure_index(field_type)) || !core::push(&state->record_stack, static_cast<uint32_t>(at)) || !core::push(&state->record_stack, 0u))

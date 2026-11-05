@@ -48,7 +48,7 @@ namespace pyco_script
         // The records' sections are a record's two words, a field's one, a slot's three and a struct constant's three
         // (plans/005-data 01 R17).
         static const uint32_t _ELEMENT_SIZES[SECTION_COUNT] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
-                                                                2 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 3 * sizeof(uint32_t), sizeof(uint8_t)};
+                                                                3 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 3 * sizeof(uint32_t), sizeof(uint8_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -101,7 +101,7 @@ namespace pyco_script
             bool debug;
             // The records and the struct constants (plans/005-data 01 R17), once their sections hold: each record's
             // layout, each field's offset in record_fields' order, and the walk a constant's fields take (K3).
-            const uint32_t *record_words; // two a record
+            const uint32_t *record_words; // three a record: its first field, its field count and its kind
             uint32_t record_count;
             const uint32_t *record_fields;
             uint32_t record_field_count;
@@ -113,6 +113,8 @@ namespace pyco_script
             uint32_t memory_bytes_size;
             core::array_t<layout_t> layouts;
             core::array_t<uint64_t> offsets;
+            // Each record's enum, the one record of that kind listing it as a case's payload, or NO_RECORD (C6).
+            core::array_t<uint32_t> payload_enumerations;
             core::array_t<uint64_t> walk;
             // The function's field targets (plans/005-data 01 R22a): each a slot and the record of a field in it, two
             // words, interned by the pair, so a reference's state names its record as well as its slot.
@@ -250,7 +252,7 @@ namespace pyco_script
             verifier->paths = _view<uint8_t>(verifier, _section_t::paths, &verifier->paths_size);
             uint32_t words = 0;
             verifier->record_words = _view<uint32_t>(verifier, _section_t::records, &words);
-            verifier->record_count = words / 2;
+            verifier->record_count = words / 3;
             verifier->record_fields = _view<uint32_t>(verifier, _section_t::record_fields, &verifier->record_field_count);
             verifier->slots = _view<slot_t>(verifier, _section_t::slots, &verifier->slots_count);
             verifier->memory_constants = _view<uint32_t>(verifier, _section_t::memory_constants, &words);
@@ -278,21 +280,31 @@ namespace pyco_script
         // A record's fields, its layout, and a field's offset, once _check_memory_records holds.
         static core::view_t<const uint32_t> _fields_of(const _verifier_t *verifier, uint32_t record)
         {
-            return {.data = verifier->record_fields + verifier->record_words[2 * record], .count = verifier->record_words[2 * record + 1]};
+            return {.data = verifier->record_fields + verifier->record_words[3 * record], .count = verifier->record_words[3 * record + 1]};
+        }
+
+        static bool _is_enumeration(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[3 * record + 2] == static_cast<uint32_t>(record_kind_t::enumeration);
         }
 
         static uint64_t _offset_of(const _verifier_t *verifier, uint32_t record, uint32_t field)
         {
-            return verifier->offsets.data[verifier->record_words[2 * record] + field];
+            return verifier->offsets.data[verifier->record_words[3 * record] + field];
         }
 
         // Whether `offset` in a struct of `record` is a field of `type`, a scalar, at any depth: a descent through the
         // record holding it, one a level, each level's field found by a binary search, since a record's fields'
-        // offsets increase, each field a byte at least (an empty record's one).
-        static bool _field_at(const _verifier_t *verifier, uint32_t record, uint64_t offset, uint32_t type)
+        // offsets increase, each field a byte at least (an empty record's one). The descent stops at an enum, whose
+        // tag alone, a uint32 at its offset 0, a load reads, and a store nothing (plans/005-data 03 R9, U3).
+        static bool _field_at(const _verifier_t *verifier, uint32_t record, uint64_t offset, uint32_t type, bool store)
         {
             for (;;)
             {
+                if (_is_enumeration(verifier, record))
+                {
+                    return !store && offset == 0 && type == static_cast<uint32_t>(type_t::uint32);
+                }
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
                 // The last field starting at or before `offset`.
                 uint32_t low = 0;
@@ -356,7 +368,8 @@ namespace pyco_script
         }
 
         // Whether a struct constant of `record` at `bytes` has one form (AQ67): every field canonical for its type, and
-        // every byte no field covers, its padding and an empty record's byte, zero. The walk takes the fields in
+        // every byte no field covers, its padding and an empty record's byte, zero; an enum's tag one of its cases, and
+        // every byte its case's payload does not cover zero (plans/005-data 03 U4). The walk takes the fields in
         // increasing offset, on the walk's stack, a level an entry (K3, R21), and reads each byte once, so the whole
         // is linear in the section.
         static bool _canonical_fields(_verifier_t *verifier, uint32_t record, const uint8_t *bytes)
@@ -375,6 +388,23 @@ namespace pyco_script
                 if (field == fields.count)
                 {
                     verifier->walk.count -= 2;
+                    continue;
+                }
+                if (_is_enumeration(verifier, held))
+                {
+                    // An enum's tag of one of its cases, then that case's payload alone, so every other byte of the
+                    // union is zero by the walk's next gap (U4).
+                    top = uint64_t(held) << 32 | fields.count;
+                    uint32_t tag = 0;
+                    memcpy(&tag, bytes + base, sizeof(tag));
+                    if (!_zero_between(bytes, covered, base) || tag >= fields.count)
+                    {
+                        return false;
+                    }
+                    covered = base + sizeof(tag);
+                    PYCO_SCRIPT_ASSERT(verifier->walk.count + 2 <= verifier->walk.capacity, "a record's nesting within RECORD_DEPTH_MAXIMUM (record_depth)");
+                    verifier->walk.data[verifier->walk.count++] = uint64_t(fields.data[tag] - RECORD_BASE) << 32;
+                    verifier->walk.data[verifier->walk.count++] = base + _offset_of(verifier, held, tag);
                     continue;
                 }
                 top++;
@@ -396,26 +426,56 @@ namespace pyco_script
             return _zero_between(bytes, covered, verifier->layouts.data[record].size);
         }
 
-        // The records, each where the previous ended, each field a scalar or an earlier record, laid out below 2^31
-        // bytes and nested at most RECORD_DEPTH_MAXIMUM deep (R21), each record's depth its fields' and one; then the
-        // struct constants, each of a record, its size, at the next multiple of 8 with zeros between, its fields
-        // canonical and its padding zero (AQ67).
+        // The records, each where the previous ended, of a kind, each field a scalar or an earlier record, an enum's
+        // each an earlier struct's, its cases' payloads, from 1 to CASES_MAXIMUM, none listed by another case or enum
+        // (plans/005-data 03 C6); laid out below 2^31 bytes and nested at most RECORD_DEPTH_MAXIMUM deep (R21), each
+        // record's depth its fields' and one; then the struct constants, each of a record, its size, at the next
+        // multiple of 8 with zeros between, its fields canonical and its padding zero (AQ67).
         static bool _check_memory_records(_verifier_t *verifier)
         {
+            if (!core::resize(&verifier->payload_enumerations, verifier->record_count))
+            {
+                verifier->refused = true;
+                return false;
+            }
             uint64_t expected = 0;
             for (uint32_t record = 0; record < verifier->record_count; record++)
             {
-                if (!_next_run(verifier->record_words[2 * record], verifier->record_words[2 * record + 1], &expected, verifier->record_field_count))
+                verifier->payload_enumerations.data[record] = NO_RECORD;
+                if (!_next_run(verifier->record_words[3 * record], verifier->record_words[3 * record + 1], &expected, verifier->record_field_count))
                 {
                     return _rejected(verifier, rule_t::record_extent, NO_FUNCTION, NO_OFFSET);
                 }
-                for (uint32_t field = 0; field < verifier->record_words[2 * record + 1]; field++)
+                if (verifier->record_words[3 * record + 2] >= RECORD_KIND_COUNT)
                 {
-                    uint32_t type = verifier->record_fields[verifier->record_words[2 * record] + field];
-                    if (type >= TYPE_COUNT && (type < RECORD_BASE || type - RECORD_BASE >= record))
+                    return _rejected(verifier, rule_t::record_kind, NO_FUNCTION, NO_OFFSET);
+                }
+                bool enumeration = _is_enumeration(verifier, record);
+                core::view_t<const uint32_t> fields = _fields_of(verifier, record);
+                for (uint32_t field = 0; field < fields.count; field++)
+                {
+                    uint32_t type = fields.data[field];
+                    if ((type >= TYPE_COUNT || enumeration) && (type < RECORD_BASE || type - RECORD_BASE >= record))
                     {
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
+                }
+                if (!enumeration)
+                {
+                    continue;
+                }
+                if (fields.count == 0 || fields.count > CASES_MAXIMUM)
+                {
+                    return _rejected(verifier, rule_t::record_case, NO_FUNCTION, NO_OFFSET);
+                }
+                for (uint32_t field = 0; field < fields.count; field++)
+                {
+                    uint32_t payload = fields.data[field] - RECORD_BASE;
+                    if (_is_enumeration(verifier, payload) || verifier->payload_enumerations.data[payload] != NO_RECORD)
+                    {
+                        return _rejected(verifier, rule_t::record_case, NO_FUNCTION, NO_OFFSET);
+                    }
+                    verifier->payload_enumerations.data[payload] = record;
                 }
             }
             if (expected != verifier->record_field_count)
@@ -931,7 +991,7 @@ namespace pyco_script
                 }
                 uint32_t slot = _memory_slot_at(verifier, record, instruction.word);
                 const slot_t *held = slot == UINT32_MAX ? nullptr : verifier->slots + record.slots_first + slot;
-                if (!held || !_field_at(verifier, held->record, instruction.word - held->place, instruction.b))
+                if (!held || !_field_at(verifier, held->record, instruction.word - held->place, instruction.b, info.format == format_t::frame_store))
                 {
                     return _rejected(verifier, rule_t::memory_access, index, at);
                 }
@@ -957,6 +1017,13 @@ namespace pyco_script
             case format_t::memory_zero:
             case format_t::memory_compare:
                 if (record_of(instruction) >= verifier->record_count)
+                {
+                    return _rejected(verifier, rule_t::record_index, index, at);
+                }
+                break;
+            case format_t::memory_case:
+                // A payload record, which one enum lists (C6).
+                if (record_of(instruction) >= verifier->record_count || verifier->payload_enumerations.data[record_of(instruction)] == NO_RECORD)
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
@@ -1552,11 +1619,15 @@ namespace pyco_script
         // The record of the shallowest field of `record` that begins at `offset` and is a record itself, by the search
         // of _field_at at each level, or UINT32_MAX for none: an offset inside a field, or at a scalar's (R22a). The
         // descent stops where a level's field begins at the offset, so a deeper record beginning there takes another
-        // address_field at offset 0.
+        // address_field at offset 0, and at an enum, within which nothing is addressed (plans/005-data 03 R9).
         static uint32_t _field_record(const _verifier_t *verifier, uint32_t record, uint64_t offset)
         {
             for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM; level++)
             {
+                if (_is_enumeration(verifier, record))
+                {
+                    return UINT32_MAX;
+                }
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
                 uint32_t low = 0;
                 uint32_t high = fields.count;
@@ -2087,7 +2158,8 @@ namespace pyco_script
         static bool _is_memory_row(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
-                   format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field;
+                   format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
+                   format == format_t::memory_case;
         }
 
         // A memory row's reads (plans/005-data 01 R17), in this order: each reference a reference, and each value a
@@ -2115,6 +2187,7 @@ namespace pyco_script
                 value = instruction.a;
                 break;
             case format_t::memory_copy:
+            case format_t::memory_case:
                 references[reference_count++] = instruction.a;
                 references[reference_count++] = instruction.b;
                 break;
@@ -2162,11 +2235,19 @@ namespace pyco_script
                 {
                 case format_t::through_load:
                 case format_t::through_store:
-                    fits = _field_at(verifier, held, instruction.word, instruction.c);
+                    fits = _field_at(verifier, held, instruction.word, instruction.c, format == format_t::through_store);
                     break;
                 case format_t::memory_constant:
                     fits = held == verifier->memory_constants[3 * instruction.word];
                     break;
+                case format_t::memory_case:
+                {
+                    // `make_case` writes the enum from the payload, `unpack_case` the payload from the enum.
+                    uint32_t payload = record_of(instruction);
+                    bool enumeration_first = instruction.opcode == opcode_t::make_case;
+                    fits = held == ((reference == 0) == enumeration_first ? verifier->payload_enumerations.data[payload] : payload);
+                    break;
+                }
                 default:
                     fits = held == record_of(instruction);
                     break;
@@ -2176,7 +2257,7 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::reference_record, index, at);
                 }
             }
-            bool writes = format == format_t::through_store || format == format_t::memory_copy || format == format_t::memory_zero || format == format_t::memory_constant;
+            bool writes = format == format_t::through_store || format == format_t::memory_copy || format == format_t::memory_zero || format == format_t::memory_constant || format == format_t::memory_case;
             if (writes && !_is_mutable(frame[references[0]]))
             {
                 return _rejected(verifier, rule_t::reference_mutable, index, at);
@@ -2504,6 +2585,7 @@ namespace pyco_script
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             break;
                         case format_t::memory_copy:
+                        case format_t::memory_case:
                             // A whole write through a field target writes only the field: its slot must be written
                             // already, and stays as it was (R22a).
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
@@ -2753,6 +2835,7 @@ namespace pyco_script
                 .memory_bytes = nullptr,
                 .memory_bytes_size = 0,
                 .layouts = {.allocator = allocator},
+                .payload_enumerations = {.allocator = allocator},
                 .offsets = {.allocator = allocator},
                 .walk = {.allocator = allocator},
                 .field_targets = {.allocator = allocator},
@@ -2788,6 +2871,7 @@ namespace pyco_script
                 held = _check_code(&verifier, index) && _check_counts(&verifier, index) && _check_types(&verifier, index) && _check_debug(&verifier, index);
             }
             core::destroy(&verifier.layouts);
+            core::destroy(&verifier.payload_enumerations);
             core::destroy(&verifier.offsets);
             core::destroy(&verifier.walk);
             core::destroy(&verifier.field_targets);
@@ -2840,37 +2924,67 @@ namespace pyco_script
             }
             layout_t *layouts = records > 0 ? static_cast<layout_t *>(core::allocate(program->allocator, sizeof(layout_t) * records, alignof(layout_t))) : nullptr;
             bool *plain = records > 0 ? static_cast<bool *>(core::allocate(program->allocator, sizeof(bool) * records, alignof(bool))) : nullptr;
+            uint32_t *enumerations = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
+            uint32_t *cases = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
             uint64_t *wide = fields > 0 ? static_cast<uint64_t *>(core::allocate(allocator, sizeof(uint64_t) * fields, alignof(uint64_t))) : nullptr;
             uint32_t *offsets = fields > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * fields, alignof(uint32_t))) : nullptr;
-            if ((records > 0 && (!layouts || !plain)) || (fields > 0 && (!wide || !offsets)))
+            if ((records > 0 && (!layouts || !plain || !enumerations || !cases)) || (fields > 0 && (!wide || !offsets)))
             {
                 core::free(program->allocator, layouts, sizeof(layout_t) * records, alignof(layout_t));
                 core::free(program->allocator, plain, sizeof(bool) * records, alignof(bool));
+                core::free(program->allocator, enumerations, sizeof(uint32_t) * records, alignof(uint32_t));
+                core::free(program->allocator, cases, sizeof(uint32_t) * records, alignof(uint32_t));
                 core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
                 core::free(program->allocator, offsets, sizeof(uint32_t) * fields, alignof(uint32_t));
                 return verified_t::refused;
             }
             lay_out_records(program, layouts, wide);
+            for (uint32_t index = 0; index < records; index++)
+            {
+                enumerations[index] = NO_RECORD;
+                cases[index] = 0;
+            }
             uint32_t at = 0;
             for (uint32_t index = 0; index < records; index++)
             {
                 // Plain when its fields' bytes are its own, with no gap, and each field is plain: no float, whose
-                // bytes don't tell its equality (-0.0, NaN), and a struct field plain itself (R8).
-                core::view_t<const uint32_t> types = record(program, index).fields;
-                uint64_t total = 0;
+                // bytes don't tell its equality (-0.0, NaN), and a struct field plain itself (R8). An enum's tag and
+                // its union fill it, and each payload is plain: the union past its case's payload is zero, as `zero`,
+                // `make_case` and a constant's rule (U4) leave it, so its bytes tell its equality (plans/005-data 03
+                // R9).
+                record_t row = record(program, index);
+                bool enumeration = row.kind == record_kind_t::enumeration;
+                uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : 0;
+                uint64_t largest = 0;
                 bool kept = true;
-                for (uint32_t field = 0; field < types.count; field++, at++)
+                for (uint32_t field = 0; field < row.fields.count; field++, at++)
                 {
-                    uint32_t type = types.data[field];
+                    uint32_t type = row.fields.data[field];
                     bool scalar = type < TYPE_COUNT;
                     kept = kept && (scalar ? !is_float(static_cast<type_t>(type)) : plain[type - RECORD_BASE]);
-                    total += scalar ? scalar_layout(static_cast<type_t>(type)).size : layouts[type - RECORD_BASE].size;
+                    uint64_t size = scalar ? scalar_layout(static_cast<type_t>(type)).size : layouts[type - RECORD_BASE].size;
+                    total += enumeration ? 0 : size;
+                    largest = size > largest ? size : largest;
                     offsets[at] = static_cast<uint32_t>(wide[at]);
+                    if (enumeration)
+                    {
+                        enumerations[type - RECORD_BASE] = index;
+                        cases[type - RECORD_BASE] = field;
+                    }
                 }
-                plain[index] = kept && types.count > 0 && total == layouts[index].size;
+                bool filled = enumeration ? row.fields.count > 0 && wide[at - 1] == total && total + largest == layouts[index].size : total == layouts[index].size;
+                plain[index] = kept && row.fields.count > 0 && filled;
             }
             core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
-            *verified = {._program = *program, ._layouts = layouts, ._offsets = offsets, ._plain = plain, ._allocator = program->allocator, ._record_count = records, ._field_count = fields};
+            *verified = {._program = *program,
+                         ._layouts = layouts,
+                         ._offsets = offsets,
+                         ._plain = plain,
+                         ._payload_enumerations = enumerations,
+                         ._payload_cases = cases,
+                         ._allocator = program->allocator,
+                         ._record_count = records,
+                         ._field_count = fields};
             *program = {};
             return outcome;
         }
@@ -2888,9 +3002,9 @@ namespace pyco_script
 
         uint32_t field_offset(const verified_program_t *verified, uint32_t index, uint32_t field)
         {
-            const uint32_t *pair = reinterpret_cast<const uint32_t *>(verified->_program.block + reinterpret_cast<const _header_t *>(verified->_program.block)->sections[static_cast<uint32_t>(_section_t::records)].offset) + 2 * index;
-            PYCO_SCRIPT_ASSERT(index < verified->_record_count && field < pair[1], "a field of a record of the program");
-            return verified->_offsets[pair[0] + field];
+            const uint32_t *entry = reinterpret_cast<const uint32_t *>(verified->_program.block + reinterpret_cast<const _header_t *>(verified->_program.block)->sections[static_cast<uint32_t>(_section_t::records)].offset) + 3 * index;
+            PYCO_SCRIPT_ASSERT(index < verified->_record_count && field < entry[1], "a field of a record of the program");
+            return verified->_offsets[entry[0] + field];
         }
 
         bool record_plain(const verified_program_t *verified, uint32_t index)
@@ -2899,11 +3013,25 @@ namespace pyco_script
             return verified->_plain[index];
         }
 
+        uint32_t payload_enumeration(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_record_count && verified->_payload_enumerations[index] != NO_RECORD, "a payload record of the program");
+            return verified->_payload_enumerations[index];
+        }
+
+        uint32_t payload_case(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_record_count && verified->_payload_enumerations[index] != NO_RECORD, "a payload record of the program");
+            return verified->_payload_cases[index];
+        }
+
         void destroy(verified_program_t *verified)
         {
             if (verified->_plain)
             {
                 core::free(verified->_allocator, verified->_plain, sizeof(bool) * verified->_record_count, alignof(bool));
+                core::free(verified->_allocator, verified->_payload_enumerations, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
+                core::free(verified->_allocator, verified->_payload_cases, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
             }
             if (verified->_layouts)
             {

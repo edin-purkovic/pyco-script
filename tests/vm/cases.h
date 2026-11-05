@@ -27,6 +27,7 @@ void every_row_runs_as_the_evaluator_runs_it(pyco_script::test::context_t *conte
 
 // memory_tests.cpp: the frames' memory, on the bytecode suite's struct program.
 void struct_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
+void enum_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::context_t *context);
 void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
 void narrow_fields_load_as_the_evaluator_loads_them(pyco_script::test::context_t *context);

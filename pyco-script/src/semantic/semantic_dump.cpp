@@ -59,8 +59,28 @@ namespace pyco_script
 
         static bool _append_scalar(core::string_builder_t *out, const model_t *model, value_t value);
 
+        // Whether a value is a record's: a struct's, or an enum's with payloads (005/03 R9).
+        static bool _record_value(const model_t *model, value_t value)
+        {
+            type_t type = constant(model, value).type;
+            return is_structure(&model->types, type) || (is_enumeration(&model->types, type) && has_payloads(&model->types, type));
+        }
+
+        // A record value's members: a struct's fields, or an enum's tag and then its case's payload fields.
+        static uint32_t _record_members(const model_t *model, value_t value)
+        {
+            type_t type = constant(model, value).type;
+            if (is_structure(&model->types, type))
+            {
+                return symbol(model, {structure_symbol(&model->types, type)}).field_count;
+            }
+            uint64_t tag = constant(model, member(model, value, 0)).bits;
+            return 1 + symbol(model, {enumeration_symbol(&model->types, type) + 1 + static_cast<uint32_t>(tag)}).field_count;
+        }
+
         // A struct's value, `point { 0, 2 }`, its fields in declaration order by their values alone, a struct field's
-        // in braces of its own: on a stack of the value and the next field (K3), whatever the nesting's depth.
+        // in braces of its own; an enum's with payloads, `shape { 0, 2.0 }`, its tag and then its payload: on a stack
+        // of the value and the next field (K3), whatever the nesting's depth.
         static bool _append_structure(core::string_builder_t *out, const model_t *model, value_t value)
         {
             struct open_t
@@ -74,7 +94,7 @@ namespace pyco_script
             {
                 open_t &top = open.data[open.count - 1];
                 const constant_t &shown = constant(model, top.value);
-                uint32_t fields = symbol(model, {structure_symbol(&model->types, shown.type)}).field_count;
+                uint32_t fields = _record_members(model, top.value);
                 if (top.next == 0)
                 {
                     written = append_type_name(out, &model->types, shown.type) && core::append(out, core::text(" {"));
@@ -88,7 +108,7 @@ namespace pyco_script
                 value_t field = member(model, top.value, top.next);
                 written = written && core::append(out, top.next == 0 ? core::text(" ") : core::text(", "));
                 top.next++;
-                if (written && is_structure(&model->types, constant(model, field).type))
+                if (written && _record_value(model, field))
                 {
                     written = core::push(&open, {.value = field, .next = 0});
                 }
@@ -103,7 +123,7 @@ namespace pyco_script
 
         bool append_constant(core::string_builder_t *out, const model_t *model, value_t value)
         {
-            if (is_structure(&model->types, constant(model, value).type))
+            if (_record_value(model, value))
             {
                 return _append_structure(out, model, value);
             }
@@ -189,6 +209,8 @@ namespace pyco_script
                 return core::text("local_constant");
             case symbol_kind_t::loop_variable:
                 return core::text("loop_variable");
+            case symbol_kind_t::binding:
+                return core::text("binding");
             case symbol_kind_t::label:
                 return core::text("label");
             }
@@ -215,6 +237,8 @@ namespace pyco_script
                 return core::text("method_call");
             case resolution_t::call:
                 return core::text("call");
+            case resolution_t::case_value:
+                return core::text("case_value");
             }
             return {};
         }

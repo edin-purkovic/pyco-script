@@ -30,6 +30,35 @@ void struct_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     }
 }
 
+void enum_programs_run_as_the_evaluator_runs_them(test::context_t *context)
+{
+    // plans/005-data 03 R9, C6: the bytecode suite's enum program, its cases made, unpacked and compared, its tags
+    // loaded, a case unpacked from an enum of another, whose payload is zeros (R9's (i)), and a case made into a
+    // struct's field through its reference: (1, 7, true, 0, 1), the evaluator's and the VM's alike.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, ENUM_FUNCTIONS, 1, debug == 1, &program, &ENUM_MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, debug == 1 ? "the enum program with debug info" : "the enum program"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+        const uint64_t expected[] = {1, 7, 1, 0, 1};
+        bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 5;
+        for (uint32_t index = 0; index < 5 && returned; index++)
+        {
+            returned = outcome.results.data[index] == expected[index];
+        }
+        if (!returned)
+        {
+            printf("the enum program: ran %u, trap %u, %u results, broken %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count, static_cast<uint32_t>(outcome.broken));
+        }
+        PYCO_SCRIPT_CHECK(context, returned);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
+}
+
 void deep_records_compare_as_the_evaluator_compares_them(test::context_t *context)
 {
     // R8 and R21: records nested 64 deep, the first a float32 and a float64, each other holding the one before, so no

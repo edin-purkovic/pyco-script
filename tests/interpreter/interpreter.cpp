@@ -408,6 +408,38 @@ namespace pyco_script
                     memset(machine.leaves.data + to, 0, sizeof(uint64_t) * ir::leaf_count(program, _access_type(&machine, *frame, row, 0)));
                     break;
                 }
+                case ir::form_t::make_case:
+                {
+                    // The tag, the case's payload into its own field, and every other case's payload zero (R9).
+                    uint32_t to = _leaf(&machine, *frame, row, 0);
+                    ir::type_t type = _access_type(&machine, *frame, row, 0);
+                    const ir::structure_t &enumeration = ir::structure(program, type);
+                    memset(machine.leaves.data + to, 0, sizeof(uint64_t) * enumeration.leaves);
+                    machine.leaves.data[to] = row.immediate;
+                    if (row.access_count == 2)
+                    {
+                        uint32_t payload = to + program->field_leaves.data[enumeration.first_field + 1 + row.immediate];
+                        memmove(machine.leaves.data + payload, machine.leaves.data + _leaf(&machine, *frame, row, 1), sizeof(uint64_t) * ir::leaf_count(program, _access_type(&machine, *frame, row, 1)));
+                    }
+                    break;
+                }
+                case ir::form_t::unpack_case:
+                {
+                    // The case's payload when the tag is that case, and zeros otherwise (R9's (i)).
+                    uint32_t to = _leaf(&machine, *frame, row, 0);
+                    uint32_t from = _leaf(&machine, *frame, row, 1);
+                    const ir::structure_t &enumeration = ir::structure(program, _access_type(&machine, *frame, row, 1));
+                    uint32_t count = ir::leaf_count(program, _access_type(&machine, *frame, row, 0));
+                    if (machine.leaves.data[from] == row.immediate)
+                    {
+                        memmove(machine.leaves.data + to, machine.leaves.data + from + program->field_leaves.data[enumeration.first_field + 1 + row.immediate], sizeof(uint64_t) * count);
+                    }
+                    else
+                    {
+                        memset(machine.leaves.data + to, 0, sizeof(uint64_t) * count);
+                    }
+                    break;
+                }
                 case ir::form_t::compare:
                 {
                     // Field by field in declaration order, each scalar by core's `equal`, so a float is IEEE's.
@@ -486,9 +518,24 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(_differs(difference, "the result counts are", first->results.count, second->results.count));
                 return false;
             }
+            // A struct result is its leaves in `results`, so the declared results' types are compared apart, each
+            // index within its own array (005/03: a struct result's leaves outnumber the types).
+            if (first->types.count != second->types.count)
+            {
+                PYCO_SCRIPT_UNUSED(_differs(difference, "the result types' counts are", first->types.count, second->types.count));
+                return false;
+            }
+            for (uint32_t index = 0; index < first->types.count; index++)
+            {
+                if (!ir::same(first->types.data[index], second->types.data[index]))
+                {
+                    PYCO_SCRIPT_UNUSED(_differs(difference, "a result's types are", first->types.data[index]._value, second->types.data[index]._value));
+                    return false;
+                }
+            }
             for (uint32_t index = 0; index < first->results.count; index++)
             {
-                if (first->results.data[index] != second->results.data[index] || !ir::same(first->types.data[index], second->types.data[index]))
+                if (first->results.data[index] != second->results.data[index])
                 {
                     PYCO_SCRIPT_UNUSED(_differs(difference, "a result's bits are", first->results.data[index], second->results.data[index]));
                     return false;

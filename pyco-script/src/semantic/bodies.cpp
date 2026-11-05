@@ -97,7 +97,7 @@ namespace pyco_script
         // local, which the rest of the method read where the field was meant (L7).
         static void _member_local(_checker_t *checker, const _context_t &context, uint32_t name_node, const symbol_row_t &row)
         {
-            symbol_t type = row.kind == symbol_kind_t::local ? _receiver_type(checker, context) : symbol_t{0};
+            symbol_t type = row.kind == symbol_kind_t::local || row.kind == symbol_kind_t::binding ? _receiver_type(checker, context) : symbol_t{0};
             if (type._value == 0 || _member(checker, type, row.name)._value == 0)
             {
                 return;
@@ -579,6 +579,7 @@ namespace pyco_script
                 _make_mutable(checker, row);
                 return TYPE_ERROR;
             case symbol_kind_t::loop_variable:
+            case symbol_kind_t::binding:
                 diagnostics::report(checker->diagnostics, code_t::e0408, range);
                 return TYPE_ERROR;
             case symbol_kind_t::constant:
@@ -1015,39 +1016,55 @@ namespace pyco_script
             return runs;
         }
 
-        // A pattern's names, declared in the open block in error, so their uses are quiet: a pattern binds only a
-        // payload's fields, which are 03-2's (005/03 R14), so here one that names any is in error already, by E0705 or
-        // its subject's error.
-        static void _bind_in_error(_checker_t *checker, const _context_t &context, uint32_t pattern)
+        // A pattern's names (005/03 R5), each a binding of its case's payload field at its place: read-only, of the
+        // field's type, declared in the open block as a local is (E0201, and E0614 in a method, with no fix). A `_`
+        // binds nothing. When the pattern is in error (E0705, a case in error, its subject's error) each is declared in
+        // error, so its uses are quiet.
+        static void _bind(_checker_t *checker, const _context_t &context, uint32_t pattern)
         {
             uint32_t count = _kind(context, pattern) == syntax::node_kind_t::case_pattern ? syntax::child_count(context.tree, pattern) : 0;
-            for (uint32_t index = 0; index < count; index++)
+            symbol_t found = count > 0 ? core::at(&context.side->symbols, pattern) : symbol_t{0};
+            bool sound = found._value != 0 && _row(checker, found).kind == symbol_kind_t::enum_case && _row(checker, found).field_count == count && !(_row(checker, found).flags & SYMBOL_ERRONEOUS);
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
             {
                 uint32_t binding = syntax::child(context.tree, pattern, index);
                 if (_kind(context, binding) != syntax::node_kind_t::name)
                 {
                     continue;
                 }
-                core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, binding).first_token).payload};
-                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::local, .name = name, .module = context.module, .file = context.file, .node = binding, .name_node = binding, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
-                if (symbol._value != 0 && !core::find(&context.body->names, name) && (!core::insert(&context.body->names, name, symbol) || !core::push(&context.body->declared, symbol)))
-                {
-                    _refused(checker);
-                }
+                symbol_t field = sound ? symbol_t{_row(checker, found).first_field + index} : symbol_t{0};
+                symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = sound ? _row(checker, field).type : TYPE_ERROR, .value = {0}});
+                row.target = field;
+                _declare(checker, context, binding, row, 0);
             }
         }
 
+        // A condition within any parentheses around it (005/03 R7, U8: `if (e is .case(n))` is still the whole
+        // condition).
+        static uint32_t _unparenthesized(const _context_t &context, uint32_t node)
+        {
+            while (_kind(context, node) == syntax::node_kind_t::parenthesized)
+            {
+                node = syntax::child(context.tree, node, 0);
+            }
+            return node;
+        }
+
         // `if value is .case(names) { }`, and a `while` whose whole condition is one (07), whose pattern's names exist
-        // in the block (_bind_in_error).
+        // in the block (_bind).
         PYCO_SCRIPT_NOINLINE static bool _pattern_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
         {
+            uint32_t test = _unparenthesized(context, condition);
+            uint32_t outer = checker->binding_test;
+            checker->binding_test = test;
             _condition(checker, context, condition);
+            checker->binding_test = outer;
             _open_block(checker, context, block);
             if (checker->refused)
             {
                 return true;
             }
-            _bind_in_error(checker, context, syntax::child(context.tree, condition, 1));
+            _bind(checker, context, syntax::child(context.tree, test, 1));
             bool runs = _statements(checker, context, block);
             _close_block(checker, context);
             return runs;
@@ -1062,7 +1079,7 @@ namespace pyco_script
             _open_block(checker, context, arm);
             if (!checker->refused)
             {
-                _bind_in_error(checker, context, syntax::child(context.tree, arm, 0));
+                _bind(checker, context, syntax::child(context.tree, arm, 0));
             }
         }
 
@@ -1124,7 +1141,7 @@ namespace pyco_script
                 {
                     runs = _binding_block(checker, context, part, syntax::child(context.tree, node, index + 1)) || runs;
                 }
-                else if (index + 1 < count && _kind(context, part) == syntax::node_kind_t::is_test)
+                else if (index + 1 < count && _kind(context, _unparenthesized(context, part)) == syntax::node_kind_t::is_test)
                 {
                     runs = _pattern_block(checker, context, part, syntax::child(context.tree, node, index + 1)) || runs;
                 }
@@ -1211,7 +1228,7 @@ namespace pyco_script
             }
             bool endless = true;
             uint32_t condition = index + 1 < count ? syntax::child(context.tree, node, index) : 0;
-            bool pattern = condition != 0 && _kind(context, condition) == syntax::node_kind_t::is_test;
+            bool pattern = condition != 0 && _kind(context, _unparenthesized(context, condition)) == syntax::node_kind_t::is_test;
             if (condition != 0 && !pattern)
             {
                 _condition(checker, context, condition);

@@ -524,6 +524,15 @@ namespace pyco_script
                         _warn(checker, row.writes == 0 ? code_t::w0201 : code_t::w0202, row, range);
                     }
                     break;
+                case symbol_kind_t::binding:
+                    // An unused binding is `_`, which binds nothing (005/03 R5): its machine fix writes it.
+                    if (row.uses == 0 && !_exempt(checker, row))
+                    {
+                        _warn(checker, code_t::w0201, row, range);
+                        diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write `_` for a field the arm does not read"));
+                        diagnostics::edit(checker->diagnostics, range, core::text("_"));
+                    }
+                    break;
                 case symbol_kind_t::parameter:
                     // A `&mutable` parameter only assigned gives the caller its value (05).
                     // `this` is never reported (02 R8): no one declares it.

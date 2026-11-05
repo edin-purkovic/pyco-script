@@ -6,7 +6,8 @@
 // The sections, in this order: the functions' records; the signatures' types, a byte each; the constant pools, 64-bit
 // slots; the code, 32-bit words; the jump tables' directory and the tables; the names' bytes; the callable functions
 // by name, for `find`; the debug entries, empty without debug info; the modes and the debug info's paths; and the
-// records, their fields, the functions' slots and the struct constants (plans/005-data 01 R17).
+// records, each with its kind, their fields, the functions' slots and the struct constants (plans/005-data 01 R17,
+// 03 R9).
 
 #include "block.h"
 
@@ -67,14 +68,14 @@ namespace pyco_script
 
         uint32_t record_count(const program_t *program)
         {
-            return _words(program, _section_t::records) / 2;
+            return _words(program, _section_t::records) / 3;
         }
 
         record_t record(const program_t *program, uint32_t index)
         {
             PYCO_SCRIPT_ASSERT(index < record_count(program), "a record of the program");
-            const uint32_t *pair = _section<uint32_t>(program, _section_t::records) + 2 * index;
-            return {.fields = {.data = _section<uint32_t>(program, _section_t::record_fields) + pair[0], .count = pair[1]}};
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::records) + 3 * index;
+            return {.fields = {.data = _section<uint32_t>(program, _section_t::record_fields) + entry[0], .count = entry[1]}, .kind = static_cast<record_kind_t>(entry[2])};
         }
 
         uint32_t memory_constant_count(const program_t *program)
@@ -394,26 +395,26 @@ namespace pyco_script
             return true;
         }
 
-        built_t add_record(builder_t *builder, core::view_t<const uint32_t> fields, uint32_t *index)
+        built_t add_record(builder_t *builder, record_kind_t kind, core::view_t<const uint32_t> fields, uint32_t *index)
         {
-            uint32_t count = builder->records.count / 2;
+            uint32_t count = builder->records.count / 3;
             for (uint32_t field = 0; field < fields.count; field++)
             {
-                PYCO_SCRIPT_ASSERT(fields.data[field] < TYPE_COUNT || (fields.data[field] >= RECORD_BASE && fields.data[field] - RECORD_BASE < count), "a field's type a scalar or an earlier record's");
+                PYCO_SCRIPT_ASSERT((fields.data[field] < TYPE_COUNT && kind == record_kind_t::structure) || (fields.data[field] >= RECORD_BASE && fields.data[field] - RECORD_BASE < count), "a field's type a scalar or an earlier record's");
             }
             if (count >= RECORDS_MAXIMUM)
             {
                 return built_t::limited;
             }
             uint32_t first = builder->record_fields.count;
-            bool kept = core::push(&builder->records, first) && core::push(&builder->records, fields.count);
+            bool kept = core::push(&builder->records, first) && core::push(&builder->records, fields.count) && core::push(&builder->records, static_cast<uint32_t>(kind));
             for (uint32_t field = 0; field < fields.count && kept; field++)
             {
                 kept = core::push(&builder->record_fields, fields.data[field]);
             }
             if (!kept)
             {
-                builder->records.count = 2 * count;
+                builder->records.count = 3 * count;
                 builder->record_fields.count = first;
                 return built_t::refused;
             }
@@ -424,7 +425,7 @@ namespace pyco_script
         bool add_slot(builder_t *builder, const slot_t &slot)
         {
             _function_record_t *record = _open(builder);
-            PYCO_SCRIPT_ASSERT(slot.record < builder->records.count / 2, "a slot's record is the program's");
+            PYCO_SCRIPT_ASSERT(slot.record < builder->records.count / 3, "a slot's record is the program's");
             if (!core::push(&builder->slots, slot))
             {
                 return false;
@@ -450,7 +451,7 @@ namespace pyco_script
 
         bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, uint32_t *index)
         {
-            PYCO_SCRIPT_ASSERT(record < builder->records.count / 2, "a constant's record is the program's");
+            PYCO_SCRIPT_ASSERT(record < builder->records.count / 3, "a constant's record is the program's");
             uint64_t key = _memory_key(record, bytes);
             uint32_t count = builder->memory_constants.count / 3;
             if (const uint32_t *found = core::find(&builder->_memory_pool, key))

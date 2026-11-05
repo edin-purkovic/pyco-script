@@ -697,10 +697,19 @@ namespace pyco_script
             diagnostics::report(checker->diagnostics, code_t::e0506, argument);
             const symbol_row_t &row = _row(checker, function);
             _context_t defined = _context(checker, row.file);
-            // A method's parameters follow its type's name and its own, and its receiver, parameter 0, is none of them.
+            // A method's parameters follow its type's name and its own, and its receiver, parameter 0, is none of them;
+            // a case's are its payload's fields (07), each declared like a parameter.
             bool method = row.kind == symbol_kind_t::method;
-            uint32_t parameters = syntax::child(defined.tree, row.node, _past_annotations(checker, defined, row.node) + (method ? 2 : 1));
-            uint32_t parameter = syntax::child(defined.tree, parameters, method ? index - 1 : index);
+            uint32_t parameter = 0;
+            if (row.kind == symbol_kind_t::enum_case)
+            {
+                parameter = _row(checker, {row.first_field + index}).node;
+            }
+            else
+            {
+                uint32_t parameters = syntax::child(defined.tree, row.node, _past_annotations(checker, defined, row.node) + (method ? 2 : 1));
+                parameter = syntax::child(defined.tree, parameters, method ? index - 1 : index);
+            }
             uint32_t parts = syntax::child_count(defined.tree, parameter);
             uint32_t type_node = parts > 1 ? syntax::child(defined.tree, parameter, parts - 1) : 0;
             core::string_builder_t *label = _scratch(checker);
@@ -715,7 +724,7 @@ namespace pyco_script
 
         // A by-value or `&` argument: any expression of the parameter's type, an untyped constant taking it (03), and
         // no marker (E0509 and E0522, each removed by its fix).
-        PYCO_SCRIPT_NOINLINE static bool _value_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument)
+        PYCO_SCRIPT_NOINLINE static bool _value_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument, value_t *folded = nullptr)
         {
             syntax::node_kind_t kind = _kind(context, argument);
             uint32_t inner = argument;
@@ -738,6 +747,10 @@ namespace pyco_script
             {
                 _wrong_argument(checker, function, index, type, _range(context, inner));
                 return false;
+            }
+            if (folded)
+            {
+                *folded = operand.value;
             }
             return true;
         }
@@ -763,7 +776,7 @@ namespace pyco_script
             }
             symbol_t symbol = _base_variable(checker, context, name);
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
-            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable ? symbol : symbol_t{0};
+            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding ? symbol : symbol_t{0};
         }
 
         // The variable a method's receiver starts at (02 R3): postfix `node`'s base, when the suffixes before
@@ -782,7 +795,7 @@ namespace pyco_script
             }
             symbol_t symbol = _base_variable(checker, context, syntax::child(context.tree, node, 0));
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
-            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable ? symbol : symbol_t{0};
+            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding ? symbol : symbol_t{0};
         }
 
         // Whether a path's variable can be written through it: a local, or a `&mutable` parameter of the caller.
@@ -1103,6 +1116,63 @@ namespace pyco_script
 
         static void _suffix_parts(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t first);
 
+        // A case with a payload, `shape.circle(2.0)` (07), its selector the postfix's suffix `callee`: the payload's
+        // values positional and all required, E0505 for none or another count, labelled at the case, and each value of
+        // its field's type, E0506 labelled at the field. Constant when every value is, as a struct literal is: the
+        // record of its tag and its payload's values (005/03 R3, C2), which the lowering lays out with its union
+        // zeroed.
+        PYCO_SCRIPT_NOINLINE static _operand_t _case_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t type, symbol_t member, uint32_t callee, uint32_t *next)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            const symbol_row_t row = _row(checker, member);
+            bool called = callee + 1 < count && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments;
+            uint32_t arguments = called ? syntax::child(context.tree, node, callee + 1) : 0;
+            uint32_t given = called ? syntax::child_count(context.tree, arguments) : 0;
+            *next = called ? callee + 2 : callee + 1;
+            if (given != row.field_count)
+            {
+                for (uint32_t index = 0; index < given; index++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, index), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, _through(context, node, *next - 1));
+                diagnostics::label(checker->diagnostics, _range(_context(checker, row.file), row.name_node), core::text("the case is declared here"));
+                core::string_builder_t *note = _scratch(checker);
+                bool written = core::append(note, core::text("the case `")) && core::append(note, core::text_of(checker->interner, row.name)) && core::append(note, core::text("` takes ")) && core::append_unsigned(note, row.field_count) &&
+                               core::append(note, core::text(row.field_count == 1 ? " value" : " values"));
+                if (!written)
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+                return ERROR_OPERAND;
+            }
+            _record_resolution(context, arguments, resolution_t::case_value);
+            bool failed = (row.flags & SYMBOL_ERRONEOUS) != 0;
+            core::array_t<value_t> members = {.allocator = checker->allocator};
+            bool constant = core::push(&members, row.value); // its own value, its tag (C2)
+            if (!constant)
+            {
+                _refused(checker);
+            }
+            for (uint32_t index = 0; index < given && !checker->refused; index++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                const symbol_row_t &field = _row(checker, {row.first_field + index});
+                if (_kind(context, argument) == syntax::node_kind_t::named_argument)
+                {
+                    failed = true; // E0517, the parser's
+                    continue;
+                }
+                value_t folded = {0};
+                failed = !_value_argument(checker, context, member, index, field.type, argument, &folded) || failed;
+                constant = constant && folded._value != 0 && core::push(&members, folded);
+            }
+            value_t value = !failed && constant && members.count == given + 1 ? _structure_value(checker, representation(&checker->model->types, type), {.data = members.data, .count = members.count}) : value_t{0};
+            core::destroy(&members);
+            return failed ? ERROR_OPERAND : _operand_t{.type = type, .value = value};
+        }
+
         // A postfix whose callee names the enum type `type`, an alias's or a distinct enum's included (07, 005/03 R1,
         // R8): `priority(n)`, its conversion; `priority.high`, a case, recorded at its selector too, since a method's
         // receiver there is no node of its own; or E0505 for a case given a payload it has not, E0607 for a method
@@ -1137,6 +1207,11 @@ namespace pyco_script
             symbol_t found = _member(checker, {enumeration_symbol(types, representation(types, type))}, name);
             symbol_t own = is_distinct(types, type) ? _member(checker, {distinct_symbol(types, type)}, name) : found;
             bool called = callee + 1 < count && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments;
+            if (found._value != 0 && _row(checker, found).kind == symbol_kind_t::enum_case && _row(checker, found).field_count > 0)
+            {
+                _record_symbol(context, first_suffix, found);
+                return _case_value(checker, context, node, type, found, callee, next);
+            }
             if (found._value != 0 && _row(checker, found).kind == symbol_kind_t::enum_case)
             {
                 _record_symbol(context, first_suffix, found);

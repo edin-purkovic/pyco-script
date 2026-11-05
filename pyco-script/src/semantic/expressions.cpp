@@ -290,6 +290,7 @@ namespace pyco_script
                 return ERROR_OPERAND;
             case symbol_kind_t::local:
             case symbol_kind_t::loop_variable:
+            case symbol_kind_t::binding:
             case symbol_kind_t::parameter:
                 if (context.requires_constant)
                 {
@@ -823,8 +824,9 @@ namespace pyco_script
         }
 
         // Whether two struct values are equal (11 "Equality"): field by field in declaration order, each float as IEEE
-        // compares it, so a NaN in a field makes the two unequal. Nested structs are walked on a stack of their own
-        // (K3), whatever their depth.
+        // compares it, so a NaN in a field makes the two unequal; an enum with payloads by case, then its case's
+        // payload, field by field (005/03 R9). Nested records are walked on a stack of their own (K3), whatever their
+        // depth.
         static bool _equal_values(_checker_t *checker, value_t first, value_t second)
         {
             const model_t *model = checker->model;
@@ -836,6 +838,18 @@ namespace pyco_script
                 value_t right = pending.data[--pending.count];
                 value_t left = pending.data[--pending.count];
                 const constant_t &constant = model->constants.data[left._value];
+                if (is_enumeration(&model->types, constant.type) && has_payloads(&model->types, constant.type))
+                {
+                    // Its members: the tag, then its case's payload fields.
+                    uint64_t tag = model->constants.data[member(model, left, 0)._value].bits;
+                    equal = tag == model->constants.data[member(model, right, 0)._value].bits;
+                    uint32_t fields = equal ? _row(checker, {enumeration_symbol(&model->types, constant.type) + 1 + static_cast<uint32_t>(tag)}).field_count : 0;
+                    for (uint32_t index = 0; index < fields && kept; index++)
+                    {
+                        kept = core::push(&pending, member(model, left, 1 + index)) && core::push(&pending, member(model, right, 1 + index));
+                    }
+                    continue;
+                }
                 if (!is_structure(&model->types, constant.type))
                 {
                     equal = _fold_comparison(constant.type, _operator_t::equal, constant.bits, model->constants.data[right._value].bits);
@@ -929,7 +943,7 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             // A distinct type compares as its representation, giving `bool` (16, 005/02 R4); an enum by `==` and `!=`
-            // alone, by case (11, 005/03 R1), so as its integer.
+            // alone, by case (11, 005/03 R1), so as its integer, and one with payloads by case and then payload (R9).
             bool equality = operation == _operator_t::equal || operation == _operator_t::not_equal;
             if (is_enumeration(&checker->model->types, representation(&checker->model->types, left.operand.type)))
             {
@@ -942,7 +956,9 @@ namespace pyco_script
                 {
                     return {.type = TYPE_BOOL, .value = {0}};
                 }
-                bool alike = _constant(checker, left.operand.value).bits == _constant(checker, right.operand.value).bits;
+                type_t compared = representation(&checker->model->types, left.operand.type);
+                bool alike = has_payloads(&checker->model->types, compared) ? _equal_values(checker, left.operand.value, right.operand.value)
+                                                                            : _constant(checker, left.operand.value).bits == _constant(checker, right.operand.value).bits;
                 return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, alike == (operation == _operator_t::equal) ? 1 : 0)};
             }
             type_t type = operand_representation(&checker->model->types, left.operand.type);

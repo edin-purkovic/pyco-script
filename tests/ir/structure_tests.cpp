@@ -256,6 +256,56 @@ void enums_and_matches_run_as_values(test::context_t *context)
     }
 }
 
+void payloads_run_as_values(test::context_t *context)
+{
+    // plans/005-data 03 R5, R7, R9 by the interpreter: an enum with payloads as a record of its tag and every case's
+    // payload, the inactive ones zero; a value of each case, `T{}` its first case at its fields' defaults; a match's
+    // arms unpacking their bindings, as an expression, a statement and a method's on `this`; `_` bindings, a struct
+    // field bound, an enum within a payload; `is` binding in an `if`'s and a `while`'s block; `==` of two values; R3's
+    // constants of one, a match binding and `is` on a constant.
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        const char *expected;
+    };
+    const row_t ROWS[] = {
+        {"07's shape",
+         "shape :: enum {\n    circle(radius float),\n    rectangle(width float, height float),\n    empty,\n}\n\n"
+         "shape.area :: function() float {\n    return match this {\n        .circle(radius) => 3.0 * radius * radius\n        .rectangle(width, height) => width * height\n        .empty => 0.0\n    }\n}\n\n"
+         "main :: function() (float, float, float, shape) {\n    return shape.circle(2.0).area(), shape.rectangle(2.0, 3.0).area(), shape.empty.area(), shape.rectangle(4.0, 5.0)\n}\n",
+         "returned 12.0, 6.0, 0.0, shape { 1, circle { 0.0 }, rectangle { 4.0, 5.0 }, empty {} }"},
+        {"a statement's arms, and is in an if and a while",
+         "point :: struct { x int, y int }\ntoken :: enum { number(value int), pair(at point, scale int), nothing }\n\n"
+         "weigh :: function(t token) int {\n    total := 0\n    match t {\n        .number(value) => total = value\n        .pair(at, _) => {\n            total = at.x + at.y\n        }\n        _ => total = -1\n    }\n    return total\n}\n\n"
+         "main :: function() (int, int, int, int) {\n    first := weigh(token.number(7))\n    second := weigh(token.pair(point { .x = 2, .y = 3 }, 10))\n    third := weigh(token.nothing)\n    sum := 0\n"
+         "    t := token.pair(point { .x = 1, .y = 1 }, 4)\n    if t is .pair(at, scale) {\n        sum = at.x * scale + at.y\n    }\n    count := 0\n"
+         "    while t is .pair(at, scale) {\n        if scale == 0 {\n            t = token.nothing\n        } else {\n            t = token.pair(at, scale - 1)\n        }\n        count++\n    }\n"
+         "    return first, second, third, sum * 100 + count\n}\n",
+         "returned 7, 5, -1, 505"},
+        {"an enum within a payload, equality and T{}",
+         "inner :: enum { some(n int), absent }\nouter :: enum { wrap(i inner, flag bool), bare }\n\n"
+         "unwrap :: function(o outer) int {\n    return match o {\n        .wrap(i, _) => match i {\n            .some(n) => n\n            .absent => 0\n        }\n        .bare => -1\n    }\n}\n\n"
+         "main :: function() (int, int, int, bool, bool, outer) {\n    a := outer.wrap(inner.some(5), true)\n    b := outer.wrap(inner.some(5), true)\n"
+         "    return unwrap(a), unwrap(outer.wrap(inner.absent, false)), unwrap(outer.bare), a == b, a == outer.wrap(inner.some(6), true), outer{}\n}\n",
+         "returned 5, 0, -1, true, false, outer { 0, wrap { inner { 0, some { 0 }, absent {} }, false }, bare {} }"},
+        {"a case without a payload tested first, its arm no default",
+         "step :: enum { forward(by_much int), halt, back(by_much int) }\n\n"
+         "score :: function(s step) int {\n    return match s {\n        .halt => 100\n        .forward(n) => n\n        .back(n) => -n\n    }\n}\n\n"
+         "main :: function() (int, int, int) {\n    return score(step.halt), score(step.forward(3)), score(step.back(4))\n}\n",
+         "returned 100, 3, -4"},
+        {"R3's payload constants, a match and is on one",
+         "shape :: enum { circle(radius float), empty }\nUNIT :: shape.circle(1.5)\n\n"
+         "main :: function() (shape, bool, bool, float, bool) {\n    r := match UNIT {\n        .circle(radius) => radius\n        .empty => -1.0\n    }\n"
+         "    return UNIT, UNIT is .empty, UNIT is .circle(_), r, UNIT == shape.circle(1.5)\n}\n",
+         "returned shape { 0, circle { 1.5 }, empty {} }, false, true, 1.5, true"},
+    };
+    for (const row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+}
+
 // Two struct types, one inside the other: a callee with a struct parameter of each mode and a struct result, and a
 // caller whose literals, copies, loads, stores, comparison and call each take slots. The point's y defaults to 2, so
 // its literal copies its default constant, not a `zero` (R7).

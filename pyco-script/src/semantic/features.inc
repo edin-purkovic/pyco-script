@@ -10,10 +10,6 @@
 // roadmap**: M4a is the data (06-11, 15, 16, 21, 22), M4b the abstraction built on it (function values, interfaces,
 // generics, compile-time calls), M5 the host boundary and annotations, M7 coroutines.
 
-PYCO_SCRIPT_FEATURE(structs, 6, "M4a")             // struct definitions and literals, fields, default values, a type where a value goes (E0607)
-PYCO_SCRIPT_FEATURE(methods, 6, "M4a")             // method definitions and calls, `this`
-PYCO_SCRIPT_FEATURE(enums, 7, "M4a")               // enum definitions and cases
-PYCO_SCRIPT_FEATURE(match, 7, "M4a")               // `match` and its patterns
 PYCO_SCRIPT_FEATURE(optionals, 8, "M4a")           // `?T`, `none`, `??`, `?.`, the `else` guard, `must`, and the functions that give one: `checked_*`
 PYCO_SCRIPT_FEATURE(results, 8, "M4a")             // `T or E`, `try` and `fail`
 PYCO_SCRIPT_FEATURE(arrays, 9, "M4a")              // array types and literals, indexing and slices
@@ -25,7 +21,6 @@ PYCO_SCRIPT_FEATURE(function_values, 12, "M4b")    // function types, inline fun
 PYCO_SCRIPT_FEATURE(interfaces, 13, "M4b")         // interface definitions
 PYCO_SCRIPT_FEATURE(generics, 14, "M4b")           // type parameters, type arguments, the constraints
 PYCO_SCRIPT_FEATURE(vectors, 15, "M4a")            // the vector, quaternion and matrix types
-PYCO_SCRIPT_FEATURE(type_definitions, 16, "M4a")   // aliases and `distinct` types
 PYCO_SCRIPT_FEATURE(compile_time_calls, 18, "M4b") // a call of a script function in a constant expression (V15)
 PYCO_SCRIPT_FEATURE(math_module, 21, "M4a")        // `import math`
 PYCO_SCRIPT_FEATURE(strings_module, 22, "M4a")     // `import strings`

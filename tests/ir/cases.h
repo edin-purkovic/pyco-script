@@ -17,6 +17,7 @@ void structs_run_as_values(pyco_script::test::context_t *context);
 void methods_run_as_values(pyco_script::test::context_t *context);
 void distinct_types_run_as_values(pyco_script::test::context_t *context);
 void enums_and_matches_run_as_values(pyco_script::test::context_t *context);
+void payloads_run_as_values(pyco_script::test::context_t *context);
 void a_methods_result_is_built_into_its_declaration(pyco_script::test::context_t *context);
 void the_verifier_holds_slots_and_accesses(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_struct_result_never_written(pyco_script::test::context_t *context);

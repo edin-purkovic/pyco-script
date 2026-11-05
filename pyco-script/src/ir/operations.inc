@@ -90,6 +90,12 @@ PYCO_SCRIPT_OPERATION(copy_constant, "copy_constant", copy_constant, none, 0, no
 PYCO_SCRIPT_OPERATION(zero, "zero", zero, none, 0, none)
 PYCO_SCRIPT_OPERATION(equal_structures, "equal_structures", compare, none, 0, none)
 PYCO_SCRIPT_OPERATION(not_equal_structures, "not_equal_structures", compare, none, 0, none)
+// An enum with payloads (005/03 R9): written whole from a case and its payload, every other case's payload zero, and a
+// payload read whole from it, zeros on another tag (the mismatch rule (i)). Its tag is a `load` at [0], and nothing
+// else reads or writes into one, so an enum slot's inactive payloads are always zero and `equal_structures` compares it
+// by case and then payload.
+PYCO_SCRIPT_OPERATION(make_case, "make_case", make_case, none, 0, none)
+PYCO_SCRIPT_OPERATION(unpack_case, "unpack_case", unpack_case, none, 0, none)
 
 // Terminators, each a block's last instruction.
 PYCO_SCRIPT_OPERATION(jump, "jump", jump, none, 0, none)

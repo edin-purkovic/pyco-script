@@ -576,8 +576,9 @@ void the_block_corpus_still_holds(test::context_t *context)
 
 void a_block_that_lost_its_verdict_fails(test::context_t *context)
 {
-    // The block corpus's finding with its version put back to 2, as 005/01-2 left it: rejected by `version`, not by
-    // the debug_paths it records, so the replay must refuse it, though the block target passes it (AQ73).
+    // The block corpus's finding with its version put back to 3, as a format's change could leave it: rejected by
+    // `version`, not by the debug_paths it records, so the replay must refuse it, though the block target passes it
+    // (AQ73).
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY, "debug_paths_past_their_size.block");
     core::array_t<uint8_t> text = {.allocator = context->allocator};
@@ -592,15 +593,15 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 03`, its version's last digit made 2.
-    const char *version_3 = "50 59 43 42 03";
+    // The header's magic and version, `50 59 43 42 04`, its version's last digit made 3.
+    const char *version_4 = "50 59 43 42 04";
     uint32_t at = 0;
-    while (at + strlen(version_3) <= text.count && memcmp(text.data + at, version_3, strlen(version_3)) != 0)
+    while (at + strlen(version_4) <= text.count && memcmp(text.data + at, version_4, strlen(version_4)) != 0)
     {
         at++;
     }
-    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_3) <= text.count);
-    text.data[at + strlen(version_3) - 1] = '2';
+    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_4) <= text.count);
+    text.data[at + strlen(version_4) - 1] = '3';
     PYCO_SCRIPT_CHECK(context, !_replays(context, text, true, fuzz_block, "a block that lost its verdict", path));
     core::destroy(&text);
 }

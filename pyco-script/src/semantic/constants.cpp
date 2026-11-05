@@ -246,9 +246,14 @@ namespace pyco_script
             }
             else if (row.kind == symbol_kind_t::enumeration)
             {
-                for (uint32_t index = 0; index < row.field_count; index++)
+                // Its cases, and its first case's payload fields, whose types' defaults its own is (005/03 R2). An enum
+                // of no case has no first case: its symbol may be the program's last (AQ106).
+                uint32_t payload = row.field_count > 0 ? _row(checker, {constant._value + 1}).field_count : 0;
+                uint32_t first_field = row.field_count > 0 ? _row(checker, {constant._value + 1}).first_field : 0;
+                for (uint32_t index = 0; index < row.field_count + payload; index++)
                 {
-                    if (!core::push(&checker->dependencies, symbol_t{constant._value + 1 + index}))
+                    symbol_t dependency = index < row.field_count ? symbol_t{constant._value + 1 + index} : symbol_t{first_field + index - row.field_count};
+                    if (!core::push(&checker->dependencies, dependency))
                     {
                         _refused(checker);
                     }
@@ -334,10 +339,39 @@ namespace pyco_script
             type = representation(&checker->model->types, type);
             if (is_enumeration(&checker->model->types, type))
             {
-                // Its first case (07), resolved already: `T{}` and a field without a default depend on its enum.
+                // Its first case (07), resolved already: `T{}` and a field without a default depend on its enum. One
+                // with payloads: the first case, each payload field at its type's default (005/03 R2).
                 symbol_t enumeration = {enumeration_symbol(&checker->model->types, type)};
                 symbol_t first = {enumeration._value + 1};
-                return _row(checker, enumeration).field_count > 0 && !(_row(checker, first).flags & SYMBOL_ERRONEOUS) ? _row(checker, first).value : value_t{0};
+                if (_row(checker, enumeration).field_count == 0 || (_row(checker, first).flags & SYMBOL_ERRONEOUS))
+                {
+                    return {0};
+                }
+                const symbol_row_t &taken = _row(checker, first);
+                if (taken.field_count == 0)
+                {
+                    return taken.value;
+                }
+                core::array_t<value_t> members = {.allocator = checker->allocator};
+                bool kept = core::push(&members, taken.value); // a case with a payload: its own value is its tag
+                for (uint32_t index = 0; index < taken.field_count && kept; index++)
+                {
+                    const symbol_row_t &field = _row(checker, {taken.first_field + index});
+                    value_t value = (field.flags & SYMBOL_ERRONEOUS) ? value_t{0} : _default_value(checker, field.type);
+                    if (value._value == 0)
+                    {
+                        core::destroy(&members);
+                        return {0};
+                    }
+                    kept = core::push(&members, value);
+                }
+                if (!kept)
+                {
+                    _refused(checker);
+                }
+                value_t value = kept ? _structure_value(checker, type, {.data = members.data, .count = members.count}) : value_t{0};
+                core::destroy(&members);
+                return value;
             }
             if (is_scalar(&checker->model->types, type))
             {
@@ -424,7 +458,8 @@ namespace pyco_script
         // A case's value (07): its position from 0, or the constant integer after its `=`, of its enum's underlying
         // type, an untyped constant taking it. E0703 at the value for one that is not constant, not an integer of that
         // type, or does not fit it, and at the case's name for a position that does not fit. Whether the values differ
-        // is checked once every case is resolved (_check_case_values).
+        // is checked once every case is resolved (_check_case_values). An enum with payloads has no integer (R9): each
+        // case's value is its tag, its position as a uint32, and a value after `=` is E0703 at it.
         static void _check_case(_checker_t *checker, symbol_t member)
         {
             const symbol_row_t row = _row(checker, member);
@@ -435,12 +470,22 @@ namespace pyco_script
                 _row(checker, member).flags |= SYMBOL_ERRONEOUS;
                 return;
             }
-            type_t underlying = enumeration_underlying(types, enumeration.type);
+            bool payloads = has_payloads(types, enumeration.type);
+            type_t underlying = payloads ? TYPE_UINT32 : enumeration_underlying(types, enumeration.type);
             _context_t context = _context(checker, row.file);
             uint32_t node = _case_value_node(context, row.node);
             uint64_t bits = 0;
             bool fits = false;
-            if (node == 0)
+            if (payloads)
+            {
+                bits = member._value - row.target._value - 1;
+                fits = node == 0;
+                if (!fits)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0703, _range(context, node));
+                }
+            }
+            else if (node == 0)
             {
                 fits = core::fits(core::exact_from_unsigned(member._value - row.target._value - 1), bit_width(types, underlying), is_signed(types, underlying), &bits);
                 if (!fits)
@@ -473,7 +518,18 @@ namespace pyco_script
                 }
             }
             symbol_row_t &resolved = _row(checker, member);
-            resolved.value = fits ? _typed_value(checker, underlying, bits) : value_t{0};
+            if (fits && payloads)
+            {
+                // R9: a value of an enum with payloads is a record, its members its tag and then its case's payload
+                // fields. A case without a payload is such a value, its tag alone; one with a payload is no value until
+                // it is given one, so its own is its tag, a uint32.
+                value_t tag = _typed_value(checker, TYPE_UINT32, bits);
+                resolved.value = tag._value != 0 && row.field_count == 0 ? _structure_value(checker, enumeration.type, {.data = &tag, .count = 1}) : tag;
+            }
+            else
+            {
+                resolved.value = fits ? _typed_value(checker, underlying, bits) : value_t{0};
+            }
             resolved.flags |= resolved.value._value == 0 ? SYMBOL_ERRONEOUS : 0u;
         }
 
@@ -649,6 +705,10 @@ namespace pyco_script
 
         void _check_case_values(_checker_t *checker, symbol_t enumeration)
         {
+            if (is_enumeration(&checker->model->types, _row(checker, enumeration).type) && has_payloads(&checker->model->types, _row(checker, enumeration).type))
+            {
+                return; // its cases' tags are their positions, distinct by construction (R9)
+            }
             uint32_t count = _row(checker, enumeration).field_count;
             core::hash_map_t<uint64_t, uint32_t> seen = {.allocator = checker->allocator, .seed = checker->options->map_seed};
             for (uint32_t index = 0; index < count && !checker->refused; index++)

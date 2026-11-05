@@ -43,14 +43,14 @@ static uint32_t _without(uint32_t capability)
     return ir::CAPABILITIES_BYTECODE & ~capability;
 }
 
-// M3's capabilities, every one but structs' (005/01).
-static const uint32_t M3_CAPABILITIES = ir::CAPABILITIES_BYTECODE & ~ir::CAPABILITY_STRUCTURES;
+// M3's capabilities, every one but structs' (005/01) and an enum with payloads' (005/03).
+static const uint32_t M3_CAPABILITIES = ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS);
 
 void capabilities_are_read_from_the_ir(test::context_t *context)
 {
     // Each of M3's: 64-bit integers and float64 in a signature, a subtraction and a conversion that may trap, a step
-    // and calls, a function that calls itself, and a `return` inside an `if`. Bytecode declares them all, and structs'
-    // since 005/01's compiler.
+    // and calls, a function that calls itself, and a `return` inside an `if`. Bytecode declares them all, structs'
+    // since 005/01's compiler and an enum with payloads' since 005/03-2's.
     const char *everything = "deeper :: function(depth int64) float64 {\n    if depth == 0 {\n        return 0.5\n    }\n    return deeper(depth - 1)\n}\n\n"
                              "main :: function() int {\n    count := 0\n    while count < 2 {\n        count = wrapping_add(count, 1)\n    }\n    return int(deeper(3)) + count\n}\n";
     PYCO_SCRIPT_CHECK(context, _checks_as(context, everything, ir::CAPABILITIES_BYTECODE, M3_CAPABILITIES, "none", "every capability"));

@@ -497,6 +497,13 @@ static const _diagnosis_t FIXES[] = {
      "machine: priority :: enum { low, high }\nmain :: function() int {\n    p := priority.low\n    match p {\n        .low => return 1\n        .high => {}\n    }\n    return 0\n}\nnote: missing: `.high`\n"},
     {"main :: function() int {\n    n := 3\n    return match n {\n        0 => 1\n    }\n}",
      "machine: main :: function() int {\n    n := 3\n    return match n {\n        0 => 1\n        _ => int{}\n    }\n}\nnote: missing: `-2147483648 ..= -1`, `1 ..= 2147483647`\n"},
+    // 03-2: E0704's arm for a case with a payload names each field `_`, and E0711's writes `_` for each name of an `is`
+    // that is not the whole condition (W0201's for an unused binding is enum_tests.cpp's: this table's are errors').
+    {"shape :: enum { circle(radius float), empty }\nmain :: function() int {\n    s := shape.empty\n    match s {\n        .empty => return 1\n    }\n    return 0\n}",
+     "machine: shape :: enum { circle(radius float), empty }\nmain :: function() int {\n    s := shape.empty\n    match s {\n        .empty => return 1\n        .circle(_) => {}\n    }\n    return 0\n}\nnote: missing: `.circle`\n"},
+    {"shape :: enum { circle(radius float), empty }\nmain :: function() int {\n    s := shape.empty\n    return match s {\n        .circle => 1\n        .empty => 0\n    }\n}",
+     "machine: shape :: enum { circle(radius float), empty }\nmain :: function() int {\n    s := shape.empty\n    return match s {\n        .circle(_) => 1\n        .empty => 0\n    }\n}\n"},
+    {"event :: enum { key(code int), closed }\nmain :: function() bool {\n    e := event.closed\n    return e is .key(code)\n}", "machine: event :: enum { key(code int), closed }\nmain :: function() bool {\n    e := event.closed\n    return e is .key(_)\n}\n"},
     {"X :: float(2.0) ^ float(1.0)", "note: `^` is exclusive or, of integers: `math.pow` raises to a power\n"},
     {"X :: int64(1) + int32(2)", "label: `int64(1)` this is `int64`\nlabel: `int32(2)` this is `int`\n"},
     {"max :: 1", "note: it is a built-in name of the universe scope, which no declaration may reuse\n"},
@@ -646,12 +653,11 @@ struct _unsupported_t
 // Each construct beyond M3's subset at the module level, ended with its feature at its place (R5).
 static const _unsupported_t UNSUPPORTED[] = {
     {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
-    {"color :: enum { red(level int) }", "enums", "color :: enum { red(level int) }"},
     {"shape :: interface { area :: function() int }", "interfaces", "shape :: interface { area :: function() int }"},
     {"grid :: []int", "arrays", "[]int"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
-    {"color :: enum { red(level int) }\n\ncolor.name :: function() int {\n    return 1\n}", "enums", "color :: enum { red(level int) }"},
+    {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
     {"X :: \"text\"", "strings", "\"text\""},
     {"X :: [1, 2]", "arrays", "[1, 2]"},
     {"X :: none", "optionals", "none"},
@@ -711,18 +717,17 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets the enum before any constant's expression is checked, but the string stands first. An enum
-        // with a payload is 03-2's (005/03 R14).
-        {"X :: \"a\"\ncolor :: enum { red(level int) }", "strings", ""},
-        {"color :: enum { red(level int) }\nmax_health :: 100", "enums", "E0206 2 `max_health`\n"},
+        // Collection meets the interface before any constant's expression is checked, but the string stands first.
+        {"X :: \"a\"\nshape :: interface { area :: function() int }", "strings", ""},
+        {"shape :: interface { area :: function() int }\nmax_health :: 100", "interfaces", "E0206 2 `max_health`\n"},
         {"X :: \"a\"\nY :: X + 1\nZ :: int8(100) * int8(2)", "strings", "E0308 3 `int8(100) * int8(2)`\n"},
         // A use of an unsupported definition is quiet.
-        {"color :: enum { red(level int) }\narea :: function(at color) {\n}\nORIGIN :: color.red", "enums", ""},
+        {"shape :: interface { area :: function() int }\narea :: function(at shape) {\n}\nORIGIN :: shape.area", "interfaces", ""},
         // A definition's name is checked by what it defines, supported or not.
-        {"Color :: enum { red(level int) }", "enums", "E0207 1 `Color`\n"},
+        {"Shape :: interface { area :: function() int }", "interfaces", "E0207 1 `Shape`\n"},
         // `NAME :: type` is an alias (02), named as a type is. Aliases of aliases and their cycles, which stage 02-2
         // builds, are type_definition_tests.cpp's.
-        {"color :: enum { red(level int) }\nORIGIN :: color", "enums", "E0207 2 `ORIGIN`\n"},
+        {"shape :: interface { area :: function() int }\nORIGIN :: shape", "interfaces", "E0207 2 `ORIGIN`\n"},
         {"X :: [1] + [2]", "arrays", ""},
     };
     uint32_t rows = 0;

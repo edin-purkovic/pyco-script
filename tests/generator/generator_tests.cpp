@@ -509,7 +509,10 @@ void every_production_compiles(test::context_t *context)
     generator::options_t options = generator::DEFAULT_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     _census_t census = {};
-    uint32_t count = test::iterations(context, 150);
+    // 400 programs, so the rarest constructs are each written in a run: 005/03-2's enums with payloads drew their share
+    // from field references' and NaN fields', and at 150 programs 3 of seeds 101-130 wrote one of them in none (HEAD's
+    // generator 1 of 30); at 400, none of the 30.
+    uint32_t count = test::iterations(context, 400);
     bool sound = true;
     for (uint32_t input = 0; input < count && sound; input++)
     {
@@ -1132,7 +1135,7 @@ void the_oracle_reports_each_fault(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _judged(context, &wrong, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e0202));
     generator::destroy(&wrong);
     generator::program_t beyond = {};
-    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("color :: enum {\n    red(level int)\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("pair[T] :: struct {\n    first T\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
     PYCO_SCRIPT_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
     generator::destroy(&beyond);
 }

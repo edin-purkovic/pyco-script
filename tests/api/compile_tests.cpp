@@ -84,10 +84,9 @@ void diagnostics_read_back_as_structs_text_and_json(test::context_t *context)
 
 void an_unsupported_construct_is_named(test::context_t *context)
 {
-    // A construct beyond the checker's subset, an enum with a payload (03-2's), is neither an error nor a program: the
-    // compile names it. A
-    // struct compiles since 005/01's compiler (R20's 01-3), at O0 and optimized alike, whether a function uses it or
-    // not.
+    // A construct beyond the checker's subset, a generic struct, is neither an error nor a program: the compile names
+    // it. A struct compiles since 005/01's compiler (R20's 01-3), at O0 and optimized alike, whether a function uses it
+    // or not.
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     struct case_t
@@ -97,7 +96,7 @@ void an_unsupported_construct_is_named(test::context_t *context)
         const char *feature; // null: it compiles
     };
     const case_t CASES[] = {
-        {"color :: enum { red(level int) }\n\nmain :: function() int {\n    return 0\n}\n", false, "enums"},
+        {"pair[T] :: struct { first T }\n\nmain :: function() int {\n    return 0\n}\n", false, "generics"},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", false, nullptr},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", true, nullptr},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n", false, nullptr},

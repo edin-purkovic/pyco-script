@@ -16,6 +16,7 @@ static const test::case_t CASES[] = {
     {"methods_run_as_values", methods_run_as_values},
     {"distinct_types_run_as_values", distinct_types_run_as_values},
     {"enums_and_matches_run_as_values", enums_and_matches_run_as_values},
+    {"payloads_run_as_values", payloads_run_as_values},
     {"a_methods_result_is_built_into_its_declaration", a_methods_result_is_built_into_its_declaration},
     {"the_verifier_holds_slots_and_accesses", the_verifier_holds_slots_and_accesses},
     {"the_verifier_refuses_a_struct_result_never_written", the_verifier_refuses_a_struct_result_never_written},

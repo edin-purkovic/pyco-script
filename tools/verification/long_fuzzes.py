@@ -19,8 +19,11 @@
 # builds are the repository's own: build/sanitize, build/release and build/fuzz, as the presets left them.
 # `limit:N` lowers the 10 to N, so N = 4 runs one target's four processes at a time, each with its full count
 # (004-01's long fuzzes, at the auditor's word, while other projects shared the machine).
-# Usage: python3 -I tools/verification/long_fuzzes.py <scratch directory> [standing] [release] [long] [limit:N], from a
-# tree at carry.ROOT_LENGTH characters (AQ76; below).
+# `scale:N` divides every count by N, the same processes each running a share: after a stage's commit the long fuzzes
+# run at about a third of their size, `scale:3`, and at full size at a milestone's end (CLAUDE.md, the user's amendment
+# of 2026-11-04, evening).
+# Usage: python3 -I tools/verification/long_fuzzes.py <scratch directory> [standing] [release] [long] [limit:N]
+# [scale:N], from a tree at carry.ROOT_LENGTH characters (AQ76; below).
 # Logs go to <scratch directory>/long (start.log, one per process); the watchdog's list of logs in flight is
 # <scratch directory>/runs_in_flight.txt.
 import os, re, subprocess, sys, threading, time
@@ -44,6 +47,7 @@ os.makedirs(LOGS, exist_ok=True)
 STANDING = [("spec", "checker_survives_mutated_examples"), ("spec", "ir_survives_mutated_programs"), ("spec", "bytecode_survives_mutated_programs"), ("generator", "generated_programs_run_alike"), ("api", "api_operations_fuzzed")]
 RELEASE = STANDING + [("spec", "sources_fuzzed_by_coverage"), ("spec", "blocks_fuzzed_by_coverage")]
 LIMIT = next((int(argument[6:]) for argument in sys.argv[2:] if argument.startswith("limit:")), 10)
+SCALE = next((int(argument[6:]) for argument in sys.argv[2:] if argument.startswith("scale:")), 1)
 start = open(os.path.join(LOGS, "start.log"), "a")
 lock = threading.Lock()
 
@@ -122,13 +126,13 @@ def group(preset, suite, case, count, limit, processes=4):
     say(f"{preset} {case}: ended; {memory()}")
 
 def main():
-    which = [argument for argument in sys.argv[2:] if not argument.startswith("limit:")] or ["standing", "release", "long"]
-    say(f"RUN BEGINS: the long fuzzes ({', '.join(which)}), sharing within {LIMIT} processes; this log; crash reports before: {reports()}; {memory()}")
+    which = [argument for argument in sys.argv[2:] if not argument.startswith(("limit:", "scale:"))] or ["standing", "release", "long"]
+    say(f"RUN BEGINS: the long fuzzes ({', '.join(which)}), sharing within {LIMIT} processes" + (f", each count divided by {SCALE}" if SCALE > 1 else "") + f"; this log; crash reports before: {reports()}; {memory()}")
     threads = []
     if "standing" in which:
-        threads += [threading.Thread(target=group, args=("sanitize", suite, case) + ((31250, 3600, 16) if case == "generated_programs_run_alike" else (125000, 3600))) for suite, case in STANDING]
+        threads += [threading.Thread(target=group, args=("sanitize", suite, case) + ((31250 // SCALE, 3600, 16) if case == "generated_programs_run_alike" else (125000 // SCALE, 3600))) for suite, case in STANDING]
     if "release" in which:
-        threads += [threading.Thread(target=group, args=("release", suite, case, 500000, 7200)) for suite, case in RELEASE]
+        threads += [threading.Thread(target=group, args=("release", suite, case, 500000 // SCALE, 7200)) for suite, case in RELEASE]
     for thread in threads:
         thread.start()
         time.sleep(1)
@@ -139,7 +143,7 @@ def main():
             wait_for(4, "the coverage long runs")
             say(f"the coverage long runs begin (coverage_long_runs.sh, its own log long/step2.log); {running()} Pyco Script processes running before; {memory()}")
             flight(add=[os.path.join(LOGS, "step2.log")])
-        subprocess.run(["bash", LONG_RUNS, LOGS, "54000000", "3150000", os.path.join(S, "runs_in_flight.txt")], stdin=subprocess.DEVNULL)
+        subprocess.run(["bash", LONG_RUNS, LOGS, str(54000000 // SCALE), str(3150000 // SCALE), os.path.join(S, "runs_in_flight.txt")], stdin=subprocess.DEVNULL)
         for line in open(os.path.join(LOGS, "step2.log"), encoding="utf-8"):
             if re.search(r": (ended|KILLED|FINDING)|^\S+ \S+ (blocks|sources): |swap grew|survivors", line):
                 say("long runs: " + re.sub(r"^\S+ \S+ ", "", line.rstrip())[:500])

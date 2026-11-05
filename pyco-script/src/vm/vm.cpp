@@ -583,8 +583,9 @@ namespace pyco_script
         }
 
         // Two structs of `record` compared field by field in declaration order (R8), on a walk stack of its own, one
-        // entry a nesting level (K3): a plain record, with no float and no padding, by its bytes. A record nests at
-        // most RECORD_DEPTH_MAXIMUM deep (R21, record_depth), so the stack is that many entries, never allocated.
+        // entry a nesting level (K3): a plain record, with no float and no padding, by its bytes; an enum by its tag,
+        // then its case's payload alone, in its entry's place (plans/005-data 03 R9). A record nests at most
+        // RECORD_DEPTH_MAXIMUM deep (R21, record_depth), so the stack is that many entries, never allocated.
         static bool _records_equal(const bytecode::verified_program_t *verified, uint32_t record, const uint8_t *left, const uint8_t *right)
         {
             const bytecode::program_t *program = bytecode::program(verified);
@@ -603,10 +604,23 @@ namespace pyco_script
                     depth--;
                     continue;
                 }
-                core::view_t<const uint32_t> fields = bytecode::record(program, top.record).fields;
+                bytecode::record_t row = bytecode::record(program, top.record);
+                core::view_t<const uint32_t> fields = row.fields;
                 if (top.field == fields.count)
                 {
                     depth--;
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::enumeration)
+                {
+                    uint32_t tags[2] = {};
+                    memcpy(&tags[0], left + top.offset, sizeof(uint32_t));
+                    memcpy(&tags[1], right + top.offset, sizeof(uint32_t));
+                    if (tags[0] != tags[1])
+                    {
+                        return false;
+                    }
+                    top = {.record = fields.data[tags[0]] - bytecode::RECORD_BASE, .field = 0, .offset = top.offset + bytecode::field_offset(verified, top.record, tags[0])};
                     continue;
                 }
                 uint32_t field = top.field++;
@@ -869,9 +883,9 @@ namespace pyco_script
                 {
                     PYCO_SCRIPT_ASSERT(a < frame && b < frame && registers[b] != 0, "registers inside the frame, and a reference a slot's address (005/01 R22)");
                 }
-                else if constexpr (F == format_t::memory_copy || F == format_t::memory_zero || F == format_t::memory_constant || F == format_t::memory_compare)
+                else if constexpr (F == format_t::memory_copy || F == format_t::memory_zero || F == format_t::memory_constant || F == format_t::memory_compare || F == format_t::memory_case)
                 {
-                    PYCO_SCRIPT_ASSERT(a < frame && (F != format_t::memory_copy || b < frame) && (F != format_t::memory_compare || (b < frame && c < frame)), "registers inside the frame (08 R1's 5)");
+                    PYCO_SCRIPT_ASSERT(a < frame && ((F != format_t::memory_copy && F != format_t::memory_case) || b < frame) && (F != format_t::memory_compare || (b < frame && c < frame)), "registers inside the frame (08 R1's 5)");
                     PYCO_SCRIPT_ASSERT(F == format_t::memory_constant ? pc[1] < bytecode::memory_constant_count(net.program) : (pc[1] >> 8) < bytecode::record_count(net.program), "a record, or a struct constant, of the program's (005/01 R17)");
                 }
                 else
@@ -1199,6 +1213,41 @@ namespace pyco_script
         memset(reinterpret_cast<uint8_t *>(registers[_a(word)]), 0, bytecode::record_layout(context->program, pc[1] >> 8).size); \
         pc += _WORDS<format_t::memory_zero, page_t::extended>;                                                                       \
         PYCO_SCRIPT_VM_NEXT();                                                                                                       \
+    }
+// An enum's case (005/03 R9, C6), named by its payload's record: `make_case` writes the enum whole, its tag the case,
+// the payload into its union and every other byte zero; `unpack_case` writes the payload whole, the enum's when its tag
+// is the case and zeros when it is not. The verifier holds the two slots apart: nothing is addressed within an enum.
+#define PYCO_SCRIPT_VM_BODY_memory_case(format, page, result, operands, evaluation, kind, other)                                                       \
+    {                                                                                                                                                \
+        _check<format_t::memory_case, page_t::extended, type_class_t::none>(net, pc, registers);                                                     \
+        uint32_t payload = pc[1] >> 8;                                                                                                               \
+        uint32_t enumeration = bytecode::payload_enumeration(context->program, payload);                                                             \
+        uint32_t which = bytecode::payload_case(context->program, payload);                                                                          \
+        uint64_t size = bytecode::record_layout(context->program, payload).size;                                                                     \
+        uint32_t offset = bytecode::field_offset(context->program, enumeration, which);                                                              \
+        uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                                              \
+        const uint8_t *from = reinterpret_cast<const uint8_t *>(registers[_b(word)]);                                                                \
+        if ((word >> 24) == bytecode::code_of(opcode_t::make_case))                                                                                  \
+        {                                                                                                                                            \
+            memset(to, 0, bytecode::record_layout(context->program, enumeration).size);                                                              \
+            memcpy(to + offset, from, size);                                                                                                         \
+            memcpy(to, &which, sizeof(which));                                                                                                       \
+        }                                                                                                                                            \
+        else                                                                                                                                         \
+        {                                                                                                                                            \
+            uint32_t tag = 0;                                                                                                                        \
+            memcpy(&tag, from, sizeof(tag));                                                                                                         \
+            if (tag == which)                                                                                                                        \
+            {                                                                                                                                        \
+                memcpy(to, from + offset, size);                                                                                                     \
+            }                                                                                                                                        \
+            else                                                                                                                                     \
+            {                                                                                                                                        \
+                memset(to, 0, size);                                                                                                                 \
+            }                                                                                                                                        \
+        }                                                                                                                                            \
+        pc += _WORDS<format_t::memory_case, page_t::extended>;                                                                                       \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                       \
     }
 // A field's reference: its reference plus the offset, which the verifier holds to begin a record field (005/01 R22a).
 #define PYCO_SCRIPT_VM_BODY_memory_field(format, page, result, operands, evaluation, kind, other)               \

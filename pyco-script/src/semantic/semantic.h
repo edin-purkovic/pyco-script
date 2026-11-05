@@ -34,10 +34,10 @@ namespace pyco_script
         // Every feature but `none`, in the list's order.
         uint32_t feature_count();
         feature_t feature_at(uint32_t index);
-        core::string_view_t feature_name(feature_t feature);      // "structs"
+        core::string_view_t feature_name(feature_t feature);      // "arrays"
         uint32_t feature_chapter(feature_t feature);              // docs/language's chapter
         core::string_view_t feature_milestone(feature_t feature); // the roadmap's milestone that builds it: "M4a"
-        // The feature a name such as "structs" names; false when none does.
+        // The feature a name such as "arrays" names; false when none does.
         bool feature_from_name(core::string_view_t name, feature_t *feature);
 
         // ---- types (types.cpp) --------------------------------------------------------------------------------------
@@ -152,10 +152,12 @@ namespace pyco_script
         [[nodiscard]] bool intern_enumeration(type_table_t *table, uint32_t symbol, type_t underlying, core::string_view_t name, type_t *enumeration);
         bool is_enumeration(const type_table_t *table, type_t type);
         uint32_t enumeration_symbol(const type_table_t *table, type_t enumeration);   // its definition's symbol
-        type_t enumeration_underlying(const type_table_t *table, type_t enumeration); // its cases' integer type, `int` unless it names one
+        type_t enumeration_underlying(const type_table_t *table, type_t enumeration); // its cases' integer type, `int` unless it names one; TYPE_NONE for an enum with payloads
+        bool has_payloads(const type_table_t *table, type_t enumeration);             // a record below the checker (005/03 R9)
         // The type a value is below the checker (005/02 R6, 005/03 R1): its representation, and an enum's
-        // representation its underlying integer. The IR's builder and the API ask it of every type they lower; no
-        // checker rule does, since an enum has no integer's operations.
+        // representation its underlying integer, or the enum itself when it has payloads, a record (R9). The IR's
+        // builder and the API ask it of every type they lower; no checker rule does, since an enum has no integer's
+        // operations.
         type_t lowered(const type_table_t *table, type_t type);
         // The type a number's or a `bool`'s rules ask about: a type's representation, and TYPE_NONE for an enum, which
         // has none of their operations (005/03 R1), so the predicates below say no to it as to a struct.
@@ -219,6 +221,7 @@ namespace pyco_script
             local,                  // a `:=` local of a function body (02)
             local_constant,         // a constant defined in a function body, visible from its definition on
             loop_variable,          // a `for` loop's variable, read-only (04)
+            binding,                // a pattern's binding: a read-only copy of its payload field, taken when its arm begins; `target` its field (005/03 R5)
             label,                  // a loop's label (04), in a namespace of its own: `node` is its loop
         };
 
@@ -281,9 +284,10 @@ namespace pyco_script
             parameter_mode_t mode;  // a parameter's, as its function's signature has it
             uint32_t uses;          // how many names read it, so far: as a value, a callee, or a `&mutable` argument
             uint32_t writes;        // how many targets of `=`, `op=`, `++` and `--` name it, which are not uses (05)
-            symbol_t target;        // an imported name's: the definition it names, 0 when its import is in error; a field's: its struct
+            symbol_t target;        // an imported name's: the definition it names, 0 when its import is in error; a field's: its struct, or its case for a payload's; a case's: its enum
             uint32_t target_module; // a module name's: the program's module it reaches
-            uint32_t field_count;   // a struct's: its fields, whose symbols follow its own in declaration order
+            uint32_t field_count;   // a struct's: its fields, whose symbols follow its own in declaration order; an enum's: its cases, likewise; a case's: its payload's fields
+            uint32_t first_field;   // a case's: its payload's first field, every case's fields after all the cases, in order (005/03 R1); an enum's: its first case's
         };
 
         // ---- constants ----------------------------------------------------------------------------------------------
@@ -313,6 +317,7 @@ namespace pyco_script
             export_name,   // the selector of `shapes.area`, a module's export reached through its name (17)
             call,          // the arguments of a call of a script function, whose symbol its callee's name records (05)
             method_call,   // the arguments of a method's call, whose symbol the selector before them records (06)
+            case_value,    // the arguments of a case's payload, `shape.circle(2.0)`, whose case the selector before them records (07)
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.
@@ -474,6 +479,7 @@ namespace pyco_script
         // through the program's source only for E0202's note, and never after it returns. False when an allocator
         // refuses, with the model incomplete.
         [[nodiscard]] bool check(const program_t *program, const source::registry_t *registry, core::interner_t *interner, diagnostics::list_t *diagnostics, model_t *model, const check_options_t &options = {});
+
         void destroy(model_t *model);
 
         // A file's side arrays, read for a node; zeros where the checker learned nothing.

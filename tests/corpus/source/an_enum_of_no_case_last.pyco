@@ -1,0 +1,5 @@
+# broke: the source target: a trap: an assert, in pyco_script::semantic::_visit at 005-03-2b, 20261027/the fuzz preset's standing seed (AQ106; reduced by hand)
+main :: function() int {
+    return 0
+}
+empty :: enum { }

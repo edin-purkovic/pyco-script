@@ -18,12 +18,14 @@ PYCO_SCRIPT_RULE(section_size, "a section is not a whole number of its elements,
 PYCO_SCRIPT_RULE(layout, "a section, or the block's end, is not where the layout of the sections' sizes puts it")
 PYCO_SCRIPT_RULE(padding, "a byte between the sections, or after the last, is not zero")
 
-// ---- the records, in containment order, and the struct constants (plans/005-data 01 R6, R12, R17) ------------------
+// ---- the records, in containment order, and the struct constants (plans/005-data 01 R6, R12, R17; 03 R9, C6) -------
 PYCO_SCRIPT_RULE(record_extent, "a record's fields are not where the previous record's ended, or the fields hold more than the records'")
-PYCO_SCRIPT_RULE(record_field, "a record's field is of no scalar type and no earlier record")
+PYCO_SCRIPT_RULE(record_kind, "a record is of no kind")
+PYCO_SCRIPT_RULE(record_field, "a record's field is of no scalar type and no earlier record, or an enum's case is of a scalar type")
+PYCO_SCRIPT_RULE(record_case, "an enum's record has no case or more than 65,535, a case's payload is an enum's record, or a payload is listed by another case or another enum too")
 PYCO_SCRIPT_RULE(record_size, "a record's size reaches 2^31 bytes")
 PYCO_SCRIPT_RULE(record_depth, "a record nests more than 64 deep")
-PYCO_SCRIPT_RULE(memory_constant, "a struct constant names no record, is not its record's size, is not at the next multiple of 8 after the previous with zeros between, holds a field not canonical for its type or a byte no field covers that is not zero, or the bytes hold more than the constants'")
+PYCO_SCRIPT_RULE(memory_constant, "a struct constant names no record, is not its record's size, is not at the next multiple of 8 after the previous with zeros between, holds a field not canonical for its type, an enum's tag of no case or a byte no field of its case's payload covers that is not zero, or a byte no field covers that is not zero, or the bytes hold more than the constants'")
 
 // ---- each function's record, its ranges in order, each where the previous function's ended (R12) -------------------
 PYCO_SCRIPT_RULE(record_name, "a function's name is empty, or not where the previous function's ended in the names, or the names hold more than the functions'")
@@ -65,9 +67,9 @@ PYCO_SCRIPT_RULE(callee, "a call names no function")
 PYCO_SCRIPT_RULE(call_counts, "a call passes or takes another number of values than its callee's signature")
 PYCO_SCRIPT_RULE(return_count, "a return gives another number of values than its function's results, or names a register other than r0 for none")
 PYCO_SCRIPT_RULE(trap_code, "a trap instruction raises a trap its row does not hold")
-PYCO_SCRIPT_RULE(memory_access, "a load or a store of the frame's memory is not at a field of its type in a memory slot")
+PYCO_SCRIPT_RULE(memory_access, "a load or a store of the frame's memory is not at a field of its type in a memory slot, or a load reads into an enum other than its tag as a uint32, or a store writes into one")
 PYCO_SCRIPT_RULE(address_slot, "an address_of is not at a memory slot's first byte")
-PYCO_SCRIPT_RULE(record_index, "a copy, a zeroing or a comparison names no record, or a struct constant's copy no constant")
+PYCO_SCRIPT_RULE(record_index, "a copy, a zeroing or a comparison names no record, a struct constant's copy no constant, or a case's make or unpack no payload record an enum lists")
 PYCO_SCRIPT_RULE(frame_exact, "a function's frame is not the larger of its parameters, its results and one past the highest register its code names")
 PYCO_SCRIPT_RULE(unreachable, "an instruction is reached by no path from its function's first")
 PYCO_SCRIPT_RULE(no_step, "a cycle of instructions passes no step and no call")
@@ -79,14 +81,14 @@ PYCO_SCRIPT_RULE(argument_type, "a call passes a register whose values are not a
 PYCO_SCRIPT_RULE(return_type, "a return gives a register whose values are not all canonical for its function's result's type")
 // The references and the slots' written bits (plans/005-data 01 R7, R17), each at its instruction in code order.
 PYCO_SCRIPT_RULE(reference_read, "an instruction reads as a reference a register that holds no one reference on every path to it, or as a value a register that holds one")
-PYCO_SCRIPT_RULE(reference_record, "a reference's slot is not of the record its instruction names, or has no field of its type at its offset")
+PYCO_SCRIPT_RULE(reference_record, "a reference's slot is not of the record its instruction names, its payload's or that payload's enum's as its row reads it, or has no field of its type at its offset, a load's into an enum only its tag and a store's none")
 PYCO_SCRIPT_RULE(reference_mutable, "an instruction writes through a reference that is read-only")
 PYCO_SCRIPT_RULE(slot_unwritten, "an instruction reads, compares, copies from or stores a field of a slot that some path to it does not write whole")
 PYCO_SCRIPT_RULE(argument_reference, "a call passes as an address an argument that refers to a slot of another record than its parameter's, a read-only one for a `&mutable` parameter or a result, or an unwritten one but for a result")
 PYCO_SCRIPT_RULE(result_unwritten, "a return leaves a struct result that some path to it does not write")
 // A reference to a field path (R22, R22a): a target is a slot and a record, so slots and field targets share the
 // states' 16 bits.
-PYCO_SCRIPT_RULE(field_offset, "an address_field's offset begins no field of its reference's record that is a record")
+PYCO_SCRIPT_RULE(field_offset, "an address_field's offset begins no field of its reference's record that is a record, or one within an enum")
 PYCO_SCRIPT_RULE(reference_targets, "a function's slots and the field targets its references reach are more than SLOTS_MAXIMUM")
 PYCO_SCRIPT_RULE(field_result, "a call passes a reference to a field as a result's address, which would mark its whole slot written")
 

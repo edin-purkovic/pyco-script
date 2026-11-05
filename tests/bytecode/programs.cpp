@@ -25,35 +25,18 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         source::destroy(&registry);
         return false;
     }
-    bytecode::builder_t builder = {.allocator = allocator,
-                                   .debug = debug,
-                                   .registry = &registry,
-                                   .function_words_maximum = 0,
-                                   .program_bytes_maximum = 0,
-                                   .functions = {.allocator = allocator},
-                                   .types = {.allocator = allocator},
-                                   .modes = {.allocator = allocator},
-                                   .constants = {.allocator = allocator},
-                                   .code = {.allocator = allocator},
-                                   .table_directory = {.allocator = allocator},
-                                   .tables = {.allocator = allocator},
-                                   .names = {.allocator = allocator},
-                                   .entries = {.allocator = allocator},
-                                   .callable = {.allocator = allocator},
-                                   .records = {.allocator = allocator},
-                                   .record_fields = {.allocator = allocator},
-                                   .slots = {.allocator = allocator},
-                                   .memory_constants = {.allocator = allocator},
-                                   .memory_bytes = {.allocator = allocator},
-                                   ._pool = {.allocator = allocator},
-                                   ._memory_pool = {.allocator = allocator},
-                                   ._open = false};
+    bytecode::builder_t builder = bytecode::make_builder(allocator, debug, &registry, 0, 0, 0);
     bool kept = true;
-    // The records, then the struct constants, each at the index its place gives it.
+    // The records, then the strings and the struct constants, each at the index its place gives it.
     for (uint32_t index = 0; memory && index < memory->records.count && kept; index++)
     {
         uint32_t at = 0;
         kept = bytecode::add_record(&builder, memory->records.data[index].kind, memory->records.data[index].fields, &at) == bytecode::built_t::kept && at == index;
+    }
+    for (uint32_t index = 0; memory && index < memory->strings.count && kept; index++)
+    {
+        uint32_t at = 0;
+        kept = bytecode::add_string(&builder, memory->strings.data[index], &at) && at == index;
     }
     for (uint32_t index = 0; memory && index < memory->constants.count && kept; index++)
     {
@@ -90,7 +73,7 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
             source::range_t range = {.start = {instruction + 10}, .end = {instruction + 11}};
             kept = bytecode::emit(&builder, hand.code.data[instruction], range) == bytecode::built_t::kept;
         }
-        kept = kept && bytecode::end_function(&builder, hand.frame_size, hand.memory_size) == bytecode::built_t::kept;
+        kept = kept && bytecode::end_function(&builder, hand.frame_size, hand.memory_size, hand.counted_first, hand.counted_count) == bytecode::built_t::kept;
     }
     kept = kept && bytecode::finish(&builder, program) == bytecode::built_t::kept;
     bytecode::destroy(&builder);
@@ -354,4 +337,82 @@ const hand_function_t SELF_SOME_FUNCTIONS[1] = {
 const hand_function_t OPTIONAL_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {OPTIONAL_RESULTS, 5}, .write_back_count = 0, .frame_size = 11, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {OPTIONAL_CODE, PYCO_SCRIPT_COUNT_OF(OPTIONAL_CODE)}, .name_range = {}, .modes = {}, .slots = {OPTIONAL_SLOTS, 4}, .memory_size = 48},
+};
+
+// ---- a string program (plans/005-data 05) ---------------------------------------------------------------------------
+//
+// Records: 0 a string; 1 named { string name, int32 count }, 16 bytes. Strings: 0 "héllo", 1 "ab". Constants: 0 the
+// string 0; 1 named { "ab", 7 }. `main`'s slots, every one counted: s0, s1, s2 strings at 0, 8 and 16, s3 named at 24
+// and s4 a string at 40, which nothing writes. Its words: address_of r0..r3 at 0, 2, 4 and 6, and r7 at 8;
+// load_immediate r8 an int64 at 10; copy_constant s0 at 12; copy s1 = s0 at 14; string_join s2 = s0 + s1 at 16;
+// string_append s1 += s0 at 18; string_length r10 of s2 at 19; offsets 1, 3 and 0 into r4, r5 and r6 at 20, 22 and
+// 24; string_byte r11 of s2 at r4 at 26; string_slice s0 = s2[r4 ..< r5] at 28; string_decode r12 and string_next r13
+// of s0 at r6 at 30 and 32; string_compare r14 = s1 < s2 at 34; copy_constant s3 at 36; move_record s2 = s1 at 38;
+// string_length r15 of s1 at 40; load_frame r16 of s3's count at 41; and the return at 43: (12, 195, 233, 2, false, 0,
+// 7). `drain(&text string) int32`: s0 at 0 a copy of its parameter at 2, its length at 4.
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint8_t STRING_INT32_BYTE = static_cast<uint8_t>(type_t::int32);
+    constexpr uint8_t STRING_INT64_BYTE = static_cast<uint8_t>(type_t::int64);
+
+    const uint32_t NAMED_FIELDS[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t STRING_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{NAMED_FIELDS, 2}}};
+    const core::string_view_t STRING_TEXTS[] = {core::text("h\xc3\xa9llo"), core::text("ab")};
+    const uint8_t FIRST_STRING_BYTES[] = {0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t NAMED_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t STRING_CONSTANTS[] = {{0, {FIRST_STRING_BYTES, 8}}, {1, {NAMED_BYTES, 16}}};
+
+    const type_t STRING_RESULTS[] = {type_t::int32, type_t::uint8, type_t::int32, type_t::int32, type_t::boolean, type_t::int32, type_t::int32};
+    const bytecode::slot_t STRING_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 0, 8}, {slot_kind_t::memory, 0, 16}, {slot_kind_t::memory, 1, 24}, {slot_kind_t::memory, 0, 40}};
+    const instruction_t STRING_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::address_of, .a = 7, .b = 0, .c = 0, .d = 0, .word = 40},
+        {.opcode = opcode_t::load_immediate, .a = 8, .b = STRING_INT64_BYTE, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::string_join, .a = 2, .b = 0, .c = 1, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_append, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_length, .a = 10, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 4, .b = STRING_INT32_BYTE, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::load_immediate, .a = 5, .b = STRING_INT32_BYTE, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::load_immediate, .a = 6, .b = STRING_INT32_BYTE, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_byte, .a = 11, .b = 2, .c = 4, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_slice, .a = 0, .b = 2, .c = 0, .d = 0, .word = 4u | 5u << 8},
+        {.opcode = opcode_t::string_decode, .a = 12, .b = 0, .c = 6, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_next, .a = 13, .b = 0, .c = 6, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_compare, .a = 14, .b = 1, .c = 2, .d = 0, .word = static_cast<uint32_t>(bytecode::string_condition_t::less) << 8},
+        {.opcode = opcode_t::copy_constant, .a = 3, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::move_record, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::string_length, .a = 15, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 16, .b = STRING_INT32_BYTE, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::return_values, .a = 10, .b = 7, .c = 0, .d = 0, .word = 0},
+    };
+
+    const type_t DRAIN_PARAMETERS[] = {type_t::address};
+    const bytecode::parameter_mode_t DRAIN_MODES[] = {bytecode::parameter_mode_t::reference};
+    const type_t DRAIN_RESULTS[] = {type_t::int32};
+    const bytecode::slot_t DRAIN_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::parameter, 0, 0}};
+    const instruction_t DRAIN_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::string_length, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t STRING_MEMORY = {{STRING_RECORDS, 2}, {STRING_CONSTANTS, 2}, {STRING_TEXTS, 2}};
+const hand_function_t STRING_FUNCTIONS[2] = {
+    {.name = "main", .parameters = {}, .results = {STRING_RESULTS, 7}, .write_back_count = 0, .frame_size = 17, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {STRING_CODE, PYCO_SCRIPT_COUNT_OF(STRING_CODE)}, .name_range = {}, .modes = {}, .slots = {STRING_SLOTS, 5}, .memory_size = 48, .counted_first = 0, .counted_count = 5},
+    {.name = "drain", .parameters = {DRAIN_PARAMETERS, 1}, .results = {DRAIN_RESULTS, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {DRAIN_CODE, PYCO_SCRIPT_COUNT_OF(DRAIN_CODE)}, .name_range = {}, .modes = {DRAIN_MODES, 1}, .slots = {DRAIN_SLOTS, 2}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
 };

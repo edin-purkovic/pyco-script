@@ -36,6 +36,32 @@ namespace pyco_script
             return _add_value(checker, {.type = type, .bits = bits}, {});
         }
 
+        value_t _string_value(_checker_t *checker, core::string_view_t text)
+        {
+            // Its bytes appended to the model's pool, grown by doubling (AQ119), its bits their run (005/05 R1). A
+            // string of 2^31 bytes or more is the caller's E9920, so the run's length fits its 32 bits; a pool past
+            // 2^32 bytes is refused, since its offset no longer fits.
+            model_t *model = checker->model;
+            PYCO_SCRIPT_ASSERT(text.length < (uint64_t{1} << 31), "a string constant below 2^31 bytes");
+            uint64_t first = model->string_bytes.count;
+            if (first + text.length > UINT32_MAX || !core::reserve_grown(&model->string_bytes, first + text.length))
+            {
+                _refused(checker);
+                return {0};
+            }
+            if (text.length > 0)
+            {
+                memcpy(model->string_bytes.data + first, text.data, text.length);
+            }
+            model->string_bytes.count = static_cast<uint32_t>(first + text.length);
+            value_t value = _add_value(checker, {.type = TYPE_STRING, .bits = (first << 32) | text.length}, {});
+            if (value._value == 0)
+            {
+                model->string_bytes.count = static_cast<uint32_t>(first);
+            }
+            return value;
+        }
+
         value_t _structure_value(_checker_t *checker, type_t type, core::view_t<const value_t> fields)
         {
             model_t *model = checker->model;
@@ -202,6 +228,7 @@ namespace pyco_script
             case type_kind_t::error:
             case type_kind_t::untyped_integer:
             case type_kind_t::untyped_float:
+            case type_kind_t::string:
             case type_kind_t::signature:
             case type_kind_t::results:
             case type_kind_t::structure:

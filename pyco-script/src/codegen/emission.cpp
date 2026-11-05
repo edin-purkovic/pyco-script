@@ -584,14 +584,84 @@ namespace pyco_script
                 _read(state, _register(state, feed), feed);
                 return !state->refused;
             case ir::form_t::copy:
+            case ir::form_t::move:
             {
+                // A copy of strings whose source slot is read by nothing after it moves them instead (005/05 R2, R19):
+                // a by-value argument's last use among them, its counts unchanged.
                 uint32_t source = state->access_feeds.data[row.first_access + 1];
-                if (!_put(state, {.opcode = bytecode::opcode_t::copy, .a = _register(state, feed), .b = _register(state, source), .c = 0, .d = 0, .word = record << 8}, row.range))
+                const ir::access_t &from = function->accesses.data[row.first_access + 1];
+                ir::slot_kind_t kind = function->slots.data[from.slot].kind;
+                bool dies = from.index_count == 0 && (kind == ir::slot_kind_t::local || kind == ir::slot_kind_t::temporary) && state->slot_last.data[from.slot] == state->position.data[instruction];
+                bool moved = row.opcode == ir::opcode_t::move || (dies && ir::holds_strings(state->ir, ir::access_type(state->ir, function, access, &record)) && from.slot != access.slot);
+                PYCO_SCRIPT_UNUSED(_record_of(state, ir::access_type(state->ir, function, access, &record), &record));
+                if (!_put(state, {.opcode = moved ? bytecode::opcode_t::move_record : bytecode::opcode_t::copy, .a = _register(state, feed), .b = _register(state, source), .c = 0, .d = 0, .word = record << 8}, row.range))
                 {
                     return false;
                 }
                 _read(state, _register(state, feed), feed);
                 _read(state, _register(state, source), source);
+                return !state->refused;
+            }
+            case ir::form_t::append:
+            case ir::form_t::join:
+            case ir::form_t::slice:
+            {
+                // A string's writes (005/05): `a` written, the others read, a slice's offsets in its second word.
+                uint32_t second = state->access_feeds.data[row.first_access + 1];
+                uint32_t third = row.access_count > 2 ? state->access_feeds.data[row.first_access + 2] : _NONE;
+                bytecode::instruction_t written = {.opcode = bytecode::opcode_t::string_append, .a = _register(state, feed), .b = _register(state, second), .c = 0, .d = 0, .word = 0};
+                uint32_t first_offset = _NONE;
+                uint32_t last_offset = _NONE;
+                if (row.opcode == ir::opcode_t::string_join)
+                {
+                    written.opcode = bytecode::opcode_t::string_join;
+                    written.c = _register(state, third);
+                }
+                else if (row.opcode == ir::opcode_t::string_slice)
+                {
+                    first_offset = _feed(state, row, 0);
+                    last_offset = _feed(state, row, 1);
+                    written.opcode = bytecode::opcode_t::string_slice;
+                    written.word = uint32_t{_register(state, first_offset)} | uint32_t{_register(state, last_offset)} << 8 | (row.immediate == 1 ? 1u << 16 : 0u);
+                }
+                if (!_put(state, written, row.range))
+                {
+                    return false;
+                }
+                _read(state, written.a, feed);
+                _read(state, written.b, second);
+                if (third != _NONE)
+                {
+                    _read(state, written.c, third);
+                }
+                if (first_offset != _NONE)
+                {
+                    _read(state, _register(state, first_offset), first_offset);
+                    _read(state, _register(state, last_offset), last_offset);
+                }
+                return !state->refused;
+            }
+            case ir::form_t::measure:
+            case ir::form_t::byte:
+            case ir::form_t::decode:
+            {
+                // A string's reads: its length, the byte at an offset, or a step's code point or next offset.
+                bytecode::opcode_t opcode = row.opcode == ir::opcode_t::string_length ? bytecode::opcode_t::string_length
+                                            : row.opcode == ir::opcode_t::string_byte ? bytecode::opcode_t::string_byte
+                                            : row.opcode == ir::opcode_t::string_decode ? bytecode::opcode_t::string_decode
+                                                                                        : bytecode::opcode_t::string_next;
+                uint32_t at = row.operand_count > 0 ? _feed(state, row, 0) : _NONE;
+                bytecode::instruction_t read = {.opcode = opcode, .a = _register(state, row.first_result), .b = _register(state, feed), .c = at == _NONE ? uint8_t{0} : _register(state, at), .d = 0, .word = 0};
+                if (!_put(state, read, row.range))
+                {
+                    return false;
+                }
+                _read(state, read.b, feed);
+                if (at != _NONE)
+                {
+                    _read(state, read.c, at);
+                }
+                _write(state, read.a, row.first_result);
                 return !state->refused;
             }
             case ir::form_t::make_case:
@@ -617,9 +687,20 @@ namespace pyco_script
             }
             case ir::form_t::compare:
             {
+                // `==` and `!=` by records, a string's by its bytes; a string's orderings by the condition (005/05).
                 uint32_t other = state->access_feeds.data[row.first_access + 1];
                 bytecode::opcode_t opcode = row.opcode == ir::opcode_t::equal_structures ? bytecode::opcode_t::equal_records : bytecode::opcode_t::not_equal_records;
-                if (!_put(state, {.opcode = opcode, .a = _register(state, row.first_result), .b = _register(state, feed), .c = _register(state, other), .d = 0, .word = record << 8}, row.range))
+                uint32_t word = record << 8;
+                if (row.opcode != ir::opcode_t::equal_structures && row.opcode != ir::opcode_t::not_equal_structures)
+                {
+                    bytecode::string_condition_t condition = row.opcode == ir::opcode_t::string_less         ? bytecode::string_condition_t::less
+                                                             : row.opcode == ir::opcode_t::string_less_equal ? bytecode::string_condition_t::less_equal
+                                                             : row.opcode == ir::opcode_t::string_greater    ? bytecode::string_condition_t::greater
+                                                                                                             : bytecode::string_condition_t::greater_equal;
+                    opcode = bytecode::opcode_t::string_compare;
+                    word = static_cast<uint32_t>(condition) << 8;
+                }
+                if (!_put(state, {.opcode = opcode, .a = _register(state, row.first_result), .b = _register(state, feed), .c = _register(state, other), .d = 0, .word = word}, row.range))
                 {
                     return false;
                 }

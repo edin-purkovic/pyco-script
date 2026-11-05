@@ -1116,7 +1116,7 @@ namespace pyco_script
         }
 
         // `assert(condition)` and `assert(condition, message)` (04): the condition a `bool` (E0401, with its fix, 05
-        // R2), the message a `string`, M4's, and no value.
+        // R2), the message a `string`, 005/05-2's, and no value.
         PYCO_SCRIPT_NOINLINE static _operand_t _assertion(_checker_t *checker, const _context_t &context, uint32_t arguments, source::range_t call)
         {
             _record_resolution(context, arguments, resolution_t::built_in_call);
@@ -1139,10 +1139,15 @@ namespace pyco_script
             }
             if (count == 2)
             {
-                // A string, which no scalar is: a string literal ends the compilation `unsupported` in its own check.
+                // A string, whose use as a message is 05-2's (plans/005-data 05 Q14), so `unsupported` until then; any
+                // other type is E0506.
                 uint32_t message = syntax::child(context.tree, arguments, 1);
                 _operand_t text = _argument(checker, context, message, TYPE_NONE);
-                if (!same(text.type, TYPE_ERROR))
+                if (is_string(&checker->model->types, text.type))
+                {
+                    _unsupported(checker, feature_t::strings, context.file, _range(context, message));
+                }
+                else if (!same(text.type, TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, message));
                 }
@@ -1152,7 +1157,7 @@ namespace pyco_script
 
         // `must(maybe)` and `must(maybe, message)` (08): an optional's value or a result's success, one value or
         // several (005/04 R3), E0804 for anything else, and a trap at run time when there is none; the message a
-        // `string`, M4's, as `assert`'s is. Constant when its operand is a constant that holds a value.
+        // `string`, 005/05-2's, as `assert`'s is. Constant when its operand is a constant that holds a value.
         PYCO_SCRIPT_NOINLINE static _operand_t _must(_checker_t *checker, const _context_t &context, uint32_t arguments, source::range_t call)
         {
             _record_resolution(context, arguments, resolution_t::built_in_call);
@@ -1169,10 +1174,15 @@ namespace pyco_script
             _operand_t operand = _argument(checker, context, syntax::child(context.tree, arguments, 0), TYPE_NONE);
             if (count == 2)
             {
-                // A string, which no scalar is: a string literal ends the compilation `unsupported` in its own check.
+                // A string, whose use as a message is 05-2's (plans/005-data 05 Q14), so `unsupported` until then; any
+                // other type is E0506.
                 uint32_t message = syntax::child(context.tree, arguments, 1);
                 _operand_t text = _argument(checker, context, message, TYPE_NONE);
-                if (!same(text.type, TYPE_ERROR))
+                if (is_string(&checker->model->types, text.type))
+                {
+                    _unsupported(checker, feature_t::strings, context.file, _range(context, message));
+                }
+                else if (!same(text.type, TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, message));
                 }
@@ -1607,6 +1617,141 @@ namespace pyco_script
             return {.type = type, .value = folded};
         }
 
+        // Whether `offset`, at most the text's length, falls inside a character: on a continuation byte (R20).
+        static bool _inside_character(core::string_view_t text, int64_t offset)
+        {
+            return offset < static_cast<int64_t>(text.length) && (static_cast<uint8_t>(text.data[offset]) & 0xC0u) == 0x80u;
+        }
+
+        // A string's slice by two byte offsets, each an `int` (E0316 otherwise), a string (10, 005/05); its index alone
+        // is E1001, at the indexing from its value's start (`indexed`), whose note names `byte(i)` and the `for` loop.
+        PYCO_SCRIPT_NOINLINE static _operand_t _string_slice(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed)
+        {
+            if (_kind(context, suffix) == syntax::node_kind_t::bracket)
+            {
+                for (uint32_t at = 0; at < syntax::child_count(context.tree, suffix); at++)
+                {
+                    _expression(checker, context, syntax::child(context.tree, suffix, at), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e1001, indexed);
+                diagnostics::note(checker->diagnostics, core::text("`byte(i)` gives a byte, and `for character in text` its characters"));
+                return ERROR_OPERAND;
+            }
+            bool failed = false;
+            value_t offsets[2] = {};
+            for (uint32_t at = 0; at < 2; at++)
+            {
+                uint32_t bound = syntax::child(context.tree, suffix, at);
+                _operand_t offset = _expression(checker, context, bound, TYPE_INT32);
+                if (same(offset.type, TYPE_ERROR))
+                {
+                    failed = true;
+                    continue;
+                }
+                _adapted_t adapted = _adapt(checker, context, bound, _range(context, bound), &offset, TYPE_INT32);
+                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(offset.type, TYPE_INT32)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, bound));
+                }
+                failed = failed || adapted != _adapted_t::adapted || !same(offset.type, TYPE_INT32);
+                offsets[at] = offset.value;
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            if (!context.requires_constant || value.value._value == 0 || offsets[0]._value == 0 || offsets[1]._value == 0)
+            {
+                return {.type = value.type, .value = {0}}; // in a body a slice runs, trapping as 10 says
+            }
+            // In a constant expression a constant's slice folds by R20's bounds, and one that would trap is E1802 at
+            // the slice, naming the trap (R24).
+            core::string_view_t text = string_constant(checker->model, value.value);
+            int64_t first = static_cast<int32_t>(_constant(checker, offsets[0]).bits);
+            int64_t end = static_cast<int32_t>(_constant(checker, offsets[1]).bits) + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
+            if (first < 0 || first > end || end > static_cast<int64_t>(text.length))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("index_out_of_bounds"));
+                return ERROR_OPERAND;
+            }
+            if (_inside_character(text, first) || _inside_character(text, end))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("string_boundary"));
+                return ERROR_OPERAND;
+            }
+            core::string_builder_t *sliced = _scratch(checker);
+            if (!core::append(sliced, {.data = text.data + first, .length = static_cast<uint32_t>(end - first)}))
+            {
+                _refused(checker);
+                return ERROR_OPERAND;
+            }
+            value_t folded = _string_value(checker, core::view(sliced));
+            return folded._value != 0 ? _operand_t{.type = value.type, .value = folded} : ERROR_OPERAND;
+        }
+
+        // A string's method (10, 005/05), the selector at `index` of `node`, its arguments after it when `called`:
+        // `length()`, an `int`, folded for a constant (R9), and `byte(i)`, a `uint8`, its index an `int` (E0316
+        // otherwise), each recorded at its arguments for the IR; 10's other methods are 05-2's and `split` 06's (R8),
+        // unsupported until then; any other name is no member (E0604), and a method not called a function value (12).
+        PYCO_SCRIPT_NOINLINE static _operand_t _string_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
+        {
+            uint32_t suffix = syntax::child(context.tree, node, index);
+            uint32_t token = _node(context, suffix).last_token;
+            core::string_view_t text = core::text_of(checker->interner, name);
+            bool length = core::equal(text, core::text("length"));
+            bool byte = core::equal(text, core::text("byte"));
+            bool later = core::equal(text, core::text("find")) || core::equal(text, core::text("contains")) || core::equal(text, core::text("starts_with")) || core::equal(text, core::text("ends_with")) ||
+                         core::equal(text, core::text("trim"));
+            bool split = core::equal(text, core::text("split"));
+            if (!length && !byte && !later && !split)
+            {
+                _no_member(checker, context.file, value.type, text, _token_range(context, token));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            if (later || split || !called)
+            {
+                _unsupported(checker, split ? feature_t::arrays : (called ? feature_t::strings : feature_t::function_values), context.file, _range(context, suffix));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            uint32_t arguments = syntax::child(context.tree, node, index + 1);
+            source::range_t call = _through(context, node, index + 1);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            _record_resolution(context, arguments, length ? resolution_t::string_length : resolution_t::string_byte);
+            if (count != (length ? 0u : 1u))
+            {
+                for (uint32_t at = 0; at < count; at++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, at), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            if (length)
+            {
+                value_t folded = value.value._value != 0 ? _typed_value(checker, TYPE_INT32, string_constant(checker->model, value.value).length) : value_t{0};
+                return {.type = TYPE_INT32, .value = folded};
+            }
+            uint32_t argument = syntax::child(context.tree, arguments, 0);
+            _operand_t at = _argument(checker, context, argument, TYPE_INT32);
+            if (same(at.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            _adapted_t adapted = _adapt(checker, context, argument, _range(context, argument), &at, TYPE_INT32);
+            if (adapted == _adapted_t::failed)
+            {
+                return ERROR_OPERAND;
+            }
+            if (adapted == _adapted_t::mismatch || !same(at.type, TYPE_INT32))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, argument));
+                return ERROR_OPERAND;
+            }
+            return {.type = TYPE_UINT8, .value = {0}};
+        }
+
         // What follows a value, from suffix `next` on: a struct's fields and methods, and nothing of a scalar's, which
         // has no fields, methods or elements and is not a function.
         PYCO_SCRIPT_NOINLINE static _operand_t _value_suffixes(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t next, _operand_t value)
@@ -1636,6 +1781,12 @@ namespace pyco_script
                     {
                         _optional_member(checker, context, node, index, called, name);
                         return ERROR_OPERAND;
+                    }
+                    if (is_string(&checker->model->types, value.type))
+                    {
+                        value = _string_method(checker, context, node, index, called, name, value);
+                        index += called ? 1 : 0; // its arguments
+                        break;
                     }
                     symbol_t member = _type_member(checker, value.type, name);
                     if (member._value != 0 && _row(checker, member).kind == symbol_kind_t::method)
@@ -1667,7 +1818,12 @@ namespace pyco_script
                 }
                 case syntax::node_kind_t::bracket:
                 case syntax::node_kind_t::slice:
-                    // An element or a slice (09, and 10's of a string): M4's arrays.
+                    if (is_string(&checker->model->types, value.type))
+                    {
+                        value = _string_slice(checker, context, suffix, value, _through(context, node, index));
+                        break;
+                    }
+                    // An element or a slice (09): M4's arrays.
                     _unsupported(checker, feature_t::arrays, context.file, _range(context, suffix));
                     _suffix_parts(checker, context, node, index);
                     return ERROR_OPERAND;

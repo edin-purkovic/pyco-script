@@ -43,8 +43,8 @@ static uint32_t _without(uint32_t capability)
     return ir::CAPABILITIES_BYTECODE & ~capability;
 }
 
-// M3's capabilities, every one but structs' (005/01) and an enum with payloads' (005/03).
-static const uint32_t M3_CAPABILITIES = ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS);
+// M3's capabilities, every one but structs' (005/01), an enum with payloads' (005/03) and strings' (005/05).
+static const uint32_t M3_CAPABILITIES = ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS | ir::CAPABILITY_STRINGS);
 
 void capabilities_are_read_from_the_ir(test::context_t *context)
 {
@@ -101,14 +101,14 @@ void capabilities_are_read_from_the_ir(test::context_t *context)
 void every_trap_kind_needs_its_capability(test::context_t *context)
 {
     // From the operation table, not from programs picked by hand: each operation in turn as the one instruction of
-    // `main`, which uses what its row's kinds need, `traps` for 03's four, 04's `assertion_failed` and 08's two
-    // (005/04 R11), and `counts` for V14's budget and depth and a call's room. Every kind is one or the other, and some
-    // row gives each, so each is held.
+    // `main`, which uses what its row's kinds need, `traps` for 03's four, 04's `assertion_failed` and 08's two (005/04
+    // R11), and 10's two (005/05), and `counts` for V14's budget and depth and a call's room. Every kind is one or the
+    // other, and some row gives each, so each is held.
     const uint32_t trapping = ir::TRAP_INTEGER_OVERFLOW | ir::TRAP_DIVISION_BY_ZERO | ir::TRAP_SHIFT_OUT_OF_RANGE | ir::TRAP_CONVERSION_OUT_OF_RANGE | ir::TRAP_ASSERTION_FAILED | ir::TRAP_NONE_UNWRAPPED |
-                              ir::TRAP_FAILURE_UNWRAPPED;
+                              ir::TRAP_FAILURE_UNWRAPPED | ir::TRAP_INDEX_OUT_OF_BOUNDS | ir::TRAP_STRING_BOUNDARY;
     const uint32_t counting = ir::TRAP_BUDGET_EXHAUSTED | ir::TRAP_STACK_OVERFLOW | ir::TRAP_OUT_OF_MEMORY;
     uint32_t every = 0;
-    for (uint32_t kind = static_cast<uint32_t>(ir::trap_t::integer_overflow); kind <= static_cast<uint32_t>(ir::trap_t::failure_unwrapped); kind++)
+    for (uint32_t kind = static_cast<uint32_t>(ir::trap_t::integer_overflow); kind <= static_cast<uint32_t>(ir::trap_t::string_boundary); kind++)
     {
         every |= ir::trap_bit(static_cast<ir::trap_t>(kind));
     }
@@ -162,6 +162,10 @@ void a_target_lacking_a_capability_is_told_where(test::context_t *context)
     const char *spot = "point :: struct { x int }\n\nmain :: function() int {\n    base := 2\n    spot := point { .x = base }\n    return spot.x\n}\n";
     PYCO_SCRIPT_CHECK(context, _checks_as(context, spot, _without(ir::CAPABILITY_STRUCTURES), ir::CAPABILITY_STRUCTURES, "structs in function 0 at 5:13", "structs lacked"));
     PYCO_SCRIPT_CHECK(context, _checks_as(context, spot, ir::CAPABILITIES_BYTECODE, ir::CAPABILITY_STRUCTURES, "none", "structs on bytecode"));
+    // A string, and a struct whose field holds one: at the literal's copy into `first`, the first instruction that
+    // reaches a slot of a type that holds one.
+    const char *named = "named :: struct { name string, count int }\n\nmain :: function() int {\n    first := \"a\"\n    held := named { .name = first + first }\n    plain := named{}\n    return held.count + plain.count\n}\n";
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, named, _without(ir::CAPABILITY_STRINGS), ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_STRINGS | ir::CAPABILITY_COUNTS | ir::CAPABILITY_TRAPS, "strings in function 0 at 4:14", "strings lacked"));
     // A target lacking only what the program does not use finds nothing.
     PYCO_SCRIPT_CHECK(context, _checks_as(context, loop, _without(ir::CAPABILITY_FLOAT64), ir::CAPABILITY_COUNTS, "none", "a lack the program does not meet"));
 }

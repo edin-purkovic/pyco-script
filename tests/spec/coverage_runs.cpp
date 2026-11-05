@@ -178,22 +178,7 @@ namespace
     // return, laid out by the library's builder. False when it was refused or limited.
     bool _shaped(const allocator_t *allocator, uint32_t functions, uint32_t branches, bytecode::program_t *program)
     {
-        bytecode::builder_t builder = {.allocator = allocator,
-                                       .debug = false,
-                                       .function_words_maximum = 0,
-                                       .program_bytes_maximum = 0,
-                                       .functions = {.allocator = allocator},
-                                       .types = {.allocator = allocator},
-                                       .modes = {.allocator = allocator},
-                                       .constants = {.allocator = allocator},
-                                       .code = {.allocator = allocator},
-                                       .table_directory = {.allocator = allocator},
-                                       .tables = {.allocator = allocator},
-                                       .names = {.allocator = allocator},
-                                       .entries = {.allocator = allocator},
-                                       .callable = {.allocator = allocator},
-                                       ._pool = {.allocator = allocator},
-                                       ._open = false};
+        bytecode::builder_t builder = bytecode::make_builder(allocator, false, nullptr, 0, 0, 0);
         const bytecode::type_t int32[1] = {bytecode::type_t::int32};
         bool made = true;
         for (uint32_t function = 0; function < functions && made; function++)
@@ -593,15 +578,15 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 04`, its version's last digit made 3.
-    const char *version_4 = "50 59 43 42 04";
+    // The header's magic and version, `50 59 43 42 05`, its version's last digit made 4.
+    const char *version_5 = "50 59 43 42 05";
     uint32_t at = 0;
-    while (at + strlen(version_4) <= text.count && memcmp(text.data + at, version_4, strlen(version_4)) != 0)
+    while (at + strlen(version_5) <= text.count && memcmp(text.data + at, version_5, strlen(version_5)) != 0)
     {
         at++;
     }
-    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_4) <= text.count);
-    text.data[at + strlen(version_4) - 1] = '3';
+    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_5) <= text.count);
+    text.data[at + strlen(version_5) - 1] = '4';
     PYCO_SCRIPT_CHECK(context, !_replays(context, text, true, fuzz_block, "a block that lost its verdict", path));
     core::destroy(&text);
 }

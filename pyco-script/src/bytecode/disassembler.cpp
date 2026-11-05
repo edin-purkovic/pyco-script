@@ -312,6 +312,51 @@ namespace pyco_script
                 _text(disassembly, core::text(", "));
                 _unsigned(disassembly, instruction.b);
                 return;
+            case format_t::string_pair:
+            case format_t::string_measure:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                return;
+            case format_t::string_join:
+            case format_t::string_at:
+            case format_t::string_compare:
+            {
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.c);
+                // A comparison's condition, as `<` writes it; one past them as a number.
+                static const char *const CONDITIONS[] = {"<", "<=", ">", ">="};
+                uint32_t condition = static_cast<uint32_t>(condition_of(instruction));
+                if (info.format == format_t::string_compare)
+                {
+                    _text(disassembly, core::text(", "));
+                    if (condition < STRING_CONDITION_COUNT)
+                    {
+                        _text(disassembly, core::text(CONDITIONS[condition]));
+                    }
+                    else
+                    {
+                        _text(disassembly, core::text("condition "));
+                        _unsigned(disassembly, condition);
+                    }
+                }
+                return;
+            }
+            case format_t::string_slice:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, slice_first(instruction));
+                _text(disassembly, core::text(slice_inclusive(instruction) ? " ..= " : " ..< "));
+                _register(disassembly, slice_last(instruction));
+                return;
             case format_t::trap:
                 _text(disassembly, core::text(" "));
                 if (instruction.a < TRAP_COUNT)
@@ -408,6 +453,14 @@ namespace pyco_script
             {
                 _text(disassembly, core::text(", memory "));
                 _unsigned(disassembly, shown.memory_size);
+            }
+            if (shown.counted_count > 0)
+            {
+                // Its counted slots (plans/005-data 05 R19): `counted slots 1 to 3`.
+                _text(disassembly, core::text(", counted slots "));
+                _unsigned(disassembly, shown.counted_first);
+                _text(disassembly, core::text(" to "));
+                _unsigned(disassembly, uint64_t{shown.counted_first} + shown.counted_count - 1);
             }
             _position(disassembly, shown.name_range);
             _text(disassembly, core::text("\n"));
@@ -515,6 +568,10 @@ namespace pyco_script
                 {
                     _text(disassembly, core::text(" enum of"));
                 }
+                else if (row.kind == record_kind_t::string)
+                {
+                    _text(disassembly, core::text(" string"));
+                }
                 else if (row.kind != record_kind_t::structure)
                 {
                     _text(disassembly, core::text(" kind "));
@@ -556,6 +613,33 @@ namespace pyco_script
                     disassembly->kept = disassembly->kept && core::append_unsigned(disassembly->out, constant.bytes.data[byte], {.base = 16, .width = 2, .zero_pad = true});
                 }
                 _text(disassembly, core::text("\n"));
+            }
+            // The strings (plans/005-data 05 R1): `string 0: "héllo"`, a quote, a backslash and a byte below 0x20 or
+            // 0x7F escaped, `\"`, `\\` and `\x0a`, the rest as they are.
+            for (uint32_t index = 0; index < string_count(disassembly->program); index++)
+            {
+                const string_header_t *held = string(disassembly->program, index);
+                const uint8_t *bytes = reinterpret_cast<const uint8_t *>(held + 1);
+                _text(disassembly, core::text("string "));
+                _unsigned(disassembly, index);
+                _text(disassembly, core::text(": \""));
+                for (uint32_t byte = 0; byte < held->length && disassembly->kept; byte++)
+                {
+                    uint8_t shown_byte = bytes[byte];
+                    if (shown_byte == '"' || shown_byte == '\\')
+                    {
+                        disassembly->kept = core::append_byte(disassembly->out, '\\') && core::append_byte(disassembly->out, static_cast<char>(shown_byte));
+                    }
+                    else if (shown_byte < 0x20 || shown_byte == 0x7F)
+                    {
+                        disassembly->kept = core::append(disassembly->out, core::text("\\x")) && core::append_unsigned(disassembly->out, shown_byte, {.base = 16, .width = 2, .zero_pad = true});
+                    }
+                    else
+                    {
+                        disassembly->kept = core::append_byte(disassembly->out, static_cast<char>(shown_byte));
+                    }
+                }
+                _text(disassembly, core::text("\"\n"));
             }
         }
 

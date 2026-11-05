@@ -71,6 +71,7 @@ namespace pyco_script
             float64,
             untyped_integer, // an untyped integer constant (03), which takes its type where it is used
             untyped_float,   // an untyped float constant
+            string,          // `string` (10, 005/05 R1): counted, its bytes valid UTF-8
             signature,       // a function's: each parameter's type and mode, then the result
             results,         // several results, or none at all: the type of a call that has no single value (E0514)
             structure,       // a struct (06): its one operand is its definition's symbol, so two structs are two types
@@ -96,7 +97,8 @@ namespace pyco_script
         constexpr type_t TYPE_FLOAT64 = {12};
         constexpr type_t TYPE_UNTYPED_INTEGER = {13};
         constexpr type_t TYPE_UNTYPED_FLOAT = {14};
-        constexpr uint32_t BUILT_IN_TYPE_COUNT = 15;
+        constexpr type_t TYPE_STRING = {15};
+        constexpr uint32_t BUILT_IN_TYPE_COUNT = 16;
 
         // How a parameter is passed (05 "Parameters"), part of its function's signature.
         enum class parameter_mode_t : uint32_t
@@ -195,6 +197,7 @@ namespace pyco_script
         bool is_float(const type_table_t *table, type_t type);      // float32 and float64
         bool is_numeric(const type_table_t *table, type_t type);    // integer or float
         bool is_scalar(const type_table_t *table, type_t type);     // numeric or bool
+        bool is_string(const type_table_t *table, type_t type);     // `string`, or a distinct type over it
         bool is_untyped(const type_table_t *table, type_t type);    // an untyped integer or float constant
         uint32_t bit_width(const type_table_t *table, type_t type); // a scalar's bits; bool's 8
 
@@ -338,6 +341,8 @@ namespace pyco_script
             call,          // the arguments of a call of a script function, whose symbol its callee's name records (05)
             method_call,   // the arguments of a method's call, whose symbol the selector before them records (06)
             case_value,    // the arguments of a case's payload, `shape.circle(2.0)`, whose case the selector before them records (07)
+            string_length, // the arguments of a string's `length()` (10, 005/05)
+            string_byte,   // the arguments of a string's `byte(i)`
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.
@@ -480,6 +485,7 @@ namespace pyco_script
             uint32_t first_declared;             // the first symbol a program declares
             core::array_t<constant_t> constants; // [0] is none
             core::array_t<value_t> members;      // the struct values' fields, a run for each
+            core::array_t<uint8_t> string_bytes; // the string constants' bytes, a run for each (005/05 R1)
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;
             symbol_t entry;    // the required entry point (20 "Entry points"), 0 when none was asked, found, or can run
@@ -517,6 +523,12 @@ namespace pyco_script
         type_t wrapped_of(const model_t *model, uint32_t file, uint32_t node);
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol);
         const constant_t &constant(const model_t *model, value_t value);
+        // A string constant's bytes (005/05 R1): its bits are the run's first byte in the model's `string_bytes`, in
+        // their high 32 bits, and its length, in their low 32.
+        core::string_view_t string_constant(const model_t *model, value_t value);
+        // Whether two strings of these lengths join below 2^31 bytes (E9920, 005/05 R17): summed in 64 bits before any
+        // byte is built, so reaching the limit never allocates.
+        bool joined_string_fits(uint64_t first, uint64_t second);
         // A struct value's field at `index`, a value of its own.
         value_t member(const model_t *model, value_t value, uint32_t index);
         // Whether a type is a struct's, and a symbol's field index in its struct.

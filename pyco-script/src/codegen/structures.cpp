@@ -81,7 +81,11 @@ namespace pyco_script
                     }
                 }
                 uint32_t added = 0;
-                bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration : (optional ? bytecode::record_kind_t::optional : bytecode::record_kind_t::structure);
+                bool string = row.kind == ir::structure_kind_t::string;
+                bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration
+                                               : optional  ? bytecode::record_kind_t::optional
+                                               : string    ? bytecode::record_kind_t::string
+                                                           : bytecode::record_kind_t::structure;
                 bytecode::built_t built = bytecode::add_record(state->builder, kind, {.data = state->record_words.data, .count = state->record_words.count}, &added);
                 if (built != bytecode::built_t::kept)
                 {
@@ -100,6 +104,11 @@ namespace pyco_script
                     {
                         state->field_offsets.data[row.first_field + field] = offset;
                     }
+                }
+                else if (string)
+                {
+                    // One word, as the loader's lay_out_records places a string (005/05 R1).
+                    state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = 1};
                 }
                 else if (optional)
                 {
@@ -179,7 +188,8 @@ namespace pyco_script
             }
             // The leaves in field order, each at its field's offset, little-endian, its padding left zero: a stack of
             // (struct, its offset, its next field), so nesting takes no recursion. An enum's tag, then its case's
-            // payload alone in its union: every other case's leaves are zero in the IR and left out (005/03 U4).
+            // payload alone in its union: every other case's leaves are zero in the IR and left out (005/03 U4). A
+            // string's leaf, the IR's index among its strings, is the bytecode's string index, its word (005/05 W5).
             core::clear(&state->record_stack);
             if (!core::push(&state->record_stack, _structure_index(row.type)) || !core::push(&state->record_stack, 0u) || !core::push(&state->record_stack, 0u))
             {
@@ -190,6 +200,21 @@ namespace pyco_script
             {
                 uint32_t *top = state->record_stack.data + state->record_stack.count - 3;
                 const ir::structure_t &structure = ir->structures.data[top[0]];
+                if (structure.kind == ir::structure_kind_t::string)
+                {
+                    const ir::string_constant_t &text = ir->strings.data[ir->leaves.data[leaf++]];
+                    uint32_t string = 0;
+                    if (!bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + text.first, .length = text.length}, &string))
+                    {
+                        return false;
+                    }
+                    for (uint64_t byte = 0; byte < sizeof(uint64_t); byte++)
+                    {
+                        state->constant_bytes.data[top[1] + byte] = static_cast<uint8_t>(uint64_t{string} >> (8 * byte));
+                    }
+                    state->record_stack.count -= 3;
+                    continue;
+                }
                 if (top[2] >= structure.field_count)
                 {
                     state->record_stack.count -= 3;

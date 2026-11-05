@@ -108,7 +108,7 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped"};
+        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary"};
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -157,7 +157,8 @@ namespace pyco_script
         static constexpr bool _extended_format(format_t format)
         {
             return format == format_t::ab || format == format_t::abc || format == format_t::abc_count || format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero ||
-                   format == format_t::memory_compare || format == format_t::memory_field || format == format_t::memory_case;
+                   format == format_t::memory_compare || format == format_t::memory_field || format == format_t::memory_case || format == format_t::string_pair || format == format_t::string_join ||
+                   format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at || format == format_t::string_slice;
         }
 
         static constexpr _pages_t _layout()
@@ -351,8 +352,30 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.c;
                 break;
             case format_t::memory_field:
+            case format_t::string_measure:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::string_pair:
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::string_join:
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                break;
+            case format_t::string_compare:
+            case format_t::string_at:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                break;
+            case format_t::string_slice:
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = slice_first(instruction);
+                registers->reads[registers->read_count++] = slice_last(instruction);
                 break;
             }
         }

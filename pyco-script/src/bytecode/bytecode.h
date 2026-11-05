@@ -110,9 +110,11 @@ namespace pyco_script
             out_of_memory, // a call whose frame the host's allocator gives no room for (09 R2)
             none_unwrapped,    // `must` of an empty optional (08, plans/005-data 04 R11)
             failure_unwrapped, // `must` of a failed result (08)
+            index_out_of_bounds, // a string's `byte(i)` or slice outside it (10, plans/005-data 05)
+            string_boundary,     // a string's slice whose end falls inside a character's bytes (10)
         };
 
-        constexpr uint32_t TRAP_COUNT = 11;
+        constexpr uint32_t TRAP_COUNT = 13;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -129,6 +131,8 @@ namespace pyco_script
         constexpr uint32_t TRAP_OUT_OF_MEMORY = trap_bit(trap_t::out_of_memory);
         constexpr uint32_t TRAP_NONE_UNWRAPPED = trap_bit(trap_t::none_unwrapped);
         constexpr uint32_t TRAP_FAILURE_UNWRAPPED = trap_bit(trap_t::failure_unwrapped);
+        constexpr uint32_t TRAP_INDEX_OUT_OF_BOUNDS = trap_bit(trap_t::index_out_of_bounds);
+        constexpr uint32_t TRAP_STRING_BOUNDARY = trap_bit(trap_t::string_boundary);
 
         core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
         // The trap core's evaluator reports, as bytecode names it.
@@ -174,6 +178,15 @@ namespace pyco_script
             memory_field,    // extended: a written, a reference; b a reference read; the second word an offset in b's record
             memory_case,     // extended: a a mutable reference, b a reference, read; a payload record above the low byte
                              // (plans/005-data 03 R9, C6): one slot an enum's, the other its case's payload's
+            // Strings (plans/005-data 05 R6, R21): each reference a string's, a record of kind `string`, which the
+            // verifier holds; an int32 register an offset, a length or a code point.
+            string_pair,    // extended: a a mutable reference, b a reference, read
+            string_join,    // extended: a a mutable reference, b and c references, read, c the second word's low byte
+            string_compare, // extended: a written, a bool; b and c references read, c the low byte; the condition above it
+            string_measure, // extended: a written, an int32; b a reference read
+            string_at,      // extended: a written, of the row's type; b a reference read; c an int32 read, the low byte
+            string_slice,   // extended: a a mutable reference, b a reference, read; the second word the first offset's
+                            // register, the last's above it, then 1 above that for `..=`
         };
 
         enum class page_t : uint8_t
@@ -268,6 +281,40 @@ namespace pyco_script
             return instruction.word >> 8;
         }
 
+        // A string comparison's condition (plans/005-data 05 R6): the second word above its low byte. `==` and `!=`
+        // are `equal_records`', a string compared by its bytes as any field is.
+        enum class string_condition_t : uint8_t
+        {
+            less = 0,
+            less_equal,
+            greater,
+            greater_equal,
+        };
+
+        constexpr uint32_t STRING_CONDITION_COUNT = 4;
+
+        constexpr string_condition_t condition_of(const instruction_t &instruction)
+        {
+            return static_cast<string_condition_t>(instruction.word >> 8);
+        }
+
+        // A slice's offsets' registers and whether its last is in it: the second word's low byte, the next, and the bit
+        // above them.
+        constexpr uint8_t slice_first(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word);
+        }
+
+        constexpr uint8_t slice_last(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word >> 8);
+        }
+
+        constexpr bool slice_inclusive(const instruction_t &instruction)
+        {
+            return (instruction.word >> 16) != 0;
+        }
+
         // How many words an instruction of `opcode` takes: 1, or 2 with a second word.
         uint32_t instruction_words(opcode_t opcode);
         // Writes the instruction's words into `out`, which has room for 2, and gives how many it wrote.
@@ -360,6 +407,16 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
             case format_t::memory_field:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::string_pair:
+            case format_t::string_measure:
+                return {.a = true, .b = true, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::string_join:
+            case format_t::string_at:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFF, .second_is_c = true, .second_is_d = false};
+            case format_t::string_compare:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFF, .second_is_c = true, .second_is_d = false};
+            case format_t::string_slice:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0x1FFFF, .second_is_c = false, .second_is_d = false};
             }
             return {};
         }
@@ -446,7 +503,10 @@ namespace pyco_script
         // payload's offset the union's. An optional's record (plans/005-data 04 R5) is of its own too: its one field is
         // its `some` payload, RECORD_BASE plus an earlier struct record, its value and no other record's payload, at
         // offset 0, laid out by `lay_out_optional`, its presence byte after it. `make_case` names that payload, its
-        // case OPTIONAL_SOME.
+        // case OPTIONAL_SOME. A string's record (plans/005-data 05 R1, R4) has no fields: it is one word, aligned to 8,
+        // that points at a string's count, length and capacity, then its bytes, or is 0 for "". A record that holds a
+        // string anywhere in it is counted: every whole write of it retains what it writes before it releases what it
+        // overwrites, and no scalar load or store reaches a string's word.
         constexpr uint32_t RECORD_BASE = 16;
         // A record's index fits the extended rows' 24 bits (R17), and a record's size and a frame's memory are below
         // 2^31 bytes (R12: E9915 and E9916).
@@ -461,9 +521,24 @@ namespace pyco_script
             structure = 0,
             enumeration,
             optional,
+            string,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 3;
+        constexpr uint32_t RECORD_KIND_COUNT = 4;
+
+        // A string's header (plans/005-data 05 R1), where its word points: then its bytes, valid UTF-8. A count of
+        // STRING_PROGRAMS is the program's, in its block, which no copy changes; any other is the run's, from the
+        // context's allocator, freed when the count reaches 0. A string reaches at most STRING_BYTES_MAXIMUM bytes, an
+        // operation that would pass it trapping with `out_of_memory`.
+        struct string_header_t
+        {
+            uint32_t count;
+            uint32_t length;
+            uint32_t capacity;
+        };
+
+        constexpr uint32_t STRING_PROGRAMS = UINT32_MAX;
+        constexpr uint64_t STRING_BYTES_MAXIMUM = (1ull << 31) - 1;
         // The case `make_case` makes an optional's of its payload: its value, present.
         constexpr uint32_t OPTIONAL_SOME = 1;
 
@@ -505,8 +580,8 @@ namespace pyco_script
         // constant pools, the code, the jump tables' directory and the tables, the names, the callable functions by
         // name, the debug entries, the parameters' modes (plans/003 09 R14), the debug info's paths (R15), then the
         // records and their fields, the functions' slots, and the struct constants' directory and bytes (plans/005-data
-        // 01 R17).
-        constexpr uint32_t SECTION_COUNT = 16;
+        // 01 R17), and the strings' directory and headers (plans/005-data 05 R1).
+        constexpr uint32_t SECTION_COUNT = 18;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -590,6 +665,11 @@ namespace pyco_script
             core::view_t<const debug_entry_t> entries; // with debug info, by offset; else none
             core::view_t<const slot_t> slots;
             uint32_t memory_size; // the frame's memory, bytes
+            // Its counted slots (plans/005-data 05 R3, R19): memory slots side by side from `counted_first`, each of a
+            // counted record, and no other memory slot of one; zeroed as the function enters, from the first one's
+            // place to the last one's end, and released at each exit and at a trap.
+            uint32_t counted_first;
+            uint32_t counted_count;
         };
 
         uint32_t function_count(const program_t *program);
@@ -598,6 +678,11 @@ namespace pyco_script
         record_t record(const program_t *program, uint32_t index);
         uint32_t memory_constant_count(const program_t *program);
         memory_constant_t memory_constant(const program_t *program, uint32_t index);
+        // The program's strings (plans/005-data 05 R1, W5), each a header of the program's count and its bytes in the
+        // block, read in place; a struct constant's string word holds a string's index here, which a copy of it turns
+        // into this header's address.
+        uint32_t string_count(const program_t *program);
+        const string_header_t *string(const program_t *program, uint32_t index);
         // Every record of `program`, in containment order (layout.cpp): each one's layout into `layouts` (a record's
         // count) and each field's offset into `offsets` (record_fields' count), saturating, each field placed as
         // `lay_out` places it (R6). Each field's record must come before its own, which the verifier checks first.
@@ -656,6 +741,8 @@ namespace pyco_script
             uint32_t slots_first;
             uint32_t slots_count;
             uint32_t memory_size;
+            uint32_t counted_first;
+            uint32_t counted_count;
         };
 
         // A program as it is built: functions one at a time, each begun, its instructions emitted, its constants and
@@ -685,11 +772,18 @@ namespace pyco_script
             core::array_t<slot_t> slots;
             core::array_t<uint32_t> memory_constants; // each struct constant's record, first byte and size
             core::array_t<uint8_t> memory_bytes;
+            core::array_t<uint32_t> string_directory; // each string's header's offset in `strings`
+            core::array_t<uint8_t> strings;           // each string's header and bytes, at a multiple of 8
             core::hash_map_t<uint64_t, uint32_t> _pool;        // the open function's constants, by bits, to their index
             core::hash_map_t<uint64_t, uint32_t> _memory_pool; // the struct constants, by their bytes' and record's hash
+            core::hash_map_t<uint64_t, uint32_t> _string_pool; // the strings, by their bytes' hash
             bool _open;
         };
 
+        // A builder whose every container allocates from `allocator` (0 = the heap), with debug info from `registry`
+        // when `debug`, its maxima as builder_t's say, and `map_seed` the seed of its maps (V13): the one way a builder
+        // is made, so no part of a program's build escapes the allocator it is given (plans/005-data 05 R13).
+        builder_t make_builder(const allocator_t *allocator, bool debug, const source::registry_t *registry, uint32_t function_words_maximum, uint64_t program_bytes_maximum, uint64_t map_seed);
         // Begins a function: its name, its name's range, for a trap at its entry, its signature, and whether a host can
         // call it, which `find` then finds it by its name. The modes are one for each parameter, or none for every
         // parameter by value, the `&mutable` ones `write_back_count`. Limited past PARAMETERS_MAXIMUM or
@@ -714,9 +808,13 @@ namespace pyco_script
         [[nodiscard]] bool add_slot(builder_t *builder, const slot_t &slot);
         // A struct constant of `record`, its bytes laid out by it, and its index, interned by record and bytes.
         [[nodiscard]] bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, uint32_t *index);
-        // Ends the open function with its frame's size in registers and its memory's in bytes. Limited past
-        // FRAME_REGISTERS_MAXIMUM or MEMORY_BYTES_MAXIMUM.
-        [[nodiscard]] built_t end_function(builder_t *builder, uint32_t frame_size, uint32_t memory_size);
+        // A string of the program's, valid UTF-8 within STRING_BYTES_MAXIMUM bytes, and its index, interned by its
+        // bytes.
+        [[nodiscard]] bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index);
+        // Ends the open function with its frame's size in registers, its memory's in bytes, and its counted slots, a
+        // run of `counted_count` memory slots from `counted_first`. Limited past FRAME_REGISTERS_MAXIMUM or
+        // MEMORY_BYTES_MAXIMUM.
+        [[nodiscard]] built_t end_function(builder_t *builder, uint32_t frame_size, uint32_t memory_size, uint32_t counted_first = 0, uint32_t counted_count = 0);
         // Lays out the program, its block from the builder's allocator. The builder can then be destroyed. Limited when
         // the block would pass the builder's block-byte maximum.
         [[nodiscard]] built_t finish(const builder_t *builder, program_t *program);
@@ -824,6 +922,10 @@ namespace pyco_script
             // for a record no enum lists.
             uint32_t *_payload_enumerations;
             uint32_t *_payload_cases;
+            // Each record's: whether it is a string or holds one anywhere (plans/005-data 05 R4), so a whole write of
+            // it counts. A bit a record, not a list of its strings' places, which nesting could make exponential in its
+            // fields: the VM walks a counted record's fields, as `==` does, in time its size bounds.
+            bool *_counted;
             const allocator_t *_allocator;
             uint32_t _record_count;
             uint32_t _field_count;
@@ -844,6 +946,8 @@ namespace pyco_script
         uint32_t payload_case(const verified_program_t *verified, uint32_t record);
         // An optional record's presence byte's offset: its payload's size, just past it.
         uint32_t presence_offset(const verified_program_t *verified, uint32_t record);
+        // Whether a record is a string or holds one (plans/005-data 05 R4).
+        bool record_counted(const verified_program_t *verified, uint32_t record);
         void destroy(verified_program_t *verified);
 
         // The most scratch `verify` takes from its allocator (R19), every array of it sized exactly: for a program
@@ -853,15 +957,15 @@ namespace pyco_script
         // slot (plans/005-data 01 R17), 64 its sets and 12 its indexes, the write graph's 62 for an instruction, the
         // walks' 21 for a word, and the slots' dominance's 76 a block and 4 an edge (R18)), 8 a table's entry (its
         // edge's 4 among them) and 1 a table; for the program's records and their fields, a record's layout (16) and
-        // its enum, a payload's (4, plans/005-data 03 C6), and a field's offset (8); for the largest function's slots,
-        // each one's written depth and log (8); and VERIFY_SCRATCH_FIXED, 1,040 of it the walk a constant's fields
-        // take, two words a level of RECORD_DEPTH_MAXIMUM and one (R21). No function is larger than its block's code,
-        // tables and slots, and the records are the block's, so a host loading a block (D18) can give an allocator of
-        // 188 bytes a byte of the block and 1,120 more, and a refusal is `refused` (D8).
+        // its enum, a payload's (4, plans/005-data 03 C6), whether it is counted (1, 05 R4), and a field's offset (8);
+        // for the largest function's slots, each one's written depth and log (8); and VERIFY_SCRATCH_FIXED, 1,040 of it
+        // the walk a constant's fields take, two words a level of RECORD_DEPTH_MAXIMUM and one (R21). No function is
+        // larger than its block's code, tables and slots, and the records are the block's, so a host loading a block
+        // (D18) can give an allocator of 188 bytes a byte of the block and 1,120 more, and a refusal is `refused` (D8).
         constexpr uint64_t VERIFY_SCRATCH_PER_WORD = 751;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE_ENTRY = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE = 1;
-        constexpr uint64_t VERIFY_SCRATCH_PER_RECORD = 20;
+        constexpr uint64_t VERIFY_SCRATCH_PER_RECORD = 21;
         constexpr uint64_t VERIFY_SCRATCH_PER_FIELD = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_SLOT = 8;
         constexpr uint64_t VERIFY_SCRATCH_FIXED = 1120;

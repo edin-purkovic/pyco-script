@@ -133,13 +133,18 @@ namespace pyco_script
         void lay_out_records(const program_t *program, layout_t *layouts, uint64_t *offsets)
         {
             // Each field's layout from its type, a scalar's or an earlier record's (containment order), placed as
-            // lay_out places it; an enum's payloads each at its union's offset (plans/005-data 03 R9), and an
-            // optional's payload at 0 (plans/005-data 04 R5).
+            // lay_out places it; an enum's payloads each at its union's offset (plans/005-data 03 R9), an optional's
+            // payload at 0 (plans/005-data 04 R5), and a string one word (plans/005-data 05 R1).
             uint32_t count = record_count(program);
             uint32_t at = 0;
             for (uint32_t index = 0; index < count; index++)
             {
                 record_t row = record(program, index);
+                if (row.kind == record_kind_t::string)
+                {
+                    layouts[index] = {.size = 8, .alignment = 8, .depth = 1};
+                    continue;
+                }
                 if (row.kind == record_kind_t::optional)
                 {
                     layouts[index] = lay_out_optional(layouts[row.fields.data[0] - RECORD_BASE], nullptr);

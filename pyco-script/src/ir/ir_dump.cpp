@@ -204,7 +204,18 @@ namespace pyco_script
             case form_t::copy:
             case form_t::zero:
             case form_t::compare:
+            case form_t::append:
+            case form_t::join:
+            case form_t::measure:
+            case form_t::move:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0);
+                break;
+            case form_t::byte:
+            case form_t::decode:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]);
+                break;
+            case form_t::slice:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]) && _append(dump, row.immediate == 1 ? " ..= " : " ..< ") && _value(dump, operands[1]);
                 break;
             case form_t::store:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]);

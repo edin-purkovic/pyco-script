@@ -32,7 +32,11 @@
 // FEATURE_RESULTS the root has an error enum and two functions returning results: one failing by `fail`, from an `else`
 // guard too, through a deferred block at a rate, and one of two success values by `try` on it; its expressions take
 // their values out by `??`, `must` of a call sure to succeed, or planted on one that fails, and `match`, and test them
-// by `is` and `==`; its statements by `if :=`, the guard and `must` of two values (04 R10).
+// by `is` and `==`; its statements by `if :=`, the guard and `must` of two values (04 R10). With FEATURE_STRINGS its
+// statements declare string locals, append literals to them, assign them joins and slices, and walk their characters
+// by `for`, with offsets at a rate; its `int` and `bool` expressions read strings' lengths, a byte guarded by the
+// length or planted past it, a slice planted inside a character, and their orderings and equality (005/05). No string
+// is ever joined with another local or appended to itself, so every string grows by a literal at a time.
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -74,7 +78,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_MATCH = 1u << 24;          // `match` on integers and bools, and `is` (03 R11)
         constexpr uint32_t FEATURE_OPTIONALS = 1u << 25;      // optionals, their forms, `checked_*` and `try` (04 R10)
         constexpr uint32_t FEATURE_RESULTS = 1u << 26;        // results, `fail`, `try` on one and their forms (04 R10)
-        constexpr uint32_t FEATURE_ALL = (1u << 27) - 1;
+        constexpr uint32_t FEATURE_STRINGS = 1u << 27;        // string locals, `+`, `+=`, slices, `length`, `byte` and `for` (005/05)
+        constexpr uint32_t FEATURE_ALL = (1u << 28) - 1;
 
         struct options_t
         {
@@ -252,11 +257,18 @@ namespace pyco_script
             result_function,      // the root's functions returning results, by `fail` and by `try` (005/04 R10)
             result_value,         // a result's value taken out by `??`, `must` or `match`, or tested by `is` or `==`
             result_binding,       // a result's two success values taken out by `if :=`, the guard or `must`
+            string_local,         // a string local declared (005/05)
+            string_join,          // `a + b` of a string local and a literal
+            string_append,        // `v += "..."`
+            string_slice,         // a string's slice, its whole, an empty one or one planted inside a character
+            string_read,          // `length()`, or `byte(i)` guarded by the length or planted past it
+            string_comparison,    // `<`, `<=`, `==` or `!=` of two strings
+            string_loop,          // `for c in text`, or `for o, c in text`
             count,
         };
 
         constexpr uint32_t CONSTRUCT_COUNT = static_cast<uint32_t>(construct_t::count);
-        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::failure_unwrapped) + 1;
+        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::string_boundary) + 1;
         // The IR's operations, `trap` its table's last row.
         constexpr uint32_t OPCODE_SLOTS = static_cast<uint32_t>(ir::opcode_t::trap) + 1;
 

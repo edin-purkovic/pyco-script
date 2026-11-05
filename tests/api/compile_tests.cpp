@@ -463,3 +463,40 @@ void nested_optionals_compile_to_their_limit(test::context_t *context)
     destroy(program);
     destroy(compiler);
 }
+
+void a_compilation_and_its_run_never_default_to_the_heap(test::context_t *context)
+{
+    // AQ128: a program that fills every container a build has, records, slots, a struct constant and strings, compiled
+    // and run through the API on an allocator given explicitly, its parent the heap by name: no allocation,
+    // reallocation or free anywhere in it takes the heap by a null allocator, and everything it took is given back.
+    core::tracking_allocator_t tracking = {.parent = heap_allocator()};
+    const allocator_t *allocator = core::allocator_of(&tracking);
+    const char *text = "named :: struct { name string, count int }\nDEFAULT :: named { .name = \"ann\", .count = 2 }\n\n"
+                       "main :: function() int {\n    a := DEFAULT\n    a.name += \"e\"\n    b := a.name + \"!\"\n    return a.name.length() + b.length() + a.count\n}\n";
+    uint64_t before = core::heap_defaults();
+    compiler_t *compiler = create_compiler({.allocator = allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    program_t *program = nullptr;
+    const api_file_t file = {"main.pyco", text};
+    const api_files_t files = {&file, 1};
+    compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && program != nullptr);
+    context_t *machine = create_context({.allocator = allocator});
+    PYCO_SCRIPT_CHECK(context, machine != nullptr);
+    if (program && machine)
+    {
+        function_t main = find(program, text_of("main"), {.parameters = nullptr, .parameter_count = 0, .results = INT32, .result_count = 1});
+        value_t result = {};
+        PYCO_SCRIPT_CHECK(context, call(machine, main, nullptr, 0, &result, 1) == call_status_t::returned && result.type == value_type_t::int32 && result.as.int32 == 11);
+    }
+    destroy(machine);
+    destroy(program);
+    destroy(compiler);
+    uint64_t defaulted = core::heap_defaults() - before;
+    if (defaulted != 0)
+    {
+        printf("%llu allocations took the heap by a null allocator\n", static_cast<unsigned long long>(defaulted));
+    }
+    PYCO_SCRIPT_CHECK(context, defaulted == 0 && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+    core::destroy(&tracking);
+}

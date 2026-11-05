@@ -22,6 +22,8 @@ static const test::case_t CASES[] = {
     {"results_run_as_values", results_run_as_values},
     {"the_dump_shows_optionals", the_dump_shows_optionals},
     {"the_verifier_refuses_writes_into_an_optional", the_verifier_refuses_writes_into_an_optional},
+    {"strings_run_as_values", strings_run_as_values},
+    {"the_verifier_refuses_broken_string_forms", the_verifier_refuses_broken_string_forms},
     {"a_methods_result_is_built_into_its_declaration", a_methods_result_is_built_into_its_declaration},
     {"the_verifier_holds_slots_and_accesses", the_verifier_holds_slots_and_accesses},
     {"the_verifier_refuses_a_struct_result_never_written", the_verifier_refuses_a_struct_result_never_written},

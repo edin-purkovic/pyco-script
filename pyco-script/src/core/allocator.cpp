@@ -5,14 +5,27 @@
 
 #include "../internal.h"
 
+#include "atomic.h"
+
 #include <string.h>
 
 namespace pyco_script
 {
     namespace core
     {
+        static uint64_t _heap_defaults = 0;
+
+        uint64_t heap_defaults()
+        {
+            return load_relaxed(&_heap_defaults);
+        }
+
         static const allocator_t *_resolved(const allocator_t *allocator)
         {
+            if (allocator == nullptr)
+            {
+                add_relaxed(&_heap_defaults, 1);
+            }
             const allocator_t *resolved = allocator ? allocator : heap_allocator();
             PYCO_SCRIPT_ASSERT(resolved->allocate && resolved->free, "an allocator must have allocate and free");
             return resolved;

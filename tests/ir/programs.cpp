@@ -141,7 +141,8 @@ static bool _scalar(core::string_builder_t *out, uint64_t bits, ir::type_t type)
 }
 
 // A struct's scalars from `*leaf` on, as `point { 1, 2 }`, a field of a struct in braces of its own (the suite's own
-// form, by position; the runner writes 10's), on a stack of the struct and its next field.
+// form, by position; the runner writes 10's), and a string its bytes in quotes, on a stack of the struct and its next
+// field.
 static bool _structure(const built_program_t *built, core::string_builder_t *out, ir::type_t type, const interpreter::outcome_t *outcome, uint32_t *leaf)
 {
     struct open_t
@@ -155,6 +156,17 @@ static bool _structure(const built_program_t *built, core::string_builder_t *out
     {
         open_t &top = open.data[open.count - 1];
         const ir::structure_t &row = ir::structure(&built->ir, top.type);
+        if (row.kind == ir::structure_kind_t::string)
+        {
+            // A string as its bytes in quotes, its leaf their place in the outcome's text (005/05).
+            uint64_t bits = *leaf < outcome->results.count ? outcome->results.data[(*leaf)++] : 0;
+            uint32_t first = static_cast<uint32_t>(bits >> 32);
+            uint32_t length = static_cast<uint32_t>(bits);
+            written = core::append_byte(out, '"') && first + uint64_t{length} <= outcome->text.count &&
+                      core::append(out, {.data = reinterpret_cast<const char *>(outcome->text.data) + first, .length = length}) && core::append_byte(out, '"');
+            open.count--;
+            continue;
+        }
         // An optional as its type is written, its `some` payload its value alone: `?int { 5, true }` (005/04 U5); a
         // result as an enum is, by its type's name, its payloads `ok { ... }` and `failed { ... }` (R5).
         bool result = row.checker_type._value != 0 && semantic::is_result(&built->model.types, row.checker_type);

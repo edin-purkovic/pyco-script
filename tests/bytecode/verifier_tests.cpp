@@ -1103,6 +1103,117 @@ static const _rule_case_t ENUM_CASES[] = {
 
 // The rules the memory programs below break, which no patch of a base reaches: a record's size, an argument's
 // reference, R18's dominance and R22a's field references, each on a program built for it.
+// ---- the string base's patches (plans/005-data 05) -----------------------------------------------------------------
+//
+// The bytecode suite's string program (programs.cpp): records 0 a string and 1 named { string, int32 }; strings
+// "héllo" at 0 of the strings' section and "ab" at 24; constant 0 the string 0 at 0 and 1 named { "ab", 7 } at 8.
+// `main`'s words: string_join at 16, string_append at 18, string_length at 19, string_byte at 26, string_compare at 34,
+// and the load_frame of s3's count at 41; `drain`'s copy of its `&` parameter at 2.
+
+// The first string's count one, not the program's.
+static void _string_counted_once(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::strings)[0] = 1;
+}
+
+// The first string's é made a byte no UTF-8 holds.
+static void _string_not_utf8(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::strings)[sizeof(bytecode::string_header_t) + 1] = 0xFF;
+}
+
+// The first string's capacity past its length.
+static void _string_capacity_past_its_length(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::strings)[2] = 99;
+}
+
+// Constant 1's string word 2, past the program's two strings.
+static void _constant_string_past_the_strings(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[8] = 2;
+}
+
+// named made a string's record, which holds no field.
+static void _string_record_with_fields(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::records)[3 * 1 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::string);
+}
+
+// main's counted run three slots, s3 and s4 outside it though they hold strings.
+static void _counted_slots_outside_the_run(bytecode::program_t *program)
+{
+    _record(program, 0)->counted_count = 3;
+}
+
+// main's comparison of condition 4, past the four.
+static void _comparison_of_no_condition(bytecode::program_t *program)
+{
+    _code(program, 0)[35] = 2u | 4u << 8;
+}
+
+// main's load of s3's count made a load of its name's word as a uint64, an owned address in a register (R2).
+static void _string_word_loaded(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[41], 2, static_cast<uint32_t>(type_t::uint64));
+    _code(program, 0)[42] = 24;
+}
+
+// The same load through s3's reference.
+static void _string_word_loaded_through(bytecode::program_t *program)
+{
+    _code(program, 0)[41] = _primary_code(opcode_t::load_through) | 16u << 8 | 3u << 16 | static_cast<uint32_t>(type_t::uint64) << 24;
+    _code(program, 0)[42] = 0;
+}
+
+// The load made a store of r10's int32 into s0's word.
+static void _scalar_stored_into_a_string(bytecode::program_t *program)
+{
+    _code(program, 0)[41] = _primary_code(opcode_t::store_frame) | 10u << 8 | static_cast<uint32_t>(type_t::int32) << 16;
+    _code(program, 0)[42] = 0;
+}
+
+// main's string_length of s3, a named, not a string.
+static void _length_of_a_struct(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[19], 2, 3);
+}
+
+// main's append to s4, which nothing has written: an append reads what it grows.
+static void _append_to_an_unwritten_string(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[18], 1, 7);
+}
+
+// main's byte at r8's int64 offset.
+static void _byte_at_an_int64(bytecode::program_t *program)
+{
+    _code(program, 0)[27] = 8;
+}
+
+// drain's copy of its `&` parameter made a move, which leaves its source zero: a write through a read-only reference.
+static void _move_from_a_read_only_string(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 1)[2], 3, bytecode::code_of(opcode_t::move_record));
+}
+
+static const _rule_case_t STRING_CASES[] = {
+    {"a string's count not the program's", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_counted_once},
+    {"a string's bytes not UTF-8", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_not_utf8},
+    {"a string's capacity past its length", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_capacity_past_its_length},
+    {"a constant's string past the strings", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _constant_string_past_the_strings},
+    {"a string's record with fields", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_record_with_fields},
+    {"counted slots outside the run", bytecode::rule_t::record_counted, 0, bytecode::NO_OFFSET, false, _counted_slots_outside_the_run},
+    {"a comparison of no condition", bytecode::rule_t::string_condition, 0, 34, false, _comparison_of_no_condition},
+    {"a string's word loaded as a uint64", bytecode::rule_t::memory_access, 0, 41, false, _string_word_loaded},
+    {"a string's word loaded through a reference", bytecode::rule_t::reference_record, 0, 41, false, _string_word_loaded_through},
+    {"a scalar stored into a string's word", bytecode::rule_t::memory_access, 0, 41, false, _scalar_stored_into_a_string},
+    {"a string's length of a struct", bytecode::rule_t::reference_record, 0, 19, false, _length_of_a_struct},
+    {"an append to an unwritten string", bytecode::rule_t::slot_unwritten, 0, 18, false, _append_to_an_unwritten_string},
+    {"a byte at an int64 offset", bytecode::rule_t::operand_type, 0, 26, false, _byte_at_an_int64},
+    {"a move from a read-only string", bytecode::rule_t::reference_mutable, 1, 2, false, _move_from_a_read_only_string},
+};
+
 static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record_size,      bytecode::rule_t::record_depth, bytecode::rule_t::argument_reference, bytecode::rule_t::slot_unwritten,
                                                         bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result};
 
@@ -1332,6 +1443,25 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
+    // The string base's, each breaking one rule of a string's alone (plans/005-data 05).
+    for (const _rule_case_t &rule_case : STRING_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, STRING_FUNCTIONS, 2, rule_case.debug, &program, &STRING_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
     // Paths in a block without debug info, which no patch of the base reaches: a program of one function that can't
     // trap, so it has no entries, built with debug info, then its flag and its name's range and position cleared.
     {
@@ -1391,6 +1521,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
         for (const _rule_case_t &rule_case : OPTIONAL_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
+        for (const _rule_case_t &rule_case : STRING_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }

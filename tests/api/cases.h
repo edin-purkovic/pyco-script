@@ -42,6 +42,7 @@ void a_method_is_found_by_no_host(pyco_script::test::context_t *context);
 void a_distinct_scalar_is_called_as_its_base(pyco_script::test::context_t *context);
 void a_function_with_an_enum_is_found_by_no_host(pyco_script::test::context_t *context);
 void compiling_runs_in_pycos_float_environment(pyco_script::test::context_t *context);
+void a_compilation_and_its_run_never_default_to_the_heap(pyco_script::test::context_t *context);
 
 // call_tests.cpp: lookup and calls, the boundary, write-backs, traps with their stacks and positions (R15), the
 // interrupt, the limits between entries, and a refusal anywhere in the API.

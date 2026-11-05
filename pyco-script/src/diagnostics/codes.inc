@@ -185,6 +185,7 @@ PYCO_SCRIPT_CODE(e1002, "`{0}` is not a format specifier")
 PYCO_SCRIPT_CODE(e1003, "the format specifier does not suit the value's type")
 PYCO_SCRIPT_CODE(e1004, "the value has no text form")
 PYCO_SCRIPT_CODE(e1005, "`split` with an empty separator")
+PYCO_SCRIPT_CODE(e1006, "a string's characters can't be iterated by reference")
 
 // 11 Values and references
 PYCO_SCRIPT_CODE(e1101, "the reference loop holds the collection this uses")
@@ -297,3 +298,4 @@ PYCO_SCRIPT_CODE(e9916, "the function's frame memory would reach 2^31 bytes")
 PYCO_SCRIPT_CODE(e9917, "the function has more than 32763 struct values live at once")
 PYCO_SCRIPT_CODE(e9918, "the type nests more than 64 deep")
 PYCO_SCRIPT_CODE(e9919, "the enum has more than 65535 cases")
+PYCO_SCRIPT_CODE(e9920, "the constant string would reach 2^31 bytes")

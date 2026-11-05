@@ -301,7 +301,7 @@ namespace pyco_script
             {
                 return checked == ir::verified_t::refused ? _function_result_t::refused : _function_result_t::faulted;
             }
-            bytecode::built_t ended = bytecode::end_function(state->builder, state->frame_size, state->memory_size);
+            bytecode::built_t ended = bytecode::end_function(state->builder, state->frame_size, state->memory_size, state->counted_first, state->counted_count);
             if (ended != bytecode::built_t::kept)
             {
                 PYCO_SCRIPT_UNUSED(core::append(state->message, core::text("a frame past the encoding's registers")));
@@ -336,23 +336,8 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(core::append(message, core::text("the program uses a capability bytecode does not declare: ")) && core::append(message, ir::capability_name(used.lacking)));
                 return generated_t::faulted;
             }
-            bytecode::builder_t builder = {.allocator = allocator,
-                                           .debug = options.debug,
-                                           .registry = registry,
-                                           .function_words_maximum = options.function_words_maximum,
-                                           .program_bytes_maximum = options.program_bytes_maximum,
-                                           .functions = {.allocator = allocator},
-                                           .types = {.allocator = allocator},
-                                           .modes = {.allocator = allocator},
-                                           .constants = {.allocator = allocator},
-                                           .code = {.allocator = allocator},
-                                           .table_directory = {.allocator = allocator},
-                                           .tables = {.allocator = allocator},
-                                           .names = {.allocator = allocator},
-                                           .entries = {.allocator = allocator},
-                                           .callable = {.allocator = allocator},
-                                           ._pool = {.allocator = allocator, .seed = options.map_seed},
-                                           ._open = false};
+            // Every container on `allocator` (AQ128: the records', slots' and struct constants' were the heap's).
+            bytecode::builder_t builder = bytecode::make_builder(allocator, options.debug, registry, options.function_words_maximum, options.program_bytes_maximum, options.map_seed);
             _lookup_t lookup = {.rows = {.allocator = allocator}};
             _function_state_t state = _make_state(allocator, options.map_seed);
             core::array_t<bytecode::type_t> parameters = {.allocator = allocator};

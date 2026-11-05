@@ -288,7 +288,8 @@ namespace pyco_script
         static bool _takes_references(ir::form_t form)
         {
             return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || form == ir::form_t::call || form == ir::form_t::make_case ||
-                   form == ir::form_t::unpack_case;
+                   form == ir::form_t::unpack_case || form == ir::form_t::append || form == ir::form_t::join || form == ir::form_t::measure || form == ir::form_t::byte || form == ir::form_t::slice ||
+                   form == ir::form_t::decode || form == ir::form_t::move;
         }
 
         // Each IR local's and temporary's interval over the layout's positions, from its first access to its last, and
@@ -411,6 +412,50 @@ namespace pyco_script
                     uint32_t frame = state->slot_bytecode.data[slot];
                     state->frame_next.data[frame] = state->free_head.data[record];
                     state->free_head.data[record] = frame;
+                }
+            }
+            // The frame slots that hold strings first, side by side, so one memset zeroes them all as the function
+            // enters (005/05 R19): a stable partition, the IR slots' frame slots renumbered with it.
+            state->counted_first = 0;
+            state->counted_count = 0;
+            uint32_t count = state->frame_slots.count;
+            if (!_fill(&state->free_head, count, _NONE))
+            {
+                return false;
+            }
+            for (uint32_t pass = 0, placed = 0; pass < 2; pass++)
+            {
+                for (uint32_t frame = 0; frame < count; frame++)
+                {
+                    if (ir::holds_strings(state->ir, ir::type_t{state->frame_types.data[frame]}) == (pass == 0))
+                    {
+                        state->free_head.data[frame] = placed++;
+                    }
+                }
+                state->counted_count = pass == 0 ? placed : state->counted_count;
+            }
+            if (!_fill(&state->frame_next, count, uint32_t{0}))
+            {
+                return false;
+            }
+            for (uint32_t pass = 0; pass < 2; pass++)
+            {
+                // The records, then the types, each moved to its frame slot's new place.
+                core::array_t<uint32_t> *moved = pass == 0 ? &state->frame_slots : &state->frame_types;
+                for (uint32_t frame = 0; frame < count; frame++)
+                {
+                    state->frame_next.data[state->free_head.data[frame]] = moved->data[frame];
+                }
+                for (uint32_t frame = 0; frame < count; frame++)
+                {
+                    moved->data[frame] = state->frame_next.data[frame];
+                }
+            }
+            for (uint32_t slot = 1; slot < slots; slot++)
+            {
+                if (_is_memory_slot(function, slot) && state->slot_bytecode.data[slot] != _NONE)
+                {
+                    state->slot_bytecode.data[slot] = state->free_head.data[state->slot_bytecode.data[slot]];
                 }
             }
             uint64_t cursor = 0;
@@ -669,6 +714,22 @@ namespace pyco_script
                     case ir::form_t::compare:
                     case ir::form_t::make_case:
                     case ir::form_t::unpack_case:
+                    case ir::form_t::append:
+                    case ir::form_t::join:
+                    case ir::form_t::measure:
+                    case ir::form_t::move:
+                        break;
+                    case ir::form_t::byte:
+                    case ir::form_t::decode:
+                    case ir::form_t::slice:
+                        // A string's offsets in registers, a constant loaded into one (005/05).
+                        for (uint32_t slot = 0; slot < row.operand_count; slot++)
+                        {
+                            if (!_register_feed(state, function->operands.data[first + slot]._value, instruction, &state->feeds.data[first + slot]))
+                            {
+                                return false;
+                            }
+                        }
                         break;
                     case ir::form_t::branch:
                     {

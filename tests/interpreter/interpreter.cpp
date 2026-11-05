@@ -5,6 +5,11 @@
 // A struct's slot (005/01 R3) is its scalars in field order, by field index, never the runtime's bytes: a frame's own
 // slots in the machine's `leaves` above its caller's, and a parameter's or a result's bound to the place in its
 // caller's leaves the call names, which never moves, since leaves are indices. A frame's leaves go when it returns.
+//
+// A string's leaf (005/05 R1) points at a string of the run's, its count, length and capacity and then its bytes, or is
+// 0 for "". A copy retains its source before it releases its destination, and a frame's own slots release theirs as
+// it returns, and every frame's and the host's as the run ends, so a trap leaks nothing (R3, R11). A program's strings
+// are made as the run starts, with a count no copy changes.
 
 #include "interpreter.h"
 
@@ -23,9 +28,24 @@ namespace pyco_script
             uint32_t leaves;      // its own slots' leaves, from here on in `leaves`
         };
 
+        struct _string_t
+        {
+            uint32_t count; // _PROGRAMS' for a program's string, which no copy changes
+            uint32_t length;
+            uint32_t capacity; // its bytes, after it
+        };
+
+        constexpr uint32_t _PROGRAMS = UINT32_MAX;
+        constexpr uint64_t _STRING_LIMIT = uint64_t{1} << 31; // R1: a string reaching it traps with out_of_memory
+
         struct _machine_t
         {
             const ir::program_t *program;
+            const allocator_t *allocator;
+            core::array_t<uint64_t> pool;          // each program string's leaf
+            core::array_t<uint32_t> string_first;  // each struct's string leaves' first, from here on in `string_leaves`
+            core::array_t<uint32_t> string_count;  // and how many
+            core::array_t<uint32_t> string_leaves; // the leaf of each string in a struct, from its first leaf
             core::array_t<_frame_t> frames;
             core::array_t<uint64_t> values;
             core::array_t<uint64_t> moved; // an edge's arguments, read before any parameter is written
@@ -50,10 +70,155 @@ namespace pyco_script
             return ir::access_type(machine->program, &function, function.accesses.data[row.first_access + index], &leaf);
         }
 
+        // ---- strings (005/05) ---------------------------------------------------------------------------------------
+
+        static _string_t *_string(uint64_t leaf)
+        {
+            return reinterpret_cast<_string_t *>(static_cast<uintptr_t>(leaf));
+        }
+
+        static uint8_t *_bytes(uint64_t leaf)
+        {
+            return reinterpret_cast<uint8_t *>(_string(leaf) + 1);
+        }
+
+        static uint32_t _length(uint64_t leaf)
+        {
+            return leaf == 0 ? 0 : _string(leaf)->length;
+        }
+
+        // A string of the run's of `length` bytes, room for `capacity`, counted once; 0 when the allocator refused.
+        static uint64_t _new_string(const _machine_t *machine, uint32_t length, uint32_t capacity)
+        {
+            _string_t *made = static_cast<_string_t *>(core::allocate(machine->allocator, sizeof(_string_t) + capacity, alignof(_string_t)));
+            if (made == nullptr)
+            {
+                return 0;
+            }
+            *made = {.count = 1, .length = length, .capacity = capacity};
+            return reinterpret_cast<uintptr_t>(made);
+        }
+
+        static void _retain(uint64_t leaf)
+        {
+            if (leaf != 0 && _string(leaf)->count != _PROGRAMS)
+            {
+                _string(leaf)->count++;
+            }
+        }
+
+        static void _release(const _machine_t *machine, uint64_t leaf)
+        {
+            if (leaf != 0 && _string(leaf)->count != _PROGRAMS && --_string(leaf)->count == 0)
+            {
+                core::free(machine->allocator, _string(leaf), sizeof(_string_t) + _string(leaf)->capacity, alignof(_string_t));
+            }
+        }
+
+        // The leaves of a type's strings, from its first: none for a scalar or a struct that holds none.
+        static core::view_t<const uint32_t> _strings_of(const _machine_t *machine, ir::type_t type)
+        {
+            if (!ir::holds_strings(machine->program, type))
+            {
+                return {.data = nullptr, .count = 0};
+            }
+            uint32_t index = type._value - ir::TYPE_COUNT;
+            return {.data = machine->string_leaves.data + machine->string_first.data[index], .count = machine->string_count.data[index]};
+        }
+
+        static void _retain_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
+        {
+            core::view_t<const uint32_t> strings = _strings_of(machine, type);
+            for (uint32_t index = 0; index < strings.count; index++)
+            {
+                _retain(leaves[strings.data[index]]);
+            }
+        }
+
+        static void _release_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
+        {
+            core::view_t<const uint32_t> strings = _strings_of(machine, type);
+            for (uint32_t index = 0; index < strings.count; index++)
+            {
+                _release(machine, leaves[strings.data[index]]);
+            }
+        }
+
+        // Each struct's string leaves, walked on a stack of the fields open, and each program string made.
+        static bool _prepare_strings(_machine_t *machine)
+        {
+            const ir::program_t *program = machine->program;
+            struct open_t
+            {
+                ir::type_t type;
+                uint32_t leaf;
+            };
+            core::array_t<open_t> open = {.allocator = machine->allocator};
+            bool kept = core::resize(&machine->string_first, program->structures.count) && core::resize(&machine->string_count, program->structures.count);
+            for (uint32_t index = 0; index < program->structures.count && kept; index++)
+            {
+                machine->string_first.data[index] = machine->string_leaves.count;
+                kept = !program->structures.data[index].strings || core::push(&open, {.type = {ir::TYPE_COUNT + index}, .leaf = 0});
+                while (kept && open.count > 0)
+                {
+                    open_t top = open.data[--open.count];
+                    const ir::structure_t &row = ir::structure(program, top.type);
+                    if (row.kind == ir::structure_kind_t::string)
+                    {
+                        kept = core::push(&machine->string_leaves, top.leaf);
+                        continue;
+                    }
+                    // Its fields pushed last first, so they are listed in leaf order.
+                    for (uint32_t field = row.field_count; field > 0 && kept; field--)
+                    {
+                        ir::type_t type = program->fields.data[row.first_field + field - 1];
+                        kept = !ir::holds_strings(program, type) || core::push(&open, {.type = type, .leaf = top.leaf + program->field_leaves.data[row.first_field + field - 1]});
+                    }
+                }
+                machine->string_count.data[index] = machine->string_leaves.count - machine->string_first.data[index];
+            }
+            core::destroy(&open);
+            for (uint32_t index = 0; index < program->strings.count && kept; index++)
+            {
+                const ir::string_constant_t &constant = program->strings.data[index];
+                uint64_t leaf = constant.length == 0 ? 0 : _new_string(machine, constant.length, constant.length);
+                kept = (constant.length == 0 || leaf != 0) && core::push(&machine->pool, leaf);
+                if (kept && leaf != 0)
+                {
+                    _string(leaf)->count = _PROGRAMS;
+                    memcpy(_bytes(leaf), program->string_bytes.data + constant.first, constant.length);
+                }
+                else if (leaf != 0)
+                {
+                    _release(machine, leaf);
+                }
+            }
+            return kept;
+        }
+
+        // The order of two strings' bytes: below 0, 0 or above 0, as memcmp's, the shorter first on a common prefix.
+        static int32_t _order(uint64_t first, uint64_t second)
+        {
+            uint32_t first_length = _length(first);
+            uint32_t second_length = _length(second);
+            uint32_t common = first_length < second_length ? first_length : second_length;
+            int32_t order = common == 0 ? 0 : memcmp(_bytes(first), _bytes(second), common);
+            if (order != 0)
+            {
+                return order;
+            }
+            return first_length < second_length ? -1 : (first_length > second_length ? 1 : 0);
+        }
+
+        static bool _continues(uint64_t leaf, uint32_t offset)
+        {
+            return offset < _length(leaf) && (_bytes(leaf)[offset] & 0xC0) == 0x80;
+        }
+
         // Whether two records of `type` at leaves `left` and `right` are equal (11 "Equality"): field by field in
         // declaration order, each scalar by core's `equal`, so a float is IEEE's, but an optional by its presence and
-        // then, when both are present, its value (005/04 R6), so an empty one's value is never read. On a stack of the
-        // records open, their next field and their first leaves (K3).
+        // then, when both are present, its value (005/04 R6), so an empty one's value is never read, and a string by
+        // its bytes (005/05). On a stack of the records open, their next field and their first leaves (K3).
         static bool _equal_records(const ir::program_t *program, ir::type_t type, const uint64_t *left, const uint64_t *right, const allocator_t *allocator, bool *equal)
         {
             struct open_t
@@ -69,6 +234,12 @@ namespace pyco_script
             {
                 open_t &top = open.data[open.count - 1];
                 const ir::structure_t &row = ir::structure(program, top.type);
+                if (row.kind == ir::structure_kind_t::string)
+                {
+                    *equal = _order(left[top.leaf], right[top.leaf]) == 0;
+                    open.count--;
+                    continue;
+                }
                 if (top.next == 0 && row.kind == ir::structure_kind_t::optional)
                 {
                     // Its presence, then its value only where both have one.
@@ -162,6 +333,20 @@ namespace pyco_script
             return core::push(&machine->frames, _frame_t{.function = function, .base = base, .block = 0, .instruction = entry.first_instruction, .call = call, .bindings = bindings, .leaves = leaves});
         }
 
+        // Releases the strings of a frame's own slots (R3); its parameters' and results' are its caller's.
+        static void _release_frame(const _machine_t *machine, const _frame_t &frame)
+        {
+            const ir::function_t &function = machine->program->functions.data[frame.function];
+            for (uint32_t slot = 1; slot < function.slots.count; slot++)
+            {
+                const ir::slot_t &row = function.slots.data[slot];
+                if (row.kind == ir::slot_kind_t::local || row.kind == ir::slot_kind_t::temporary)
+                {
+                    _release_all(machine, row.type, machine->leaves.data + machine->bindings.data[frame.bindings + slot]);
+                }
+            }
+        }
+
         // The struct parameters and results of a function's signature.
         static void _structures(const ir::program_t *program, uint32_t function, uint32_t *parameters, uint32_t *results)
         {
@@ -235,6 +420,110 @@ namespace pyco_script
             return core::evaluate(info.evaluation, kind, other, {.data = bits, .count = row.operand_count}, result);
         }
 
+        // `string_append`, `string_join` and `string_slice` (005/05): the bytes made below R1's bound, or its trap,
+        // read before the destination's string is released, since an operand may be it. False when the allocator
+        // refused.
+        static bool _string_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::function_t &function = machine->program->functions.data[frame->function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            ir::form_t form = ir::operation_info(row.opcode).form;
+            uint64_t *destination = &machine->leaves.data[_leaf(machine, *frame, row, 0)];
+            uint64_t first = machine->leaves.data[_leaf(machine, *frame, row, 1)];
+            uint64_t second = form == ir::form_t::join ? machine->leaves.data[_leaf(machine, *frame, row, 2)] : 0;
+            if (form == ir::form_t::slice)
+            {
+                // In range when 0 <= start <= end <= length, the end one past `last` for `..=`, and each a boundary
+                // (R20), an empty slice's too.
+                int64_t start = static_cast<int32_t>(_read(machine, *frame, operands[0]));
+                int64_t last = static_cast<int32_t>(_read(machine, *frame, operands[1]));
+                uint32_t length = _length(first);
+                bool inside = start >= 0 && (row.immediate == 1 ? last >= -1 && last < static_cast<int64_t>(length) : last >= 0 && last <= static_cast<int64_t>(length));
+                int64_t end = row.immediate == 1 ? last + 1 : last;
+                if (!inside || end < start)
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
+                if (_continues(first, static_cast<uint32_t>(start)) || _continues(first, static_cast<uint32_t>(end)))
+                {
+                    _trapped(outcome, ir::trap_t::string_boundary, row.range, frame->function);
+                    return true;
+                }
+                uint32_t taken = static_cast<uint32_t>(end - start);
+                uint64_t made = taken == 0 ? 0 : _new_string(machine, taken, taken);
+                if (taken > 0 && made == 0)
+                {
+                    return false;
+                }
+                if (taken > 0)
+                {
+                    memcpy(_bytes(made), _bytes(first) + start, taken);
+                }
+                _release(machine, *destination);
+                *destination = made;
+                return true;
+            }
+            uint64_t left = form == ir::form_t::join ? first : *destination;
+            uint64_t right = form == ir::form_t::join ? second : first;
+            uint64_t length = uint64_t{_length(left)} + _length(right);
+            if (length >= _STRING_LIMIT)
+            {
+                _trapped(outcome, ir::trap_t::out_of_memory, row.range, frame->function);
+                return true;
+            }
+            if (length == 0 || (form == ir::form_t::append && _length(right) == 0))
+            {
+                if (form == ir::form_t::join)
+                {
+                    _release(machine, *destination);
+                    *destination = 0;
+                }
+                return true;
+            }
+            // An append grows the destination in place when it holds the only count, doubling (R5); anything else
+            // makes a new string.
+            uint32_t right_length = _length(right);
+            if (form == ir::form_t::append && left != 0 && _string(left)->count == 1)
+            {
+                _string_t *held = _string(left);
+                if (held->capacity < length)
+                {
+                    uint32_t capacity = core::grown_capacity(held->capacity, length);
+                    void *grown = core::reallocate(machine->allocator, held, sizeof(_string_t) + held->capacity, sizeof(_string_t) + capacity, alignof(_string_t));
+                    if (grown == nullptr)
+                    {
+                        return false;
+                    }
+                    held = static_cast<_string_t *>(grown);
+                    held->capacity = capacity;
+                    // `text += text`: the piece was the destination's own string, now moved with it.
+                    right = right == left ? reinterpret_cast<uintptr_t>(held) : right;
+                    *destination = reinterpret_cast<uintptr_t>(held);
+                }
+                memcpy(reinterpret_cast<uint8_t *>(held + 1) + held->length, _bytes(right), right_length);
+                held->length = static_cast<uint32_t>(length);
+                return true;
+            }
+            uint32_t capacity = form == ir::form_t::append ? core::grown_capacity(0, length) : static_cast<uint32_t>(length);
+            uint64_t made = _new_string(machine, static_cast<uint32_t>(length), capacity);
+            if (made == 0)
+            {
+                return false;
+            }
+            if (_length(left) > 0)
+            {
+                memcpy(_bytes(made), _bytes(left), _length(left));
+            }
+            if (right_length > 0)
+            {
+                memcpy(_bytes(made) + _length(left), _bytes(right), right_length);
+            }
+            _release(machine, *destination);
+            *destination = made;
+            return true;
+        }
+
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome)
         {
             const allocator_t *allocator = outcome->allocator;
@@ -243,15 +532,21 @@ namespace pyco_script
             outcome->function = function;
             outcome->results = {.allocator = allocator};
             outcome->types = {.allocator = allocator};
+            outcome->text = {.allocator = allocator};
             outcome->steps = 0;
             outcome->deepest = 0;
             _machine_t machine = {.program = program,
+                                  .allocator = allocator,
+                                  .pool = {.allocator = allocator},
+                                  .string_first = {.allocator = allocator},
+                                  .string_count = {.allocator = allocator},
+                                  .string_leaves = {.allocator = allocator},
                                   .frames = {.allocator = allocator},
                                   .values = {.allocator = allocator},
                                   .moved = {.allocator = allocator},
                                   .bindings = {.allocator = allocator},
                                   .leaves = {.allocator = allocator}};
-            ran_t ran = ran_t::ran;
+            ran_t ran = _prepare_strings(&machine) ? ran_t::ran : ran_t::refused;
             const ir::function_t &entry = program->functions.data[function];
             // The entry's struct parameters and results are the host's: leaves of their own, below every frame's, a
             // parameter's zero (its type's zero), a result's read when the entry returns.
@@ -375,6 +670,7 @@ namespace pyco_script
                     {
                         ran = core::push(&machine.moved, _read(&machine, returning, operands[index])) ? ran : ran_t::refused;
                     }
+                    _release_frame(&machine, returning);
                     machine.frames.count--;
                     machine.values.count = returning.base;
                     machine.bindings.count = returning.bindings;
@@ -391,9 +687,24 @@ namespace pyco_script
                             if (ir::is_structure(type) && index < entry.signature.result_count - entry.signature.write_back_count)
                             {
                                 uint32_t first = places.data[structure_parameters + structure++];
+                                uint32_t written = outcome->results.count;
                                 for (uint32_t leaf = 0; leaf < ir::leaf_count(program, type) && kept; leaf++)
                                 {
                                     kept = core::push(&outcome->results, machine.leaves.data[first + leaf]);
+                                }
+                                // Each string's bytes into the outcome's text, its leaf their place there.
+                                core::view_t<const uint32_t> strings = _strings_of(&machine, type);
+                                for (uint32_t string = 0; string < strings.count && kept; string++)
+                                {
+                                    uint64_t *leaf = &outcome->results.data[written + strings.data[string]];
+                                    uint32_t length = _length(*leaf);
+                                    uint32_t offset = outcome->text.count;
+                                    kept = core::resize(&outcome->text, offset + length);
+                                    if (kept && length > 0)
+                                    {
+                                        memcpy(outcome->text.data + offset, _bytes(*leaf), length);
+                                    }
+                                    *leaf = (uint64_t{offset} << 32) | length;
                                 }
                             }
                             else
@@ -423,25 +734,52 @@ namespace pyco_script
                     break;
                 case ir::form_t::copy:
                 {
+                    // The source's strings retained before the destination's are released, so `a = a` keeps them.
                     uint32_t to = _leaf(&machine, *frame, row, 0);
                     uint32_t from = _leaf(&machine, *frame, row, 1);
-                    uint32_t count = ir::leaf_count(program, _access_type(&machine, *frame, row, 0));
-                    memmove(machine.leaves.data + to, machine.leaves.data + from, sizeof(uint64_t) * count);
+                    ir::type_t type = _access_type(&machine, *frame, row, 0);
+                    _retain_all(&machine, type, machine.leaves.data + from);
+                    _release_all(&machine, type, machine.leaves.data + to);
+                    memmove(machine.leaves.data + to, machine.leaves.data + from, sizeof(uint64_t) * ir::leaf_count(program, type));
+                    break;
+                }
+                case ir::form_t::move:
+                {
+                    // The source's leaves to the destination, and the source zero, so no count changes.
+                    uint32_t to = _leaf(&machine, *frame, row, 0);
+                    uint32_t from = _leaf(&machine, *frame, row, 1);
+                    ir::type_t type = _access_type(&machine, *frame, row, 0);
+                    if (to != from)
+                    {
+                        _release_all(&machine, type, machine.leaves.data + to);
+                        memmove(machine.leaves.data + to, machine.leaves.data + from, sizeof(uint64_t) * ir::leaf_count(program, type));
+                        memset(machine.leaves.data + from, 0, sizeof(uint64_t) * ir::leaf_count(program, type));
+                    }
                     break;
                 }
                 case ir::form_t::copy_constant:
                 {
+                    // A string's leaf in a constant is its index among the program's strings.
                     const ir::structure_constant_t &constant = program->constants.data[row.immediate];
                     uint32_t to = _leaf(&machine, *frame, row, 0);
                     uint32_t count = ir::leaf_count(program, constant.type);
+                    _release_all(&machine, constant.type, machine.leaves.data + to);
                     memmove(machine.leaves.data + to, program->leaves.data + constant.first_leaf, sizeof(uint64_t) * count);
+                    core::view_t<const uint32_t> strings = _strings_of(&machine, constant.type);
+                    for (uint32_t index = 0; index < strings.count; index++)
+                    {
+                        uint64_t *leaf = &machine.leaves.data[to + strings.data[index]];
+                        *leaf = *leaf < machine.pool.count ? machine.pool.data[*leaf] : 0;
+                    }
                     break;
                 }
                 case ir::form_t::zero:
                 {
-                    // Every scalar's zero is its canonical bits 0: false, 0 and +0.0.
+                    // Every scalar's zero is its canonical bits 0: false, 0 and +0.0, and a string's "".
                     uint32_t to = _leaf(&machine, *frame, row, 0);
-                    memset(machine.leaves.data + to, 0, sizeof(uint64_t) * ir::leaf_count(program, _access_type(&machine, *frame, row, 0)));
+                    ir::type_t type = _access_type(&machine, *frame, row, 0);
+                    _release_all(&machine, type, machine.leaves.data + to);
+                    memset(machine.leaves.data + to, 0, sizeof(uint64_t) * ir::leaf_count(program, type));
                     break;
                 }
                 case ir::form_t::make_case:
@@ -451,6 +789,11 @@ namespace pyco_script
                     uint32_t to = _leaf(&machine, *frame, row, 0);
                     ir::type_t type = _access_type(&machine, *frame, row, 0);
                     const ir::structure_t &enumeration = ir::structure(program, type);
+                    if (row.access_count == 2)
+                    {
+                        _retain_all(&machine, _access_type(&machine, *frame, row, 1), machine.leaves.data + _leaf(&machine, *frame, row, 1));
+                    }
+                    _release_all(&machine, type, machine.leaves.data + to);
                     if (enumeration.kind == ir::structure_kind_t::optional)
                     {
                         uint32_t value = to + program->field_leaves.data[enumeration.first_field + ir::OPTIONAL_PAYLOAD];
@@ -473,7 +816,13 @@ namespace pyco_script
                     uint32_t to = _leaf(&machine, *frame, row, 0);
                     uint32_t from = _leaf(&machine, *frame, row, 1);
                     const ir::structure_t &enumeration = ir::structure(program, _access_type(&machine, *frame, row, 1));
-                    uint32_t count = ir::leaf_count(program, _access_type(&machine, *frame, row, 0));
+                    ir::type_t payload = _access_type(&machine, *frame, row, 0);
+                    uint32_t count = ir::leaf_count(program, payload);
+                    if (machine.leaves.data[from] == row.immediate)
+                    {
+                        _retain_all(&machine, payload, machine.leaves.data + from + program->field_leaves.data[enumeration.first_field + 1 + row.immediate]);
+                    }
+                    _release_all(&machine, payload, machine.leaves.data + to);
                     if (machine.leaves.data[from] == row.immediate)
                     {
                         memmove(machine.leaves.data + to, machine.leaves.data + from + program->field_leaves.data[enumeration.first_field + 1 + row.immediate], sizeof(uint64_t) * count);
@@ -488,6 +837,14 @@ namespace pyco_script
                 {
                     uint32_t left = _leaf(&machine, *frame, row, 0);
                     uint32_t right = _leaf(&machine, *frame, row, 1);
+                    if (row.opcode != ir::opcode_t::equal_structures && row.opcode != ir::opcode_t::not_equal_structures)
+                    {
+                        // A string ordering, by bytes.
+                        int32_t order = _order(machine.leaves.data[left], machine.leaves.data[right]);
+                        bool holds = row.opcode == ir::opcode_t::string_less ? order < 0 : row.opcode == ir::opcode_t::string_less_equal ? order <= 0 : row.opcode == ir::opcode_t::string_greater ? order > 0 : order >= 0;
+                        machine.values.data[frame->base + row.first_result] = holds ? 1 : 0;
+                        break;
+                    }
                     bool equal = true;
                     if (!_equal_records(program, _access_type(&machine, *frame, row, 0), machine.leaves.data + left, machine.leaves.data + right, allocator, &equal))
                     {
@@ -495,6 +852,46 @@ namespace pyco_script
                         break;
                     }
                     machine.values.data[frame->base + row.first_result] = (equal == (row.opcode == ir::opcode_t::equal_structures)) ? 1 : 0;
+                    break;
+                }
+                case ir::form_t::append:
+                case ir::form_t::join:
+                case ir::form_t::slice:
+                    ran = _string_operation(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
+                case ir::form_t::measure:
+                    machine.values.data[frame->base + row.first_result] = _length(machine.leaves.data[_leaf(&machine, *frame, row, 0)]);
+                    break;
+                case ir::form_t::byte:
+                {
+                    uint64_t leaf = machine.leaves.data[_leaf(&machine, *frame, row, 0)];
+                    int64_t offset = static_cast<int32_t>(_read(&machine, *frame, operands[0]));
+                    if (offset < 0 || offset >= _length(leaf))
+                    {
+                        _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                        break;
+                    }
+                    machine.values.data[frame->base + row.first_result] = _bytes(leaf)[offset];
+                    break;
+                }
+                case ir::form_t::decode:
+                {
+                    // The code point at a character's first byte, or the next one's offset.
+                    uint64_t leaf = machine.leaves.data[_leaf(&machine, *frame, row, 0)];
+                    int64_t offset = static_cast<int32_t>(_read(&machine, *frame, operands[0]));
+                    if (offset < 0 || offset >= _length(leaf))
+                    {
+                        _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                        break;
+                    }
+                    uint32_t code_point = 0;
+                    uint32_t taken = core::decode_utf8(reinterpret_cast<const char *>(_bytes(leaf)) + offset, _length(leaf) - static_cast<uint32_t>(offset), &code_point);
+                    if (taken == 0)
+                    {
+                        _trapped(outcome, ir::trap_t::string_boundary, row.range, frame->function);
+                        break;
+                    }
+                    machine.values.data[frame->base + row.first_result] = row.opcode == ir::opcode_t::string_decode ? code_point : static_cast<uint32_t>(offset) + taken;
                     break;
                 }
                 case ir::form_t::overflow:
@@ -524,6 +921,29 @@ namespace pyco_script
                 }
                 }
             }
+            // What a trap or a refusal left: every frame's own strings, then the host's places', then the program's.
+            while (machine.frames.count > 0)
+            {
+                _release_frame(&machine, machine.frames.data[--machine.frames.count]);
+            }
+            for (uint32_t index = 0, place = 0; index < entry.signature.parameter_count + entry.signature.result_count && place < places.count; index++)
+            {
+                if (ir::is_structure(signature_types[index]) && index < entry.signature.parameter_count + entry.signature.result_count - entry.signature.write_back_count)
+                {
+                    _release_all(&machine, signature_types[index], machine.leaves.data + places.data[place++]);
+                }
+            }
+            for (uint32_t index = 0; index < machine.pool.count; index++)
+            {
+                if (machine.pool.data[index] != 0)
+                {
+                    core::free(allocator, _string(machine.pool.data[index]), sizeof(_string_t) + _string(machine.pool.data[index])->capacity, alignof(_string_t));
+                }
+            }
+            core::destroy(&machine.pool);
+            core::destroy(&machine.string_first);
+            core::destroy(&machine.string_count);
+            core::destroy(&machine.string_leaves);
             core::destroy(&machine.frames);
             core::destroy(&machine.values);
             core::destroy(&machine.moved);
@@ -537,6 +957,7 @@ namespace pyco_script
         {
             core::destroy(&outcome->results);
             core::destroy(&outcome->types);
+            core::destroy(&outcome->text);
         }
 
         static bool _differs(core::string_builder_t *difference, const char *what, uint64_t first, uint64_t second)
@@ -587,6 +1008,12 @@ namespace pyco_script
                     PYCO_SCRIPT_UNUSED(_differs(difference, "a result's bits are", first->results.data[index], second->results.data[index]));
                     return false;
                 }
+            }
+            // The strings' bytes, each at its place, which the bits above held alike.
+            if (first->text.count != second->text.count || (first->text.count > 0 && memcmp(first->text.data, second->text.data, first->text.count) != 0))
+            {
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("a string result's bytes differ")));
+                return false;
             }
             if (first->steps != second->steps)
             {

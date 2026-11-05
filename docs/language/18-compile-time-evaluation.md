@@ -203,8 +203,39 @@ main :: function() ([]int, []int) {
 
 ## Traps and limits
 
-- **A trap is an error.** A compile-time call that traps is an error at the constant (E1802). It names the trap, and
-  labels each call on the stack where it happened, so the author sees where in the function it went wrong.
+- **A trap is an error.** A compile-time call or slice that traps is an error at the constant (E1802). It names the
+  trap, and a call's labels each call on the stack where it happened, so the author sees where in the function it went
+  wrong.
+
+```pyco
+NAME :: "héllo"
+SHORT :: NAME[0 ..< 3]
+ALL :: NAME[0 ..= 5]
+NONE :: NAME[6 ..< 6]
+
+main :: function() (string, string, string) {
+    return SHORT, ALL, NONE
+}
+# expect: "hé", "héllo", ""
+```
+
+```pyco
+NAME :: "héllo"
+CUT :: NAME[0 ..< 2]   # expect error E1802 at "NAME[0 ..< 2]"
+
+main :: function() string {
+    return CUT
+}
+```
+
+```pyco
+NAME :: "héllo"
+PAST :: NAME[0 ..< 7]   # expect error E1802 at "NAME[0 ..< 7]"
+
+main :: function() string {
+    return PAST
+}
+```
 - **Compile-time evaluation has limits of its own, fixed by the language version.** They are the same for every host
   and every machine, and no host can change them, since whether a program compiles must not depend on where it is
   compiled. Depth and steps are counted as the source writes the program, as at run time

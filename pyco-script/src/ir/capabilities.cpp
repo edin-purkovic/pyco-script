@@ -21,7 +21,7 @@ namespace pyco_script
 {
     namespace ir
     {
-        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums"};
+        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums", "strings"};
 
         core::string_view_t capability_name(uint32_t capability)
         {
@@ -35,9 +35,10 @@ namespace pyco_script
             return core::text("?");
         }
 
-        // The traps that are 03's, 04's and 08's, and those of the limits a host sets on a call: V14's counts and its
-        // room.
-        constexpr uint32_t _TRAPS = TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO | TRAP_SHIFT_OUT_OF_RANGE | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED;
+        // The traps that are 03's, 04's, 08's and 10's, and those of the limits a host sets on a call: V14's counts and
+        // its room, a string's `out_of_memory` among them (005/05 R1).
+        constexpr uint32_t _TRAPS = TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO | TRAP_SHIFT_OUT_OF_RANGE | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED |
+                                    TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY;
         constexpr uint32_t _COUNTS = TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY;
 
         struct _check_t
@@ -212,7 +213,7 @@ namespace pyco_script
         }
 
         // A struct's, and an enum's with payloads or a case's payload's too (005/03 R9). An optional, and its payload,
-        // is a struct's alone (005/04 R5).
+        // is a struct's alone (005/04 R5). A string, and any struct that holds one, is a string's too (005/05).
         static uint32_t _type_capabilities(const program_t *program, type_t type)
         {
             if (is_structure(type))
@@ -221,8 +222,8 @@ namespace pyco_script
                 // An optional's rows, itself and its `some` payload just before it, are no enum's; a result's are (R5).
                 uint32_t index = type._value - TYPE_COUNT;
                 bool some = row && row->kind == structure_kind_t::payload && index + 1 < program->structures.count && program->structures.data[index + 1].kind == structure_kind_t::optional;
-                bool enumeration = row && row->kind != structure_kind_t::structure && row->kind != structure_kind_t::optional && !some;
-                return CAPABILITY_STRUCTURES | (enumeration ? CAPABILITY_ENUMERATIONS : 0);
+                bool enumeration = row && row->kind != structure_kind_t::structure && row->kind != structure_kind_t::optional && row->kind != structure_kind_t::string && !some;
+                return CAPABILITY_STRUCTURES | (enumeration ? CAPABILITY_ENUMERATIONS : 0) | (row && row->strings ? CAPABILITY_STRINGS : 0);
             }
             if (same(type, TYPE_INT64) || same(type, TYPE_UINT64))
             {

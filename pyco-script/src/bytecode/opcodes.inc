@@ -394,6 +394,22 @@ PYCO_SCRIPT_OPCODE(not_equal_records, memory_compare, extended, boolean, address
 // enum's, the other the payload's, and each writes its `a` whole.
 PYCO_SCRIPT_OPCODE(make_case, memory_case, extended, none, address, 0, none, none, none, "a's enum = the payload's case, its tag that case, its payload b's slot, the rest of its union zero")
 PYCO_SCRIPT_OPCODE(unpack_case, memory_case, extended, none, address, 0, none, none, none, "a's payload = b's enum's payload when its tag is the payload's case, else zeros")
+// Strings (plans/005-data 05 R1 to R6, R20, R21). Each reference is a string's, a record of kind `string`: a word that
+// points at a counted header and its bytes, or 0 for "". A write retains what it writes before it releases what it
+// overwrites, so `a = a` keeps its string; an append grows `a`'s own bytes in place when it holds the only count,
+// doubling, and anything else makes a new string; every string made is valid UTF-8 below 2^31 bytes, and reaching that
+// bound, or the allocator's refusal, traps with `out_of_memory`. A slice's offsets are in range when 0 <= first <=
+// end <= length, its end one past `last` for `..=`, and each falls at a character's boundary. `move` takes any record,
+// counted or not: its counts move with its bytes, and its source is left zero.
+PYCO_SCRIPT_OPCODE(string_append, string_pair, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, "a's string = a's string then b's")
+PYCO_SCRIPT_OPCODE(string_join, string_join, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, "a's string = b's string then c's")
+PYCO_SCRIPT_OPCODE(string_compare, string_compare, extended, boolean, address, 0, none, none, none, "a = b's string against c's in byte order, by the condition")
+PYCO_SCRIPT_OPCODE(string_length, string_measure, extended, int32, address, 0, none, none, none, "a = b's string's length in bytes")
+PYCO_SCRIPT_OPCODE(string_byte, string_at, extended, uint8, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "a = the byte at offset c of b's string, trapping outside it")
+PYCO_SCRIPT_OPCODE(string_slice, string_slice, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY | TRAP_OUT_OF_MEMORY, none, none, none, "a's string = b's bytes between the offsets, trapping outside it or inside a character")
+PYCO_SCRIPT_OPCODE(string_decode, string_at, extended, int32, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY, none, none, none, "a = the code point at offset c of b's string, trapping outside it or inside a character")
+PYCO_SCRIPT_OPCODE(string_next, string_at, extended, int32, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY, none, none, none, "a = the offset after the character at offset c of b's string, trapping as string_decode does")
+PYCO_SCRIPT_OPCODE(move_record, memory_copy, extended, none, address, 0, none, none, none, "a's slot = b's slot, the record's bytes, and b's slot zeros, its counts moved")
 // A reference to a field of a reference's record (plans/005-data 01 R22, R22a): the field the offset begins, the
 // shallowest record there, its reference mutable only when b's is. It keeps b's slot, so the slot's written bit and its
 // dominance are as they were, and writing the field needs the slot written.

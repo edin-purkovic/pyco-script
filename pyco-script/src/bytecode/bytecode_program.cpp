@@ -7,7 +7,7 @@
 // slots; the code, 32-bit words; the jump tables' directory and the tables; the names' bytes; the callable functions
 // by name, for `find`; the debug entries, empty without debug info; the modes and the debug info's paths; and the
 // records, each with its kind, their fields, the functions' slots and the struct constants (plans/005-data 01 R17,
-// 03 R9).
+// 03 R9), and the strings (05 R1).
 
 #include "block.h"
 
@@ -58,6 +58,8 @@ namespace pyco_script
                 .entries = {.data = _section<debug_entry_t>(program, _section_t::debug) + record.debug_first, .count = record.debug_count},
                 .slots = {.data = _section<slot_t>(program, _section_t::slots) + record.slots_first, .count = record.slots_count},
                 .memory_size = record.memory_size,
+                .counted_first = record.counted_first,
+                .counted_count = record.counted_count,
             };
         }
 
@@ -88,6 +90,18 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(index < memory_constant_count(program), "a struct constant of the program");
             const uint32_t *entry = _section<uint32_t>(program, _section_t::memory_constants) + 3 * index;
             return {.record = entry[0], .bytes = {.data = _section<uint8_t>(program, _section_t::memory_bytes) + entry[1], .count = entry[2]}};
+        }
+
+        uint32_t string_count(const program_t *program)
+        {
+            return _words(program, _section_t::string_directory);
+        }
+
+        const string_header_t *string(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < string_count(program), "a string of the program");
+            uint32_t offset = _section<uint32_t>(program, _section_t::string_directory)[index];
+            return reinterpret_cast<const string_header_t *>(_section<uint8_t>(program, _section_t::strings) + offset);
         }
 
         table_t table(const program_t *program, uint32_t function, uint32_t index)
@@ -272,6 +286,8 @@ namespace pyco_script
                 .slots_first = builder->slots.count,
                 .slots_count = 0,
                 .memory_size = 0,
+                .counted_first = 0,
+                .counted_count = 0,
             };
             bool kept = true;
             for (uint32_t index = 0; index < name.length && kept; index++)
@@ -490,7 +506,85 @@ namespace pyco_script
             return true;
         }
 
-        built_t end_function(builder_t *builder, uint32_t frame_size, uint32_t memory_size)
+        builder_t make_builder(const allocator_t *allocator, bool debug, const source::registry_t *registry, uint32_t function_words_maximum, uint64_t program_bytes_maximum, uint64_t map_seed)
+        {
+            return {.allocator = allocator,
+                    .debug = debug,
+                    .registry = registry,
+                    .function_words_maximum = function_words_maximum,
+                    .program_bytes_maximum = program_bytes_maximum,
+                    .functions = {.allocator = allocator},
+                    .types = {.allocator = allocator},
+                    .modes = {.allocator = allocator},
+                    .constants = {.allocator = allocator},
+                    .code = {.allocator = allocator},
+                    .table_directory = {.allocator = allocator},
+                    .tables = {.allocator = allocator},
+                    .names = {.allocator = allocator},
+                    .entries = {.allocator = allocator},
+                    .callable = {.allocator = allocator},
+                    .records = {.allocator = allocator},
+                    .record_fields = {.allocator = allocator},
+                    .slots = {.allocator = allocator},
+                    .memory_constants = {.allocator = allocator},
+                    .memory_bytes = {.allocator = allocator},
+                    .string_directory = {.allocator = allocator},
+                    .strings = {.allocator = allocator},
+                    ._pool = {.allocator = allocator, .seed = map_seed},
+                    ._memory_pool = {.allocator = allocator, .seed = map_seed},
+                    ._string_pool = {.allocator = allocator, .seed = map_seed},
+                    ._open = false};
+        }
+
+        bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index)
+        {
+            PYCO_SCRIPT_ASSERT(bytes.length <= STRING_BYTES_MAXIMUM && core::valid_utf8_length(bytes.data, bytes.length) == bytes.length, "a program's string is valid UTF-8 within its bound");
+            uint64_t key = _memory_key(UINT32_MAX, {.data = reinterpret_cast<const uint8_t *>(bytes.data), .count = bytes.length});
+            uint32_t count = builder->string_directory.count;
+            if (const uint32_t *found = core::find(&builder->_string_pool, key))
+            {
+                // The same hash: the same string when its bytes are, else a string of its own.
+                const string_header_t *held = reinterpret_cast<const string_header_t *>(builder->strings.data + builder->string_directory.data[*found]);
+                if (held->length == bytes.length && (bytes.length == 0 || memcmp(held + 1, bytes.data, bytes.length) == 0))
+                {
+                    *index = *found;
+                    return true;
+                }
+            }
+            uint32_t before = builder->strings.count;
+            uint32_t first = (before + 7) & ~7u;
+            const string_header_t header = {.count = STRING_PROGRAMS, .length = bytes.length, .capacity = bytes.length};
+            uint8_t written[sizeof(header)];
+            memcpy(written, &header, sizeof(header));
+            bool kept = true;
+            while (builder->strings.count < first && kept)
+            {
+                kept = core::push(&builder->strings, uint8_t{0});
+            }
+            for (uint32_t byte = 0; byte < sizeof(header) && kept; byte++)
+            {
+                kept = core::push(&builder->strings, written[byte]);
+            }
+            for (uint32_t byte = 0; byte < bytes.length && kept; byte++)
+            {
+                kept = core::push(&builder->strings, static_cast<uint8_t>(bytes.data[byte]));
+            }
+            kept = kept && core::push(&builder->string_directory, first);
+            if (kept && !core::find(&builder->_string_pool, key))
+            {
+                kept = core::insert(&builder->_string_pool, key, count);
+            }
+            if (!kept)
+            {
+                builder->strings.count = before;
+                builder->string_directory.count = count;
+                return false;
+            }
+            *index = count;
+            return true;
+        }
+
+        built_t end_function(builder_t *builder, uint32_t frame_size, uint32_t memory_size, uint32_t counted_first, uint32_t counted_count)
         {
             _function_record_t *record = _open(builder);
             if (frame_size > FRAME_REGISTERS_MAXIMUM || memory_size > MEMORY_BYTES_MAXIMUM)
@@ -499,6 +593,8 @@ namespace pyco_script
             }
             record->frame_size = frame_size;
             record->memory_size = memory_size;
+            record->counted_first = counted_first;
+            record->counted_count = counted_count;
             builder->_open = false;
             return built_t::kept;
         }
@@ -632,6 +728,8 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->slots.count) * sizeof(slot_t),
                 static_cast<uint64_t>(builder->memory_constants.count) * sizeof(uint32_t),
                 builder->memory_bytes.count,
+                static_cast<uint64_t>(builder->string_directory.count) * sizeof(uint32_t),
+                builder->strings.count,
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
@@ -680,6 +778,8 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::slots)], builder->slots.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::memory_constants)], builder->memory_constants.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::memory_bytes)], builder->memory_bytes.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::string_directory)], builder->string_directory.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::strings)], builder->strings.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -704,8 +804,11 @@ namespace pyco_script
             core::destroy(&builder->slots);
             core::destroy(&builder->memory_constants);
             core::destroy(&builder->memory_bytes);
+            core::destroy(&builder->string_directory);
+            core::destroy(&builder->strings);
             core::destroy(&builder->_pool);
             core::destroy(&builder->_memory_pool);
+            core::destroy(&builder->_string_pool);
             builder->_open = false;
         }
     } // namespace bytecode

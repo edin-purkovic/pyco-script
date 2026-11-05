@@ -270,6 +270,8 @@ namespace pyco_script
             core::array_t<uint32_t> frame_next;     // a free frame slot's next in its record's free list
             core::array_t<uint32_t> free_head;      // each record's free list
             core::array_t<uint32_t> entry_values;   // the value each parameter register holds at the entry
+            uint32_t counted_first; // the frame slots that hold strings, side by side from here (plans/005-data 05 R19)
+            uint32_t counted_count;
             bool slots_past; // more slots than SLOTS_MAXIMUM (E9917)
             bool memory_past; // a frame's memory past MEMORY_BYTES_MAXIMUM (E9916)
 

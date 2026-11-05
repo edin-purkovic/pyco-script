@@ -122,7 +122,8 @@ namespace pyco_script
                                                        "match statements", "match ranges", "matches by whole ranges", "alternatives", "is tests", "enums with payloads", "case values", "bindings",
                                                        "optional values", "nested optionals", "fallbacks", "optional steps", "mutable optional steps", "musts", "optional comparisons",
                                                        "if bindings", "guards", "optional locals", "try functions", "try calls", "result functions", "result values",
-                                                       "result bindings"};
+                                                       "result bindings", "string locals", "string joins", "string appends", "string slices", "string reads",
+                                                       "string comparisons", "string loops"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -414,9 +415,13 @@ namespace pyco_script
             return choices[_below(state, count)];
         }
 
+        // A string local's type (005/05): past every struct's, which no draw of a value's type gives, so strings live
+        // in their own productions alone.
+        constexpr type_t _STRING = {ir::TYPE_COUNT + 255};
+
         static bool _is_structure(type_t type)
         {
-            return type._value >= ir::TYPE_COUNT;
+            return type._value >= ir::TYPE_COUNT && type._value != _STRING._value;
         }
 
         static const _structure_t &_structure_of(const _state_t *state, type_t type)
@@ -470,6 +475,11 @@ namespace pyco_script
 
         static void _write_type(_state_t *state, type_t type)
         {
+            if (ir::same(type, _STRING))
+            {
+                _write(state, "string");
+                return;
+            }
             if (_is_structure(type))
             {
                 _write_name(state, "s_", _structure_of(state, type).number);
@@ -489,6 +499,11 @@ namespace pyco_script
         // A value declared, in the census: a scalar by its type, a struct as a struct value.
         static void _count_type(_state_t *state, type_t type)
         {
+            if (ir::same(type, _STRING))
+            {
+                state->program->constructs[static_cast<uint32_t>(construct_t::string_local)]++;
+                return;
+            }
             if (_is_structure(type))
             {
                 state->program->constructs[static_cast<uint32_t>(construct_t::structure_value)]++;
@@ -2192,6 +2207,199 @@ namespace pyco_script
             return true;
         }
 
+        // ---- strings (plans/005-data 05) ---------------------------------------------------------------------------
+
+        // Whether strings may be written where the generator is: anywhere but a twin, whose side programs hold none.
+        static bool _strings_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_STRINGS) && state->twin == _twin_mode_t::none;
+        }
+
+        // The literals a string expression draws: empty, ASCII, and characters of two and three bytes.
+        static const char *const _TEXTS[] = {"\"\"", "\"a\"", "\"xyz\"", "\"\xc3\xa9\"", "\"a\xe2\x82\xac\x62\"", "\"h\xc3\xa9llo\""};
+
+        static void _string_literal(_state_t *state)
+        {
+            _write(state, _TEXTS[_below(state, PYCO_SCRIPT_COUNT_OF(_TEXTS))]);
+        }
+
+        // A string: a literal, a string local, one joined with a literal on either side, or a slice of one, its whole
+        // or empty at its start; true when it reads a local. Never two locals joined, so no string grows but by a
+        // literal.
+        static bool _string_expression(_state_t *state)
+        {
+            _variable_t variable = {};
+            if (!_pick_variable(state, _STRING, false, &variable) || _below(state, 4) == 0)
+            {
+                _string_literal(state);
+                return false;
+            }
+            uint32_t pick = _below(state, 4);
+            if (pick == 0)
+            {
+                _write_name(state, "v_", variable.number);
+            }
+            else if (pick == 1)
+            {
+                bool first = _below(state, 2) == 0;
+                _write(state, "(");
+                if (first)
+                {
+                    _write_name(state, "v_", variable.number);
+                    _write(state, " + ");
+                    _string_literal(state);
+                }
+                else
+                {
+                    _string_literal(state);
+                    _write(state, " + ");
+                    _write_name(state, "v_", variable.number);
+                }
+                _write(state, ")");
+                _count(state, construct_t::string_join);
+            }
+            else
+            {
+                // `v[0 ..< v.length()]`, or `v[0 ..< 0]`, at offsets every string has.
+                _write_name(state, "v_", variable.number);
+                _write(state, "[0 ..< ");
+                if (pick == 2)
+                {
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".length()");
+                }
+                else
+                {
+                    _write(state, "0");
+                }
+                _write(state, "]");
+                _count(state, construct_t::string_slice);
+            }
+            return true;
+        }
+
+        // An `int` or a `bool` read from strings: a length, a byte guarded by the length, or one planted past it or a
+        // slice planted inside a character; or two strings ordered or compared. True when it reads a local.
+        static bool _string_value(_state_t *state, type_t type)
+        {
+            uint32_t first = _here(state);
+            bool varying = false;
+            if (ir::same(type, ir::TYPE_BOOL))
+            {
+                static const char *const ORDERS[] = {" < ", " <= ", " == ", " != ", " > ", " >= "};
+                _write(state, "(");
+                varying = _string_expression(state);
+                _write(state, ORDERS[_below(state, PYCO_SCRIPT_COUNT_OF(ORDERS))]);
+                varying = _string_expression(state) || varying;
+                _write(state, ")");
+                _count(state, construct_t::string_comparison);
+                _record(state, first, range_kind_t::expression, type);
+                return varying;
+            }
+            _variable_t variable = {};
+            bool held = _pick_variable(state, _STRING, false, &variable);
+            uint32_t pick = _below(state, 3);
+            bool planted = _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand);
+            if (planted && held)
+            {
+                // Past the string, or ending inside "é"'s two bytes.
+                if (_below(state, 2) == 0)
+                {
+                    _write(state, "int(");
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".byte(");
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".length()))");
+                    state->program->planted[static_cast<uint32_t>(trap_t::index_out_of_bounds)]++;
+                }
+                else
+                {
+                    _write(state, "(\"\xc3\xa9\")[0 ..< 1].length()");
+                    state->program->planted[static_cast<uint32_t>(trap_t::string_boundary)]++;
+                }
+                varying = true;
+            }
+            else if (pick < 2 || !held)
+            {
+                _write(state, "(");
+                varying = _string_expression(state);
+                _write(state, ").length()");
+            }
+            else
+            {
+                _write(state, "(if ");
+                _write_name(state, "v_", variable.number);
+                _write(state, ".length() > 0 then int(");
+                _write_name(state, "v_", variable.number);
+                _write(state, ".byte(0)) else 0)");
+                varying = true;
+            }
+            _count(state, construct_t::string_read);
+            _record(state, first, range_kind_t::expression, type);
+            return varying;
+        }
+
+        static void _loop_body(_state_t *state, uint32_t depth, uint32_t label, uint32_t counter, uint32_t bound);
+        static uint32_t _label(_state_t *state);
+
+        // A string's statement: a local declared, a literal appended, a local assigned a string, or, not too deep, its
+        // characters walked by `for`, with their offsets at a rate, the body a loop's.
+        static void _string_statement(_state_t *state, uint32_t depth)
+        {
+            _variable_t variable = {};
+            bool held = _pick_variable(state, _STRING, true, &variable);
+            uint32_t pick = held ? _below(state, 4) : 0;
+            bool deep = depth >= state->options.statement_depth || _spent(state);
+            if (pick == 3 && (deep || !_has(state, FEATURE_LOOPS) || state->in_defer))
+            {
+                pick = 1;
+            }
+            if (pick == 0)
+            {
+                // Declared after its value, which may not read it.
+                uint32_t number = state->next_name + 1;
+                _write_name(state, "v_", number);
+                _write(state, " := ");
+                state->next_name++;
+                _string_expression(state);
+                _declare_as(state, number, _STRING);
+                return;
+            }
+            if (pick == 1)
+            {
+                _write_name(state, "v_", variable.number);
+                _write(state, " += ");
+                _string_literal(state);
+                _count(state, construct_t::string_append);
+                return;
+            }
+            if (pick == 2)
+            {
+                _write_name(state, "v_", variable.number);
+                _write(state, " = ");
+                _string_expression(state);
+                return;
+            }
+            _variable_t walked = {};
+            PYCO_SCRIPT_UNUSED(_pick_variable(state, _STRING, false, &walked));
+            uint32_t label = _label(state);
+            uint32_t marked = state->scope.count;
+            bool offsets = _below(state, 3) == 0;
+            _write(state, "for ");
+            if (offsets)
+            {
+                _write_name(state, "v_", _declare(state, ir::TYPE_INT32, false));
+                _write(state, ", ");
+            }
+            _write_name(state, "v_", _declare(state, ir::TYPE_INT32, false));
+            _write(state, " in ");
+            _write_name(state, "v_", walked.number);
+            _write(state, " ");
+            _count(state, construct_t::string_loop);
+            _loop_body(state, depth, label, 0, 0);
+            state->scope.count = marked;
+        }
+
         static bool _expression(_state_t *state, type_t type, uint32_t depth)
         {
             if (_is_structure(type))
@@ -2214,6 +2422,11 @@ namespace pyco_script
             if (_results_here(state) && depth > 0 && !_spent(state) && (ir::same(type, state->result_type) || ir::same(type, ir::TYPE_BOOL)) && _below(state, 12) == 0)
             {
                 return _result_value(state, type, depth);
+            }
+            // A string's `int` or `bool`, one time in ten (005/05).
+            if (_strings_here(state) && depth > 0 && !_spent(state) && (ir::same(type, ir::TYPE_INT32) || ir::same(type, ir::TYPE_BOOL)) && _below(state, 10) == 0)
+            {
+                return _string_value(state, type);
             }
             // A distinct value converted back to its base, one time in ten, or two of one compared for a `bool`, where
             // the root's distinct types may be written (02 R9). The whole is recorded as an expression of `type`, which
@@ -3298,9 +3511,16 @@ namespace pyco_script
         {
             _write_indent(state);
             uint32_t first = _here(state);
-            uint32_t pick = _below(state, 20);
+            // A string's statement one time in twelve, where they may be written (005/05): a draw of its own, made only
+            // then, so a program without the feature draws as before.
+            bool strings = _strings_here(state) && _below(state, 12) == 0;
+            uint32_t pick = strings ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
-            if (pick < 5 || state->scope.count == 0)
+            if (strings)
+            {
+                _string_statement(state, depth);
+            }
+            else if (pick < 5 || state->scope.count == 0)
             {
                 _declaration(state, depth);
             }

@@ -32,22 +32,7 @@ static ir::verified_t _checked(test::context_t *context, built_program_t *built,
     const allocator_t *allocator = context->allocator;
     const ir::program_t *ir = &built->ir;
     const ir::function_t *function = &ir->functions.data[index];
-    bytecode::builder_t builder = {.allocator = allocator,
-                                   .debug = false,
-                                   .function_words_maximum = 0,
-                                   .program_bytes_maximum = 0,
-                                   .functions = {.allocator = allocator},
-                                   .types = {.allocator = allocator},
-                                   .modes = {.allocator = allocator},
-                                   .constants = {.allocator = allocator},
-                                   .code = {.allocator = allocator},
-                                   .table_directory = {.allocator = allocator},
-                                   .tables = {.allocator = allocator},
-                                   .names = {.allocator = allocator},
-                                   .entries = {.allocator = allocator},
-                                   .callable = {.allocator = allocator},
-                                   ._pool = {.allocator = allocator},
-                                   ._open = false};
+    bytecode::builder_t builder = bytecode::make_builder(allocator, false, nullptr, 0, 0, 0);
     bytecode::type_t types[2 * bytecode::PARAMETERS_MAXIMUM] = {};
     uint32_t parameters = function->signature.parameter_count;
     uint32_t results = function->signature.result_count;

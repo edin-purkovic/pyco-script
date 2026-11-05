@@ -18,4 +18,7 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   keeping its defect and its verdict. That block, remade at version 3 by hand: each function's record given its three
   new words, zero (slots_first, slots_count, memory_size), the five new sections empty after `paths`, which stays
   five bytes, so a read past it still runs past the block. At version 4 (005/03-2: a record's third word, its kind)
-  its version byte alone changed, since its records section is empty.
+  its version byte alone changed, since its records section is empty. At version 5 (005/05-1: strings and each
+  function's counted slots) each function's record gained its two new words, zero (counted_first, counted_count), and
+  the two new sections, the strings' directory and bytes, are empty after `memory_bytes`, the block laid out again as
+  `lay_out_block` lays it out.

@@ -59,6 +59,7 @@ namespace pyco_script
             uint8_t *memory;     // its memory's first byte, aligned to 8; null for none
             uint32_t chunk;      // the memory stack's chunk in use before its memory was taken, given back at its return
             uint64_t used;       // and the bytes of that chunk then used
+            uint32_t counted;    // its function's counted slots (plans/005-data 05 R19), which its return releases
         };
 
         // A chunk of the frames' memory, and an entry of the record walk's stack (`==` field by field, R8, K3), which
@@ -139,6 +140,11 @@ namespace pyco_script
         // does. An allocation refused in the run, the register stack's, the frame records' or the frames' memory's
         // growth, traps with out_of_memory at the call that needed it, or at the entry.
         [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results);
+
+        // Releases the strings a struct area of `record` holds (plans/005-data 05 R3), and zeroes it: an entry's
+        // struct parameter's or result's area, which a run writes and its host owns, once it has read them, whether the
+        // run returned or trapped.
+        void release_area(const context_t *context, uint32_t record, uint8_t *area);
 
         // The word offset in its caller's code of the call that made the frame at `frame` of the last entry's, which a
         // trap leaves standing: NO_OFFSET for the entry's.

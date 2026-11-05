@@ -592,8 +592,51 @@ namespace pyco_script
         }
 
         // `+ - * / %` and `& | ^`, after 03's operand rules.
+        // `a + b` of two strings (10, 005/05): a string, every other operator E0302, and a string beside another type
+        // E0301; two constants joined, past 2^31 bytes E9920 (R1).
+        PYCO_SCRIPT_NOINLINE static _operand_t _joined(_checker_t *checker, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range)
+        {
+            if (same(left.operand.type, TYPE_ERROR) || same(right.operand.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            if (!same(left.operand.type, right.operand.type))
+            {
+                _different_types(checker, left, right, range);
+                return ERROR_OPERAND;
+            }
+            if (operation != _operator_t::add)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
+            if (left.operand.value._value == 0 || right.operand.value._value == 0)
+            {
+                return {.type = left.operand.type, .value = {0}};
+            }
+            core::string_view_t first = string_constant(checker->model, left.operand.value);
+            core::string_view_t second = string_constant(checker->model, right.operand.value);
+            if (!joined_string_fits(first.length, second.length))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e9920, range);
+                return ERROR_OPERAND;
+            }
+            core::string_builder_t *joined = _scratch(checker);
+            if (!core::append(joined, first) || !core::append(joined, second))
+            {
+                _refused(checker);
+                return ERROR_OPERAND;
+            }
+            value_t value = _string_value(checker, core::view(joined));
+            return value._value != 0 ? _operand_t{.type = left.operand.type, .value = value} : ERROR_OPERAND;
+        }
+
         PYCO_SCRIPT_NOINLINE static _operand_t _arithmetic(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t right, source::range_t range)
         {
+            if (is_string(&checker->model->types, left.operand.type) || is_string(&checker->model->types, right.operand.type))
+            {
+                return _joined(checker, operation, left, right, range);
+            }
             bool bitwise = operation == _operator_t::bit_and || operation == _operator_t::bit_or || operation == _operator_t::bit_xor;
             bool division = operation == _operator_t::divide || operation == _operator_t::remainder;
             if (same(left.operand.type, TYPE_BOOL) || same(right.operand.type, TYPE_BOOL))
@@ -987,6 +1030,11 @@ namespace pyco_script
                     }
                     continue;
                 }
+                if (is_string(&model->types, constant.type))
+                {
+                    equal = core::equal(string_constant(model, left), string_constant(model, right)); // by its bytes (005/05)
+                    continue;
+                }
                 if (!is_structure(&model->types, constant.type))
                 {
                     equal = _fold_comparison(constant.type, _operator_t::equal, constant.bits, model->constants.data[right._value].bits);
@@ -1104,6 +1152,46 @@ namespace pyco_script
                 }
                 bool alike = _equal_values(checker, left.operand.value, right.operand.value);
                 return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, alike == (operation == _operator_t::equal) ? 1 : 0)};
+            }
+            // A string by its bytes in order, which for UTF-8 is the code points' (10, 005/05), every order allowed;
+            // two constants folded by those bytes (R9).
+            if (is_string(&checker->model->types, left.operand.type))
+            {
+                if (left.operand.value._value == 0 || right.operand.value._value == 0)
+                {
+                    return {.type = TYPE_BOOL, .value = {0}};
+                }
+                core::string_view_t first_text = string_constant(checker->model, left.operand.value);
+                core::string_view_t second_text = string_constant(checker->model, right.operand.value);
+                size_t shorter = first_text.length < second_text.length ? first_text.length : second_text.length;
+                int order = shorter == 0 ? 0 : memcmp(first_text.data, second_text.data, shorter);
+                order = order != 0 ? order : (first_text.length < second_text.length ? -1 : (first_text.length > second_text.length ? 1 : 0));
+                bool result = false;
+                switch (operation)
+                {
+                case _operator_t::equal:
+                    result = order == 0;
+                    break;
+                case _operator_t::not_equal:
+                    result = order != 0;
+                    break;
+                case _operator_t::less:
+                    result = order < 0;
+                    break;
+                case _operator_t::less_equal:
+                    result = order <= 0;
+                    break;
+                case _operator_t::greater:
+                    result = order > 0;
+                    break;
+                case _operator_t::greater_equal:
+                    result = order >= 0;
+                    break;
+                default:
+                    PYCO_SCRIPT_ASSERT(false, "a comparison operator");
+                    break;
+                }
+                return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, result ? 1 : 0)};
             }
             // A distinct type compares as its representation, giving `bool` (16, 005/02 R4); an enum by `==` and `!=`
             // alone, by case (11, 005/03 R1), so as its integer, and one with payloads by case and then payload (R9).
@@ -1800,6 +1888,11 @@ namespace pyco_script
                 value_t value = _default_value(checker, type);
                 return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
             }
+            if (is_string(&checker->model->types, base) && count == 1)
+            {
+                // `string{}` is `""` (06, 005/05 AQ130); with values it is a type with no fields, below.
+                return {.type = type, .value = _default_value(checker, type)};
+            }
             if (!is_structure(&checker->model->types, base))
             {
                 // A scalar type's literal with values, `int { .x = 1 }`: a type with no fields, so a named value is
@@ -1879,8 +1972,14 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0404, range);
                 break;
             case syntax::node_kind_t::string:
+            {
+                // Its decoded bytes, valid UTF-8 by the lexer (01), a constant of the program's (005/05 R1).
+                const syntax::token_t &token = core::at(&context.tree->tokens.tokens, _node(context, node).first_token);
+                value_t value = _string_value(checker, core::at(&context.tree->tokens.strings, token.payload));
+                return value._value != 0 ? _operand_t{.type = TYPE_STRING, .value = value} : ERROR_OPERAND;
+            }
             case syntax::node_kind_t::interpolated_string:
-                _unsupported(checker, feature_t::strings, context.file, range);
+                _unsupported(checker, feature_t::strings, context.file, range); // 005/05-2's (R7, R16)
                 break;
             case syntax::node_kind_t::array_literal:
                 _unsupported(checker, feature_t::arrays, context.file, range);

@@ -40,6 +40,16 @@ static const char LOOP_HEADER_READ[] = "f_1 :: function(v_2 int32, v_3 float) fl
                                        "        assert(((int32(-11) % ((int32(0) & 7) | 1)) ^ (int32(-11) % ((int32(0) & 7) | 1))) == int32(0))\n        assert((wrapping_convert[int](v_4) ^ wrapping_convert[int](v_4)) == int32(0))\n    }\n"
                                        "    return float32(0.0), int64((((((((uint32(4294967295) & 15)) + (uint32(13) & 15)) / (((((uint32(12) | 16)) - (uint32(15) & 15)) & 7) | 1)) & 15)) + (uint32(0) & 15))), float(0.5)\n}\n";
 
+// Every container the bytecode builder fills (AQ128): records of a struct holding a string, of an enum whose case holds
+// one and of an optional of the struct, their slots, a struct constant with a string in it, and the strings' pool, with
+// each string row on the way.
+static const char CONTAINER_PATHS[] = "named :: struct { name string, count int }\nshape :: enum { circle(r int), label(text string), empty }\n"
+                                      "DEFAULT :: named { .name = \"ann\", .count = 2 }\n\n"
+                                      "main :: function() int {\n    a := DEFAULT\n    a.name += \"e\"\n    b := a.name + \"!\"\n    s := shape.label(b)\n    maybe := ?named{}\n    maybe = a\n"
+                                      "    total := 0\n    for character in b {\n        total += character\n    }\n    n := match s {\n        .label(text) => text.length()\n"
+                                      "        .circle(r) => r\n        .empty => 0\n    }\n    same := if a.name < b then 1 else 0\n"
+                                      "    return total + n + same + (maybe?.count ?? 0) + b[0 ..< 1].length() + int(b.byte(0))\n}\n";
+
 static bool _same_block(const bytecode::program_t *one, const bytecode::program_t *other)
 {
     return one->size == other->size && memcmp(one->block, other->block, one->size) == 0;
@@ -110,4 +120,40 @@ void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
 {
     PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH, "every path"));
     PYCO_SCRIPT_CHECK(context, _sweep(context, LOOP_HEADER_READ, "a loop's header read"));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, CONTAINER_PATHS, "every container of the builder"));
+    // AQ128: the growth point moved across the containers, so a refusal lands in each one's growth: 0 to 15 strings of
+    // the pool before a join's, and 0 to 15 records before a struct's that holds a string, with its constant.
+    bool clean = true;
+    for (uint32_t count = 0; count < 16 && clean; count++)
+    {
+        char text[4096] = "main :: function() int {\n    total := 0\n";
+        for (uint32_t index = 0; index < count; index++)
+        {
+            char line[64] = {};
+            snprintf(line, sizeof(line), "    total += \"x%u\".length()\n", index);
+            strcat(text, line);
+        }
+        strcat(text, "    word := \"ab\"\n    joined := word + word\n    return total + joined.length()\n}\n");
+        clean = _sweep(context, text, "strings before a join");
+    }
+    for (uint32_t count = 0; count < 16 && clean; count++)
+    {
+        char text[4096] = "";
+        for (uint32_t index = 0; index < count; index++)
+        {
+            char line[96] = {};
+            snprintf(line, sizeof(line), "r%u :: struct { x int }\n", index);
+            strcat(text, line);
+        }
+        strcat(text, "named :: struct { name string, count int }\nDEFAULT :: named { .name = \"ann\", .count = 2 }\n\nmain :: function() int {\n    total := 0\n");
+        for (uint32_t index = 0; index < count; index++)
+        {
+            char line[96] = {};
+            snprintf(line, sizeof(line), "    p%u := r%u { .x = total }\n    total += p%u.x\n", index, index, index);
+            strcat(text, line);
+        }
+        strcat(text, "    a := DEFAULT\n    a.name += \"e\"\n    return total + a.name.length() + a.count\n}\n");
+        clean = _sweep(context, text, "records before a string's");
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
 }

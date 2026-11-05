@@ -147,6 +147,17 @@ namespace pyco_script
             return core::at(&model->constants, value._value);
         }
 
+        bool joined_string_fits(uint64_t first, uint64_t second)
+        {
+            return first + second < (uint64_t{1} << 31);
+        }
+
+        core::string_view_t string_constant(const model_t *model, value_t value)
+        {
+            uint64_t bits = constant(model, value).bits;
+            return {.data = reinterpret_cast<const char *>(model->string_bytes.data) + (bits >> 32), .length = static_cast<uint32_t>(bits & 0xffffffffu)};
+        }
+
         value_t member(const model_t *model, value_t value, uint32_t index)
         {
             return core::at(&model->members, static_cast<uint32_t>(constant(model, value).bits) + index);
@@ -169,6 +180,7 @@ namespace pyco_script
             core::destroy(&model->symbols);
             core::destroy(&model->constants);
             core::destroy(&model->members);
+            core::destroy(&model->string_bytes);
             for (uint32_t file = 0; file < model->files.count; file++)
             {
                 file_model_t &side = core::at(&model->files, file);

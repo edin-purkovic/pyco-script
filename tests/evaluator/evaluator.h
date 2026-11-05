@@ -75,6 +75,9 @@ namespace pyco_script
             // one after another, each from its `area_leaf_first` entry on, which the differential holds to the IR's.
             core::array_t<uint64_t> area_leaves;
             core::array_t<uint32_t> area_leaf_first;
+            // A string in them, as the IR's interpreter gives one (plans/005-data 05): its bytes here, its leaf their
+            // first offset in the high 32 bits and its length in the low 32, each appended in leaf order.
+            core::array_t<uint8_t> text;
         };
 
         enum class mode_t : uint8_t

@@ -80,6 +80,8 @@ namespace pyco_script
             out_of_memory, // a call whose frame the host's allocator gives no room for (09 R2)
             none_unwrapped,    // `must` of an empty optional (08)
             failure_unwrapped, // `must` of a failed result (08)
+            index_out_of_bounds, // a string's `byte(i)` or slice outside it (10, plans/005-data 05)
+            string_boundary,     // a string's slice whose end falls inside a character's bytes (10)
         };
 
         constexpr uint32_t trap_bit(trap_t trap)
@@ -97,6 +99,8 @@ namespace pyco_script
         constexpr uint32_t TRAP_OUT_OF_MEMORY = trap_bit(trap_t::out_of_memory);
         constexpr uint32_t TRAP_NONE_UNWRAPPED = trap_bit(trap_t::none_unwrapped);
         constexpr uint32_t TRAP_FAILURE_UNWRAPPED = trap_bit(trap_t::failure_unwrapped);
+        constexpr uint32_t TRAP_INDEX_OUT_OF_BOUNDS = trap_bit(trap_t::index_out_of_bounds);
+        constexpr uint32_t TRAP_STRING_BOUNDARY = trap_bit(trap_t::string_boundary);
 
         core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
         // The trap core's evaluator reports, as the IR names it.
@@ -141,6 +145,16 @@ namespace pyco_script
                            // too, as bytecode's row names the case by it (005/03 R9, C6); the immediate is the case
             unpack_case,   // an access to a payload slot, written whole, then one to an enum slot; the immediate is the
                            // case, whose payload it copies when the tag is that case, and zeros otherwise
+            append,        // two accesses to strings: the destination, appended to, then the piece (005/05)
+            join,          // three accesses to strings: the destination, written whole, then the two joined
+            measure,       // one access to a string; its length, an int32 (`int`), which R1's bound keeps below 2^31
+            byte,          // one access to a string, and an int32 offset; the byte there, a uint8
+            slice,         // two accesses to strings: the destination, written whole, then the source; two int32
+                           // offsets, its first and its last; the immediate is 1 when the last is in the slice
+            decode,        // one access to a string, and an int32 offset; an int32: the code point there, or the next
+                           // one's offset
+            move,          // two accesses of one struct type: the destination, written whole, then the source, left
+                           // zero
         };
 
         // What an operation's value operands may be.
@@ -386,6 +400,7 @@ namespace pyco_script
             payload,
             enumeration,
             optional,
+            string, // a string (005/05 R1): no fields and one leaf, the word that points at its bytes, counted below
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -404,6 +419,7 @@ namespace pyco_script
             // 0 for any other (005/04 U5).
             semantic::type_t checker_type;
             uint32_t which; // a result's payload's case: semantic::RESULT_OK or RESULT_FAILED
+            bool strings;   // it is a string or holds one in a field, so its writes count (005/05 R4)
         };
 
         // A struct constant a `copy_constant` reads: its type, and its scalars in field order from `first_leaf` on in
@@ -412,6 +428,14 @@ namespace pyco_script
         {
             type_t type;
             uint32_t first_leaf;
+        };
+
+        // A string the program holds (005/05 R1, W5): its bytes from `first` in the program's `string_bytes`. A
+        // string's leaf in a struct constant is its index among the program's strings.
+        struct string_constant_t
+        {
+            uint32_t first;
+            uint32_t length;
         };
 
         // A program: every function of every module, in symbol id order, each called by its index here (R1). A
@@ -426,6 +450,9 @@ namespace pyco_script
             core::array_t<uint32_t> field_leaves;               // the scalars before each field in its struct
             core::array_t<structure_constant_t> constants;      // the struct constants the functions copy
             core::array_t<uint64_t> leaves;                     // their scalars
+            core::array_t<string_constant_t> strings;           // the program's strings, a string leaf their index
+            core::array_t<uint8_t> string_bytes;                // their bytes, valid UTF-8 (005/05 R1)
+            type_t string_type;                                 // the string's structure, TYPE_NONE when none is used
             core::hash_map_t<uint32_t, uint32_t> _by_structure; // a checker's struct type to its type here
             core::hash_map_t<uint32_t, uint32_t> _by_constant;  // a checker's struct value to its constant here
             core::hash_map_t<uint32_t, uint32_t> _by_optional;  // a checker's type to the IR's type of its optional
@@ -480,6 +507,10 @@ namespace pyco_script
         bool is_optional(const program_t *program, type_t type);
         type_t optional_payload(type_t optional);
         type_t optional_value(const program_t *program, type_t optional);
+        // Whether a type is the string's structure (005/05 R1), and whether one holds a string anywhere in its fields,
+        // so its writes count (R4).
+        bool is_string(const program_t *program, type_t type);
+        bool holds_strings(const program_t *program, type_t type);
         // Whether a type is a result, R9's enum record of `ok` and `failed` with its checker type (005/04 R5), and how
         // many success values its `ok` holds.
         bool is_result(const program_t *program, type_t type);
@@ -542,16 +573,18 @@ namespace pyco_script
         // disagree with what the IR holds.
         constexpr uint32_t CAPABILITY_INT64 = 1u << 0;      // 64-bit integers: an int64 or a uint64 value
         constexpr uint32_t CAPABILITY_FLOAT64 = 1u << 1;    // a float64 value
-        constexpr uint32_t CAPABILITY_TRAPS = 1u << 2;      // an operation that may trap with 03's or 04's kinds
+        constexpr uint32_t CAPABILITY_TRAPS = 1u << 2;      // an operation that may trap with 03's, 04's, 08's or 10's kinds
         constexpr uint32_t CAPABILITY_COUNTS = 1u << 3;     // V14's counts: a step, and a call's budget, depth and room
         constexpr uint32_t CAPABILITY_RECURSION = 1u << 4;  // a call in a cycle of the call graph
         constexpr uint32_t CAPABILITY_EXITS = 1u << 5;      // an exit R2's merge-block model has no form for
         constexpr uint32_t CAPABILITY_STRUCTURES = 1u << 6;   // a struct: a slot, or a type of the signature (005/01 R3)
         constexpr uint32_t CAPABILITY_ENUMERATIONS = 1u << 7; // an enum with payloads: a slot of one or of a payload (005/03 R9)
-        constexpr uint32_t CAPABILITY_COUNT = 8;
+        constexpr uint32_t CAPABILITY_STRINGS = 1u << 8;      // a string: a slot or a signature's type that holds one (005/05)
+        constexpr uint32_t CAPABILITY_COUNT = 9;
         // Bytecode, the one target built, declares every capability, structs' since stage 01's compiler (005/01 R20's
         // 01-3): a struct's slots are frame memory and references (R17, R19, R22); an enum with payloads' since 03-2's
-        // (005/03 R9), its record of its cases' payloads, made and unpacked by `make_case` and `unpack_case`.
+        // (005/03 R9), its record of its cases' payloads, made and unpacked by `make_case` and `unpack_case`; strings'
+        // since 05-1's (005/05 R1, R3), counted fields its records hold.
         constexpr uint32_t CAPABILITIES_BYTECODE = (1u << CAPABILITY_COUNT) - 1;
 
         core::string_view_t capability_name(uint32_t capability); // one CAPABILITY_* bit, as a message names it: "float64"

@@ -26,7 +26,9 @@ namespace pyco_script
         };
 
         // How an entry ended: its results' bits, the write-backs included, or the trap it raised and where. A struct
-        // result is its scalars in field order, consecutive among the bits, beside its one type (005/01 R3).
+        // result is its scalars in field order, consecutive among the bits, beside its one type (005/01 R3). A string
+        // in one is its bytes' first offset in `text`, in the high 32 bits, and its length, in the low 32 (005/05 R1),
+        // each appended in leaf order, so two runs' results are alike when their bits and their texts are.
         struct outcome_t
         {
             const allocator_t *allocator; // 0 = the heap
@@ -34,6 +36,7 @@ namespace pyco_script
             source::range_t range;        // the trapping instruction's, or the entry's name for a trap at the entry
             uint32_t function;            // the function the trap is in
             core::array_t<uint64_t> results;
+            core::array_t<uint8_t> text;
             core::array_t<ir::type_t> types;
             uint64_t steps;
             uint32_t deepest;

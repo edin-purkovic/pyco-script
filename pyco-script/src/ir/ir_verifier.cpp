@@ -523,6 +523,25 @@ namespace pyco_script
                 break;
             case form_t::make_case:
             case form_t::unpack_case:
+            case form_t::append:
+            case form_t::move:
+                access_count = 2;
+                break;
+            case form_t::join:
+                access_count = 3;
+                break;
+            case form_t::measure:
+                result_count = 1;
+                access_count = 1;
+                break;
+            case form_t::byte:
+            case form_t::decode:
+                operand_count = 1;
+                result_count = 1;
+                access_count = 1;
+                break;
+            case form_t::slice:
+                operand_count = 2;
                 access_count = 2;
                 break;
             case form_t::unary:
@@ -831,15 +850,66 @@ namespace pyco_script
             }
             case form_t::copy:
             case form_t::compare:
+            case form_t::move:
+            {
                 if (!is_structure(_access_type(verifier, row, 0)) || !same(_access_type(verifier, row, 0), _access_type(verifier, row, 1)) || (info.form == form_t::compare && !same(result, TYPE_BOOL)))
                 {
                     return _fail(verifier, block, instruction, "its accesses are not of one struct type, or a comparison's result is no bool");
                 }
-                if (info.form == form_t::copy && _enters_optional(verifier, row, 0))
+                // The orderings are of strings alone (005/05); `equal_structures` compares any record, a string too.
+                bool ordering = row.opcode != opcode_t::equal_structures && row.opcode != opcode_t::not_equal_structures;
+                if (info.form == form_t::compare && ordering && !is_string(verifier->program, _access_type(verifier, row, 0)))
+                {
+                    return _fail(verifier, block, instruction, "a string ordering compares no strings");
+                }
+                if (info.form != form_t::compare && _enters_optional(verifier, row, 0))
                 {
                     return _fail(verifier, block, instruction, "a copy writes into an optional, which only its whole writes do");
                 }
+                // A move leaves its source zero, a write of it too.
+                bool tag = false;
+                if (info.form == form_t::move && (_enters_optional(verifier, row, 1) || _enters_enumeration(verifier, row, 0, &tag) || _enters_enumeration(verifier, row, 1, &tag)))
+                {
+                    return _fail(verifier, block, instruction, "a move writes into an optional or an enum, which only their whole writes do");
+                }
                 return true;
+            }
+            case form_t::append:
+            case form_t::join:
+            case form_t::slice:
+            {
+                // Every access a string, and the destination none in an optional or an enum, which only their whole
+                // writes write (005/04 R5, 005/03 R9).
+                bool tag = false;
+                for (uint32_t index = 0; index < row.access_count; index++)
+                {
+                    if (!is_string(verifier->program, _access_type(verifier, row, index)))
+                    {
+                        return _fail(verifier, block, instruction, "a string's operation reaches no string");
+                    }
+                }
+                if (_enters_optional(verifier, row, 0) || _enters_enumeration(verifier, row, 0, &tag))
+                {
+                    return _fail(verifier, block, instruction, "a string's operation writes into an optional or an enum, which only their whole writes do");
+                }
+                if (info.form == form_t::slice && (!same(_type(function, operands[0]), TYPE_INT32) || !same(_type(function, operands[1]), TYPE_INT32) || row.immediate > 1))
+                {
+                    return _fail(verifier, block, instruction, "a slice's offsets are no int32s, or its immediate is neither 0 nor 1");
+                }
+                return true;
+            }
+            case form_t::measure:
+            case form_t::byte:
+            case form_t::decode:
+            {
+                bool offset = info.form != form_t::measure;
+                type_t expected = info.form == form_t::byte ? TYPE_UINT8 : TYPE_INT32;
+                if (!is_string(verifier->program, _access_type(verifier, row, 0)) || (offset && !same(_type(function, operands[0]), TYPE_INT32)) || !same(result, expected))
+                {
+                    return _fail(verifier, block, instruction, "it reads no string, or its offset or results are not of the types its form holds");
+                }
+                return true;
+            }
             case form_t::copy_constant:
                 if (row.immediate >= verifier->program->constants.count || !same(verifier->program->constants.data[row.immediate].type, _access_type(verifier, row, 0)))
                 {
@@ -1234,7 +1304,7 @@ namespace pyco_script
                         form_t form = operation_info(held.opcode).form;
                         // The accesses read, from `reads`, and those written whole after them, from `whole`.
                         uint32_t first_whole = held.access_count;
-                        if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case)
+                        if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move)
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }

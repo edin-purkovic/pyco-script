@@ -243,6 +243,7 @@ what the fix does, and which kind it is.
 | E1003 | A format specifier that does not suit the value's type | | [Format specifiers](10-strings.md#format-specifiers) |
 | E1004 | An interface or function value interpolated, which has no text form | | [The text form of a value](10-strings.md#the-text-form-of-a-value) |
 | E1005 | `split` with a constant empty separator | | [Strings](10-strings.md#strings) |
+| E1006 | `for &` or `for &mutable` over a string's characters, which have no reference form | machine: drop the `&` | [Strings](10-strings.md#strings) |
 
 ## 11 Values and references
 
@@ -322,7 +323,7 @@ what the fix does, and which kind it is.
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
 | E1801 | A constant expression that reaches a host function, `emit` or a coroutine; labels on each call of the stack | | [Calls at compile time](18-compile-time-evaluation.md#calls-at-compile-time) |
-| E1802 | A trap while a constant is computed, naming the trap; labels on the calls of the stack | | [Traps and limits](18-compile-time-evaluation.md#traps-and-limits) |
+| E1802 | A compile-time call or slice that traps, naming the trap; labels on the calls of the stack | | [Traps and limits](18-compile-time-evaluation.md#traps-and-limits) |
 | E1803 | A constant whose value is an interface value | | [What a constant can hold](18-compile-time-evaluation.md#what-a-constant-can-hold) |
 
 ## 19 Annotations
@@ -391,6 +392,7 @@ what the fix does, and which kind it is.
 | E9917 | A function needing more than 32,763 places for its struct values: for each struct type, the most of its values live at once; then one for each struct parameter and result; and one for each struct a reference reaches through a field path. Two values of one struct type whose lives do not meet share a place, so a function's length alone never reaches it. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9918 | A type that nests more than 64 deep: a struct is 1 more than its deepest field, an enum with payloads or an optional 2 more than the deepest value it holds, its record and its case's or its value's payload, and a scalar, an enum without payloads among them, adds none; so a struct of scalar fields alone, or of none, is 1 deep, and `?int` 2. Reported at the name of the first struct or enum, in containment order, that reaches 65, the structs that hold it not reported again, or at a written optional type that reaches it where no struct or enum holds it: a local's, a parameter's, a result's or a type definition's. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9919 | An enum with more than 65,535 cases. Reported at the enum's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9920 | A constant string of 2^31 bytes or more, which only joining constants can make, since E9904 keeps every literal below it. Reported at the `+`. Reaching it takes a gigabyte of constants, so the library's tests hold its length test at the boundary instead. Shown by the library's tests, not by an example | [Strings](10-strings.md#strings) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
 2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source

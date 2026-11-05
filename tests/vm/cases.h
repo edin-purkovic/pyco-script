@@ -30,6 +30,10 @@ void struct_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t
 void enum_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void optional_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void some_from_its_own_value_keeps_it(pyco_script::test::context_t *context);
+void string_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
+void strings_are_released_at_every_exit(pyco_script::test::context_t *context);
+void a_string_assigned_to_itself_keeps_it(pyco_script::test::context_t *context);
+void appends_in_a_loop_scale_linearly(pyco_script::test::context_t *context);
 void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::context_t *context);
 void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
 void narrow_fields_load_as_the_evaluator_loads_them(pyco_script::test::context_t *context);

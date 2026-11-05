@@ -27,6 +27,9 @@ struct hand_function_t
     // Its slots and its frame's memory in bytes (plans/005-data 01 R17).
     pyco_script::core::view_t<const pyco_script::bytecode::slot_t> slots;
     uint32_t memory_size;
+    // Its counted slots, a run of its memory slots (plans/005-data 05 R19); none by default.
+    uint32_t counted_first;
+    uint32_t counted_count;
 };
 
 // A hand-built program's records, each its fields' types, and its struct constants, each a record's and its bytes
@@ -47,6 +50,7 @@ struct hand_memory_t
 {
     pyco_script::core::view_t<const hand_record_t> records;
     pyco_script::core::view_t<const hand_constant_t> constants;
+    pyco_script::core::view_t<const pyco_script::core::string_view_t> strings; // the program's strings (005/05 R1)
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -67,6 +71,11 @@ extern const hand_function_t ENUM_FUNCTIONS[1];
 extern const hand_memory_t OPTIONAL_MEMORY;
 extern const hand_function_t OPTIONAL_FUNCTIONS[1];
 extern const hand_function_t SELF_SOME_FUNCTIONS[1]; // `some` made from its own value (AQ122), OPTIONAL_MEMORY's
+// The string program of programs.cpp (plans/005-data 05): a string's record and a struct holding one, two program
+// strings and two constants, and `main`, which runs each string row and a counted copy, constant and move, and returns
+// (12, 195, 233, 2, false, 0, 7); and `drain`, which copies its `&` string into its own slot and gives its length.
+extern const hand_memory_t STRING_MEMORY;
+extern const hand_function_t STRING_FUNCTIONS[2];
 // build_hand() unverified, for a program malformed on purpose, which its case says.
 bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr);
 // The program's disassembly is `expected`, printed when it is not.

@@ -592,6 +592,8 @@ namespace pyco_script
         value_t _typed_value(_checker_t *checker, type_t type, uint64_t bits);
         // A struct's value, its fields' values in declaration order, each typed already (06, 005/01 R2).
         value_t _structure_value(_checker_t *checker, type_t type, core::view_t<const value_t> fields);
+        // A string constant of `text`'s bytes (005/05 R1), below 2^31 of them.
+        value_t _string_value(_checker_t *checker, core::string_view_t text);
         value_t _integer_value(_checker_t *checker, const core::exact_integer_t &integer);
         value_t _float_value(_checker_t *checker, float32_t as_float32, float64_t as_float64, const _float_detail_t &detail);
         const constant_t &_constant(const _checker_t *checker, value_t value);

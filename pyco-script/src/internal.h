@@ -52,6 +52,9 @@ namespace pyco_script
         void *allocate(const allocator_t *allocator, size_t size, size_t alignment = DEFAULT_ALIGNMENT);
         void *reallocate(const allocator_t *allocator, void *pointer, size_t old_size, size_t new_size, size_t alignment = DEFAULT_ALIGNMENT);
         void free(const allocator_t *allocator, void *pointer, size_t size, size_t alignment = DEFAULT_ALIGNMENT);
+        // How many allocations, reallocations and frees, process-wide, took the heap by a null allocator: a case gives
+        // every allocator explicitly and holds this unchanged, so no site that defaults to the heap escapes it (AQ128).
+        uint64_t heap_defaults();
 
         // ---- arenas (core/arena.cpp) --------------------------------------------------------------------------------
 

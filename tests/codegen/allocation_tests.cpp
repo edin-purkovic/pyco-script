@@ -209,3 +209,15 @@ void a_hint_past_r127_is_taken_only_when_free(test::context_t *context)
         core::destroy(&text.bytes);
     }
 }
+
+void a_dying_string_is_moved_and_a_living_one_copied(test::context_t *context)
+{
+    // plans/005-data 05 R2, R19: a by-value string argument is the caller's temporary, filled by a copy; where the
+    // argument's own slot is read by nothing after the call, the copy is a move, its count unchanged, and where it is
+    // read after, a copy. Each runs alike on bytecode.
+    const char *dies = "echo :: function(text string) int {\n    return text.length()\n}\n\nmain :: function() int {\n    word := \"ab\"\n    word += \"c\"\n    return echo(word)\n}\n";
+    const char *lives = "echo :: function(text string) int {\n    return text.length()\n}\n\nmain :: function() int {\n    word := \"ab\"\n    word += \"c\"\n    return echo(word) + word.length()\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, dies, "a string dying at its call") && runs_alike(context, lives, "a string read after its call"));
+    PYCO_SCRIPT_CHECK(context, opcodes_in(context, dies, false, bytecode::opcode_t::move_record) == 1 && opcodes_in(context, dies, false, bytecode::opcode_t::copy) == 0);
+    PYCO_SCRIPT_CHECK(context, opcodes_in(context, lives, false, bytecode::opcode_t::move_record) == 0 && opcodes_in(context, lives, false, bytecode::opcode_t::copy) == 1);
+}

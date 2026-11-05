@@ -223,6 +223,7 @@ namespace pyco_script
             // evaluator's are held to it, through differential::run_alike. A program that uses a capability the
             // bytecode target lacks is `internal`: bytecode declares every one since 005/03-2 (C7).
             core::array_t<uint64_t> vm_results;
+            core::array_t<uint8_t> vm_text; // its strings' bytes, each string leaf of vm_results their place (005/05)
             bytecode::trap_t vm_trap;
             source::range_t vm_range;
             interpreter::outcome_t optimized;      // the optimized run's, which is `outcome` when nothing is `internal`
@@ -239,8 +240,8 @@ namespace pyco_script
         // 05's) is held to: two writers by design, each the other's test (005/01 R9).
         bool append_results(core::string_builder_t *out, const compiled_t *compiled, const interpreter::outcome_t *outcome);
         // The same of a run's results' bits in their IR types, the VM's: a struct's scalars consecutive, in field
-        // order.
-        bool append_results(core::string_builder_t *out, const compiled_t *compiled, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types);
+        // order, a string's leaf its bytes' place in `text` (005/05).
+        bool append_results(core::string_builder_t *out, const compiled_t *compiled, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types, core::view_t<const uint8_t> text);
         void destroy(compiled_t *compiled);
 
         // Whether what a model holds in error is accounted for (V3; 05, on 003-05-1's AK2): a compilation that ended

@@ -350,6 +350,11 @@ namespace pyco_script
             return is_numeric(table, type) || same(type, TYPE_BOOL);
         }
 
+        bool is_string(const type_table_t *table, type_t type)
+        {
+            return same(representation(table, type), TYPE_STRING);
+        }
+
         bool is_untyped(const type_table_t *table, type_t type)
         {
             // A distinct type is never untyped, and no rule takes it for its base by asking this, so it need not
@@ -382,6 +387,7 @@ namespace pyco_script
             case type_kind_t::error:
             case type_kind_t::untyped_integer:
             case type_kind_t::untyped_float:
+            case type_kind_t::string:
             case type_kind_t::signature:
             case type_kind_t::results:
             case type_kind_t::structure:
@@ -429,6 +435,8 @@ namespace pyco_script
                 return core::text("untyped integer");
             case type_kind_t::untyped_float:
                 return core::text("untyped float");
+            case type_kind_t::string:
+                return core::text("string");
             case type_kind_t::signature:
             case type_kind_t::results:
             case type_kind_t::structure:

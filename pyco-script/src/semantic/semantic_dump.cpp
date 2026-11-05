@@ -252,6 +252,10 @@ namespace pyco_script
                 return core::text("call");
             case resolution_t::case_value:
                 return core::text("case_value");
+            case resolution_t::string_length:
+                return core::text("string_length");
+            case resolution_t::string_byte:
+                return core::text("string_byte");
             }
             return {};
         }

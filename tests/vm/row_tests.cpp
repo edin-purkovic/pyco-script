@@ -388,6 +388,12 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::memory_compare:
         case format_t::memory_field:
         case format_t::memory_case:
+        case format_t::string_pair:
+        case format_t::string_join:
+        case format_t::string_compare:
+        case format_t::string_measure:
+        case format_t::string_at:
+        case format_t::string_slice:
             break;
         }
     }

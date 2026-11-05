@@ -25,7 +25,8 @@ void reach_tables_are_disjoint(test::context_t *context)
     // struct codes, E1709, E9914 and E9915 (AQ63); 005/01-2 adds E9918 (R21); 005/02-1 seven, 06's codes for methods
     // and `this` (E0608 to E0611, E0613, E0614) and E1708; 005/02-2 two, E1601 and E1602; 005/03-1 ten, 07's (E0701 to
     // E0706, E0708, E0710, W0701) and E9919; 005/03-2 two, E0709 and E0711; 005/04-1 seven, 08's E0801 to E0807;
-    // 005/04-2 five, E0712 (R15) and 08's E0808 to E0811.
+    // 005/04-2 five, E0712 (R15) and 08's E0808 to E0811; 005/05-1 three, 10's E1001 and E1006 and E9920 (R17, R18);
+    // 005/05-1b one, E1802 (R24).
     uint32_t lexer = 0;
     uint32_t parser = 0;
     uint32_t checker = 0;
@@ -44,7 +45,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 120u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 124u);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));

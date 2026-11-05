@@ -137,22 +137,7 @@ void a_program_reads_as_it_was_built(test::context_t *context)
     bytecode::destroy(&program);
     // A constant is interned by its bits in its function's pool. Of two functions of one name, `find` gives the one a
     // host can call, though it is the second: a function no host can call is never found, whatever its name (AQ8).
-    bytecode::builder_t builder = {.allocator = context->allocator,
-                                   .debug = false,
-                                   .function_words_maximum = 0,
-                                   .program_bytes_maximum = 0,
-                                   .functions = {.allocator = context->allocator},
-                                   .types = {.allocator = context->allocator},
-                                   .modes = {.allocator = context->allocator},
-                                   .constants = {.allocator = context->allocator},
-                                   .code = {.allocator = context->allocator},
-                                   .table_directory = {.allocator = context->allocator},
-                                   .tables = {.allocator = context->allocator},
-                                   .names = {.allocator = context->allocator},
-                                   .entries = {.allocator = context->allocator},
-                                   .callable = {.allocator = context->allocator},
-                                   ._pool = {.allocator = context->allocator},
-                                   ._open = false};
+    bytecode::builder_t builder = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
     uint32_t first = 0;
     uint32_t second = 0;
     uint32_t third = 0;
@@ -205,22 +190,7 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
     // frame at most 256 registers, the parallel moves' temporary at most the 256th (R13); and its code at most 2^30
     // words, within a branch offset's reach both ways. Each is limited one past its number, and kept at it.
     static type_t many[bytecode::PARAMETERS_MAXIMUM + 1] = {};
-    bytecode::builder_t builder = {.allocator = context->allocator,
-                                   .debug = false,
-                                   .function_words_maximum = 0,
-                                   .program_bytes_maximum = 0,
-                                   .functions = {.allocator = context->allocator},
-                                   .types = {.allocator = context->allocator},
-                                   .modes = {.allocator = context->allocator},
-                                   .constants = {.allocator = context->allocator},
-                                   .code = {.allocator = context->allocator},
-                                   .table_directory = {.allocator = context->allocator},
-                                   .tables = {.allocator = context->allocator},
-                                   .names = {.allocator = context->allocator},
-                                   .entries = {.allocator = context->allocator},
-                                   .callable = {.allocator = context->allocator},
-                                   ._pool = {.allocator = context->allocator},
-                                   ._open = false};
+    bytecode::builder_t builder = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
     PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {many, bytecode::PARAMETERS_MAXIMUM + 1}, {}, {}, 0, true) == bytecode::built_t::limited);
     PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("over"), {}, {}, {}, {many, bytecode::RESULTS_MAXIMUM + 1}, 0, true) == bytecode::built_t::limited);
     PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("at"), {}, {many, bytecode::PARAMETERS_MAXIMUM}, {}, {many, bytecode::RESULTS_MAXIMUM}, 0, true) == bytecode::built_t::kept);
@@ -236,22 +206,7 @@ void the_builder_meets_the_encodings_limits(test::context_t *context)
 
 static bytecode::builder_t _builder(const allocator_t *allocator, uint32_t function_words, uint64_t program_bytes)
 {
-    return {.allocator = allocator,
-            .debug = false,
-            .function_words_maximum = function_words,
-            .program_bytes_maximum = program_bytes,
-            .functions = {.allocator = allocator},
-            .types = {.allocator = allocator},
-            .modes = {.allocator = allocator},
-            .constants = {.allocator = allocator},
-            .code = {.allocator = allocator},
-            .table_directory = {.allocator = allocator},
-            .tables = {.allocator = allocator},
-            .names = {.allocator = allocator},
-            .entries = {.allocator = allocator},
-            .callable = {.allocator = allocator},
-            ._pool = {.allocator = allocator},
-            ._open = false};
+    return bytecode::make_builder(allocator, false, nullptr, function_words, program_bytes, 0);
 }
 
 // One function of `steps` one-word steps and a return, finished into `program`: how the builder ended.

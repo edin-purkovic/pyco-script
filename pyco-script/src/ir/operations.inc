@@ -105,6 +105,29 @@ PYCO_SCRIPT_OPERATION(not_equal_structures, "not_equal_structures", compare, non
 PYCO_SCRIPT_OPERATION(make_case, "make_case", make_case, none, 0, none)
 PYCO_SCRIPT_OPERATION(unpack_case, "unpack_case", unpack_case, none, 0, none)
 
+// A string's slot (005/05 R2): one counted leaf, read and written by these, by `copy`, `copy_constant` and `zero`
+// (whole, or as a record's field), and compared by bytes by `equal_structures` and these orderings, which for UTF-8 is
+// the code points' order (10). Every string they make is valid UTF-8 below 2^31 bytes, and one past that bound, or one
+// the allocator refuses, traps with `out_of_memory` (R1). A slice's offsets are in range when 0 <= first <= end <=
+// length, and each a character's boundary (R20).
+PYCO_SCRIPT_OPERATION(string_less, "string_less", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_less_equal, "string_less_equal", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_greater, "string_greater", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_greater_equal, "string_greater_equal", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_append, "string_append", append, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(string_join, "string_join", join, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(string_length, "string_length", measure, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_byte, "string_byte", byte, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(string_slice, "string_slice", slice, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY | TRAP_OUT_OF_MEMORY, none)
+// A `for` over a string's step (R21): the code point at an offset, and the next one's offset, two instructions as
+// bytecode's two rows. An offset outside the string, or inside a character's bytes, traps, so no input reads past its
+// bytes.
+PYCO_SCRIPT_OPERATION(string_decode, "string_decode", decode, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY, none)
+PYCO_SCRIPT_OPERATION(string_next, "string_next", decode, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY, none)
+// A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
+// "", so its counts move with it and none changes.
+PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)
+
 // Terminators, each a block's last instruction.
 PYCO_SCRIPT_OPERATION(jump, "jump", jump, none, 0, none)
 PYCO_SCRIPT_OPERATION(branch, "branch", branch, bools, 0, none)

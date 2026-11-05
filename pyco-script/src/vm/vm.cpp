@@ -582,6 +582,342 @@ namespace pyco_script
             return first == second;
         }
 
+        // ---- strings (plans/005-data 05) ----------------------------------------------------------------------------
+        //
+        // A string's word points at its header, the program's in its block or the run's from the context's allocator
+        // (R13), or is 0 for "". A copy retains what it writes before it releases what it overwrites (R3), so `a = a`
+        // keeps its string; a frame's counted slots are zeroed as it enters and released as it returns, and at a trap
+        // every frame's are (R11).
+
+        static bytecode::string_header_t *_text(uint64_t word)
+        {
+            return reinterpret_cast<bytecode::string_header_t *>(static_cast<uintptr_t>(word));
+        }
+
+        static uint32_t _text_length(uint64_t word)
+        {
+            return word == 0 ? 0 : _text(word)->length;
+        }
+
+        static uint8_t *_text_bytes(uint64_t word)
+        {
+            return reinterpret_cast<uint8_t *>(_text(word) + 1);
+        }
+
+        static uint64_t _word_at(const uint8_t *at)
+        {
+            uint64_t word = 0;
+            memcpy(&word, at, sizeof(word));
+            return word;
+        }
+
+        static void _set_word(uint8_t *at, uint64_t word)
+        {
+            memcpy(at, &word, sizeof(word));
+        }
+
+        static void _retain_text(uint64_t word)
+        {
+            if (word != 0 && _text(word)->count != bytecode::STRING_PROGRAMS)
+            {
+                _text(word)->count++;
+            }
+        }
+
+        static void _release_text(const context_t *context, uint64_t word)
+        {
+            if (word != 0 && _text(word)->count != bytecode::STRING_PROGRAMS && --_text(word)->count == 0)
+            {
+                core::free(context->allocator, _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity, 8);
+            }
+        }
+
+        // A string of the run's, `length` bytes and room for `capacity`, counted once; 0 when the allocator refused.
+        static uint64_t _new_text(const context_t *context, uint32_t length, uint32_t capacity)
+        {
+            auto *made = static_cast<bytecode::string_header_t *>(core::allocate(context->allocator, sizeof(bytecode::string_header_t) + capacity, 8));
+            if (made == nullptr)
+            {
+                return 0;
+            }
+            *made = {.count = 1, .length = length, .capacity = capacity};
+            return reinterpret_cast<uintptr_t>(made);
+        }
+
+        enum class _counting_t : uint8_t
+        {
+            retain,
+            release,
+            translate, // a struct constant's string index to its header in the program's block
+        };
+
+        // Each string a record at `base` holds, counted as `counting` says (R4): its counted fields walked as `==`
+        // walks a record, an optional's value whether present or not, since an empty one's is zero, and an enum's
+        // case's payload by its tag, on a walk stack of its own, one entry a nesting level, which RECORD_DEPTH_MAXIMUM
+        // bounds (R21), so never allocated.
+        static void _count_record(const context_t *context, uint32_t record, uint8_t *base, _counting_t counting)
+        {
+            const bytecode::verified_program_t *verified = context->program;
+            const bytecode::program_t *program = bytecode::program(verified);
+            if (!bytecode::record_counted(verified, record))
+            {
+                return;
+            }
+            walk_entry_t walk[bytecode::RECORD_DEPTH_MAXIMUM];
+            uint32_t depth = 0;
+            walk[depth++] = {.record = record, .field = 0, .offset = 0};
+            while (depth > 0)
+            {
+                walk_entry_t &top = walk[depth - 1];
+                bytecode::record_t row = bytecode::record(program, top.record);
+                if (row.kind == bytecode::record_kind_t::string)
+                {
+                    uint8_t *at = base + top.offset;
+                    uint64_t word = _word_at(at);
+                    switch (counting)
+                    {
+                    case _counting_t::retain:
+                        _retain_text(word);
+                        break;
+                    case _counting_t::release:
+                        _release_text(context, word);
+                        break;
+                    case _counting_t::translate:
+                        _set_word(at, reinterpret_cast<uintptr_t>(bytecode::string(program, static_cast<uint32_t>(word))));
+                        break;
+                    }
+                    depth--;
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::optional)
+                {
+                    top = {.record = row.fields.data[0] - bytecode::RECORD_BASE, .field = 0, .offset = top.offset};
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::enumeration)
+                {
+                    uint32_t tag = 0;
+                    memcpy(&tag, base + top.offset, sizeof(tag));
+                    PYCO_SCRIPT_ASSERT(tag < row.fields.count, "an enum's tag one of its cases");
+                    top = {.record = row.fields.data[tag] - bytecode::RECORD_BASE, .field = 0, .offset = top.offset + bytecode::field_offset(verified, top.record, tag)};
+                    continue;
+                }
+                if (top.field == row.fields.count)
+                {
+                    depth--;
+                    continue;
+                }
+                uint32_t field = top.field++;
+                uint32_t type = row.fields.data[field];
+                if (type < bytecode::TYPE_COUNT || !bytecode::record_counted(verified, type - bytecode::RECORD_BASE))
+                {
+                    continue;
+                }
+                PYCO_SCRIPT_ASSERT(depth < bytecode::RECORD_DEPTH_MAXIMUM, "a record's nesting within RECORD_DEPTH_MAXIMUM (record_depth)");
+                walk[depth++] = {.record = type - bytecode::RECORD_BASE, .field = 0, .offset = top.offset + bytecode::field_offset(verified, top.record, field)};
+            }
+        }
+
+        static bool _counted(const context_t *context, uint32_t record)
+        {
+            return bytecode::record_counted(context->program, record);
+        }
+
+        // A case's counts (R4), before its bytes move: `make_case` retains its payload's and releases the enum's
+        // whole, an optional's `some` too; `unpack_case` retains the enum's payload when its tag is the case, then
+        // releases the payload slot's. The source is retained first, since an optional's payload may be read from its
+        // own value.
+        static void _case_counts(const context_t *context, bool making, uint32_t payload, uint32_t enumeration, uint32_t which, uint32_t offset, uint8_t *to, uint8_t *from)
+        {
+            if (!_counted(context, enumeration))
+            {
+                return;
+            }
+            if (making)
+            {
+                _count_record(context, payload, from, _counting_t::retain);
+                _count_record(context, enumeration, to, _counting_t::release);
+                return;
+            }
+            uint32_t tag = 0;
+            memcpy(&tag, from, sizeof(tag));
+            if (tag == which)
+            {
+                _count_record(context, payload, from + offset, _counting_t::retain);
+            }
+            _count_record(context, payload, to, _counting_t::release);
+        }
+
+        // A function's counted slots, side by side (R19): zeroed by one memset over their run as its frame is made, and
+        // released one by one, then zeroed again, at its return and at a trap.
+        static void _zero_counted(const bytecode::verified_program_t *verified, const bytecode::function_t &function, uint8_t *memory)
+        {
+            if (function.counted_count == 0)
+            {
+                return;
+            }
+            const bytecode::slot_t &first = function.slots.data[function.counted_first];
+            const bytecode::slot_t &last = function.slots.data[function.counted_first + function.counted_count - 1];
+            memset(memory + first.place, 0, last.place + bytecode::record_layout(verified, last.record).size - first.place);
+        }
+
+        static void _release_counted(const context_t *context, const bytecode::function_t &function, uint8_t *memory)
+        {
+            for (uint32_t slot = function.counted_first; slot < function.counted_first + function.counted_count; slot++)
+            {
+                _count_record(context, function.slots.data[slot].record, memory + function.slots.data[slot].place, _counting_t::release);
+            }
+            _zero_counted(context->program, function, memory);
+        }
+
+        // `a += b` (R5): grown in place, doubling, when `a` holds its string's only count; else a new string. False
+        // past R1's bound or when the allocator refused, `a` then as it was.
+        static bool _append_text(const context_t *context, uint8_t *to, uint64_t piece)
+        {
+            uint64_t held = _word_at(to);
+            uint64_t length = uint64_t{_text_length(held)} + _text_length(piece);
+            if (length > bytecode::STRING_BYTES_MAXIMUM)
+            {
+                return false;
+            }
+            uint32_t piece_length = _text_length(piece);
+            if (piece_length == 0)
+            {
+                return true;
+            }
+            if (held != 0 && _text(held)->count == 1)
+            {
+                bytecode::string_header_t *header = _text(held);
+                if (header->capacity < length)
+                {
+                    uint32_t capacity = core::grown_capacity(header->capacity, length);
+                    void *grown = core::reallocate(context->allocator, header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity, 8);
+                    if (grown == nullptr)
+                    {
+                        return false;
+                    }
+                    header = static_cast<bytecode::string_header_t *>(grown);
+                    header->capacity = capacity;
+                    // `text += text`: the piece was the string itself, moved with it.
+                    piece = piece == held ? reinterpret_cast<uintptr_t>(header) : piece;
+                    _set_word(to, reinterpret_cast<uintptr_t>(header));
+                }
+                memcpy(reinterpret_cast<uint8_t *>(header + 1) + header->length, _text_bytes(piece), piece_length);
+                header->length = static_cast<uint32_t>(length);
+                return true;
+            }
+            uint64_t made = _new_text(context, static_cast<uint32_t>(length), core::grown_capacity(0, length));
+            if (made == 0)
+            {
+                return false;
+            }
+            if (_text_length(held) > 0)
+            {
+                memcpy(_text_bytes(made), _text_bytes(held), _text_length(held));
+            }
+            memcpy(_text_bytes(made) + _text_length(held), _text_bytes(piece), piece_length);
+            _release_text(context, held);
+            _set_word(to, made);
+            return true;
+        }
+
+        // `a = b + c`, read before `a` is released, since either may be it. False as an append is.
+        static bool _join_text(const context_t *context, uint8_t *to, uint64_t left, uint64_t right)
+        {
+            uint64_t length = uint64_t{_text_length(left)} + _text_length(right);
+            if (length > bytecode::STRING_BYTES_MAXIMUM)
+            {
+                return false;
+            }
+            uint64_t made = length == 0 ? 0 : _new_text(context, static_cast<uint32_t>(length), static_cast<uint32_t>(length));
+            if (length > 0 && made == 0)
+            {
+                return false;
+            }
+            if (_text_length(left) > 0)
+            {
+                memcpy(_text_bytes(made), _text_bytes(left), _text_length(left));
+            }
+            if (_text_length(right) > 0)
+            {
+                memcpy(_text_bytes(made) + _text_length(left), _text_bytes(right), _text_length(right));
+            }
+            _release_text(context, _word_at(to));
+            _set_word(to, made);
+            return true;
+        }
+
+        // The order of two strings' bytes, as memcmp's, the shorter first on a common prefix (10 "Comparison").
+        static int32_t _text_order(uint64_t first, uint64_t second)
+        {
+            uint32_t first_length = _text_length(first);
+            uint32_t second_length = _text_length(second);
+            uint32_t common = first_length < second_length ? first_length : second_length;
+            int32_t order = common == 0 ? 0 : memcmp(_text_bytes(first), _text_bytes(second), common);
+            if (order != 0)
+            {
+                return order;
+            }
+            return first_length < second_length ? -1 : (first_length > second_length ? 1 : 0);
+        }
+
+        static bool _inside_character(uint64_t word, uint64_t offset)
+        {
+            return offset < _text_length(word) && (_text_bytes(word)[offset] & 0xC0) == 0x80;
+        }
+
+        // What a string's slice, byte or step finds (R20): the bytes or the character there, or its trap.
+        static bytecode::trap_t _slice_text(const context_t *context, uint8_t *to, uint64_t from, int32_t first, int32_t last, bool inclusive)
+        {
+            int64_t length = _text_length(from);
+            bool inside = first >= 0 && (inclusive ? last >= -1 && last < length : last >= 0 && last <= length);
+            int64_t end = inclusive ? int64_t{last} + 1 : last;
+            if (!inside || end < first)
+            {
+                return bytecode::trap_t::index_out_of_bounds;
+            }
+            if (_inside_character(from, static_cast<uint64_t>(first)) || _inside_character(from, static_cast<uint64_t>(end)))
+            {
+                return bytecode::trap_t::string_boundary;
+            }
+            uint32_t taken = static_cast<uint32_t>(end - first);
+            uint64_t made = taken == 0 ? 0 : _new_text(context, taken, taken);
+            if (taken > 0 && made == 0)
+            {
+                return bytecode::trap_t::out_of_memory;
+            }
+            if (taken > 0)
+            {
+                memcpy(_text_bytes(made), _text_bytes(from) + first, taken);
+            }
+            _release_text(context, _word_at(to));
+            _set_word(to, made);
+            return bytecode::trap_t::none;
+        }
+
+        // The byte at an offset, the code point there, or the next one's offset, by the row's code.
+        static bytecode::trap_t _text_at(uint64_t word, int32_t offset, uint8_t code, uint64_t *result)
+        {
+            if (offset < 0 || static_cast<uint64_t>(offset) >= _text_length(word))
+            {
+                return bytecode::trap_t::index_out_of_bounds;
+            }
+            const uint8_t *bytes = _text_bytes(word);
+            if (code == bytecode::code_of(opcode_t::string_byte))
+            {
+                *result = bytes[offset];
+                return bytecode::trap_t::none;
+            }
+            uint32_t code_point = 0;
+            uint32_t taken = core::decode_utf8(reinterpret_cast<const char *>(bytes) + offset, _text_length(word) - static_cast<uint32_t>(offset), &code_point);
+            if (taken == 0)
+            {
+                return bytecode::trap_t::string_boundary;
+            }
+            *result = code == bytecode::code_of(opcode_t::string_decode) ? code_point : static_cast<uint64_t>(offset) + taken;
+            return bytecode::trap_t::none;
+        }
+
         // Two structs of `record` compared field by field in declaration order (R8), on a walk stack of its own, one
         // entry a nesting level (K3): a plain record, with no float and no padding, by its bytes; an enum by its tag,
         // then its case's payload alone, in its entry's place (plans/005-data 03 R9). A record nests at most
@@ -612,6 +948,16 @@ namespace pyco_script
                     continue;
                 }
                 bytecode::record_t row = bytecode::record(program, top.record);
+                if (row.kind == bytecode::record_kind_t::string)
+                {
+                    // By its bytes (plans/005-data 05 R4).
+                    if (_text_order(_word_at(left + top.offset), _word_at(right + top.offset)) != 0)
+                    {
+                        return false;
+                    }
+                    depth--;
+                    continue;
+                }
                 core::view_t<const uint32_t> fields = row.fields;
                 if (top.field == fields.count)
                 {
@@ -1215,27 +1561,64 @@ namespace pyco_script
         pc += _WORDS<format_t::address_of, page_t::primary>;                                                  \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
-#define PYCO_SCRIPT_VM_BODY_memory_copy(format, page, result, operands, evaluation, kind, other)                                                                         \
-    {                                                                                                                                                                  \
-        _check<format_t::memory_copy, page_t::extended, type_class_t::none>(net, pc, registers);                                                                       \
-        memmove(reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), bytecode::record_layout(context->program, pc[1] >> 8).size); \
-        pc += _WORDS<format_t::memory_copy, page_t::extended>;                                                                                                         \
-        PYCO_SCRIPT_VM_NEXT();                                                                                                                                         \
+// A copy of a counted record retains its source's strings before it releases its destination's (005/05 R3); `move`,
+// the row's own code telling it from `copy`, moves them, its source left zero.
+#define PYCO_SCRIPT_VM_BODY_memory_copy(format, page, result, operands, evaluation, kind, other)                     \
+    {                                                                                                              \
+        _check<format_t::memory_copy, page_t::extended, type_class_t::none>(net, pc, registers);                   \
+        uint32_t record = pc[1] >> 8;                                                                              \
+        uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                            \
+        uint8_t *from = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                          \
+        uint64_t size = bytecode::record_layout(context->program, record).size;                                    \
+        if ((word >> 24) == bytecode::code_of(opcode_t::move_record))                                              \
+        {                                                                                                          \
+            if (to != from)                                                                                        \
+            {                                                                                                      \
+                _count_record(context, record, to, _counting_t::release);                                          \
+                memmove(to, from, size);                                                                           \
+                memset(from, 0, size);                                                                             \
+            }                                                                                                      \
+        }                                                                                                          \
+        else                                                                                                       \
+        {                                                                                                          \
+            if (_counted(context, record))                                                                         \
+            {                                                                                                      \
+                _count_record(context, record, from, _counting_t::retain);                                         \
+                _count_record(context, record, to, _counting_t::release);                                          \
+            }                                                                                                      \
+            memmove(to, from, size);                                                                               \
+        }                                                                                                          \
+        pc += _WORDS<format_t::memory_copy, page_t::extended>;                                                     \
+        PYCO_SCRIPT_VM_NEXT();                                                                                     \
     }
+// A constant's string words are its strings' indices, made the block's headers' addresses once copied (005/05 W5).
 #define PYCO_SCRIPT_VM_BODY_memory_constant(format, page, result, operands, evaluation, kind, other)           \
     {                                                                                                         \
         _check<format_t::memory_constant, page_t::extended, type_class_t::none>(net, pc, registers);          \
         bytecode::memory_constant_t constant = bytecode::memory_constant(program, pc[1]);                     \
-        memcpy(reinterpret_cast<uint8_t *>(registers[_a(word)]), constant.bytes.data, constant.bytes.count);  \
+        uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
+        bool counted = _counted(context, constant.record);                                                    \
+        if (counted)                                                                                          \
+        {                                                                                                     \
+            _count_record(context, constant.record, to, _counting_t::release);                                \
+        }                                                                                                     \
+        memcpy(to, constant.bytes.data, constant.bytes.count);                                                \
+        if (counted)                                                                                          \
+        {                                                                                                     \
+            _count_record(context, constant.record, to, _counting_t::translate);                              \
+        }                                                                                                     \
         pc += _WORDS<format_t::memory_constant, page_t::extended>;                                            \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
-#define PYCO_SCRIPT_VM_BODY_memory_zero(format, page, result, operands, evaluation, kind, other)                                       \
-    {                                                                                                                                \
-        _check<format_t::memory_zero, page_t::extended, type_class_t::none>(net, pc, registers);                                     \
-        memset(reinterpret_cast<uint8_t *>(registers[_a(word)]), 0, bytecode::record_layout(context->program, pc[1] >> 8).size); \
-        pc += _WORDS<format_t::memory_zero, page_t::extended>;                                                                       \
-        PYCO_SCRIPT_VM_NEXT();                                                                                                       \
+#define PYCO_SCRIPT_VM_BODY_memory_zero(format, page, result, operands, evaluation, kind, other)              \
+    {                                                                                                         \
+        _check<format_t::memory_zero, page_t::extended, type_class_t::none>(net, pc, registers);              \
+        uint32_t record = pc[1] >> 8;                                                                         \
+        uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
+        _count_record(context, record, to, _counting_t::release);                                             \
+        memset(to, 0, bytecode::record_layout(context->program, record).size);                                \
+        pc += _WORDS<format_t::memory_zero, page_t::extended>;                                                \
+        PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 // An enum's case (005/03 R9, C6), named by its payload's record: `make_case` writes the enum whole, its tag the case,
 // the payload into its union and every other byte zero; `unpack_case` writes the payload whole, the enum's when its tag
@@ -1250,9 +1633,11 @@ namespace pyco_script
         uint32_t which = bytecode::payload_case(context->program, payload);                                                                          \
         uint64_t size = bytecode::record_layout(context->program, payload).size;                                                                     \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                                                              \
-        const uint8_t *from = reinterpret_cast<const uint8_t *>(registers[_b(word)]);                                                                \
+        uint8_t *from = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                                                            \
         bool optional = _is_optional_record(context->program, enumeration);                                                                          \
         uint32_t offset = optional ? 0 : bytecode::field_offset(context->program, enumeration, which);                                               \
+        bool making = optional || (word >> 24) == bytecode::code_of(opcode_t::make_case);                                                            \
+        _case_counts(context, making, payload, enumeration, which, offset, to, from);                                                                \
         if (optional)                                                                                                                                \
         {                                                                                                                                            \
             memmove(to, from, size);                                                                                                                 \
@@ -1298,6 +1683,79 @@ namespace pyco_script
         registers[_a(word)] = equal == ((word >> 24) == bytecode::code_of(opcode_t::equal_records)) ? 1 : 0;                                                                     \
         pc += _WORDS<format_t::memory_compare, page_t::extended>;                                                                                                                 \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                                                    \
+    }
+// Strings (005/05): each reference a string's word, which the verifier holds; an operation past R1's bound, or one the
+// allocator refuses, traps with `out_of_memory`, its destination as it was.
+#define PYCO_SCRIPT_VM_BODY_string_pair(format, page, result, operands, evaluation, kind, other)                               \
+    {                                                                                                                         \
+        _check<format_t::string_pair, page_t::extended, type_class_t::none>(net, pc, registers);                              \
+        if (!_append_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])))) [[unlikely]] \
+        {                                                                                                                     \
+            trap = bytecode::trap_t::out_of_memory;                                                                           \
+            goto _trapped;                                                                                                    \
+        }                                                                                                                     \
+        pc += _WORDS<format_t::string_pair, page_t::extended>;                                                                \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                \
+    }
+#define PYCO_SCRIPT_VM_BODY_string_join(format, page, result, operands, evaluation, kind, other)                                                  \
+    {                                                                                                                                            \
+        _check<format_t::string_join, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
+        uint64_t left = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                                        \
+        uint64_t right = _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_join, page_t::extended>(word, pc)]));          \
+        if (!_join_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), left, right)) [[unlikely]]                                    \
+        {                                                                                                                                        \
+            trap = bytecode::trap_t::out_of_memory;                                                                                              \
+            goto _trapped;                                                                                                                       \
+        }                                                                                                                                        \
+        pc += _WORDS<format_t::string_join, page_t::extended>;                                                                                   \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                   \
+    }
+#define PYCO_SCRIPT_VM_BODY_string_compare(format, page, result, operands, evaluation, kind, other)                                               \
+    {                                                                                                                                            \
+        _check<format_t::string_compare, page_t::extended, type_class_t::none>(net, pc, registers);                                              \
+        int32_t order = _text_order(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])),                                            \
+                                    _word_at(reinterpret_cast<const uint8_t *>(registers[_c<format_t::string_compare, page_t::extended>(word, pc)]))); \
+        bytecode::string_condition_t condition = static_cast<bytecode::string_condition_t>(pc[1] >> 8);                                          \
+        bool holds = condition == bytecode::string_condition_t::less ? order < 0 : condition == bytecode::string_condition_t::less_equal ? order <= 0 \
+                   : condition == bytecode::string_condition_t::greater ? order > 0 : order >= 0;                                                \
+        registers[_a(word)] = holds ? 1 : 0;                                                                                                     \
+        pc += _WORDS<format_t::string_compare, page_t::extended>;                                                                                \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                   \
+    }
+#define PYCO_SCRIPT_VM_BODY_string_measure(format, page, result, operands, evaluation, kind, other)                \
+    {                                                                                                             \
+        _check<format_t::string_measure, page_t::extended, type_class_t::none>(net, pc, registers);               \
+        registers[_a(word)] = _text_length(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])));     \
+        pc += _WORDS<format_t::string_measure, page_t::extended>;                                                 \
+        PYCO_SCRIPT_VM_NEXT();                                                                                    \
+    }
+// `byte(i)`, and a `for`'s step's code point and next offset, by the row's code (R21).
+#define PYCO_SCRIPT_VM_BODY_string_at(format, page, result, operands, evaluation, kind, other)                                                     \
+    {                                                                                                                                             \
+        _check<format_t::string_at, page_t::extended, type_class_t::none>(net, pc, registers);                                                    \
+        uint64_t found = 0;                                                                                                                       \
+        int32_t offset = static_cast<int32_t>(registers[_c<format_t::string_at, page_t::extended>(word, pc)]);                                     \
+        trap = _text_at(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), offset, static_cast<uint8_t>(word >> 24), &found);     \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                                                          \
+        {                                                                                                                                         \
+            goto _trapped;                                                                                                                        \
+        }                                                                                                                                         \
+        registers[_a(word)] = found;                                                                                                              \
+        pc += _WORDS<format_t::string_at, page_t::extended>;                                                                                      \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                    \
+    }
+#define PYCO_SCRIPT_VM_BODY_string_slice(format, page, result, operands, evaluation, kind, other)                                                  \
+    {                                                                                                                                             \
+        _check<format_t::string_slice, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
+        uint32_t second = pc[1];                                                                                                                  \
+        trap = _slice_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), \
+                           static_cast<int32_t>(registers[second & 0xFF]), static_cast<int32_t>(registers[(second >> 8) & 0xFF]), (second >> 16) != 0);  \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                                                          \
+        {                                                                                                                                         \
+            goto _trapped;                                                                                                                        \
+        }                                                                                                                                         \
+        pc += _WORDS<format_t::string_slice, page_t::extended>;                                                                                   \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                    \
     }
 
         // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
@@ -1395,12 +1853,13 @@ namespace pyco_script
                 goto _trapped;
             }
             PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
-            frame_t made = {.function = index, .base = base, .call = pc, .constants = callee.constants.data, .memory = nullptr, .chunk = 0, .used = 0};
+            frame_t made = {.function = index, .base = base, .call = pc, .constants = callee.constants.data, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
             if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
             {
                 trap = bytecode::trap_t::out_of_memory;
                 goto _trapped;
             }
+            _zero_counted(context->program, callee, made.memory);
             frame = &context->frames[context->frame_count++];
             *frame = made;
             context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
@@ -1420,6 +1879,10 @@ namespace pyco_script
             _check<format_t::return_values, page_t::primary, type_class_t::none>(net, pc, registers);
             uint32_t first = _a(word);
             uint32_t count = _b(word);
+            if (frame->counted != 0)
+            {
+                _release_counted(context, bytecode::function(program, frame->function), frame->memory);
+            }
             _release_memory(context, frame);
             if (context->frame_count == 1)
             {
@@ -1478,6 +1941,15 @@ namespace pyco_script
             bool found = bytecode::debug_range(program, frame->function, offset, &context->trap_range);
             PYCO_SCRIPT_ASSERT(found || !bytecode::has_debug(program), "a trapping instruction's range (08 R1's 12)");
             context->steps = steps;
+            // Every frame's strings released, the records kept for the host to read (005/05 R11).
+            for (uint32_t standing = 0; standing < context->frame_count; standing++)
+            {
+                const frame_t &held = context->frames[standing];
+                if (held.counted != 0)
+                {
+                    _release_counted(context, bytecode::function(program, held.function), held.memory);
+                }
+            }
             return ran_t::trapped;
         }
         }
@@ -1603,7 +2075,7 @@ namespace pyco_script
             context->trap_at_entry = false;
             // The host's call is a call: one level, then one step (06 R5), its frame the first record, which create
             // always gives room for. The limit and a budget are at least 1, so only an interrupt stops the entry here.
-            context->frames[0] = {.function = function, .base = 0, .call = nullptr, .constants = entry.constants.data, .memory = nullptr, .chunk = 0, .used = 0};
+            context->frames[0] = {.function = function, .base = 0, .call = nullptr, .constants = entry.constants.data, .memory = nullptr, .chunk = 0, .used = 0, .counted = 0};
             context->frame_count = 1;
             context->steps = 1;
             context->deepest = 1;
@@ -1623,6 +2095,8 @@ namespace pyco_script
             {
                 return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
             }
+            _zero_counted(verified, entry, context->frames[0].memory);
+            context->frames[0].counted = entry.counted_count;
             PYCO_SCRIPT_ASSERT(entry.frame_size <= context->register_capacity, "the entry's frame inside the registers held (09 R2)");
             for (uint32_t index = 0; index < arguments.count; index++)
             {
@@ -1635,6 +2109,12 @@ namespace pyco_script
             ran_t ran = _execute(context, program, results);
             core::leave_float_environment(entered);
             return ran;
+        }
+
+        void release_area(const context_t *context, uint32_t record, uint8_t *area)
+        {
+            _count_record(context, record, area, _counting_t::release);
+            memset(area, 0, bytecode::record_layout(context->program, record).size);
         }
 
         uint32_t call_offset(const context_t *context, uint32_t frame)

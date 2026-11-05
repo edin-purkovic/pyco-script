@@ -714,6 +714,9 @@ RENAMED = {f"pyco-script/src/{module}/{name}.cpp": f"pyco-script/src/{module}/{m
 
 def row(name, path, old, new, flagged=False, suite_name="semantic", preset="debug", rewritten=False, ctest=None, also=()):
     key = name.split(" ")[0]
+    # A row's key is no build row's (AQ127: 04-1's OL1 was 004/01's build row OL1 too, and both ran in 04-2c's table).
+    if key in BUILD_ROWS:
+        raise SystemExit(f"row {key} defined twice: {name!r} and the build row {key}")
     path = RENAMED.get(path, path)
     also = [(RENAMED.get(edit[0], edit[0]),) + tuple(edit[1:]) for edit in also]
     if key in RETIRED:
@@ -805,7 +808,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_04_2.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_05_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its

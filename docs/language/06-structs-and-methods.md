@@ -122,6 +122,14 @@ main :: function() int {
 The default value is always a valid value of its type, which is why a quaternion's is the identity, not zero. Generic
 code relies on it ([14](14-generics.md)): `total := T{}` works for every `T`.
 
+```pyco
+main :: function() (int, float, bool, string, ?int, int) {
+    blank := string{}
+    return int{}, float{}, bool{}, string{}, ?int{}, blank.length()
+}
+# expect: 0, 0.0, false, "", none, 0
+```
+
 **A type is not a value.** The old engine's scripting language wrote `p := point` for a new point and `items := []int`
 for an empty array; in Pyco Script a type name where a value is expected is an error (E0607) whose fix appends `{}`.
 

@@ -19,6 +19,7 @@ static const test::case_t CASES[] = {
     {"a_distinct_scalar_is_called_as_its_base", a_distinct_scalar_is_called_as_its_base},
     {"a_function_with_an_enum_is_found_by_no_host", a_function_with_an_enum_is_found_by_no_host},
     {"compiling_runs_in_pycos_float_environment", compiling_runs_in_pycos_float_environment},
+    {"a_compilation_and_its_run_never_default_to_the_heap", a_compilation_and_its_run_never_default_to_the_heap},
     {"a_program_of_no_function_is_made", a_program_of_no_function_is_made},
     {"a_lookup_checks_the_signature", a_lookup_checks_the_signature},
     {"a_call_runs_and_writes_back", a_call_runs_and_writes_back},

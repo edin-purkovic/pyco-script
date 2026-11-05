@@ -107,6 +107,30 @@ static instruction_t _sample(opcode_t opcode)
         instruction.b = 3;
         instruction.word = 0x7FFFFFF8; // an offset in b's record (R22a)
         break;
+    // A string's rows (plans/005-data 05): a third register the second word's low byte, a condition above it, and a
+    // slice's offsets' registers and its `..=` bit.
+    case format_t::string_pair:
+    case format_t::string_measure:
+        instruction.a = 254;
+        instruction.b = 3;
+        break;
+    case format_t::string_join:
+    case format_t::string_at:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 254;
+        break;
+    case format_t::string_compare:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 3;
+        instruction.word = 0x0000FF00; // a condition past every one: decoding takes it, the verifier refuses it
+        break;
+    case format_t::string_slice:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.word = 0x0001FE07; // the first offset's r7, the last's r254, `..=`
+        break;
     }
     return instruction;
 }
@@ -214,6 +238,16 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, false, 2, UINT32_MAX}; // c the second word's low byte, the record above it
     case format_t::memory_field:
         return {true, true, false, 2, UINT32_MAX};
+    case format_t::string_pair:
+    case format_t::string_measure:
+        return {true, true, false, 1, 0};
+    case format_t::string_join:
+    case format_t::string_at:
+        return {true, true, false, 2, 0xFF}; // c the second word's low byte
+    case format_t::string_compare:
+        return {true, true, false, 2, 0xFFFF}; // c the low byte, the condition above it
+    case format_t::string_slice:
+        return {true, true, false, 2, 0x1FFFF}; // two registers, then the `..=` bit
     }
     return {};
 }
@@ -343,11 +377,20 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::equal_records, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
         {{.opcode = opcode_t::address_field, .a = 1, .b = 2, .c = 0, .d = 0, .word = 8}, "2", "1", -1},
         {{.opcode = opcode_t::make_case, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        // A string's rows (plans/005-data 05): a condition is no register, and a slice's offsets are.
+        {{.opcode = opcode_t::string_append, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "12", "", -1},
+        {{.opcode = opcode_t::string_join, .a = 1, .b = 2, .c = 3, .d = 0, .word = 0}, "123", "", -1},
+        {{.opcode = opcode_t::string_compare, .a = 1, .b = 2, .c = 3, .d = 0, .word = 2u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::string_length, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "2", "1", -1},
+        {{.opcode = opcode_t::string_byte, .a = 1, .b = 2, .c = 3, .d = 0, .word = 0}, "23", "1", -1},
+        {{.opcode = opcode_t::string_slice, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 5u << 8 | 1u << 16}, "1245", "", -1},
     };
+    // A slot for each format, the last a string's slice.
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::string_slice) + 1;
     bytecode::registers_t registers = {};
-    uint32_t reads[32] = {};
-    uint32_t writes[32] = {};
-    bool seen[32] = {};
+    uint32_t reads[FORMATS] = {};
+    uint32_t writes[FORMATS] = {};
+    bool seen[FORMATS] = {};
     for (const _roles_t &roles : ROLES)
     {
         bytecode::registers_of(roles.instruction, &registers);

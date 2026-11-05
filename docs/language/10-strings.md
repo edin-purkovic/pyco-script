@@ -14,11 +14,13 @@ expectations use.
   type.
 - **Bytes.** `length()` is the number of bytes, O(1). `byte(i)` is the byte at `i` as a `uint8`, trapping with
   `index_out_of_bounds` outside the string. `text[first ..< last]` and `text[first ..= last]` are the string between
-  two byte offsets; a range outside the string traps with `index_out_of_bounds`, and one whose end falls inside a
-  character's bytes **traps with `string_boundary`**, so a slice is always valid UTF-8.
+  two byte offsets. A range is inside the string when `0 <= first <= end <= length()`, its end `last + 1` for `..=`;
+  any other traps with `index_out_of_bounds`, and one whose start or end falls inside a character's bytes, an empty
+  one's too, **traps with `string_boundary`**, so a slice is always valid UTF-8.
 - **Characters.** `for character in text` iterates the Unicode code points, each as an `int`, and
   `for offset, character in text` gives each one's byte offset too ([09](09-arrays-and-maps.md#iteration)). There are
-  no reference forms: a string can't be changed.
+  no reference forms, since a string can't be changed: `for &character in text` is an error (E1006) whose fix drops
+  the `&`.
 - **No `text[i]`.** A byte is the wrong answer for text, and the `i`-th code point costs O(n). Indexing a string is an
   error (E1001) whose note names `byte(i)` and the `for` loop.
 - **Comparison.** `==` compares bytes; `<` and the other orderings compare bytes in order, which for UTF-8 is the order
@@ -40,6 +42,19 @@ main :: function() (int, uint8, string, bool, ?int, []string) {
     return word.length(), word.byte(0), word[0 ..< 1], word.starts_with("h"), word.find("llo"), "a,b,c".split(",")
 }
 # expect: 6, 104, "h", true, 3, ["a", "b", "c"]
+```
+
+A string in an optional or a struct is a value like any other:
+
+```pyco
+named :: struct { name ?string }
+
+main :: function() (?string, ?string, named, string) {
+    found := ?string{}
+    found = "hello"
+    return found, ?string{}, named { .name = "ana" }, found ?? ""
+}
+# expect: "hello", none, named { .name = "ana" }, "hello"
 ```
 
 ```pyco
@@ -90,6 +105,30 @@ main :: function() []string {
 main :: function() string {
     word := "héllo"
     return word[0 ..< 2]   # expect trap string_boundary
+}
+```
+
+```pyco
+main :: function() string {
+    word := "héllo"
+    return word[2 ..< 2]   # expect trap string_boundary
+}
+```
+
+```pyco
+main :: function() string {
+    word := "héllo"
+    return word[2 ..< 3]   # expect trap string_boundary
+}
+```
+
+```pyco
+main :: function() int {
+    count := 0
+    for &character in "ab" {   # expect error E1006 at "&"
+        count++
+    }
+    return count
 }
 ```
 

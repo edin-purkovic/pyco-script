@@ -43,6 +43,7 @@ void values_live_through_loops_keep_their_registers(pyco_script::test::context_t
 void constants_are_hoisted_unless_that_passes_r254(pyco_script::test::context_t *context);
 void a_hoisted_constant_lives_to_its_loops_end(pyco_script::test::context_t *context);
 void a_hint_past_r127_is_taken_only_when_free(pyco_script::test::context_t *context);
+void a_dying_string_is_moved_and_a_living_one_copied(pyco_script::test::context_t *context);
 
 // codegen/refusal_tests.cpp: a refusal at every allocation of codegen.
 void a_refusal_anywhere_in_codegen_ends_clean(pyco_script::test::context_t *context);

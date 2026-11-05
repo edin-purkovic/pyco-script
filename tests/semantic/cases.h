@@ -101,6 +101,11 @@ void optionals_give_their_values(pyco_script::test::context_t *context);
 void an_optionals_constant_dumps(pyco_script::test::context_t *context);
 void results_are_types_of_their_own(pyco_script::test::context_t *context);
 void results_give_their_values(pyco_script::test::context_t *context);
+
+// string_tests.cpp: strings (plans/005-data 05, R1, R9; 05-1).
+void strings_are_values_of_their_own(pyco_script::test::context_t *context);
+void strings_give_their_bytes_and_characters(pyco_script::test::context_t *context);
+void joined_strings_stay_below_their_limit(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);

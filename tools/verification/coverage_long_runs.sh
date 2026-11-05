@@ -38,9 +38,9 @@ SWAP_AT_START=$(swap_used)
 # Each target's processes: four, or three when the swap in use is 3,000 MB or more as its run begins (CLAUDE.md, the
 # amendment of 2026-10-28: swap grew during 10-3-3's shared runs, its sources run 3 x 4,200,000), the target's inputs
 # in all the same: the inputs given are each process's at four.
-PROCESSES=4
-if [ "$(swap_used)" -ge 3000 ]; then
-    PROCESSES=3
+PROCESSES=${LONG_RUN_PROCESSES:-4} # long_fuzzes.py's processes:N, each one heavy run (CLAUDE.md, 2026-11-05)
+if [ "$(swap_used)" -ge 3000 ] && [ $PROCESSES -gt 3 ]; then
+    PROCESSES=3 # only ever lowered: the count given is the cap's
 fi
 BLOCK_INPUTS=$((BLOCK_INPUTS * 4 / PROCESSES))
 SOURCE_INPUTS=$((SOURCE_INPUTS * 4 / PROCESSES))

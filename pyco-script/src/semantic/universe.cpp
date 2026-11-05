@@ -35,7 +35,7 @@ namespace pyco_script
             {"float", symbol_kind_t::built_in_type, TYPE_FLOAT32, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             {"float32", symbol_kind_t::built_in_type, TYPE_FLOAT32, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             {"float64", symbol_kind_t::built_in_type, TYPE_FLOAT64, built_in_t::none, feature_t::none, SYMBOL_TYPE},
-            {"string", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::strings, SYMBOL_TYPE},
+            {"string", symbol_kind_t::built_in_type, TYPE_STRING, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             // Vector and matrix types (15).
             {"vec2", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
             {"vec3", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},

@@ -62,6 +62,16 @@ namespace pyco_script
             bool result;
         };
 
+        // A string the run holds (plans/005-data 05): its count, _PROGRAMS for a program's, which nothing frees, and
+        // its bytes. A string's word in memory is its entry's index plus 1, or 0 for "".
+        struct _text_t
+        {
+            uint32_t count;
+            core::array_t<uint8_t> bytes;
+        };
+
+        constexpr uint32_t _PROGRAMS = UINT32_MAX;
+
         struct _machine_t
         {
             const bytecode::program_t *program;
@@ -89,6 +99,11 @@ namespace pyco_script
             uint64_t walk[2 * bytecode::RECORD_DEPTH_MAXIMUM]; // (record << 32 | field) and its offset, two words an entry
             uint32_t walk_count;
             uint32_t serials;
+            // Strings (plans/005-data 05): every string of the run, the program's first, one a string; the entries
+            // freed, for reuse; and each record's whether it holds a string.
+            core::array_t<_text_t> texts;
+            core::array_t<uint32_t> free_texts;
+            core::array_t<uint8_t> counted;
         };
 
         // Whether an assumption holds; when it does not, it is the run's broken one, and the run stops.
@@ -238,6 +253,27 @@ namespace pyco_script
                 return static_cast<uint32_t>(instruction.a) + (instruction.b > instruction.c ? instruction.b : instruction.c) <= frame_size;
             case format_t::return_values:
                 return static_cast<uint32_t>(instruction.a) + instruction.b <= frame_size;
+            case format_t::string_pair:
+            case format_t::string_join:
+            case format_t::string_compare:
+            case format_t::string_measure:
+            case format_t::string_at:
+            case format_t::string_slice:
+            {
+                // Each register a string's row names, its slice's offsets' among them (plans/005-data 05).
+                bytecode::registers_t named = {};
+                bytecode::registers_of(instruction, &named);
+                bool inside = true;
+                for (uint32_t read = 0; read < named.read_count; read++)
+                {
+                    inside = inside && named.reads[read] < frame_size;
+                }
+                for (uint32_t write = 0; write < named.write_count; write++)
+                {
+                    inside = inside && named.writes[write] < frame_size;
+                }
+                return inside;
+            }
             default:
                 return true;
             }
@@ -269,11 +305,17 @@ namespace pyco_script
             return shadow >= 1 && shadow <= bytecode::TYPE_SET_COUNT;
         }
 
+        static bool _is_string_row(format_t format)
+        {
+            return format == format_t::string_pair || format == format_t::string_join || format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at ||
+                   format == format_t::string_slice;
+        }
+
         static bool _is_memory(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case;
+                   format == format_t::memory_case || _is_string_row(format);
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -409,7 +451,7 @@ namespace pyco_script
         {
             const bytecode::program_t *program = machine->program;
             uint32_t count = bytecode::record_count(program);
-            if (!core::resize(&machine->payload_enumerations, count) || !core::resize(&machine->payload_cases, count))
+            if (!core::resize(&machine->payload_enumerations, count) || !core::resize(&machine->payload_cases, count) || !core::resize(&machine->counted, count))
             {
                 return false;
             }
@@ -429,13 +471,16 @@ namespace pyco_script
                     return true;
                 }
                 // An enum's cases' payloads, and an optional's one, its value (005/04 R5), each an earlier struct's
-                // that no other lists.
+                // that no other lists; a string's none (005/05).
                 bool enumeration = row.kind == bytecode::record_kind_t::enumeration;
                 bool optional = row.kind == bytecode::record_kind_t::optional;
-                if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)) || !_assumed(machine, assumption_t::memory, !optional || types.count == 1))
+                bool string = row.kind == bytecode::record_kind_t::string;
+                if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)) || !_assumed(machine, assumption_t::memory, !optional || types.count == 1) ||
+                    !_assumed(machine, assumption_t::memory, !string || types.count == 0))
                 {
                     return true;
                 }
+                machine->counted.data[index] = string ? 1 : 0;
                 for (uint32_t field = 0; field < types.count; field++)
                 {
                     uint32_t type = types.data[field];
@@ -444,6 +489,7 @@ namespace pyco_script
                     {
                         return true;
                     }
+                    machine->counted.data[index] = machine->counted.data[index] != 0 || (earlier && machine->counted.data[type - bytecode::RECORD_BASE] != 0) ? 1 : 0;
                     if (enumeration || optional)
                     {
                         uint32_t payload = type - bytecode::RECORD_BASE;
@@ -506,6 +552,11 @@ namespace pyco_script
         {
             for (;;)
             {
+                // A string's word is no scalar's, read or written (005/05 R2).
+                if (bytecode::record(machine->program, record).kind == bytecode::record_kind_t::string)
+                {
+                    return false;
+                }
                 if (_is_enumeration(machine, record))
                 {
                     return !store && offset == 0 && type == static_cast<uint32_t>(bytecode::type_t::uint32);
@@ -572,13 +623,17 @@ namespace pyco_script
                     held = !others && slot.place >= end && slot.place % layout.alignment == 0 && uint64_t(slot.place) + layout.size <= function.memory_size;
                     end = uint64_t(slot.place) + layout.size;
                 }
+                // A memory slot that holds a string is in the counted run, and none other (005/05 R19).
+                bool inside = index >= function.counted_first && index - function.counted_first < function.counted_count;
+                held = held && (slot.kind != bytecode::slot_kind_t::memory || (machine->counted.data[slot.record] != 0) == inside);
                 others = others || slot.kind != bytecode::slot_kind_t::memory;
                 if (!_assumed(machine, assumption_t::memory, held))
                 {
                     return false;
                 }
             }
-            return _assumed(machine, assumption_t::memory, function.memory_size <= bytecode::MEMORY_BYTES_MAXIMUM);
+            bool run = function.counted_count == 0 ? function.counted_first == 0 : uint64_t(function.counted_first) + function.counted_count <= function.slots.count;
+            return _assumed(machine, assumption_t::memory, function.memory_size <= bytecode::MEMORY_BYTES_MAXIMUM && run);
         }
 
         // The memory slot of `function` whose bytes hold `offset`, or UINT32_MAX.
@@ -702,6 +757,224 @@ namespace pyco_script
             machine->walk[machine->walk_count++] = offset;
         }
 
+        // ---- strings (plans/005-data 05) ---------------------------------------------------------------------------
+
+        // A string's word's entry: a live one of the run's, or null for "", which the memory assumption holds.
+        static bool _text_of(_machine_t *machine, uint64_t word, _text_t **text)
+        {
+            *text = nullptr;
+            if (word == 0)
+            {
+                return true;
+            }
+            bool live = word - 1 < machine->texts.count && machine->texts.data[word - 1].count != 0;
+            *text = live ? &machine->texts.data[word - 1] : nullptr;
+            return _assumed(machine, assumption_t::memory, live);
+        }
+
+        static uint32_t _length_of(const _text_t *text)
+        {
+            return text == nullptr ? 0 : text->bytes.count;
+        }
+
+        static const uint8_t *_bytes_of(const _text_t *text)
+        {
+            return text == nullptr ? nullptr : text->bytes.data;
+        }
+
+        // A new string of the run's, counted once, its bytes `length` of them unset: its word, or 0 when refused.
+        static uint64_t _new_text(_machine_t *machine, uint32_t length)
+        {
+            uint32_t index = 0;
+            if (machine->free_texts.count > 0)
+            {
+                index = machine->free_texts.data[--machine->free_texts.count];
+            }
+            else
+            {
+                index = machine->texts.count;
+                if (!core::push(&machine->texts, _text_t{.count = 0, .bytes = {.allocator = machine->texts.allocator}}))
+                {
+                    return 0;
+                }
+                if (!core::reserve(&machine->free_texts, machine->texts.capacity))
+                {
+                    machine->texts.count = index;
+                    return 0;
+                }
+            }
+            _text_t &made = machine->texts.data[index];
+            if (!core::resize(&made.bytes, length))
+            {
+                machine->free_texts.data[machine->free_texts.count++] = index; // its room is still the list's
+                return 0;
+            }
+            made.count = 1;
+            return uint64_t{index} + 1;
+        }
+
+        static void _retain_text(_machine_t *machine, uint64_t word)
+        {
+            if (word != 0 && machine->texts.data[word - 1].count != _PROGRAMS)
+            {
+                machine->texts.data[word - 1].count++;
+            }
+        }
+
+        static void _release_text(_machine_t *machine, uint64_t word)
+        {
+            if (word == 0 || machine->texts.data[word - 1].count == _PROGRAMS || --machine->texts.data[word - 1].count != 0)
+            {
+                return;
+            }
+            core::destroy(&machine->texts.data[word - 1].bytes);
+            machine->texts.data[word - 1].bytes = {.allocator = machine->texts.allocator};
+            // The free list has room for every entry: it is reserved with the table, below.
+            machine->free_texts.data[machine->free_texts.count++] = static_cast<uint32_t>(word - 1);
+        }
+
+        enum class _counting_t : uint8_t
+        {
+            retain,
+            release,
+            translate, // a constant's string index to the program's string's word
+        };
+
+        // Each string a record at `bytes` holds, counted as `counting` says, on the walk stack (K3): an optional's
+        // value whether present or not, an empty one's zero, and an enum's case's payload by its tag. Each word is a
+        // live string's, which the memory assumption holds; false when one is not.
+        static bool _count(_machine_t *machine, uint32_t record, uint8_t *bytes, _counting_t counting)
+        {
+            if (machine->counted.data[record] == 0)
+            {
+                return true;
+            }
+            machine->walk_count = 0;
+            _push_walk(machine, uint64_t(record) << 32, 0);
+            while (machine->walk_count > 0)
+            {
+                uint64_t &top = machine->walk[machine->walk_count - 2];
+                uint64_t base = machine->walk[machine->walk_count - 1];
+                uint32_t held = static_cast<uint32_t>(top >> 32);
+                uint32_t field = static_cast<uint32_t>(top);
+                bytecode::record_t row = bytecode::record(machine->program, held);
+                if (row.kind == bytecode::record_kind_t::string)
+                {
+                    machine->walk_count -= 2;
+                    uint64_t word = 0;
+                    memcpy(&word, bytes + base, sizeof(word));
+                    if (counting == _counting_t::translate)
+                    {
+                        word = word + 1; // the program's strings are the table's first entries
+                        memcpy(bytes + base, &word, sizeof(word));
+                        continue;
+                    }
+                    _text_t *text = nullptr;
+                    if (!_text_of(machine, word, &text))
+                    {
+                        return false;
+                    }
+                    if (counting == _counting_t::retain)
+                    {
+                        _retain_text(machine, word);
+                    }
+                    else
+                    {
+                        _release_text(machine, word);
+                    }
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::optional)
+                {
+                    top = uint64_t(row.fields.data[0] - bytecode::RECORD_BASE) << 32;
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::enumeration)
+                {
+                    uint64_t tag = _field_bits(bytes + base, static_cast<uint32_t>(bytecode::type_t::uint32));
+                    if (!_assumed(machine, assumption_t::memory, tag < row.fields.count))
+                    {
+                        return false;
+                    }
+                    top = uint64_t(row.fields.data[tag] - bytecode::RECORD_BASE) << 32;
+                    machine->walk[machine->walk_count - 1] = base + machine->offsets.data[machine->field_first.data[held] + tag];
+                    continue;
+                }
+                if (field == row.fields.count)
+                {
+                    machine->walk_count -= 2;
+                    continue;
+                }
+                top++;
+                uint32_t type = row.fields.data[field];
+                if (type >= bytecode::RECORD_BASE && machine->counted.data[type - bytecode::RECORD_BASE] != 0)
+                {
+                    _push_walk(machine, uint64_t(type - bytecode::RECORD_BASE) << 32, base + machine->offsets.data[machine->field_first.data[held] + field]);
+                }
+            }
+            return true;
+        }
+
+        // The program's strings as the run's first entries, each inside the block, of the program's count, its
+        // capacity its length, below 2^31 bytes and valid UTF-8 (R1, R10, the memory assumption), with the free list's
+        // room. False when the allocator refused.
+        static bool _prepare_texts(_machine_t *machine)
+        {
+            uint32_t count = bytecode::string_count(machine->program);
+            if (!core::reserve(&machine->texts, count))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                const bytecode::string_header_t *header = bytecode::string(machine->program, index);
+                if (!_assumed(machine, assumption_t::structure, _inside(machine, header, sizeof(*header)) && _inside(machine, header, sizeof(*header) + uint64_t{header->length})))
+                {
+                    return true;
+                }
+                const char *bytes = reinterpret_cast<const char *>(header + 1);
+                if (!_assumed(machine, assumption_t::memory, header->count == bytecode::STRING_PROGRAMS && header->capacity == header->length && header->length <= bytecode::STRING_BYTES_MAXIMUM &&
+                                                                  core::valid_utf8_length(bytes, header->length) == header->length))
+                {
+                    return true;
+                }
+                _text_t made = {.count = _PROGRAMS, .bytes = {.allocator = machine->texts.allocator}};
+                bool kept = core::resize(&made.bytes, header->length) && core::push(&machine->texts, made);
+                if (!kept)
+                {
+                    core::destroy(&made.bytes);
+                    return false;
+                }
+                if (header->length > 0)
+                {
+                    memcpy(machine->texts.data[index].bytes.data, bytes, header->length);
+                }
+            }
+            return true;
+        }
+
+        // Room on the free list for every entry the table holds, so a release never allocates.
+        static bool _hold_texts(_machine_t *machine)
+        {
+            return core::reserve(&machine->free_texts, machine->texts.capacity);
+        }
+
+        // A frame's strings released, each of its memory slots' (R3); its parameters' and results' are its caller's.
+        static bool _release_frame(_machine_t *machine, const _frame_t &frame)
+        {
+            bytecode::function_t function = bytecode::function(machine->program, frame.function);
+            bool held = true;
+            for (uint32_t slot = 0; slot < function.slots.count && held; slot++)
+            {
+                const bytecode::slot_t &row = function.slots.data[slot];
+                if (row.kind == bytecode::slot_kind_t::memory)
+                {
+                    held = _count(machine, row.record, machine->memory.data + frame.memory_first + row.place, _counting_t::release);
+                }
+            }
+            return held;
+        }
+
         // Whether a struct constant has one form, into `canonical`: each field canonical for its type, and every byte
         // no field covers zero (AQ67), walked on the walk stack (K3), the fields in increasing offset. Always true: the
         // stack is the machine's own.
@@ -711,7 +984,7 @@ namespace pyco_script
         // entry at _ZEROS.
         constexpr uint64_t _ZEROS = UINT64_MAX;
 
-        static bool _leaves_of(_machine_t *machine, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves)
+        static bool _leaves_of(_machine_t *machine, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text)
         {
             machine->walk_count = 0;
             _push_walk(machine, uint64_t(record) << 32, 0);
@@ -722,6 +995,33 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
+                if (bytecode::record(machine->program, held).kind == bytecode::record_kind_t::string)
+                {
+                    // A string as the IR's interpreter gives one (005/05): its bytes into the text, its leaf their
+                    // first offset there above its length; an inactive case's "".
+                    machine->walk_count -= 2;
+                    uint64_t word = 0;
+                    if (base != _ZEROS)
+                    {
+                        memcpy(&word, bytes + base, sizeof(word));
+                    }
+                    _text_t *held_text = nullptr;
+                    if (!_text_of(machine, word, &held_text))
+                    {
+                        return true;
+                    }
+                    uint32_t offset = text->count;
+                    uint32_t length = _length_of(held_text);
+                    if (!core::resize(text, offset + length) || !core::push(leaves, uint64_t{offset} << 32 | length))
+                    {
+                        return false;
+                    }
+                    if (length > 0)
+                    {
+                        memcpy(text->data + offset, _bytes_of(held_text), length);
+                    }
+                    continue;
+                }
                 if (field == types.count && _is_optional(machine, held))
                 {
                     // An optional as the IR holds it: its payload's leaves, then its presence (005/04 R5).
@@ -776,6 +1076,24 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
+                if (bytecode::record(machine->program, held).kind == bytecode::record_kind_t::string)
+                {
+                    // A string's word its index among the program's strings (005/05 W5).
+                    uint64_t word = 0;
+                    memcpy(&word, bytes + base, sizeof(word));
+                    for (uint64_t padding = covered; padding < base && *canonical; padding++)
+                    {
+                        *canonical = bytes[padding] == 0;
+                    }
+                    if (!*canonical || word >= bytecode::string_count(machine->program))
+                    {
+                        *canonical = false;
+                        return true;
+                    }
+                    covered = base + sizeof(word);
+                    machine->walk_count -= 2;
+                    continue;
+                }
                 if (_is_optional(machine, held) && field < 2)
                 {
                     // Its presence 0 or 1, its value walked when it is 1, all zero when 0, then the presence byte
@@ -874,6 +1192,21 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
+                if (bytecode::record(machine->program, held).kind == bytecode::record_kind_t::string)
+                {
+                    // By its bytes (005/05 R4).
+                    machine->walk_count -= 2;
+                    uint64_t words[2] = {};
+                    memcpy(&words[0], left + base, sizeof(uint64_t));
+                    memcpy(&words[1], right + base, sizeof(uint64_t));
+                    _text_t *texts[2] = {};
+                    if (!_text_of(machine, words[0], &texts[0]) || !_text_of(machine, words[1], &texts[1]))
+                    {
+                        return true;
+                    }
+                    *equal = _length_of(texts[0]) == _length_of(texts[1]) && (_length_of(texts[0]) == 0 || memcmp(_bytes_of(texts[0]), _bytes_of(texts[1]), _length_of(texts[0])) == 0);
+                    continue;
+                }
                 if (field == types.count)
                 {
                     machine->walk_count -= 2;
@@ -918,6 +1251,229 @@ namespace pyco_script
             return true;
         }
 
+        // A string's word written into a slot whose old word is released after, since the new may be made from it.
+        static void _store_text(_machine_t *machine, uint8_t *at, uint64_t word)
+        {
+            uint64_t old = 0;
+            memcpy(&old, at, sizeof(old));
+            memcpy(at, &word, sizeof(word));
+            _release_text(machine, old);
+        }
+
+        static bool _inside_character(const _text_t *text, int64_t offset)
+        {
+            return offset < _length_of(text) && (_bytes_of(text)[offset] & 0xC0) == 0x80;
+        }
+
+        // A string's row (plans/005-data 05): each reference live, to a slot of a string's record, written but where a
+        // join or a slice writes it whole, `a` mutable where it is written through; each offset an int32 (R1's 9, the
+        // memory assumption); then the row's work, as the IR's interpreter does it, and its trap where it has one.
+        // False when the allocator refused.
+        static bool _string_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            format_t format = bytecode::opcode_info(instruction.opcode).format;
+            bool writes = format == format_t::string_pair || format == format_t::string_join || format == format_t::string_slice;
+            bool whole = format == format_t::string_join || format == format_t::string_slice;
+            uint8_t references[3] = {};
+            uint32_t reference_count = 0;
+            uint8_t values[2] = {};
+            uint32_t value_count = 0;
+            switch (format)
+            {
+            case format_t::string_pair:
+            case format_t::string_slice:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
+                break;
+            case format_t::string_join:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
+                references[reference_count++] = instruction.c;
+                break;
+            case format_t::string_compare:
+                references[reference_count++] = instruction.b;
+                references[reference_count++] = instruction.c;
+                break;
+            default:
+                references[reference_count++] = instruction.b;
+                break;
+            }
+            if (format == format_t::string_at)
+            {
+                values[value_count++] = instruction.c;
+            }
+            if (format == format_t::string_slice)
+            {
+                values[value_count++] = bytecode::slice_first(instruction);
+                values[value_count++] = bytecode::slice_last(instruction);
+            }
+            _referred_t referred[3] = {};
+            uint64_t words[3] = {};
+            for (uint32_t index = 0; index < reference_count; index++)
+            {
+                uint8_t shadow = shadows[references[index]];
+                bool target = index == 0 && writes;
+                bool live = (target ? shadow == _MUTABLE : _is_reference(shadow)) && _resolve(machine, registers[references[index]], &referred[index]);
+                bool written = live && (*referred[index].written != 0 || (target && whole && !referred[index].field));
+                if (!_assumed(machine, assumption_t::memory, live && bytecode::record(machine->program, referred[index].record).kind == bytecode::record_kind_t::string && written))
+                {
+                    return true;
+                }
+                memcpy(&words[index], referred[index].bytes, sizeof(uint64_t));
+            }
+            for (uint32_t index = 0; index < value_count; index++)
+            {
+                if (!_assumed(machine, assumption_t::types, _is_set(shadows[values[index]]) && bytecode::set_within(_set_of(shadows[values[index]]), bytecode::type_t::int32)))
+                {
+                    return true;
+                }
+            }
+            _text_t *texts[3] = {};
+            for (uint32_t index = 0; index < reference_count; index++)
+            {
+                if (!_text_of(machine, words[index], &texts[index]))
+                {
+                    return true;
+                }
+            }
+            switch (instruction.opcode)
+            {
+            case opcode_t::string_append:
+            case opcode_t::string_join:
+            {
+                // An append's left is its own string; a join's, its b. Past R1's bound, `out_of_memory`.
+                bool appending = instruction.opcode == opcode_t::string_append;
+                uint64_t left = appending ? words[0] : words[1];
+                uint64_t right = appending ? words[1] : words[2];
+                _text_t *right_text = appending ? texts[1] : texts[2];
+                uint64_t length = uint64_t{_length_of(appending ? texts[0] : texts[1])} + _length_of(right_text);
+                if (length > bytecode::STRING_BYTES_MAXIMUM)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::out_of_memory, frame->function, at, false);
+                    return true;
+                }
+                if (appending && _length_of(right_text) == 0)
+                {
+                    return true; // "" appended: nothing made, nothing changed
+                }
+                if (appending && left != 0 && machine->texts.data[left - 1].count == 1)
+                {
+                    // Its only count: grown in place, doubling (R5), the piece read after, since it may be itself.
+                    core::array_t<uint8_t> *bytes = &machine->texts.data[left - 1].bytes;
+                    uint32_t before = bytes->count;
+                    uint32_t piece = right == 0 ? 0 : machine->texts.data[right - 1].bytes.count;
+                    if (!core::reserve_grown(bytes, length) || !core::resize(bytes, static_cast<uint32_t>(length)))
+                    {
+                        return false;
+                    }
+                    if (piece > 0)
+                    {
+                        memcpy(bytes->data + before, machine->texts.data[right - 1].bytes.data, piece);
+                    }
+                    *referred[0].written = 1;
+                    return true;
+                }
+                uint64_t made = length == 0 ? 0 : _new_text(machine, static_cast<uint32_t>(length));
+                if (length > 0 && made == 0)
+                {
+                    return false;
+                }
+                uint32_t first_length = left == 0 ? 0 : machine->texts.data[left - 1].bytes.count;
+                if (made != 0 && first_length > 0)
+                {
+                    memcpy(machine->texts.data[made - 1].bytes.data, machine->texts.data[left - 1].bytes.data, first_length);
+                }
+                if (made != 0 && right != 0 && machine->texts.data[right - 1].bytes.count > 0)
+                {
+                    memcpy(machine->texts.data[made - 1].bytes.data + first_length, machine->texts.data[right - 1].bytes.data, machine->texts.data[right - 1].bytes.count);
+                }
+                _store_text(machine, referred[0].bytes, made);
+                *referred[0].written = 1;
+                return true;
+            }
+            case opcode_t::string_compare:
+            {
+                uint32_t condition = static_cast<uint32_t>(bytecode::condition_of(instruction));
+                if (!_assumed(machine, assumption_t::operands, condition < bytecode::STRING_CONDITION_COUNT))
+                {
+                    return true;
+                }
+                uint32_t lengths[2] = {_length_of(texts[0]), _length_of(texts[1])};
+                uint32_t common = lengths[0] < lengths[1] ? lengths[0] : lengths[1];
+                int32_t order = common == 0 ? 0 : memcmp(_bytes_of(texts[0]), _bytes_of(texts[1]), common);
+                order = order != 0 ? order : (lengths[0] < lengths[1] ? -1 : (lengths[0] > lengths[1] ? 1 : 0));
+                bool holds = condition == 0 ? order < 0 : condition == 1 ? order <= 0 : condition == 2 ? order > 0 : order >= 0;
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, holds ? 1 : 0));
+                return true;
+            }
+            case opcode_t::string_length:
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, _length_of(texts[0])));
+                return true;
+            case opcode_t::string_byte:
+            case opcode_t::string_decode:
+            case opcode_t::string_next:
+            {
+                int64_t offset = static_cast<int32_t>(registers[instruction.c]);
+                if (offset < 0 || offset >= _length_of(texts[0]))
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                    return true;
+                }
+                const uint8_t *bytes = _bytes_of(texts[0]);
+                if (instruction.opcode == opcode_t::string_byte)
+                {
+                    PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, bytes[offset]));
+                    return true;
+                }
+                uint32_t code_point = 0;
+                uint32_t taken = core::decode_utf8(reinterpret_cast<const char *>(bytes) + offset, _length_of(texts[0]) - static_cast<uint32_t>(offset), &code_point);
+                if (taken == 0)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::string_boundary, frame->function, at, false);
+                    return true;
+                }
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, instruction.opcode == opcode_t::string_decode ? code_point : static_cast<uint64_t>(offset) + taken));
+                return true;
+            }
+            case opcode_t::string_slice:
+            {
+                // In range when 0 <= first <= end <= length, the end one past `last` for `..=`, each a character's
+                // boundary (R20).
+                int64_t first = static_cast<int32_t>(registers[bytecode::slice_first(instruction)]);
+                int64_t last = static_cast<int32_t>(registers[bytecode::slice_last(instruction)]);
+                int64_t length = _length_of(texts[1]);
+                bool inclusive = bytecode::slice_inclusive(instruction);
+                int64_t end = inclusive ? last + 1 : last;
+                if (first < 0 || end < first || end > length)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                    return true;
+                }
+                if (_inside_character(texts[1], first) || _inside_character(texts[1], end))
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::string_boundary, frame->function, at, false);
+                    return true;
+                }
+                uint32_t taken = static_cast<uint32_t>(end - first);
+                uint64_t made = taken == 0 ? 0 : _new_text(machine, taken);
+                if (taken > 0 && made == 0)
+                {
+                    return false;
+                }
+                if (taken > 0)
+                {
+                    memcpy(machine->texts.data[made - 1].bytes.data, machine->texts.data[words[1] - 1].bytes.data + first, taken);
+                }
+                _store_text(machine, referred[0].bytes, made);
+                *referred[0].written = 1;
+                return true;
+            }
+            default:
+                PYCO_SCRIPT_ASSERT(false, "a string's row");
+                return true;
+            }
+        }
+
         ran_t run(const bytecode::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome, mode_t mode)
         {
             const allocator_t *allocator = outcome->allocator;
@@ -934,7 +1490,8 @@ namespace pyco_script
                         .areas = {.allocator = allocator},
                         .area_records = {.allocator = allocator},
                         .area_leaves = {.allocator = allocator},
-                        .area_leaf_first = {.allocator = allocator}};
+                        .area_leaf_first = {.allocator = allocator},
+                        .text = {.allocator = allocator}};
             _machine_t machine = {.program = program,
                                   .frames = {.allocator = allocator},
                                   .registers = {.allocator = allocator},
@@ -955,10 +1512,13 @@ namespace pyco_script
                                   .fields = {.allocator = allocator},
                                   .walk = {},
                                   .walk_count = 0,
-                                  .serials = 1};
+                                  .serials = 1,
+                                  .texts = {.allocator = allocator},
+                                  .free_texts = {.allocator = allocator},
+                                  .counted = {.allocator = allocator}};
             ran_t ran = ran_t::ran;
             const bytecode::function_t entry = bytecode::function(program, function);
-            bool refused = !_mark_starts(&machine) || !_lay_out(&machine);
+            bool refused = !_mark_starts(&machine) || !_lay_out(&machine) || (machine.broken == assumption_t::none && (!_prepare_texts(&machine) || !_hold_texts(&machine)));
             // The host's call of the entry counts one level, then one step (06 R5), as the IR interpreter does.
             if (refused)
             {
@@ -1261,7 +1821,7 @@ namespace pyco_script
                         _referred_t referred = {};
                         written = _resolve(&machine, machine.result_references.data[returning.result_first + index], &referred) && *referred.written != 0;
                     }
-                    if (!_assumed(&machine, assumption_t::memory, written))
+                    if (!_assumed(&machine, assumption_t::memory, written) || !_release_frame(&machine, returning))
                     {
                         break;
                     }
@@ -1296,7 +1856,7 @@ namespace pyco_script
                                 memset(outcome->areas.data + before, 0, first - before); // the padding between them zero
                                 memcpy(outcome->areas.data + first, machine.areas.data + area.first, static_cast<size_t>(size));
                             }
-                            kept = kept && core::push(&outcome->area_leaf_first, outcome->area_leaves.count) && _leaves_of(&machine, area.record, machine.areas.data + area.first, &outcome->area_leaves);
+                            kept = kept && core::push(&outcome->area_leaf_first, outcome->area_leaves.count) && _leaves_of(&machine, area.record, machine.areas.data + area.first, &outcome->area_leaves, &outcome->text);
                             ran = kept ? ran : ran_t::refused;
                         }
                         break;
@@ -1448,7 +2008,13 @@ namespace pyco_script
                         {
                             break;
                         }
+                        // Its strings, the program's, by their indices; what it overwrites released (005/05).
+                        if (!_count(&machine, target.record, target.bytes, _counting_t::release))
+                        {
+                            break;
+                        }
                         memcpy(target.bytes, constant.bytes.data, static_cast<size_t>(size));
+                        PYCO_SCRIPT_UNUSED(_count(&machine, target.record, target.bytes, _counting_t::translate));
                         *target.written = 1;
                         break;
                     }
@@ -1464,12 +2030,34 @@ namespace pyco_script
                     }
                     if (info.format == format_t::memory_zero)
                     {
+                        if (!_count(&machine, target.record, target.bytes, _counting_t::release))
+                        {
+                            break;
+                        }
                         memset(target.bytes, 0, static_cast<size_t>(size));
                         *target.written = 1;
                         break;
                     }
+                    // A copy retains what it writes before it releases what it overwrites (005/05 R3); a move, its
+                    // source mutable too, leaves its source zero, its counts moved.
+                    bool moving = instruction.opcode == opcode_t::move_record;
                     _referred_t source = {};
-                    if (!_assumed(&machine, assumption_t::memory, _is_reference(shadows[instruction.b]) && _resolve(&machine, registers[instruction.b], &source) && source.record == target.record && *source.written != 0))
+                    if (!_assumed(&machine, assumption_t::memory, (moving ? shadows[instruction.b] == _MUTABLE : _is_reference(shadows[instruction.b])) && _resolve(&machine, registers[instruction.b], &source) &&
+                                                                       source.record == target.record && *source.written != 0))
+                    {
+                        break;
+                    }
+                    if (moving)
+                    {
+                        if (source.bytes != target.bytes && _count(&machine, target.record, target.bytes, _counting_t::release))
+                        {
+                            memmove(target.bytes, source.bytes, static_cast<size_t>(size));
+                            memset(source.bytes, 0, static_cast<size_t>(size));
+                        }
+                        *target.written = 1;
+                        break;
+                    }
+                    if (!_count(&machine, source.record, source.bytes, _counting_t::retain) || !_count(&machine, target.record, target.bytes, _counting_t::release))
                     {
                         break;
                     }
@@ -1501,6 +2089,14 @@ namespace pyco_script
                         break;
                     }
                     size_t size = static_cast<size_t>(_record_size(&machine, payload));
+                    // Its counts before its bytes move (005/05 R4): the payload it writes retained, then what it
+                    // overwrites released.
+                    uint64_t case_offset = _is_optional(&machine, enumeration) ? 0 : machine.offsets.data[machine.field_first.data[enumeration] + which];
+                    bool matches = making || _field_bits(source.bytes, static_cast<uint32_t>(bytecode::type_t::uint32)) == which;
+                    if ((matches && !_count(&machine, payload, source.bytes + (making ? 0 : case_offset), _counting_t::retain)) || !_count(&machine, target.record, target.bytes, _counting_t::release))
+                    {
+                        break;
+                    }
                     if (_is_optional(&machine, enumeration))
                     {
                         // `some` (005/04 R5): its value at 0, its presence 1, the rest zero; nothing unpacks one.
@@ -1611,9 +2207,37 @@ namespace pyco_script
                     shadows[instruction.a] = _shadow_of(bytecode::type_set_t::boolean);
                     break;
                 }
+                case format_t::string_pair:
+                case format_t::string_join:
+                case format_t::string_compare:
+                case format_t::string_measure:
+                case format_t::string_at:
+                case format_t::string_slice:
+                    ran = _string_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
+                    break;
                 case format_t::extended:
                     PYCO_SCRIPT_UNUSED(_assumed(&machine, assumption_t::decoding, false)); // decoding gives the row, never `extended`
                     break;
+                }
+            }
+            // What a trap, a refusal or a broken assumption left: every frame's strings, then the entry caller's
+            // structs' (005/05 R11). A run that broke no assumption leaves every string of its own released, so one
+            // still counted is a count left over, which the case's allocator then finds; a broken one's are freed.
+            bool clean = machine.broken == assumption_t::none;
+            while (machine.frames.count > 0)
+            {
+                clean = _release_frame(&machine, machine.frames.data[--machine.frames.count]) && clean;
+            }
+            for (uint32_t index = 0; index < machine.area_list.count; index++)
+            {
+                clean = _count(&machine, machine.area_list.data[index].record, machine.areas.data + machine.area_list.data[index].first, _counting_t::release) && clean;
+            }
+            for (uint32_t index = 0; index < machine.texts.count; index++)
+            {
+                _text_t &held = machine.texts.data[index];
+                if (held.count == _PROGRAMS || !clean)
+                {
+                    core::destroy(&held.bytes);
                 }
             }
             // A broken assumption, the entry's included, ends the run as its mode says: no refusal follows one.
@@ -1637,6 +2261,9 @@ namespace pyco_script
             core::destroy(&machine.areas);
             core::destroy(&machine.area_list);
             core::destroy(&machine.fields);
+            core::destroy(&machine.texts);
+            core::destroy(&machine.free_texts);
+            core::destroy(&machine.counted);
             return ran;
         }
 
@@ -1648,6 +2275,7 @@ namespace pyco_script
             core::destroy(&outcome->area_records);
             core::destroy(&outcome->area_leaves);
             core::destroy(&outcome->area_leaf_first);
+            core::destroy(&outcome->text);
         }
     } // namespace evaluator
 } // namespace pyco_script

@@ -168,12 +168,28 @@ static const char OPTIONAL_PATHS[] = "counter :: struct { value int }\n\ncounter
                                      "    g := half(8) else {\n        return -1\n    }\n    empty := ?int{}\n    total += g + must(half(2)) + (quarter(8) ?? 0) + (checked_mul(3, 4) ?? 0)\n"
                                      "    same := if half(2) == half(2) && empty == none then 1 else 0\n    return total + same\n}\n";
 
+// Every builder path of strings (005/05-1), held as each half's are (05-strings.md's Verification): a literal and "",
+// `+` joined into a temporary and into a declaration's slot, a chain of three, `+=` on a variable and on a field,
+// `==` and the orderings, `length()`, `byte(i)` and a slice of each kind, each with its receiver kept and in place, a
+// `for` over the characters with one name and with two, with `break` and `continue`, and a string in a struct, an
+// enum's payload and an optional, passed down and returned.
+static const char STRING_PATHS[] = "named :: struct { name string, count int }\ntoken :: enum { word(text string), none_yet }\n\n"
+                                   "echo :: function(text string) string {\n    return text + \"!\"\n}\n\n"
+                                   "main :: function() int {\n    a := \"ab\"\n    b := a + \"c\"\n    t := echo(a) + b + \"\"\n    t += b\n    n := named { .name = a, .count = 1 }\n    n.name += \"x\"\n"
+                                   "    k := token.word(b)\n    maybe := ?string{}\n    maybe = t\n    total := a.length() + int(t.byte(0)) + b[0 ..< 1].length() + b[0 ..= 1].length()\n"
+                                   "    total += int(echo(a).byte(total - total)) + echo(b)[total - total ..< 1].length()\n"
+                                   "    for character in t {\n        if character == 98 {\n            continue\n        }\n        total += 1\n    }\n"
+                                   "    for offset, character in b {\n        total += offset\n        if offset > 0 {\n            break\n        }\n    }\n"
+                                   "    same := if a == b || (a < b && b >= a) then 1 else 0\n    word := match k {\n        .word(text) => text\n        .none_yet => \"\"\n    }\n"
+                                   "    return total + same + word.length() + (maybe ?? \"\").length() + n.name.length()\n}\n";
+
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
     PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH));
     PYCO_SCRIPT_CHECK(context, _sweep(context, FIELD_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, RESULT_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, OPTIONAL_PATHS));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, STRING_PATHS));
     // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
     // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).
     bool clean = true;
@@ -206,6 +222,33 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             strcat(text, "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n");
         }
         strcat(text, "    return total + (maybe?.x ?? 0)\n}\n");
+        clean = _sweep(context, text);
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
+    // A string `for` after `selections` choices of three blocks, so across them the push that grows the blocks lands
+    // in its header, joins and region (005/05-1); and a join, a slice and a byte after `strings` locals, each a slot,
+    // a constant's copy and its access, so across them the slots', the instructions' and the accesses' growth lands in
+    // their temporaries and accesses.
+    for (uint32_t selections = 0; selections < 16 && clean; selections++)
+    {
+        char text[2048] = "main :: function() int {\n    total := 0\n    text := \"aé\"\n";
+        for (uint32_t index = 0; index < selections; index++)
+        {
+            strcat(text, "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n");
+        }
+        strcat(text, "    for offset, character in text {\n        total += character + offset\n    }\n    return total\n}\n");
+        clean = _sweep(context, text);
+    }
+    for (uint32_t strings = 0; strings < 16 && clean; strings++)
+    {
+        char text[2048] = "main :: function() int {\n    total := 1\n    text := \"ab\"\n";
+        for (uint32_t index = 0; index < strings; index++)
+        {
+            char line[64] = {};
+            snprintf(line, sizeof(line), "    s%u := \"x\"\n", index);
+            strcat(text, line);
+        }
+        strcat(text, "    joined := text + text\n    return joined[total ..< 3].length() + int(joined.byte(total))\n}\n");
         clean = _sweep(context, text);
     }
     PYCO_SCRIPT_CHECK(context, clean);

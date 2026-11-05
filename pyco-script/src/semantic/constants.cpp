@@ -353,6 +353,10 @@ namespace pyco_script
             {
                 return _ok_value(checker, type, true);
             }
+            if (same(type, TYPE_STRING))
+            {
+                return _string_value(checker, core::text("")); // its word all zero bits (20, 005/05 R1)
+            }
             if (is_enumeration(types, type) && !has_payloads(types, type))
             {
                 return _typed_value(checker, enumeration_underlying(types, type), 0);
@@ -469,6 +473,10 @@ namespace pyco_script
             if (is_result(&checker->model->types, type))
             {
                 return _ok_value(checker, type, false); // `T{}` of a result is `.ok(T{})` (005/04 R2)
+            }
+            if (same(type, TYPE_STRING))
+            {
+                return _string_value(checker, core::text("")); // `string{}` is `""` (06)
             }
             if (is_enumeration(&checker->model->types, type))
             {

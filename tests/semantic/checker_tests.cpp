@@ -618,7 +618,7 @@ void untyped_floats_are_computed_in_each_type(test::context_t *context)
         // construct may hold one it skipped.
         {"UNUSED :: 1e40\nmain :: function() {\n}", "E0304 1 `1e40`\n", ""},
         {"USED :: 1e40\nmain :: function() float64 {\n    return USED\n}", "", ""},
-        {"UNUSED :: 1e40\nTEXT :: \"a\"", "", ""},
+        {"UNUSED :: 1e40\nTEXT :: \"{UNUSED}\"", "", ""},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)
@@ -658,10 +658,10 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
-    {"X :: \"text\"", "strings", "\"text\""},
+    {"X :: \"{1}\"", "strings", "\"{1}\""},
     {"X :: [1, 2]", "arrays", "[1, 2]"},
     {"area :: function(side vec3) {\n}", "vectors", "vec3"},
-    {"area :: function(side string) {\n}", "strings", "string"},
+    {"area :: function(side [int: int]) {\n}", "maps", "[int: int]"},
     {"area :: function(side []int) {\n}", "arrays", "[]int"},
     {"area :: function(side span[int]) {\n}", "spans", "span[int]"},
     {"area :: function(each function(int) int) {\n}", "function_values", "function(int) int"},
@@ -713,10 +713,11 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets the interface before any constant's expression is checked, but the string stands first.
-        {"X :: \"a\"\nshape :: interface { area :: function() int }", "strings", ""},
+        // Collection meets the interface before any constant's expression is checked, but the interpolation stands
+        // first.
+        {"X :: \"{1}\"\nshape :: interface { area :: function() int }", "strings", ""},
         {"shape :: interface { area :: function() int }\nmax_health :: 100", "interfaces", "E0206 2 `max_health`\n"},
-        {"X :: \"a\"\nY :: X + 1\nZ :: int8(100) * int8(2)", "strings", "E0308 3 `int8(100) * int8(2)`\n"},
+        {"X :: \"{1}\"\nY :: X + 1\nZ :: int8(100) * int8(2)", "strings", "E0308 3 `int8(100) * int8(2)`\n"},
         // A use of an unsupported definition is quiet.
         {"shape :: interface { area :: function() int }\narea :: function(at shape) {\n}\nORIGIN :: shape.area", "interfaces", ""},
         // A definition's name is checked by what it defines, supported or not.
@@ -872,17 +873,21 @@ file main.pyco
 status compiled
 )dump"));
     _destroy(&checked);
-    _check(context, "X :: \"a\"\n", &checked);
+    _check(context, "X :: \"{1}\"\n", &checked);
     PYCO_SCRIPT_REQUIRE(context, checked.checked);
     PYCO_SCRIPT_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
   #55 constant X main.pyco 1:1-1:2 : error erroneous
 module main
 file main.pyco
 (module 1:1-2:1
-  (definition 1:1-1:9
+  (definition 1:1-1:11
     (name X 1:1-1:2 -> #55 X)
-    (string "a" 1:6-1:9 : error)))
-status unsupported strings main.pyco 1:6-1:9
+    (interpolated_string 1:6-1:11 : error
+      (part "{ 1:6-1:8)
+      (interpolation 1:8-1:9
+        (integer 1 1:8-1:9 : untyped integer = 1))
+      (part }" 1:9-1:11))))
+status unsupported strings main.pyco 1:6-1:11
 )dump"));
     _destroy(&checked);
     _check(context, "export LIMIT :: 1\n", &checked);

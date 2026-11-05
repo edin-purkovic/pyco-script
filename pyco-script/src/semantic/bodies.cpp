@@ -1367,7 +1367,7 @@ namespace pyco_script
             return type;
         }
 
-        // What a `for` walks: a range, or a collection, 09's.
+        // What a `for` walks: a range, a string's characters (10, 005/05), or a collection, 09's.
         static type_t _iterable(_checker_t *checker, const _context_t &context, uint32_t iterable)
         {
             switch (_kind(context, iterable))
@@ -1379,6 +1379,10 @@ namespace pyco_script
             default:
             {
                 _operand_t operand = _results_or_value(checker, context, iterable, TYPE_NONE);
+                if (is_string(&checker->model->types, operand.type))
+                {
+                    return operand.type;
+                }
                 if (!same(operand.type, TYPE_ERROR))
                 {
                     _unsupported(checker, feature_t::arrays, context.file, _range(context, iterable));
@@ -1389,7 +1393,8 @@ namespace pyco_script
         }
 
         // `[label:] for name in first ..< last { }` (04): its variable a read-only local of the bounds' type, new for
-        // each iteration and visible in the body only. `&item` and two names are 09's.
+        // each iteration and visible in the body only; over a string, each code point an `int`, and with two names its
+        // byte offset first, an `int` too (10, 005/05). `&item`, and two names over anything else, are 09's.
         PYCO_SCRIPT_NOINLINE static bool _for(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -1403,11 +1408,30 @@ namespace pyco_script
             uint32_t bindings = syntax::child(context.tree, node, index);
             uint32_t block = syntax::child(context.tree, node, count - 1);
             uint32_t names = syntax::child_count(context.tree, bindings);
-            if ((_node(context, node).flags & syntax::NODE_REFERENCE) || names > 1)
+            type_t type = _iterable(checker, context, syntax::child(context.tree, node, index + 1));
+            bool text = is_string(&checker->model->types, type);
+            bool reference = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0;
+            if (text && reference)
+            {
+                // A string can't be changed, so its characters have no reference form (10, 005/05 R18): E1006 at the
+                // `&`, whose machine fix drops it and any `mutable` after it.
+                uint32_t last = _node(context, bindings).last_token;
+                uint32_t ampersand = _node(context, node).first_token;
+                while (ampersand < last && syntax::kind(core::at(&context.tree->tokens.tokens, ampersand)) != syntax::token_kind_t::ampersand)
+                {
+                    ampersand++;
+                }
+                uint32_t after = ampersand + 1;
+                after += syntax::kind(core::at(&context.tree->tokens.tokens, after)) == syntax::token_kind_t::keyword_mutable ? 1 : 0;
+                source::range_t at = _token_range(context, ampersand);
+                diagnostics::report(checker->diagnostics, code_t::e1006, at);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("drop the `&`"));
+                diagnostics::edit(checker->diagnostics, {.start = at.start, .end = _token_range(context, after).start}, core::text(""));
+            }
+            else if (reference || names > (text ? 2u : 1u))
             {
                 _unsupported(checker, feature_t::arrays, context.file, _range(context, bindings));
             }
-            type_t type = _iterable(checker, context, syntax::child(context.tree, node, index + 1));
             _push_loop(checker, context, node, label);
             _open_block(checker, context, block);
             if (!checker->refused)
@@ -1417,7 +1441,8 @@ namespace pyco_script
                     uint32_t name_node = syntax::child(context.tree, bindings, binding);
                     if (_kind(context, name_node) == syntax::node_kind_t::name)
                     {
-                        _declare(checker, context, name_node, _local_row(context, symbol_kind_t::loop_variable, node, name_node, {.type = names == 1 ? type : TYPE_ERROR, .value = {0}}), 0);
+                        type_t own = text ? TYPE_INT32 : (names == 1 ? type : TYPE_ERROR);
+                        _declare(checker, context, name_node, _local_row(context, symbol_kind_t::loop_variable, node, name_node, {.type = own, .value = {0}}), 0);
                     }
                 }
                 _statements(checker, context, block);

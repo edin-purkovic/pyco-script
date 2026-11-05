@@ -71,7 +71,7 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped"};
+        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary"};
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -161,7 +161,7 @@ namespace pyco_script
         bool has_effect(opcode_t opcode)
         {
             const operation_info_t &info = operation_info(opcode);
-            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::unpack_case;
+            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::unpack_case || info.form == form_t::append || info.form == form_t::join || info.form == form_t::slice || info.form == form_t::move;
         }
 
         // Whether `to` holds every value of the integer type `from`: the same signedness and at least its width, or
@@ -258,6 +258,8 @@ namespace pyco_script
             core::destroy(&program->field_leaves);
             core::destroy(&program->constants);
             core::destroy(&program->leaves);
+            core::destroy(&program->strings);
+            core::destroy(&program->string_bytes);
             core::destroy(&program->_by_structure);
             core::destroy(&program->_by_constant);
             core::destroy(&program->_by_optional);
@@ -285,6 +287,16 @@ namespace pyco_script
         bool is_optional(const program_t *program, type_t type)
         {
             return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::optional;
+        }
+
+        bool is_string(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::string;
+        }
+
+        bool holds_strings(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).strings;
         }
 
         bool is_result(const program_t *program, type_t type)

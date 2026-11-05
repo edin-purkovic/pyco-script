@@ -46,9 +46,9 @@ namespace pyco_script
 
         // Each section's element, in bytes, so its size is a whole number of them.
         // The records' sections are a record's two words, a field's one, a slot's three and a struct constant's three
-        // (plans/005-data 01 R17).
+        // (plans/005-data 01 R17); the strings' a directory's word and a byte (05 R1).
         static const uint32_t _ELEMENT_SIZES[SECTION_COUNT] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
-                                                                3 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 3 * sizeof(uint32_t), sizeof(uint8_t)};
+                                                                3 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 3 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -111,7 +111,13 @@ namespace pyco_script
             uint32_t memory_constant_count;
             const uint8_t *memory_bytes;
             uint32_t memory_bytes_size;
+            const uint32_t *string_directory; // each string's header's offset in `strings` (plans/005-data 05 R1)
+            uint32_t string_count;
+            const uint8_t *strings;
+            uint32_t strings_size;
             core::array_t<layout_t> layouts;
+            // Each record's: whether it is a string or holds one (plans/005-data 05 R4).
+            core::array_t<bool> counted;
             core::array_t<uint64_t> offsets;
             // Each record's enum, the one record of that kind listing it as a case's payload, or NO_RECORD (C6).
             core::array_t<uint32_t> payload_enumerations;
@@ -258,6 +264,8 @@ namespace pyco_script
             verifier->memory_constants = _view<uint32_t>(verifier, _section_t::memory_constants, &words);
             verifier->memory_constant_count = words / 3;
             verifier->memory_bytes = _view<uint8_t>(verifier, _section_t::memory_bytes, &verifier->memory_bytes_size);
+            verifier->string_directory = _view<uint32_t>(verifier, _section_t::string_directory, &verifier->string_count);
+            verifier->strings = _view<uint8_t>(verifier, _section_t::strings, &verifier->strings_size);
             verifier->debug = (header->flags & _HAS_DEBUG) != 0;
             return true;
         }
@@ -293,6 +301,11 @@ namespace pyco_script
             return verifier->record_words[3 * record + 2] == static_cast<uint32_t>(record_kind_t::optional);
         }
 
+        static bool _is_string(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[3 * record + 2] == static_cast<uint32_t>(record_kind_t::string);
+        }
+
         // An optional's presence byte: just past its payload, whose alignment's 1 places it there (plans/005-data 04
         // R5, 20's layout).
         static uint64_t _presence_offset(const _verifier_t *verifier, uint32_t record)
@@ -315,6 +328,12 @@ namespace pyco_script
         {
             for (;;)
             {
+                // A string's word is no scalar's: read as one, an owned address would be a register's bits (plans/
+                // 005-data 05 R2), and written as one, a count unkept.
+                if (_is_string(verifier, record))
+                {
+                    return false;
+                }
                 if (_is_enumeration(verifier, record))
                 {
                     return !store && offset == 0 && type == static_cast<uint32_t>(type_t::uint32);
@@ -412,6 +431,19 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, held);
+                if (_is_string(verifier, held))
+                {
+                    // A string's word is its string's index among the program's (plans/005-data 05 W5).
+                    uint64_t word = 0;
+                    memcpy(&word, bytes + base, sizeof(word));
+                    if (!_zero_between(bytes, covered, base) || word >= verifier->string_count)
+                    {
+                        return false;
+                    }
+                    covered = base + sizeof(word);
+                    verifier->walk.count -= 2;
+                    continue;
+                }
                 if (field == fields.count && !_is_optional(verifier, held))
                 {
                     verifier->walk.count -= 2;
@@ -488,6 +520,41 @@ namespace pyco_script
             return _zero_between(bytes, covered, verifier->layouts.data[record].size);
         }
 
+        // The strings (plans/005-data 05 R1, R10), each where the directory says, at the next multiple of 8 after the
+        // previous with zeros between: a header of the program's count, its capacity its length, below 2^31 bytes,
+        // then its bytes, valid UTF-8 (the one scalar check, its walk linear in the section), the last ending it.
+        static bool _check_strings(_verifier_t *verifier)
+        {
+            uint64_t end = 0;
+            for (uint32_t index = 0; index < verifier->string_count; index++)
+            {
+                uint64_t first = (end + 7) & ~uint64_t{7};
+                bool held = verifier->string_directory[index] == first && first + sizeof(string_header_t) <= verifier->strings_size;
+                for (uint64_t at = end; at < first && held; at++)
+                {
+                    held = verifier->strings[at] == 0;
+                }
+                string_header_t header = {};
+                if (held)
+                {
+                    memcpy(&header, verifier->strings + first, sizeof(header));
+                }
+                const char *bytes = reinterpret_cast<const char *>(verifier->strings + first + sizeof(header));
+                held = held && header.count == STRING_PROGRAMS && header.capacity == header.length && header.length <= STRING_BYTES_MAXIMUM && first + sizeof(header) + header.length <= verifier->strings_size &&
+                       core::valid_utf8_length(bytes, header.length) == header.length;
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::string_pool, NO_FUNCTION, NO_OFFSET);
+                }
+                end = first + sizeof(header) + header.length;
+            }
+            if (end != verifier->strings_size)
+            {
+                return _rejected(verifier, rule_t::string_pool, NO_FUNCTION, NO_OFFSET);
+            }
+            return true;
+        }
+
         // The records, each where the previous ended, of a kind, each field a scalar or an earlier record, an enum's
         // each an earlier struct's, its cases' payloads, from 1 to CASES_MAXIMUM, none listed by another case or enum
         // (plans/005-data 03 C6), an optional's one such payload, its value, listed by no other (plans/005-data 04 R5);
@@ -496,7 +563,7 @@ namespace pyco_script
         // multiple of 8 with zeros between, its fields canonical and its padding zero (AQ67).
         static bool _check_memory_records(_verifier_t *verifier)
         {
-            if (!core::resize(&verifier->payload_enumerations, verifier->record_count))
+            if (!core::resize(&verifier->payload_enumerations, verifier->record_count) || !core::resize(&verifier->counted, verifier->record_count))
             {
                 verifier->refused = true;
                 return false;
@@ -516,6 +583,11 @@ namespace pyco_script
                 bool enumeration = _is_enumeration(verifier, record);
                 bool optional = _is_optional(verifier, record);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
+                if (_is_string(verifier, record) && fields.count != 0)
+                {
+                    return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
+                }
+                verifier->counted.data[record] = _is_string(verifier, record);
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t type = fields.data[field];
@@ -523,6 +595,7 @@ namespace pyco_script
                     {
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
+                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && verifier->counted.data[type - RECORD_BASE]);
                 }
                 if (!enumeration && !optional)
                 {
@@ -535,7 +608,7 @@ namespace pyco_script
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t payload = fields.data[field] - RECORD_BASE;
-                    if (_is_enumeration(verifier, payload) || _is_optional(verifier, payload) || verifier->payload_enumerations.data[payload] != NO_RECORD)
+                    if (_is_enumeration(verifier, payload) || _is_optional(verifier, payload) || _is_string(verifier, payload) || verifier->payload_enumerations.data[payload] != NO_RECORD)
                     {
                         return _rejected(verifier, rule_t::record_case, NO_FUNCTION, NO_OFFSET);
                     }
@@ -564,6 +637,10 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::record_depth, NO_FUNCTION, NO_OFFSET);
                 }
+            }
+            if (!_check_strings(verifier))
+            {
+                return false;
             }
             uint64_t end = 0;
             for (uint32_t constant = 0; constant < verifier->memory_constant_count; constant++)
@@ -788,6 +865,19 @@ namespace pyco_script
                 if (record.memory_size > MEMORY_BYTES_MAXIMUM || record.memory_size != memory)
                 {
                     return _rejected(verifier, rule_t::record_memory, index, NO_OFFSET);
+                }
+                // Its counted slots a run of its memory slots, each holding a string, and no other memory slot one
+                // (plans/005-data 05 R19), so the VM zeroes and releases exactly the run.
+                uint32_t memory_slots = _memory_slot_count(verifier, record);
+                bool run = record.counted_count == 0 ? record.counted_first == 0 : uint64_t(record.counted_first) + record.counted_count <= memory_slots;
+                for (uint32_t slot = 0; slot < memory_slots && run; slot++)
+                {
+                    bool inside = slot >= record.counted_first && slot - record.counted_first < record.counted_count;
+                    run = verifier->counted.data[verifier->slots[record.slots_first + slot].record] == inside;
+                }
+                if (!run)
+                {
+                    return _rejected(verifier, rule_t::record_counted, index, NO_OFFSET);
                 }
             }
             if (slots != verifier->slots_count)
@@ -1098,6 +1188,12 @@ namespace pyco_script
                 if (instruction.word >= verifier->memory_constant_count)
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
+                }
+                break;
+            case format_t::string_compare:
+                if (static_cast<uint32_t>(condition_of(instruction)) >= STRING_CONDITION_COUNT)
+                {
+                    return _rejected(verifier, rule_t::string_condition, index, at);
                 }
                 break;
             case format_t::ab_immediate:
@@ -1527,6 +1623,9 @@ namespace pyco_script
             case format_t::address_of:
             case format_t::memory_compare:
             case format_t::memory_field:
+            case format_t::string_compare:
+            case format_t::string_measure:
+            case format_t::string_at:
                 return true;
             default:
                 return false;
@@ -2227,39 +2326,51 @@ namespace pyco_script
             }
         }
 
+        static bool _is_string_row(format_t format)
+        {
+            return format == format_t::string_pair || format == format_t::string_join || format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at ||
+                   format == format_t::string_slice;
+        }
+
         static bool _is_memory_row(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case;
+                   format == format_t::memory_case || _is_string_row(format);
         }
 
         // A memory row's reads (plans/005-data 01 R17), in this order: each reference a reference, and each value a
         // value (reference_read); each reference's slot of the record the instruction names, or with a field of its
-        // type at its offset (reference_record); a reference written through mutable (reference_mutable); then a
-        // stored value within its type (operand_type).
+        // type at its offset, or a string row's a string's (reference_record); a reference written through mutable
+        // (reference_mutable), a move's source too; then each value within its type (operand_type).
         static bool _check_memory_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
             const _function_record_t &record = verifier->records[index];
             format_t format = opcode_info(instruction.opcode).format;
-            // The registers read as references, the one written through first, and the value stored, if any.
-            uint8_t references[2] = {};
+            // The registers read as references, the one written through first, and the values read, a store's or a
+            // string row's offsets, each with its type.
+            uint8_t references[3] = {};
             uint32_t reference_count = 0;
-            int32_t value = -1;
+            uint8_t values[2] = {};
+            uint8_t value_types[2] = {};
+            uint32_t value_count = 0;
             switch (format)
             {
             case format_t::frame_store:
-                value = instruction.a;
+                values[value_count] = instruction.a;
+                value_types[value_count++] = instruction.b;
                 break;
             case format_t::through_load:
                 references[reference_count++] = instruction.b;
                 break;
             case format_t::through_store:
                 references[reference_count++] = instruction.b;
-                value = instruction.a;
+                values[value_count] = instruction.a;
+                value_types[value_count++] = instruction.c;
                 break;
             case format_t::memory_copy:
             case format_t::memory_case:
+            case format_t::string_pair:
                 references[reference_count++] = instruction.a;
                 references[reference_count++] = instruction.b;
                 break;
@@ -2268,11 +2379,31 @@ namespace pyco_script
                 references[reference_count++] = instruction.a;
                 break;
             case format_t::memory_compare:
+            case format_t::string_compare:
                 references[reference_count++] = instruction.b;
                 references[reference_count++] = instruction.c;
                 break;
             case format_t::memory_field:
+            case format_t::string_measure:
                 references[reference_count++] = instruction.b;
+                break;
+            case format_t::string_join:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
+                references[reference_count++] = instruction.c;
+                break;
+            case format_t::string_at:
+                references[reference_count++] = instruction.b;
+                values[value_count] = instruction.c;
+                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                break;
+            case format_t::string_slice:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
+                values[value_count] = slice_first(instruction);
+                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                values[value_count] = slice_last(instruction);
+                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
                 break;
             default:
                 break;
@@ -2296,9 +2427,12 @@ namespace pyco_script
                 }
                 return true;
             }
-            if (value >= 0 && _is_reference(frame[value]))
+            for (uint32_t value = 0; value < value_count; value++)
             {
-                return _rejected(verifier, rule_t::reference_read, index, at);
+                if (_is_reference(frame[values[value]]))
+                {
+                    return _rejected(verifier, rule_t::reference_read, index, at);
+                }
             }
             for (uint32_t reference = 0; reference < reference_count; reference++)
             {
@@ -2306,6 +2440,14 @@ namespace pyco_script
                 bool fits = false;
                 switch (format)
                 {
+                case format_t::string_pair:
+                case format_t::string_join:
+                case format_t::string_compare:
+                case format_t::string_measure:
+                case format_t::string_at:
+                case format_t::string_slice:
+                    fits = _is_string(verifier, held);
+                    break;
                 case format_t::through_load:
                 case format_t::through_store:
                     fits = _field_at(verifier, held, instruction.word, instruction.c, format == format_t::through_store);
@@ -2330,15 +2472,20 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::reference_record, index, at);
                 }
             }
-            bool writes = format == format_t::through_store || format == format_t::memory_copy || format == format_t::memory_zero || format == format_t::memory_constant || format == format_t::memory_case;
+            bool writes = format == format_t::through_store || format == format_t::memory_copy || format == format_t::memory_zero || format == format_t::memory_constant || format == format_t::memory_case ||
+                          format == format_t::string_pair || format == format_t::string_join || format == format_t::string_slice;
             if (writes && !_is_mutable(frame[references[0]]))
             {
                 return _rejected(verifier, rule_t::reference_mutable, index, at);
             }
-            if (value >= 0)
+            // A move leaves its source zero, a write of it too (plans/005-data 05 R3).
+            if (instruction.opcode == opcode_t::move_record && !_is_mutable(frame[references[1]]))
             {
-                uint8_t type = format == format_t::frame_store ? instruction.b : instruction.c;
-                if (!set_within(_set_of(frame[value]), static_cast<type_t>(type)))
+                return _rejected(verifier, rule_t::reference_mutable, index, at);
+            }
+            for (uint32_t value = 0; value < value_count; value++)
+            {
+                if (!set_within(_set_of(frame[values[value]]), static_cast<type_t>(value_types[value])))
                 {
                     return _rejected(verifier, rule_t::operand_type, index, at);
                 }
@@ -2683,8 +2830,35 @@ namespace pyco_script
                             }
                             break;
                         case format_t::memory_compare:
+                        case format_t::string_compare:
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                            break;
+                        // A string's rows (plans/005-data 05): an append reads the string it grows; a join and a slice
+                        // write theirs whole, as a copy does.
+                        case format_t::string_pair:
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            break;
+                        case format_t::string_measure:
+                        case format_t::string_at:
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            break;
+                        case format_t::string_join:
+                        case format_t::string_slice:
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            if (format == format_t::string_join)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                            }
+                            if (_is_field_target(record, frame[instruction.a]))
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            else
+                            {
+                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
                             break;
                         case format_t::call:
                         {
@@ -2907,7 +3081,12 @@ namespace pyco_script
                 .memory_constant_count = 0,
                 .memory_bytes = nullptr,
                 .memory_bytes_size = 0,
+                .string_directory = nullptr,
+                .string_count = 0,
+                .strings = nullptr,
+                .strings_size = 0,
                 .layouts = {.allocator = allocator},
+                .counted = {.allocator = allocator},
                 .payload_enumerations = {.allocator = allocator},
                 .offsets = {.allocator = allocator},
                 .walk = {.allocator = allocator},
@@ -2944,6 +3123,7 @@ namespace pyco_script
                 held = _check_code(&verifier, index) && _check_counts(&verifier, index) && _check_types(&verifier, index) && _check_debug(&verifier, index);
             }
             core::destroy(&verifier.layouts);
+            core::destroy(&verifier.counted);
             core::destroy(&verifier.payload_enumerations);
             core::destroy(&verifier.offsets);
             core::destroy(&verifier.walk);
@@ -2997,14 +3177,16 @@ namespace pyco_script
             }
             layout_t *layouts = records > 0 ? static_cast<layout_t *>(core::allocate(program->allocator, sizeof(layout_t) * records, alignof(layout_t))) : nullptr;
             bool *plain = records > 0 ? static_cast<bool *>(core::allocate(program->allocator, sizeof(bool) * records, alignof(bool))) : nullptr;
+            bool *counted = records > 0 ? static_cast<bool *>(core::allocate(program->allocator, sizeof(bool) * records, alignof(bool))) : nullptr;
             uint32_t *enumerations = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
             uint32_t *cases = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
             uint64_t *wide = fields > 0 ? static_cast<uint64_t *>(core::allocate(allocator, sizeof(uint64_t) * fields, alignof(uint64_t))) : nullptr;
             uint32_t *offsets = fields > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * fields, alignof(uint32_t))) : nullptr;
-            if ((records > 0 && (!layouts || !plain || !enumerations || !cases)) || (fields > 0 && (!wide || !offsets)))
+            if ((records > 0 && (!layouts || !plain || !counted || !enumerations || !cases)) || (fields > 0 && (!wide || !offsets)))
             {
                 core::free(program->allocator, layouts, sizeof(layout_t) * records, alignof(layout_t));
                 core::free(program->allocator, plain, sizeof(bool) * records, alignof(bool));
+                core::free(program->allocator, counted, sizeof(bool) * records, alignof(bool));
                 core::free(program->allocator, enumerations, sizeof(uint32_t) * records, alignof(uint32_t));
                 core::free(program->allocator, cases, sizeof(uint32_t) * records, alignof(uint32_t));
                 core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
@@ -3030,6 +3212,13 @@ namespace pyco_script
                 record_t row = record(program, index);
                 bool enumeration = row.kind == record_kind_t::enumeration;
                 bool optional = row.kind == record_kind_t::optional;
+                // Counted when it is a string or holds one (plans/005-data 05 R4), so never plain: its bytes are its
+                // strings' addresses, not their equality.
+                counted[index] = row.kind == record_kind_t::string;
+                for (uint32_t field = 0; field < row.fields.count; field++)
+                {
+                    counted[index] = counted[index] || (row.fields.data[field] >= RECORD_BASE && counted[row.fields.data[field] - RECORD_BASE]);
+                }
                 uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : (optional ? scalar_layout(type_t::uint8).size : 0);
                 uint64_t largest = 0;
                 bool kept = true;
@@ -3058,6 +3247,7 @@ namespace pyco_script
                          ._plain = plain,
                          ._payload_enumerations = enumerations,
                          ._payload_cases = cases,
+                         ._counted = counted,
                          ._allocator = program->allocator,
                          ._record_count = records,
                          ._field_count = fields};
@@ -3089,6 +3279,12 @@ namespace pyco_script
             return verified->_plain[index];
         }
 
+        bool record_counted(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_record_count, "a record of the program");
+            return verified->_counted[index];
+        }
+
         uint32_t presence_offset(const verified_program_t *verified, uint32_t index)
         {
             record_t row = record(&verified->_program, index);
@@ -3113,6 +3309,7 @@ namespace pyco_script
             if (verified->_plain)
             {
                 core::free(verified->_allocator, verified->_plain, sizeof(bool) * verified->_record_count, alignof(bool));
+                core::free(verified->_allocator, verified->_counted, sizeof(bool) * verified->_record_count, alignof(bool));
                 core::free(verified->_allocator, verified->_payload_enumerations, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
                 core::free(verified->_allocator, verified->_payload_cases, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
             }

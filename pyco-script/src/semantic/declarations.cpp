@@ -2225,6 +2225,10 @@ namespace pyco_script
             {
                 return core::at(layouts, enumeration_symbol(types, held));
             }
+            if (same(held, TYPE_STRING))
+            {
+                return {.size = 8, .alignment = 8, .depth = 0}; // one word, its bytes elsewhere (20, 005/05 R1)
+            }
             return bytecode::scalar_layout(static_cast<bytecode::type_t>(held._value - TYPE_BOOL._value));
         }
 
@@ -3075,6 +3079,7 @@ namespace pyco_script
             model->symbols.allocator = model->allocator;
             model->constants.allocator = model->allocator;
             model->members.allocator = model->allocator;
+            model->string_bytes.allocator = model->allocator;
             model->files.allocator = model->allocator;
             // The model's maps take the check's seed while they are empty (V13, plans/003 10 R8).
             uint64_t seed = checker->options->map_seed;

@@ -66,6 +66,8 @@ namespace pyco_script
                     scalar++;
                 }
                 alike = alike && leaf == ir->results.count && scalar == bytecode->results.count && area == bytecode->area_leaf_first.count;
+                // A string's bytes, each at the place its leaf names, appended in leaf order by both (005/05).
+                alike = alike && ir->text.count == bytecode->text.count && (ir->text.count == 0 || memcmp(ir->text.data, bytecode->text.data, ir->text.count) == 0);
                 if (!alike)
                 {
                     PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the results differ: the IR's")));
@@ -143,7 +145,7 @@ namespace pyco_script
             return true;
         }
 
-        bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves)
+        bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text)
         {
             const bytecode::program_t *block = bytecode::program(program);
             uint32_t records[bytecode::RECORD_DEPTH_MAXIMUM] = {};
@@ -157,6 +159,28 @@ namespace pyco_script
                 uint32_t held = records[depth - 1];
                 bytecode::record_t row = bytecode::record(block, held);
                 core::view_t<const uint32_t> types = row.fields;
+                if (row.kind == bytecode::record_kind_t::string)
+                {
+                    // Its word the VM's header's address, or 0 for "", as an inactive case's is.
+                    uint64_t word = 0;
+                    if (!zeros[depth - 1])
+                    {
+                        memcpy(&word, bytes + bases[depth - 1], sizeof(word));
+                    }
+                    const bytecode::string_header_t *header = reinterpret_cast<const bytecode::string_header_t *>(static_cast<uintptr_t>(word));
+                    uint32_t length = header == nullptr ? 0 : header->length;
+                    uint32_t offset = text->count;
+                    if (!core::resize(text, offset + length) || !core::push(leaves, uint64_t{offset} << 32 | length))
+                    {
+                        return false;
+                    }
+                    if (length > 0)
+                    {
+                        memcpy(text->data + offset, header + 1, length);
+                    }
+                    depth--;
+                    continue;
+                }
                 if (row.kind == bytecode::record_kind_t::optional && fields[depth - 1] == types.count)
                 {
                     // An optional as the IR holds it (005/04 R5): its payload's leaves, then its presence.
@@ -241,6 +265,7 @@ namespace pyco_script
             core::array_t<uint32_t> area_first = {.allocator = allocator};
             core::array_t<uint32_t> area_record = {.allocator = allocator};
             core::array_t<uint64_t> leaves = {.allocator = allocator};
+            core::array_t<uint8_t> text = {.allocator = allocator};
             uint64_t size = 0;
             bool ready = core::resize(&passed, function.parameters.count);
             for (uint32_t index = 0; ready && index < function.parameters.count; index++)
@@ -306,8 +331,9 @@ namespace pyco_script
                 }
                 else if (ran != vm::ran_t::trapped)
                 {
-                    // The struct results' scalars, from the VM's areas, against the evaluator's.
+                    // The struct results' scalars, from the VM's areas, against the evaluator's, a string's bytes too.
                     core::clear(&leaves);
+                    core::clear(&text);
                     bool decoded = true;
                     for (uint32_t slot = 0, area = 0; slot < function.slots.count && decoded; slot++)
                     {
@@ -316,10 +342,10 @@ namespace pyco_script
                         {
                             continue;
                         }
-                        decoded = kind != bytecode::slot_kind_t::result || record_leaves(program, area_record.data[area], areas.data + area_first.data[area], &leaves);
+                        decoded = kind != bytecode::slot_kind_t::result || record_leaves(program, area_record.data[area], areas.data + area_first.data[area], &leaves, &text);
                         area++;
                     }
-                    bool alike = decoded && leaves.count == expected->area_leaves.count;
+                    bool alike = decoded && leaves.count == expected->area_leaves.count && text.count == expected->text.count && (text.count == 0 || memcmp(text.data, expected->text.data, text.count) == 0);
                     for (uint32_t index = 0; alike && index < leaves.count; index++)
                     {
                         alike = leaves.data[index] == expected->area_leaves.data[index];
@@ -334,6 +360,11 @@ namespace pyco_script
                         compared = compared_t::different;
                     }
                 }
+                // The areas' strings are the host's once the run ends, returned or trapped (005/05 R3).
+                for (uint32_t area = 0; area < area_first.count; area++)
+                {
+                    vm::release_area(&context, area_record.data[area], areas.data + area_first.data[area]);
+                }
                 vm::destroy(&context);
             }
             core::destroy(&results);
@@ -342,6 +373,7 @@ namespace pyco_script
             core::destroy(&area_first);
             core::destroy(&area_record);
             core::destroy(&leaves);
+            core::destroy(&text);
             return compared;
         }
 

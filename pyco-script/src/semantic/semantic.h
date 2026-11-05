@@ -77,6 +77,7 @@ namespace pyco_script
             distinct,        // a distinct type (16): its definition's symbol, then its base, so two are two types (005/02 R4)
             enumeration,     // an enum (07): its definition's symbol, then its underlying integer type (005/03 R1)
             optional,        // `?T` (08): its one operand, its value's type, so two spellings are one type (005/04 R1)
+            result,          // `T or E` (08): its success, a `results` type for several values, then its error (005/04 R1)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -159,6 +160,14 @@ namespace pyco_script
         [[nodiscard]] bool intern_optional(type_table_t *table, type_t value, type_t *optional);
         bool is_optional(const type_table_t *table, type_t type);
         type_t optional_value(const type_table_t *table, type_t optional); // its value's type, itself an optional for `??T`
+        // A result (005/04 R1): its success, one type or a `results` type of several values, and its error, interned by
+        // both, so two spellings are one type; its cases, `ok` and `failed`, are its kind's, with no symbol.
+        [[nodiscard]] bool intern_result(type_table_t *table, type_t success, type_t error, type_t *result);
+        bool is_result(const type_table_t *table, type_t type);
+        constexpr uint64_t RESULT_OK = 0;     // a result's cases' tags, as an enum's positions (005/04 R5): `ok`
+        constexpr uint64_t RESULT_FAILED = 1; // and `failed`
+        type_t result_success(const type_table_t *table, type_t result);
+        type_t result_error(const type_table_t *table, type_t result);
         // The type a value is below the checker (005/02 R6, 005/03 R1): its representation, and an enum's
         // representation its underlying integer, or the enum itself when it has payloads, a record (R9). The IR's
         // builder and the API ask it of every type they lower; no checker rule does, since an enum has no integer's

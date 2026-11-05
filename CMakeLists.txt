@@ -335,6 +335,17 @@ endif()
 # ---- tests ----------------------------------------------------------------------------------------------------------
 if(PYCO_SCRIPT_BUILD_TESTS)
     enable_testing()
+    # lldb, which every run of a test binary goes under (CLAUDE.md, AQ118), where macOS has it; elsewhere the runs are
+    # plain and the entries that need a debugger are done by hand (docs/claude/verification.md). An entry that runs a
+    # target of ours, a suite or a benchmark, runs it through the launcher, set before the targets are made, since it
+    # initializes their TEST_LAUNCHER; its 280 s are under the presets' ctest limit of 300, so a hang is the launcher's
+    # to end and to clean up after. An entry run by a script passes lldb to the script (tests/CMakeLists.txt).
+    if(APPLE)
+        find_program(PYCO_SCRIPT_LLDB lldb)
+    endif()
+    if(PYCO_SCRIPT_LLDB)
+        set(CMAKE_TEST_LAUNCHER "${CMAKE_COMMAND}" "-DDEBUGGER=${PYCO_SCRIPT_LLDB}" -DSECONDS=280 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_script_test_launcher.cmake" --)
+    endif()
     add_subdirectory(tests)
     # The benchmarks against C++ (plans/003 11), whose runner is a suite of the test framework.
     add_subdirectory(benchmarks)

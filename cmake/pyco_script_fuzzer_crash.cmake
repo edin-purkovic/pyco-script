@@ -12,32 +12,21 @@ endif()
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 set(mapped "${WORK}/mapped")
-if(WIN32)
-    set(no_input NUL)
-else()
-    set(no_input /dev/null)
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
 
-execute_process(
-    COMMAND "${DEBUGGER}" --batch -o "process launch -X false" -k "bt 4" -k quit -- "${BINARY}" "--planted-crash=${mapped}"
-    INPUT_FILE "${no_input}"
-    OUTPUT_VARIABLE output
-    ERROR_VARIABLE output
-    TIMEOUT 120)
-if(NOT output MATCHES "stop reason")
+pyco_script_lldb_run(run TIMEOUT 120 COMMAND "${BINARY}" "--planted-crash=${mapped}")
+set(output "${run_OUTPUT}")
+if(NOT run_RESULT STREQUAL "stopped")
     message(FATAL_ERROR "pyco_script fuzzer crash: the planted crash did not trap:\n${output}")
 endif()
 if(NOT EXISTS "${mapped}")
     message(FATAL_ERROR "pyco_script fuzzer crash: no mapped file was left")
 endif()
 
-execute_process(
-    COMMAND "${BINARY}" "--reduce-crash=${mapped}" "--debugger=${DEBUGGER}"
-    INPUT_FILE "${no_input}"
-    OUTPUT_VARIABLE reduction
-    ERROR_VARIABLE reduction
-    RESULT_VARIABLE result
-    TIMEOUT 600)
+# The reducer under lldb too (AQ118), its replays under it as `--debugger` says.
+pyco_script_lldb_run(run TIMEOUT 600 COMMAND "${BINARY}" "--reduce-crash=${mapped}" "--debugger=${DEBUGGER}")
+set(reduction "${run_OUTPUT}")
+set(result "${run_RESULT}")
 if(NOT result EQUAL 0 OR NOT reduction MATCHES "the mapped file holds [0-9]+ bytes: .*PYCO!")
     message(FATAL_ERROR "pyco_script fuzzer crash: the mapped file did not hold the input that trapped:\n${reduction}")
 endif()

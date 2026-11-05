@@ -160,9 +160,9 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            if (is_optional(&checker->model->types, operand.type))
+            if (is_optional(&checker->model->types, operand.type) || is_result(&checker->model->types, operand.type))
             {
-                // An optional's value is taken out first (08): E0802 at the argument.
+                // An optional's or a result's value is taken out first (08): E0802 at the argument.
                 diagnostics::report(checker->diagnostics, code_t::e0802, argument);
                 return ERROR_OPERAND;
             }
@@ -1150,9 +1150,9 @@ namespace pyco_script
             return {.type = _no_results(checker), .value = {0}};
         }
 
-        // `must(maybe)` and `must(maybe, message)` (08): an optional's value, E0804 for anything else, and a trap at
-        // run time when there is none; the message a `string`, M4's, as `assert`'s is. Constant when its optional is a
-        // present constant.
+        // `must(maybe)` and `must(maybe, message)` (08): an optional's value or a result's success, one value or
+        // several (005/04 R3), E0804 for anything else, and a trap at run time when there is none; the message a
+        // `string`, M4's, as `assert`'s is. Constant when its operand is a constant that holds a value.
         PYCO_SCRIPT_NOINLINE static _operand_t _must(_checker_t *checker, const _context_t &context, uint32_t arguments, source::range_t call)
         {
             _record_resolution(context, arguments, resolution_t::built_in_call);
@@ -1181,14 +1181,14 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            const type_table_t *types = &checker->model->types;
-            if (!is_optional(types, operand.type))
+            value_t held = {0};
+            type_t value = _held_value(checker, operand.type, operand.value, &held);
+            if (same(value, TYPE_NONE))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0804, call);
                 return ERROR_OPERAND;
             }
-            bool present = operand.value._value != 0 && constant(checker->model, member(checker->model, operand.value, 1)).bits != 0;
-            return {.type = optional_value(types, operand.type), .value = present ? member(checker->model, operand.value, 0) : value_t{0}};
+            return {.type = value, .value = held};
         }
 
         // ---- postfix chains -----------------------------------------------------------------------------------------

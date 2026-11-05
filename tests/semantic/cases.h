@@ -90,14 +90,17 @@ void enums_are_their_cases(pyco_script::test::context_t *context);
 void enums_convert_and_compare(pyco_script::test::context_t *context);
 void enums_have_methods_and_names(pyco_script::test::context_t *context);
 void matches_cover_their_subjects(pyco_script::test::context_t *context);
+void alternatives_join_patterns(pyco_script::test::context_t *context);
 void matches_claim_their_arms_flow(pyco_script::test::context_t *context);
 void is_tests_one_pattern(pyco_script::test::context_t *context);
 void payloads_are_checked(pyco_script::test::context_t *context);
-// optional_tests.cpp: optionals (plans/005-data 04, R1-R3, R6-R8, R11, R13).
+// optional_tests.cpp: optionals and results (plans/005-data 04, R1-R4, R6-R8, R11, R13).
 void optionals_are_types_of_their_own(pyco_script::test::context_t *context);
 void optionals_compare_and_need_their_values(pyco_script::test::context_t *context);
 void optionals_give_their_values(pyco_script::test::context_t *context);
 void an_optionals_constant_dumps(pyco_script::test::context_t *context);
+void results_are_types_of_their_own(pyco_script::test::context_t *context);
+void results_give_their_values(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);

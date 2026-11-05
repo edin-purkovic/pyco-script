@@ -143,10 +143,11 @@ static bool _write_parameters_program(core::string_builder_t *out, uint32_t coun
 }
 
 // `many(seed)`: `results` results, then `write_backs` `&mutable` parameters, each result `seed + k` and each
-// write-back given `seed`; `main` calls it when the counts fit a window.
-static bool _write_results_program(core::string_builder_t *out, uint32_t results, uint32_t write_backs, bool called)
+// write-back given `seed`; `main` calls it when the counts fit a window. With `failure` the results are a result's
+// success values, `(int, ...) or problem`, taken out by `must` (005/04 R13).
+static bool _write_results_program(core::string_builder_t *out, uint32_t results, uint32_t write_backs, bool called, bool failure)
 {
-    bool written = core::append(out, core::text("many :: function(seed int"));
+    bool written = (!failure || core::append(out, core::text("problem :: enum { bad }\n\n"))) && core::append(out, core::text("many :: function(seed int"));
     for (uint32_t index = 0; index < write_backs && written; index++)
     {
         written = _append_number(out, ", &mutable w", index, " int");
@@ -156,7 +157,7 @@ static bool _write_results_program(core::string_builder_t *out, uint32_t results
     {
         written = core::append(out, core::text(index == 0 ? "int" : ", int"));
     }
-    written = written && core::append(out, core::text(") {\n"));
+    written = written && core::append(out, core::text(failure ? ") or problem {\n" : ") {\n"));
     for (uint32_t index = 0; index < write_backs && written; index++)
     {
         written = _append_number(out, "    w", index, " = seed\n");
@@ -178,12 +179,12 @@ static bool _write_results_program(core::string_builder_t *out, uint32_t results
         {
             written = core::append(out, core::text(", _"));
         }
-        written = written && core::append(out, core::text(" := many(5"));
+        written = written && core::append(out, core::text(failure ? " := must(many(5" : " := many(5"));
         for (uint32_t index = 0; index < write_backs && written; index++)
         {
             written = _append_number(out, ", &mutable w", index, "");
         }
-        written = written && core::append(out, core::text(")\n    return first"));
+        written = written && core::append(out, core::text(failure ? "))\n    return first" : ")\n    return first"));
         for (uint32_t index = 0; index < write_backs && written; index++)
         {
             written = _append_number(out, " + w", index, "");
@@ -222,7 +223,12 @@ static bool _parameters(core::string_builder_t *out, uint32_t count, uint32_t ot
 
 static bool _results(core::string_builder_t *out, uint32_t count, uint32_t write_backs, bool called)
 {
-    return _write_results_program(out, count, write_backs, called);
+    return _write_results_program(out, count, write_backs, called, false);
+}
+
+static bool _successes(core::string_builder_t *out, uint32_t count, uint32_t write_backs, bool called)
+{
+    return _write_results_program(out, count, write_backs, called, true);
 }
 
 // The program `write` makes, at O0 and optimized, ends as `expected` with `listed`.
@@ -266,7 +272,8 @@ void e9909_is_met_at_its_number(test::context_t *context)
 
 void e9910_is_met_at_its_number(test::context_t *context)
 {
-    // 255 parameters, or 255 results with their write-backs, fit; one more is E9910 at the function's name. A function
+    // 255 parameters, or 255 results with their write-backs, a result's success values among them, fit; one more is
+    // E9910 at the function's name. A function
     // of 255 parameters is called with its arguments reversed, every one dying at the call: the window is r0 and the
     // arguments one parallel move through the temporary, r255, so no E9909 stands in the way.
     PYCO_SCRIPT_CHECK(context, _generates(context, _parameters, 255, 0, true, codegen::generated_t::generated, "", "255 parameters, called"));
@@ -275,6 +282,11 @@ void e9910_is_met_at_its_number(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _generates(context, _results, 256, 0, false, codegen::generated_t::limited, "E9910 main.pyco 1:1\n", "256 results"));
     PYCO_SCRIPT_CHECK(context, _generates(context, _results, 254, 1, true, codegen::generated_t::generated, "", "254 results and a write-back, called"));
     PYCO_SCRIPT_CHECK(context, _generates(context, _results, 255, 1, false, codegen::generated_t::limited, "E9910 main.pyco 1:1\n", "255 results and a write-back"));
+    // A result's success values count as results (005/04 R13), though one record carries them.
+    PYCO_SCRIPT_CHECK(context, _generates(context, _successes, 255, 0, true, codegen::generated_t::generated, "", "255 success values, called"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _successes, 256, 0, false, codegen::generated_t::limited, "E9910 main.pyco 3:1\n", "256 success values"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _successes, 254, 1, true, codegen::generated_t::generated, "", "254 success values and a write-back, called"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _successes, 255, 1, false, codegen::generated_t::limited, "E9910 main.pyco 3:1\n", "255 success values and a write-back"));
 }
 
 void a_return_needs_no_register_past_its_values(test::context_t *context)

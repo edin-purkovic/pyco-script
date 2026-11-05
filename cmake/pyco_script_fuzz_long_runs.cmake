@@ -12,14 +12,13 @@ if(NOT BINARY OR NOT WORK)
 endif()
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
+include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
 
 function(pyco_script_run_spec result_variable)
-    execute_process(
-        COMMAND "${BINARY}" blocks_fuzzed_by_coverage --case-seconds=0 ${ARGN}
-        OUTPUT_VARIABLE output
-        ERROR_VARIABLE output
-        RESULT_VARIABLE result
-        TIMEOUT 300)
+    # Under lldb, as every run goes (AQ118), when -DDEBUGGER gives it.
+    pyco_script_lldb_run(run TIMEOUT 300 COMMAND "${BINARY}" blocks_fuzzed_by_coverage --case-seconds=0 ${ARGN})
+    set(output "${run_OUTPUT}")
+    set(result "${run_RESULT}")
     if(NOT result EQUAL 0 OR NOT output MATCHES "1 cases, [0-9]+ checks, 0 failed")
         message(FATAL_ERROR "pyco_script fuzz long runs: `blocks_fuzzed_by_coverage ${ARGN}` failed (${result}):\n${output}")
     endif()

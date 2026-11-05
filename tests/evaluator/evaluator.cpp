@@ -1508,8 +1508,10 @@ namespace pyco_script
                         {
                             break;
                         }
-                        memset(target.bytes, 0, static_cast<size_t>(_record_size(&machine, enumeration)));
+                        // Its payload first, then the rest zero (AQ122): the source may be a reference into this
+                        // optional's own value.
                         memmove(target.bytes, source.bytes, size);
+                        memset(target.bytes + size, 0, static_cast<size_t>(_record_size(&machine, enumeration)) - size);
                         target.bytes[_presence_of(&machine, enumeration)] = 1;
                         *target.written = 1;
                         break;

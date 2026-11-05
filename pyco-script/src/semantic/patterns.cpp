@@ -36,6 +36,11 @@ namespace pyco_script
             {
                 match->kind = _subject_kind_t::error;
             }
+            else if (is_result(types, type))
+            {
+                match->kind = _subject_kind_t::result; // `ok` at 0, `failed` at 1 (005/04 R3)
+                match->highest = RESULT_FAILED;
+            }
             else if (is_enumeration(types, base))
             {
                 match->kind = _subject_kind_t::enumeration;
@@ -157,15 +162,182 @@ namespace pyco_script
             return true;
         }
 
-        // W0701 at an arm: its pattern up to its `=>`, the arm's head as the source writes it (07's example).
+        // W0701 at an arm: its pattern up to its `=>`, the arm's head as the source writes it (07's example); at an
+        // alternative of several, the alternative alone (005/04 R15).
         static void _never_reached(_checker_t *checker, const _context_t &context, uint32_t pattern, core::string_view_t note)
         {
-            source::range_t head = _span(_range(context, pattern), _token_range(context, _node(context, pattern).last_token + 1));
+            // An alternative stands beside a `|`, before it or after it.
+            const syntax::tokens_t &tokens = context.tree->tokens;
+            uint32_t before = _node(context, pattern).first_token;
+            uint32_t after = _node(context, pattern).last_token + 1;
+            bool alternative = (before > 0 && syntax::kind(core::at(&tokens.tokens, before - 1)) == syntax::token_kind_t::bar) ||
+                               (after < tokens.tokens.count && syntax::kind(core::at(&tokens.tokens, after)) == syntax::token_kind_t::bar);
+            source::range_t head = alternative ? _range(context, pattern) : _span(_range(context, pattern), _token_range(context, after));
             diagnostics::report(checker->diagnostics, code_t::w0701, head);
             if (note.length > 0)
             {
                 diagnostics::note(checker->diagnostics, note);
             }
+        }
+
+        // The names an alternative binds, each a payload field of its case: its binding nodes, which name and type
+        // each.
+        static uint32_t _names_bound(const _context_t &context, uint32_t pattern)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; _kind(context, pattern) == syntax::node_kind_t::case_pattern && index < syntax::child_count(context.tree, pattern); index++)
+            {
+                count += _kind(context, syntax::child(context.tree, pattern, index)) == syntax::node_kind_t::name ? 1 : 0;
+            }
+            return count;
+        }
+
+        // A binding's type: its case's payload field at its place, or the error when its case is in error.
+        static type_t _bound_type(_checker_t *checker, const _context_t &context, uint32_t pattern, uint32_t index)
+        {
+            type_t of_result = _result_field(checker, context, pattern, index);
+            if (!same(of_result, TYPE_NONE))
+            {
+                return of_result;
+            }
+            symbol_t found = core::at(&context.side->symbols, pattern);
+            if (found._value == 0 || _row(checker, found).kind != symbol_kind_t::enum_case || index >= _row(checker, found).field_count)
+            {
+                return TYPE_ERROR;
+            }
+            return _row(checker, {_row(checker, found).first_field + index}).type;
+        }
+
+        // E0712 (005/04 R15): every alternative binds the names the first binds, each of one type, by a map of the
+        // first's names, so it is linear in the bindings; at the first alternative that differs, labelled at the first.
+        static void _check_alternatives(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t alternatives)
+        {
+            uint32_t first = syntax::child(context.tree, alternatives, 0);
+            core::hash_map_t<uint32_t, type_t> names = {.allocator = checker->allocator, .seed = checker->options->map_seed};
+            bool kept = true;
+            for (uint32_t index = 0; _kind(context, first) == syntax::node_kind_t::case_pattern && index < syntax::child_count(context.tree, first) && kept; index++)
+            {
+                uint32_t binding = syntax::child(context.tree, first, index);
+                if (_kind(context, binding) == syntax::node_kind_t::name)
+                {
+                    kept = core::insert(&names, _name(context, binding)._value, _bound_type(checker, context, first, index));
+                }
+            }
+            uint32_t named = _names_bound(context, first);
+            for (uint32_t alternative = 1; alternative < syntax::child_count(context.tree, alternatives) && kept; alternative++)
+            {
+                uint32_t pattern = syntax::child(context.tree, alternatives, alternative);
+                bool alike = _names_bound(context, pattern) == named;
+                for (uint32_t index = 0; alike && _kind(context, pattern) == syntax::node_kind_t::case_pattern && index < syntax::child_count(context.tree, pattern); index++)
+                {
+                    uint32_t binding = syntax::child(context.tree, pattern, index);
+                    if (_kind(context, binding) != syntax::node_kind_t::name)
+                    {
+                        continue;
+                    }
+                    const type_t *type = core::find(&names, _name(context, binding)._value);
+                    type_t own = _bound_type(checker, context, pattern, index);
+                    alike = type != nullptr && (same(*type, own) || same(*type, TYPE_ERROR) || same(own, TYPE_ERROR));
+                }
+                if (!alike)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0712, _range(context, pattern));
+                    diagnostics::label(checker->diagnostics, _range(context, first), core::text("the first alternative, whose names and types each other alternative binds"));
+                    match->failed = true;
+                    break;
+                }
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            core::destroy(&names);
+        }
+
+        // `.circle` for a case with a payload: E0709, whose machine fix writes `_` for each of its `fields`.
+        static void _no_bindings(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t pattern, uint32_t fields)
+        {
+            source::range_t range = _range(context, pattern);
+            diagnostics::report(checker->diagnostics, code_t::e0709, range);
+            core::string_builder_t *written_fields = _scratch(checker);
+            bool written = true;
+            for (uint32_t field = 0; field < fields && written; field++)
+            {
+                written = core::append(written_fields, core::text(field == 0 ? "(_" : ", _"));
+            }
+            if (!written || !core::append(written_fields, core::text(")")))
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write `_` for each field"));
+            diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::view(written_fields));
+            match->failed = true;
+        }
+
+        // The number of values a result's case carries: its success's, one or several, or `failed`'s one error.
+        static uint32_t _result_fields(const type_table_t *types, type_t result, uint32_t which)
+        {
+            type_t success = result_success(types, result);
+            return which == RESULT_OK && kind_of(types, success) == type_kind_t::results ? result_count(types, success) : 1;
+        }
+
+        // A case pattern on a result (08, 005/04 R3): `.ok` with a binding for each success value, `.failed` with one
+        // for its error, its cases from the result's kind, as a result has no symbol; E0706 for any other name, E0709
+        // and E0705 as for an enum's case. Its case is recorded at the pattern, a `uint32` constant, for its bindings
+        // and the builder; false once it is reported.
+        static bool _result_case(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t pattern, uint64_t *point)
+        {
+            core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, pattern).first_token + 1).payload};
+            core::string_view_t text = core::text_of(checker->interner, name);
+            uint32_t which = RESULT_OK;
+            if (core::equal(text, core::text("failed")))
+            {
+                which = RESULT_FAILED;
+            }
+            else if (!core::equal(text, core::text("ok")))
+            {
+                _not_of_subject(checker, context, match, pattern);
+                return false;
+            }
+            uint32_t fields = _result_fields(&checker->model->types, match->type, which);
+            uint32_t written = syntax::child_count(context.tree, pattern);
+            if (written == 0)
+            {
+                _no_bindings(checker, context, match, pattern, fields);
+                return false;
+            }
+            if (written != fields)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0705, _range(context, pattern));
+                match->failed = true;
+                return false;
+            }
+            _record(context, pattern, match->type, _typed_value(checker, TYPE_UINT32, which));
+            *point = which;
+            return true;
+        }
+
+        type_t _result_field(_checker_t *checker, const _context_t &context, uint32_t pattern, uint32_t index)
+        {
+            const type_table_t *types = &checker->model->types;
+            value_t which = core::at(&context.side->values, pattern);
+            type_t result = core::at(&context.side->types, pattern);
+            if (which._value == 0 || _kind(context, pattern) != syntax::node_kind_t::case_pattern || !is_result(types, result))
+            {
+                return TYPE_NONE;
+            }
+            uint32_t case_index = static_cast<uint32_t>(_constant(checker, which).bits);
+            if (index >= _result_fields(types, result, case_index))
+            {
+                return TYPE_ERROR;
+            }
+            if (case_index == RESULT_FAILED)
+            {
+                return result_error(types, result);
+            }
+            type_t success = result_success(types, result);
+            return kind_of(types, success) == type_kind_t::results ? result_at(types, success, index) : success;
         }
 
         void _match_pattern(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t arm, uint32_t pattern)
@@ -174,6 +346,17 @@ namespace pyco_script
             {
                 return; // the subject's error is reported, and a pattern's constants are literals, naming nothing
             }
+            if (_kind(context, pattern) == syntax::node_kind_t::alternatives)
+            {
+                // Each alternative a pattern of the arm's, its own cover, so W0701 and E0706 are each one's alone, and
+                // the arm covers their union (005/04 R15).
+                for (uint32_t index = 0; index < syntax::child_count(context.tree, pattern) && !checker->refused; index++)
+                {
+                    _match_pattern(checker, context, match, arm, syntax::child(context.tree, pattern, index));
+                }
+                _check_alternatives(checker, context, match, pattern);
+                return;
+            }
             _cover_t cover = {.low = match->lowest, .high = match->highest, .arm = arm, .pattern = pattern};
             switch (_kind(context, pattern))
             {
@@ -181,6 +364,17 @@ namespace pyco_script
                 break;
             case syntax::node_kind_t::case_pattern:
             {
+                if (match->kind == _subject_kind_t::result)
+                {
+                    uint64_t point = 0;
+                    if (!_result_case(checker, context, match, pattern, &point))
+                    {
+                        return;
+                    }
+                    cover.low = point;
+                    cover.high = point;
+                    break;
+                }
                 if (match->kind != _subject_kind_t::enumeration)
                 {
                     _not_of_subject(checker, context, match, pattern);
@@ -200,23 +394,7 @@ namespace pyco_script
                 const symbol_row_t &row = _row(checker, found);
                 if (syntax::child_count(context.tree, pattern) == 0 && row.field_count > 0)
                 {
-                    // `.circle` for a case with a payload: E0709, whose machine fix writes `_` for each field.
-                    source::range_t range = _range(context, pattern);
-                    diagnostics::report(checker->diagnostics, code_t::e0709, range);
-                    core::string_builder_t *fields = _scratch(checker);
-                    bool written = true;
-                    for (uint32_t field = 0; field < row.field_count && written; field++)
-                    {
-                        written = core::append(fields, core::text(field == 0 ? "(_" : ", _"));
-                    }
-                    if (!written || !core::append(fields, core::text(")")))
-                    {
-                        _refused(checker);
-                        return;
-                    }
-                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write `_` for each field"));
-                    diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::view(fields));
-                    match->failed = true;
+                    _no_bindings(checker, context, match, pattern, row.field_count);
                     return;
                 }
                 if (syntax::child_count(context.tree, pattern) != row.field_count)
@@ -270,7 +448,7 @@ namespace pyco_script
             default:
             {
                 uint64_t point = 0;
-                if (match->kind == _subject_kind_t::enumeration || match->kind == _subject_kind_t::other)
+                if (match->kind == _subject_kind_t::enumeration || match->kind == _subject_kind_t::result || match->kind == _subject_kind_t::other)
                 {
                     if (_kind(context, pattern) == syntax::node_kind_t::string)
                     {
@@ -358,6 +536,15 @@ namespace pyco_script
                 {
                     written = (point == low || core::append(out, core::text(", "))) && core::append(out, core::text("`.")) &&
                               core::append(out, core::text_of(checker->interner, _row(checker, {match->enumeration._value + 1 + static_cast<uint32_t>(point)}).name)) && core::append(out, core::text("`"));
+                }
+                return written;
+            }
+            case _subject_kind_t::result:
+            {
+                bool written = true;
+                for (uint64_t point = low; point <= high && written; point++)
+                {
+                    written = (point == low || core::append(out, core::text(", "))) && core::append(out, point == RESULT_OK ? core::text("`.ok`") : core::text("`.failed`"));
                 }
                 return written;
             }
@@ -509,6 +696,17 @@ namespace pyco_script
                     {
                         built = built && core::append(arms, point ? core::text("true") : core::text("false"));
                     }
+                    else if (match->kind == _subject_kind_t::result)
+                    {
+                        // A result's case names each of its values `_`.
+                        built = built && core::append(arms, point == RESULT_OK ? core::text(".ok") : core::text(".failed"));
+                        uint32_t fields = _result_fields(&checker->model->types, match->type, static_cast<uint32_t>(point));
+                        for (uint32_t field = 0; field < fields && built; field++)
+                        {
+                            built = core::append(arms, core::text(field == 0 ? "(_" : ", _"));
+                        }
+                        built = built && core::append(arms, core::text(")"));
+                    }
                     else
                     {
                         // A case with a payload names each field `_` (005/03 R4).
@@ -534,7 +732,7 @@ namespace pyco_script
             diagnostics::edit(checker->diagnostics, {.start = end, .end = end}, core::view(arms));
         }
 
-        bool _match_close(_checker_t *checker, const _context_t &context, _match_t *match, type_t type, bool statement)
+        bool _match_close(_checker_t *checker, const _context_t &context, _match_t *match, type_t type, bool statement, bool exhaustive)
         {
             bool whole = !match->failed && !checker->refused;
             if (whole && !match->empty)
@@ -591,7 +789,7 @@ namespace pyco_script
                 {
                     _refused(checker);
                 }
-                else if (gaps.count > 0)
+                else if (gaps.count > 0 && exhaustive)
                 {
                     _not_covered(checker, context, match, {.data = gaps.data, .count = gaps.count}, type, statement);
                     whole = false;
@@ -638,6 +836,10 @@ namespace pyco_script
                 }
                 break;
             }
+            case _subject_kind_t::result:
+                // A result's constant is a record, its first member its tag (R5).
+                point = _constant(checker, core::at(&checker->model->members, static_cast<uint32_t>(bits))).bits;
+                break;
             case _subject_kind_t::boolean:
                 point = bits;
                 break;
@@ -774,7 +976,7 @@ namespace pyco_script
                 }
             }
             type_t result_type = same(type, TYPE_NONE) ? (any_float ? TYPE_UNTYPED_FLOAT : TYPE_UNTYPED_INTEGER) : type;
-            bool whole = _match_close(checker, context, &match, failed ? TYPE_ERROR : result_type, false);
+            bool whole = _match_close(checker, context, &match, failed ? TYPE_ERROR : result_type, false, true);
             _operand_t result = failed || !whole ? ERROR_OPERAND : _operand_t{.type = result_type, .value = constant ? core::at(&values, taken).value : value_t{0}};
             core::destroy(&values);
             return result;
@@ -786,6 +988,19 @@ namespace pyco_script
         // a `while`, at its first name; its machine fix writes `_` for each name.
         static void _binds_nowhere(_checker_t *checker, const _context_t &context, uint32_t pattern)
         {
+            if (_kind(context, pattern) == syntax::node_kind_t::alternatives)
+            {
+                // At the first alternative that binds a name, its fix each such alternative's (005/04 R15).
+                for (uint32_t index = 0; index < syntax::child_count(context.tree, pattern); index++)
+                {
+                    if (_names_bound(context, syntax::child(context.tree, pattern, index)) > 0)
+                    {
+                        _binds_nowhere(checker, context, syntax::child(context.tree, pattern, index));
+                        return;
+                    }
+                }
+                return;
+            }
             uint32_t count = _kind(context, pattern) == syntax::node_kind_t::case_pattern ? syntax::child_count(context.tree, pattern) : 0;
             bool named = false;
             for (uint32_t index = 0; index < count; index++)
@@ -828,7 +1043,11 @@ namespace pyco_script
             }
             _match_pattern(checker, context, &match, 0, pattern);
             bool failed = match.failed || checker->refused;
-            bool always = !failed && match.covers.count == 1 && core::at(&match.covers, 0).low == match.lowest && core::at(&match.covers, 0).high == match.highest;
+            bool always = false;
+            for (uint32_t index = 0; index < match.covers.count && !failed; index++)
+            {
+                always = always || (core::at(&match.covers, index).low == match.lowest && core::at(&match.covers, index).high == match.highest);
+            }
             if (always)
             {
                 diagnostics::report(checker->diagnostics, code_t::w0701, _range(context, pattern));
@@ -836,6 +1055,11 @@ namespace pyco_script
             }
             uint32_t taken = failed ? UINT32_MAX : _taken(checker, &match);
             bool constant = !failed && match.subject.value._value != 0;
+            if (!failed && !always && _kind(context, pattern) == syntax::node_kind_t::alternatives)
+            {
+                // W0701 at an alternative an earlier one covers (005/04 R15); nothing need cover every value.
+                PYCO_SCRIPT_UNUSED(_match_close(checker, context, &match, TYPE_BOOL, false, false));
+            }
             core::destroy(&match.covers);
             if (failed)
             {

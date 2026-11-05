@@ -399,7 +399,7 @@ static bool _mutate_enumeration(const bytecode::program_t *program, uint8_t *blo
     const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
     uint32_t offset = 0;
     instruction_t instruction = {};
-    uint32_t kind = test::below(random, _ENUM_KINDS);
+    uint32_t kind = change->enum_kind > 0 ? change->enum_kind - 1 : test::below(random, _ENUM_KINDS); // aimed, or drawn here
     change->enum_kind = kind + 1;
     switch (kind)
     {
@@ -640,7 +640,7 @@ static bool _pick_into_optional(const bytecode::verified_program_t *verified, te
 static bool _mutate_optional(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
 {
     const bytecode::program_t *program = bytecode::program(verified);
-    uint32_t kind = test::below(random, _OPTIONAL_KINDS);
+    uint32_t kind = change->optional_kind > 0 ? change->optional_kind - 1 : test::below(random, _OPTIONAL_KINDS); // aimed, or drawn here
     change->optional_kind = kind + 1;
     uint32_t offset = 0;
     instruction_t instruction = {};
@@ -2319,6 +2319,16 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::array_t<uint32_t> enumerated = {.allocator = context->allocator};
     // And those with an optional's record, which an optional's mutation is drawn from (005/04 R10).
     core::array_t<uint32_t> optionaled = {.allocator = context->allocator};
+    core::array_t<uint32_t> enumerated_by[_ENUM_KINDS] = {};
+    core::array_t<uint32_t> optionaled_by[_OPTIONAL_KINDS] = {};
+    for (core::array_t<uint32_t> &list : enumerated_by)
+    {
+        list.allocator = context->allocator;
+    }
+    for (core::array_t<uint32_t> &list : optionaled_by)
+    {
+        list.allocator = context->allocator;
+    }
     // And the blocks with an independent pair one of whose instructions has a debug entry, which a swap is drawn
     // from (BF1).
     core::array_t<uint32_t> entried = {.allocator = context->allocator};
@@ -2339,6 +2349,34 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, bytecode::record_count(bytecode::program(&blocks.data[index].program)) == 0 || core::push(&structured, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_enumeration(bytecode::program(&blocks.data[index].program)) || core::push(&enumerated, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_optional(bytecode::program(&blocks.data[index].program)) || core::push(&optionaled, index));
+        // AQ123: each enum and optional kind's blocks, those where a probe makes it, four tries each, since a kind's
+        // own draw may pass over its candidates; a kind is then drawn first and its block from these, so every run
+        // makes each kind, where a draw of the block first left one unmade one run in five.
+        for (uint32_t kind = 0; kind < _ENUM_KINDS + _OPTIONAL_KINDS; kind++)
+        {
+            bool enumeration = kind < _ENUM_KINDS;
+            bool made = false;
+            for (uint32_t attempt = 0; attempt < 4 && !made && (enumeration ? _has_enumeration(shown) : _has_optional(shown)); attempt++)
+            {
+                test::random_t tried = {.state = 7919u * (index + 1) + 31u * kind + attempt};
+                _change_t probed = {.mutation = enumeration ? _mutation_t::enumeration : _mutation_t::optional};
+                probed.enum_kind = enumeration ? kind + 1 : 0;
+                probed.optional_kind = enumeration ? 0 : kind - _ENUM_KINDS + 1;
+                PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
+                made = enumeration ? _mutate_enumeration(shown, scratch.program.block, &tried, &probed) : _mutate_optional(&blocks.data[index].program, scratch.program.block, &tried, &probed);
+                _free_copy(&scratch);
+            }
+            core::array_t<uint32_t> *by_kind = enumeration ? &enumerated_by[kind] : &optionaled_by[kind - _ENUM_KINDS];
+            PYCO_SCRIPT_REQUIRE(context, !made || core::push(by_kind, index));
+        }
+    }
+    for (uint32_t kind = 0; kind < _ENUM_KINDS; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, enumerated_by[kind].count > 0);
+    }
+    for (uint32_t kind = 0; kind < _OPTIONAL_KINDS; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, optionaled_by[kind].count > 0);
     }
     PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && structured.count > 0 && fielded.count > 0 && entried.count > 0 && enumerated.count > 0 && optionaled.count > 0);
     uint64_t seed = test::seed(context);
@@ -2363,12 +2401,14 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         _mutation_t mutation = static_cast<_mutation_t>(test::below(&random, static_cast<uint32_t>(_mutation_t::count)));
         bool tabling = mutation == _mutation_t::table_word || mutation == _mutation_t::table_use || mutation == _mutation_t::directory_entry;
         bool memory = mutation == _mutation_t::memory_section || mutation == _mutation_t::memory_operand || test::below(&random, 4) == 0;
+        // An enum's or an optional's kind first, then a block where it is made (AQ123).
+        uint32_t kind_drawn = mutation == _mutation_t::enumeration ? test::below(&random, _ENUM_KINDS) : mutation == _mutation_t::optional ? test::below(&random, _OPTIONAL_KINDS) : 0;
         const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
                                                : tabling                                ? &tabled
                                                : mutation == _mutation_t::trap_code     ? &trapping
                                                : mutation == _mutation_t::field_reference ? &fielded
-                                               : mutation == _mutation_t::enumeration     ? &enumerated
-                                               : mutation == _mutation_t::optional        ? &optionaled
+                                               : mutation == _mutation_t::enumeration     ? &enumerated_by[kind_drawn]
+                                               : mutation == _mutation_t::optional        ? &optionaled_by[kind_drawn]
                                                : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
                                                                                         : nullptr;
@@ -2379,6 +2419,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         const bytecode::program_t *original = bytecode::program(&chosen.program);
         PYCO_SCRIPT_REQUIRE(context, _copy(original->block, original->size, 0, &copy));
         _change_t change = {};
+        change.enum_kind = mutation == _mutation_t::enumeration && aimed ? kind_drawn + 1 : 0;
+        change.optional_kind = mutation == _mutation_t::optional && aimed ? kind_drawn + 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(&chosen.program, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         trapping_pairs += change.trapping_pairs;
@@ -2502,6 +2544,14 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::destroy(&fielded);
     core::destroy(&enumerated);
     core::destroy(&optionaled);
+    for (core::array_t<uint32_t> &list : enumerated_by)
+    {
+        core::destroy(&list);
+    }
+    for (core::array_t<uint32_t> &list : optionaled_by)
+    {
+        core::destroy(&list);
+    }
     core::destroy(&entried);
     core::destroy(&trapping);
     core::destroy(&structured);

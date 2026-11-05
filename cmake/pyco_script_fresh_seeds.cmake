@@ -8,21 +8,14 @@
 if(NOT BINARY)
     message(FATAL_ERROR "pyco_script_fresh_seeds.cmake needs -DBINARY")
 endif()
-if(WIN32)
-    set(no_input NUL)
-else()
-    set(no_input /dev/null)
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
 
 set(seeds "")
 foreach(run 1 2 3 4)
-    execute_process(
-        COMMAND "${BINARY}" --deliberate-seed
-        INPUT_FILE "${no_input}"
-        OUTPUT_VARIABLE output
-        ERROR_VARIABLE output
-        RESULT_VARIABLE result
-        TIMEOUT 60)
+    # Under lldb, as every run goes (AQ118); its seed is drawn from the system's entropy all the same.
+    pyco_script_lldb_run(run TIMEOUT 60 COMMAND "${BINARY}" --deliberate-seed)
+    set(output "${run_OUTPUT}")
+    set(result "${run_RESULT}")
     string(REGEX MATCH "uses seed ([0-9]+)" ignored "${output}")
     if(NOT result EQUAL 0 OR NOT CMAKE_MATCH_1)
         message(FATAL_ERROR "pyco_script fresh seeds: run ${run} printed no seed (${result}):\n${output}")

@@ -83,7 +83,7 @@ namespace pyco_script
         // (AQ63); from 005/01-2, E9918 (R21); from 005/02-1, 06's codes for methods and `this`, and E1708; from
         // 005/02-2, 16's E1601 and E1602; from 005/03-1, 07's codes for enums without payloads, `match` and `is`, and
         // E9919 (E0709 and E0711, which only a payload gives, are 03-2's); from 005/04-1, 08's E0801 to E0807 (E0808,
-        // which a result's `try` gives too, is 04-2's).
+        // which a result's `try` gives too, is 04-2's); from 005/04-2, E0712 for alternatives (R15).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -143,6 +143,7 @@ namespace pyco_script
             case code_t::e0709:
             case code_t::e0710:
             case code_t::e0711:
+            case code_t::e0712:
             case code_t::w0701:
             case code_t::e9919:
             case code_t::e0801:
@@ -152,6 +153,10 @@ namespace pyco_script
             case code_t::e0805:
             case code_t::e0806:
             case code_t::e0807:
+            case code_t::e0808:
+            case code_t::e0809:
+            case code_t::e0810:
+            case code_t::e0811:
                 return true;
             default:
                 return false;
@@ -639,11 +644,24 @@ namespace pyco_script
             return written;
         }
 
+        // A result's payload's field `index`'s declared type (005/04 R4): a success value, or the error.
+        static semantic::type_t _result_field(const compiled_t *compiled, const ir::structure_t &payload, uint32_t index)
+        {
+            const semantic::type_table_t *types = &compiled->model.types;
+            if (payload.which == semantic::RESULT_FAILED)
+            {
+                return semantic::result_error(types, payload.checker_type);
+            }
+            semantic::type_t success = semantic::result_success(types, payload.checker_type);
+            return semantic::kind_of(types, success) == semantic::type_kind_t::results ? semantic::result_at(types, success, index) : success;
+        }
+
         // A struct's scalars from `*leaf` on in 10's form, `point { .x = 1, .y = 2 }`, a field of a struct its own; an
         // enum with payloads in 07's, `shape.circle(2.0)` or `shape.empty`, its tag's case alone, its payload's values
         // positional, every other case's leaves zero and passed over (005/03 R9); an optional in 10's, `none` or its
-        // value's text, `some(...)` around a value that is an optional itself (005/04): on a stack of the struct and
-        // its next field, whatever the nesting's depth.
+        // value's text, `some(...)` around a value that is an optional itself, and a result as `ok(42)`, `ok(1, 2)` or
+        // `failed(parse_error.empty)` (005/04 R4): on a stack of the struct and its next field, whatever the nesting's
+        // depth.
         static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, uint32_t *leaf)
         {
             struct open_t
@@ -679,7 +697,7 @@ namespace pyco_script
                         continue;
                     }
                     ir::type_t value = ir::optional_value(&compiled->ir, top.type);
-                    semantic::type_t declared = semantic::optional_value(&compiled->model.types, row.optional);
+                    semantic::type_t declared = semantic::optional_value(&compiled->model.types, row.checker_type);
                     bool nested = ir::is_optional(&compiled->ir, value);
                     // `some(` closed with the value, beside its distinct types' own parentheses, which _open_distinct
                     // counts afresh (AQ121: its count replaced this one, so `some(4` was written unclosed).
@@ -705,10 +723,17 @@ namespace pyco_script
                         written = false; // a tag of no case, which no verified program makes
                         break;
                     }
-                    const semantic::symbol_row_t &enumeration = semantic::symbol(&compiled->model, row.symbol);
-                    const semantic::symbol_row_t &member = semantic::symbol(&compiled->model, {row.symbol._value + 1 + static_cast<uint32_t>(tag)});
-                    written = (enumeration.module == 0 || (core::append(out, compiled->program.modules.data[enumeration.module].path) && core::append(out, core::text(".")))) &&
-                              core::append(out, core::text_of(&compiled->interner, enumeration.name)) && core::append(out, core::text(".")) && core::append(out, core::text_of(&compiled->interner, member.name));
+                    if (ir::is_result(&compiled->ir, top.type))
+                    {
+                        written = core::append(out, tag == semantic::RESULT_OK ? core::text("ok") : core::text("failed")); // its cases are its kind's (R1)
+                    }
+                    else
+                    {
+                        const semantic::symbol_row_t &enumeration = semantic::symbol(&compiled->model, row.symbol);
+                        const semantic::symbol_row_t &member = semantic::symbol(&compiled->model, {row.symbol._value + 1 + static_cast<uint32_t>(tag)});
+                        written = (enumeration.module == 0 || (core::append(out, compiled->program.modules.data[enumeration.module].path) && core::append(out, core::text(".")))) &&
+                                  core::append(out, core::text_of(&compiled->interner, enumeration.name)) && core::append(out, core::text(".")) && core::append(out, core::text_of(&compiled->interner, member.name));
+                    }
                     uint32_t skipped = 0;
                     for (uint32_t index = 1; index < row.field_count; index++)
                     {
@@ -740,29 +765,31 @@ namespace pyco_script
                     open.count--;
                     continue;
                 }
-                // A payload's fields are its case's, after every case (005/03 R1); a struct's follow its own symbol.
-                semantic::symbol_t field_symbol = {row.symbol._value + 1 + top.next};
+                // A payload's fields are its case's, after every case (005/03 R1), or a result's, which has no symbols
+                // (005/04 R4); a struct's follow its own symbol.
+                ir::type_t held = compiled->ir.fields.data[row.first_field + top.next];
+                semantic::type_t declared = semantic::TYPE_NONE;
                 if (top.payload)
                 {
-                    field_symbol = {semantic::symbol(&compiled->model, row.symbol).first_field + top.next};
                     written = written && (top.next == 0 || core::append(out, core::text(", ")));
+                    declared = row.checker_type._value != 0 ? _result_field(compiled, row, top.next) : semantic::symbol(&compiled->model, {semantic::symbol(&compiled->model, row.symbol).first_field + top.next}).type;
                 }
-                const semantic::symbol_row_t &field = semantic::symbol(&compiled->model, field_symbol);
-                ir::type_t held = compiled->ir.fields.data[row.first_field + top.next];
-                if (!top.payload)
+                else
                 {
+                    const semantic::symbol_row_t &field = semantic::symbol(&compiled->model, {row.symbol._value + 1 + top.next});
+                    declared = field.type;
                     written = written && core::append(out, top.next == 0 ? core::text(" .") : core::text(", .")) && core::append(out, core::text_of(&compiled->interner, field.name)) && core::append(out, core::text(" = "));
                 }
                 top.next++;
                 uint32_t opened = 0;
-                written = written && _open_distinct(out, compiled, field.type, &opened);
+                written = written && _open_distinct(out, compiled, declared, &opened);
                 if (written && ir::is_structure(held))
                 {
                     written = core::push(&open, {.type = held, .next = 0, .opened = opened, .payload = false, .skipped = 0});
                 }
                 else if (written)
                 {
-                    written = *leaf < results.count && _append_declared(out, compiled, field.type, results.data[(*leaf)++], held) && _close(out, opened);
+                    written = *leaf < results.count && _append_declared(out, compiled, declared, results.data[(*leaf)++], held) && _close(out, opened);
                 }
             }
             core::destroy(&open);

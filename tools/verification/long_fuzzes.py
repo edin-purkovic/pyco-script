@@ -103,6 +103,7 @@ def wait_for(room, what):
 def group(preset, suite, case, count, limit, processes=4):
     # The group's processes four at a time, each four behind the gate.
     paths = [os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in range(processes)]
+    passed = 0
     for first in range(0, processes, 4):
         four = paths[first:first + 4]
         with gate:
@@ -119,11 +120,12 @@ def group(preset, suite, case, count, limit, processes=4):
         flight(remove=four)
     for k, path in enumerate(paths):
         text = open(path, encoding="utf-8", errors="replace").read()
-        # Its end, not its start: the summary and the peak memory (AQ91), any failure, a stop, a hang or a limit, and the
-        # runner's last line.
-        lines = [line for line in text.split("\n") if re.search(r"cases, [0-9]+ checks|: peak memory |^\S+ \S+ FAIL|stop reason|TIMED|passed its|ended after|killed|RUN ENDED", line)]
-        say(f"{preset} {case} {k}: " + " | ".join(re.sub(r"^\S+ \S+ ", "", line)[:300] for line in lines[-6:]))
-    say(f"{preset} {case}: ended; {memory()}")
+        # Its end, not its start: the summary and the peak memory (AQ91), any failure, a stop, a hang or a limit, lldb's
+        # verdict (AQ118) and the runner's last line.
+        lines = [line for line in text.split("\n") if re.search(r"cases, [0-9]+ checks|: peak memory |^\S+ \S+ FAIL|stop reason|TIMED|passed its|ended after|killed|lldb's verdict|RUN ENDED", line)]
+        say(f"{preset} {case} {k}: " + " | ".join(re.sub(r"^\S+ \S+ ", "", line)[:300] for line in lines[-7:]))
+        passed += 1 if "lldb's verdict: passed" in text else 0
+    say(f"{preset} {case}: ended, {passed} of {processes} passed by lldb's verdict; {memory()}")
 
 def main():
     which = [argument for argument in sys.argv[2:] if not argument.startswith(("limit:", "scale:"))] or ["standing", "release", "long"]

@@ -66,6 +66,7 @@ extern const hand_function_t ENUM_FUNCTIONS[1];
 // field and reads one through a read-only reference, and returns (3, true, false, 3, 4).
 extern const hand_memory_t OPTIONAL_MEMORY;
 extern const hand_function_t OPTIONAL_FUNCTIONS[1];
+extern const hand_function_t SELF_SOME_FUNCTIONS[1]; // `some` made from its own value (AQ122), OPTIONAL_MEMORY's
 // build_hand() unverified, for a program malformed on purpose, which its case says.
 bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr);
 // The program's disassembly is `expected`, printed when it is not.

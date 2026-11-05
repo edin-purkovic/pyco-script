@@ -146,6 +146,7 @@ add_test(NAME pyco-script-generator-hang-is-bounded
         -DARGUMENT=--planted-slow-input=3
         -DEXPECTED_EXIT=1
         "-DEXPECTED_OUTPUT_1=input 3 \\(--seed=[0-9]+ --input=3\\): [0-9]+ ms of processor time, past the bound of 10000 ms \\(a hang, V3\\)"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 pyco_script_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp coverage_runs.cpp ../bytecode/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator pyco-script-fuzzer)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
@@ -184,6 +185,7 @@ add_test(NAME pyco-script-runner-reports-a-failure
         -DEXPECTED_EXIT=1
         "-DEXPECTED_OUTPUT_1=FAIL deliberate_failure .*run_tests.cpp:[0-9]+: false"
         "-DEXPECTED_OUTPUT_2=pyco-script-runner-tests: 1 cases, 1 checks, 1 failed"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 
 # The per-case limit, end to end: a case that never ends, under `--case-seconds=1`, must end the real process with exit
@@ -196,6 +198,7 @@ add_test(NAME pyco-script-runner-ends-a-case-past-its-limit
         "-DEXPECTED_OUTPUT_1=FAIL deliberate_hang: past its 1 s limit"
         "-DEXPECTED_OUTPUT_2=pyco-script-runner-tests: case deliberate_hang passed its time limit, so the run ends"
         "-DFORBIDDEN_OUTPUT=cases, [0-9]+ checks"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 
 # The per-case allocation limit, end to end (AQ101): a case allocating without end, under `--case-bytes=1048576`, must
@@ -207,6 +210,7 @@ add_test(NAME pyco-script-runner-refuses-a-case-past-its-bytes
         -DEXPECTED_EXIT=1
         "-DEXPECTED_OUTPUT_1=FAIL deliberate_hoard: past its 1048576 bytes .--case-bytes=N., [0-9]+ allocations refused"
         "-DEXPECTED_OUTPUT_2=pyco-script-runner-tests: 1 cases, 1 checks, 1 failed"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 
 # A run nested in a case, its output captured, ending the process past its own limit (AQ54): the end said on the real
@@ -219,6 +223,7 @@ add_test(NAME pyco-script-runner-ends-a-nested-run-aloud
         "-DEXPECTED_OUTPUT_1=FAIL nested_hang: past its 1 s limit"
         "-DEXPECTED_OUTPUT_2=nested: case nested_hang passed its time limit, so the run ends"
         "-DFORBIDDEN_OUTPUT=cases, [0-9]+ checks"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 
 # The per-case limit's unit, held from outside the run (AQ54): a case of 100 ms of processor time under
@@ -230,12 +235,22 @@ add_test(NAME pyco-script-runner-keeps-a-case-inside-its-limit
         -DEXPECTED_EXIT=0
         "-DEXPECTED_OUTPUT_1=pyco-script-runner-tests: 1 cases, 1 checks, 0 failed"
         "-DFORBIDDEN_OUTPUT=past its|FAIL"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 
-# lldb, for the entries whose program traps: it runs them (CLAUDE.md), which macOS has; elsewhere they are done by hand
-# (docs/claude/verification.md).
-if(APPLE)
-    find_program(PYCO_SCRIPT_LLDB lldb)
+# lldb (PYCO_SCRIPT_LLDB) is found at the top level, which sets the launcher for the entries that run a target.
+# The launcher itself (AQ118): it ends as its program ended, 0, 1, or 134 for a trap, and leaves no copy and no process
+# behind (cmake/pyco_script_launcher_check.cmake).
+if(PYCO_SCRIPT_LLDB)
+    add_test(NAME pyco-script-launcher-ends-as-its-program-did
+        COMMAND "${CMAKE_COMMAND}"
+            "-DLAUNCHER=${PROJECT_SOURCE_DIR}/cmake/pyco_script_test_launcher.cmake"
+            "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+            "-DRUNNER=$<TARGET_FILE:pyco-script-runner-tests>"
+            "-DCORE=$<TARGET_FILE:pyco-script-core-tests>"
+            "-DASSERTS=${PYCO_SCRIPT_ASSERTS}"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_launcher_check.cmake")
+    set_tests_properties(pyco-script-launcher-ends-as-its-program-did PROPERTIES TIMEOUT 240)
 endif()
 # The fuzzer's hang bound (plans/003 10 R19): the planted hang never returns, the watchdog ends the process past its
 # bound, and the mapped file holds the input (cmake/pyco_script_fuzzer_hang.cmake). Nothing traps, so it runs on every
@@ -244,6 +259,7 @@ add_test(NAME pyco-script-fuzzer-hang-ends-its-input
     COMMAND "${CMAKE_COMMAND}"
         "-DBINARY=$<TARGET_FILE:pyco-script-fuzzer-tests>"
         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/fuzzer-hang"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fuzzer_hang.cmake")
 # R17: a run is a function of its seed and the binary alone, three processes printing alike input for input, one under
 # lldb where there is one, whose layout is unrandomized: the planted targets, and the spec suite's two over the library
@@ -255,6 +271,7 @@ if(PYCO_SCRIPT_FUZZ)
         COMMAND "${CMAKE_COMMAND}"
             "-DBINARY=$<TARGET_FILE:pyco-script-spec-tests>"
             "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/long-run-modes"
+            "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fuzz_long_runs.cmake")
 endif()
 if(PYCO_SCRIPT_FUZZ)
@@ -285,7 +302,7 @@ endif()
 # The runner's fresh seeds, end to end (AQ48): four processes started one after another within milliseconds each draw a
 # seed of their own (cmake/pyco_script_fresh_seeds.cmake).
 add_test(NAME pyco-script-runner-draws-fresh-seeds
-    COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-script-runner-tests>" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fresh_seeds.cmake")
+    COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-script-runner-tests>" "-DDEBUGGER=${PYCO_SCRIPT_LLDB}" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fresh_seeds.cmake")
 
 # A failing PYCO_SCRIPT_ASSERT, end to end, in the builds that compile asserts in: one line naming the file, the line,
 # the condition and the message, then a trap, with the backtrace lldb prints after it reaching the assert's caller.
@@ -395,6 +412,7 @@ if(PYCO_SCRIPT_SANITIZE AND NOT MSVC)
                 -DEXPECTED_EXIT=0
                 "-DEXPECTED_OUTPUT_1=abort_on_error[^C]*Current Value: false"
                 "-DFORBIDDEN_OUTPUT=abort_on_error[^C]*Current Value: true"
+                "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
                 -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
     endforeach()
 endif()
@@ -408,6 +426,7 @@ add_test(NAME pyco-script-float-tables-match
     COMMAND "${CMAKE_COMMAND}"
         "-DPROGRAM=$<TARGET_FILE:pyco-script-float-tables>"
         "-DEXPECTED=${PROJECT_SOURCE_DIR}/pyco-script/src/core/float_tables.inc"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_compare_output.cmake")
 
 # The configuration override: this builds only if <pyco-script/pyco_script.h> found config/override/pyco_script_config.h

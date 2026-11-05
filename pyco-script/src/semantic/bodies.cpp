@@ -985,26 +985,30 @@ namespace pyco_script
             }
         }
 
-        // What an `if :=` or a guard takes out (08): one optional (E0803 at the value for anything else) and a name for
-        // its value (E0515 at the names otherwise); its value's type, or the error type.
+        // What an `if :=` or a guard takes out (08): an optional's value, or a result's success, one value or several
+        // (005/04 R3), E0803 at the value for anything else, and a name for each value (E0515 at the names otherwise);
+        // the value's type, a `results` type for several, or the error type. A result's error is discarded.
         static type_t _taken_value(_checker_t *checker, const _context_t &context, uint32_t bindings, uint32_t value)
         {
+            const type_table_t *types = &checker->model->types;
             _operand_t operand = _expression(checker, context, value, TYPE_NONE);
             if (same(operand.type, TYPE_ERROR))
             {
                 return TYPE_ERROR;
             }
-            if (!is_optional(&checker->model->types, operand.type))
+            if (!is_optional(types, operand.type) && !is_result(types, operand.type))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0803, _range(context, value));
                 return TYPE_ERROR;
             }
-            if (syntax::child_count(context.tree, bindings) != 1)
+            type_t taken = is_optional(types, operand.type) ? optional_value(types, operand.type) : result_success(types, operand.type);
+            uint32_t wanted = kind_of(types, taken) == type_kind_t::results ? result_count(types, taken) : 1;
+            if (syntax::child_count(context.tree, bindings) != wanted)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0515, _range(context, bindings));
                 return TYPE_ERROR;
             }
-            return optional_value(&checker->model->types, operand.type);
+            return taken;
         }
 
         // The names an `if :=` or a guard at `node` declares, each a local as `:=` makes one (R3): assignable, of the
@@ -1017,7 +1021,9 @@ namespace pyco_script
                 uint32_t binding = syntax::child(context.tree, bindings, index);
                 if (_kind(context, binding) == syntax::node_kind_t::name)
                 {
-                    _declare(checker, context, binding, _local_row(context, symbol_kind_t::local, node, binding, {.type = type, .value = {0}}), define);
+                    // Each of a result's several success values its own (005/04 R3).
+                    type_t own = kind_of(&checker->model->types, type) == type_kind_t::results ? result_at(&checker->model->types, type, index) : type;
+                    _declare(checker, context, binding, _local_row(context, symbol_kind_t::local, node, binding, {.type = own, .value = {0}}), define);
                 }
             }
         }
@@ -1045,6 +1051,50 @@ namespace pyco_script
         // error, so its uses are quiet.
         static void _bind(_checker_t *checker, const _context_t &context, uint32_t pattern)
         {
+            if (_kind(context, pattern) == syntax::node_kind_t::alternatives)
+            {
+                // The first alternative's names are declared; each other's binding of one of them is that symbol, so
+                // the builder writes one variable from whichever matched, and a name the first lacks (E0712's) is
+                // declared in error, so its uses are quiet (005/04 R15).
+                uint32_t first = syntax::child(context.tree, pattern, 0);
+                _bind(checker, context, first);
+                core::hash_map_t<uint32_t, symbol_t> names = {.allocator = checker->allocator, .seed = checker->options->map_seed};
+                bool kept = true;
+                for (uint32_t index = 0; _kind(context, first) == syntax::node_kind_t::case_pattern && index < syntax::child_count(context.tree, first) && kept; index++)
+                {
+                    uint32_t binding = syntax::child(context.tree, first, index);
+                    symbol_t declared = _kind(context, binding) == syntax::node_kind_t::name ? core::at(&context.side->symbols, binding) : symbol_t{0};
+                    kept = declared._value == 0 || core::insert(&names, _name(context, binding)._value, declared);
+                }
+                for (uint32_t alternative = 1; alternative < syntax::child_count(context.tree, pattern) && kept && !checker->refused; alternative++)
+                {
+                    uint32_t other = syntax::child(context.tree, pattern, alternative);
+                    for (uint32_t index = 0; _kind(context, other) == syntax::node_kind_t::case_pattern && index < syntax::child_count(context.tree, other) && kept; index++)
+                    {
+                        uint32_t binding = syntax::child(context.tree, other, index);
+                        if (_kind(context, binding) != syntax::node_kind_t::name)
+                        {
+                            continue;
+                        }
+                        const symbol_t *declared = core::find(&names, _name(context, binding)._value);
+                        if (declared)
+                        {
+                            _record_symbol(context, binding, *declared);
+                            continue;
+                        }
+                        symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = TYPE_ERROR, .value = {0}});
+                        _declare(checker, context, binding, row, 0);
+                        symbol_t made = core::at(&context.side->symbols, binding);
+                        kept = made._value == 0 || core::insert(&names, _name(context, binding)._value, made);
+                    }
+                }
+                if (!kept)
+                {
+                    _refused(checker);
+                }
+                core::destroy(&names);
+                return;
+            }
             uint32_t count = _kind(context, pattern) == syntax::node_kind_t::case_pattern ? syntax::child_count(context.tree, pattern) : 0;
             symbol_t found = count > 0 ? core::at(&context.side->symbols, pattern) : symbol_t{0};
             bool sound = found._value != 0 && _row(checker, found).kind == symbol_kind_t::enum_case && _row(checker, found).field_count == count && !(_row(checker, found).flags & SYMBOL_ERRONEOUS);
@@ -1056,7 +1106,9 @@ namespace pyco_script
                     continue;
                 }
                 symbol_t field = sound ? symbol_t{_row(checker, found).first_field + index} : symbol_t{0};
-                symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = sound ? _row(checker, field).type : TYPE_ERROR, .value = {0}});
+                type_t of_result = found._value == 0 ? _result_field(checker, context, pattern, index) : TYPE_NONE; // R3
+                type_t type = !same(of_result, TYPE_NONE) ? of_result : (sound ? _row(checker, field).type : TYPE_ERROR);
+                symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = type, .value = {0}});
                 row.target = field;
                 _declare(checker, context, binding, row, 0);
             }
@@ -1139,7 +1191,7 @@ namespace pyco_script
                 runs = (checker->refused || (block ? _block(checker, context, result) : _statement(checker, context, result))) || runs;
                 _close_arm(checker, context);
             }
-            bool whole = _match_close(checker, context, &match, TYPE_NONE, true);
+            bool whole = _match_close(checker, context, &match, TYPE_NONE, true, true);
             return whole && runs;
         }
 
@@ -1485,6 +1537,11 @@ namespace pyco_script
                 return;
             }
             type_t result = result_type(types, signature);
+            // A result of several success values counts its `return`'s values against those (R4's E0504), and they wrap
+            // into its `ok` together, the return node recorded as the wrapping.
+            type_t whole = result;
+            bool wrapped = is_result(types, result) && _is_results(checker, result_success(types, result));
+            result = wrapped ? result_success(types, result) : result;
             bool several = _is_results(checker, result);
             uint32_t wanted = several ? result_count(types, result) : 1;
             if (count == 0)
@@ -1510,9 +1567,14 @@ namespace pyco_script
             {
                 uint32_t value = syntax::child(context.tree, node, 0);
                 _operand_t operand = _results_or_value(checker, context, value, TYPE_NONE);
-                if (same(operand.type, TYPE_ERROR) || same(operand.type, result))
+                if (same(operand.type, TYPE_ERROR) || same(operand.type, whole))
                 {
-                    return; // in error, or forwarded
+                    return; // in error, or the whole result forwarded
+                }
+                if (wrapped && same(operand.type, result))
+                {
+                    _record_wrap(checker, context, node, result); // a call's success values, wrapped
+                    return;
                 }
                 if (!_is_results(checker, operand.type) || result_count(types, operand.type) != wanted)
                 {
@@ -1534,6 +1596,41 @@ namespace pyco_script
                 type_t type = several ? result_at(types, result, index) : result;
                 _given(checker, context, value, _expression(checker, context, value, type), type);
             }
+            if (wrapped)
+            {
+                _record_wrap(checker, context, node, result);
+            }
+        }
+
+        // `fail error` (08, 005/04 R4): the function returns a result (E0809 otherwise, at `fail`), its error of the
+        // result's error type, an untyped constant taking it (E0316), never from a deferred block (E0416). It ends the
+        // code after it, as `return` does.
+        PYCO_SCRIPT_NOINLINE static void _fail(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            const type_table_t *types = &checker->model->types;
+            source::range_t keyword = _token_range(context, _node(context, node).first_token);
+            uint32_t error = syntax::child(context.tree, node, 0);
+            if (context.body->defers > 0)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0416, keyword, _text(checker, keyword));
+                _expression(checker, context, error, TYPE_NONE);
+                return;
+            }
+            type_t signature = _row(checker, context.body->function).type;
+            type_t result = same(signature, TYPE_ERROR) ? TYPE_ERROR : result_type(types, signature);
+            if (same(result, TYPE_ERROR))
+            {
+                _expression(checker, context, error, TYPE_NONE);
+                return;
+            }
+            if (!is_result(types, result))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0809, keyword);
+                _expression(checker, context, error, TYPE_NONE);
+                return;
+            }
+            type_t wanted = result_error(types, result);
+            _given(checker, context, error, _expression(checker, context, error, wanted), wanted);
         }
 
         // `defer { }` (04): its block a scope of its own, which a jump may not leave (E0416).
@@ -1629,9 +1726,7 @@ namespace pyco_script
                 _guard(checker, context, node);
                 break;
             case syntax::node_kind_t::fail_statement:
-                // `fail error` (08), M4's: its error is checked, and it ends the code after it, as `return` does.
-                _unsupported(checker, feature_t::results, context.file, _range(context, node));
-                _expression(checker, context, syntax::child(context.tree, node, 0), TYPE_NONE);
+                _fail(checker, context, node);
                 return false;
             default:
                 return false; // an error node, which the parser reported (K4)

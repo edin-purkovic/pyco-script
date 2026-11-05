@@ -10,8 +10,6 @@
 // roadmap**: M4a is the data (06-11, 15, 16, 21, 22), M4b the abstraction built on it (function values, interfaces,
 // generics, compile-time calls), M5 the host boundary and annotations, M7 coroutines.
 
-PYCO_SCRIPT_FEATURE(optionals, 8, "M4a")           // `?T`, `none`, `??`, `?.`, the `else` guard, `must`, and the functions that give one: `checked_*`
-PYCO_SCRIPT_FEATURE(results, 8, "M4a")             // `T or E`, `try` and `fail`
 PYCO_SCRIPT_FEATURE(arrays, 9, "M4a")              // array types and literals, indexing and slices
 PYCO_SCRIPT_FEATURE(maps, 9, "M4a")                // map types and literals
 PYCO_SCRIPT_FEATURE(range_steps, 9, "M4a")         // a range's `by` step, of another size or descending

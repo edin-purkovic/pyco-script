@@ -805,7 +805,7 @@ def base(growth):
     # ctest's entries too, so a ctest row's catch is its edit's.
     return shown + " | " + ctest(".")
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_04_1.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_04_2.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its

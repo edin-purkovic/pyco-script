@@ -663,7 +663,6 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"area :: function(side vec3) {\n}", "vectors", "vec3"},
     {"area :: function(side string) {\n}", "strings", "string"},
     {"area :: function(side []int) {\n}", "arrays", "[]int"},
-    {"area :: function(side int or int) {\n}", "results", "int or int"},
     {"area :: function(side span[int]) {\n}", "spans", "span[int]"},
     {"area :: function(each function(int) int) {\n}", "function_values", "function(int) int"},
     {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},

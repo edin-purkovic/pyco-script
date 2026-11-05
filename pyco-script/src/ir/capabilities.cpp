@@ -218,7 +218,10 @@ namespace pyco_script
             if (is_structure(type))
             {
                 const structure_t *row = type._value - TYPE_COUNT < program->structures.count ? &structure(program, type) : nullptr;
-                bool enumeration = row && row->kind != structure_kind_t::structure && row->optional._value == 0;
+                // An optional's rows, itself and its `some` payload just before it, are no enum's; a result's are (R5).
+                uint32_t index = type._value - TYPE_COUNT;
+                bool some = row && row->kind == structure_kind_t::payload && index + 1 < program->structures.count && program->structures.data[index + 1].kind == structure_kind_t::optional;
+                bool enumeration = row && row->kind != structure_kind_t::structure && row->kind != structure_kind_t::optional && !some;
                 return CAPABILITY_STRUCTURES | (enumeration ? CAPABILITY_ENUMERATIONS : 0);
             }
             if (same(type, TYPE_INT64) || same(type, TYPE_UINT64))

@@ -333,8 +333,11 @@ namespace pyco_script
             return operand;
         }
 
+        static value_t _ok_value(_checker_t *checker, type_t result, bool zero);
+
         // A value of `type` whose every bit is zero, as an empty optional holds it (005/04 R5): a scalar's 0, a
-        // struct's every field's zero, an enum with payloads' first case, tag 0, with its payload's zeros, an enum
+        // struct's every field's zero, an enum with payloads' first case, tag 0, with its payload's zeros, a result's
+        // `ok` of zeros, an enum
         // without payloads' 0 of its underlying type, as a case's value is typed, which no case need have, since
         // nothing reads an empty optional's value, an optional's `none`; 0 for a type in error. A field's type nests at
         // most E9918's depth, and an optional's the parser's.
@@ -345,6 +348,10 @@ namespace pyco_script
             if (is_optional(types, type))
             {
                 return _none_value(checker, type);
+            }
+            if (is_result(types, type))
+            {
+                return _ok_value(checker, type, true);
             }
             if (is_enumeration(types, type) && !has_payloads(types, type))
             {
@@ -421,6 +428,36 @@ namespace pyco_script
             return _structure_value(checker, optional, {.data = members, .count = 2});
         }
 
+        // A result's `ok` (005/04 R2, R5): its tag, 0, then each success value's default, `T{}`, or with `zero` each's
+        // zero value; 0 when one has none.
+        static value_t _ok_value(_checker_t *checker, type_t result, bool zero)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t success = result_success(types, result);
+            bool several = kind_of(types, success) == type_kind_t::results;
+            uint32_t count = several ? result_count(types, success) : 1;
+            core::array_t<value_t> members = {.allocator = checker->allocator};
+            bool kept = core::push(&members, _typed_value(checker, TYPE_UINT32, RESULT_OK));
+            for (uint32_t index = 0; index < count && kept; index++)
+            {
+                type_t held = several ? result_at(types, success, index) : success;
+                value_t value = zero ? _zero_value(checker, held) : _default_value(checker, held);
+                if (value._value == 0)
+                {
+                    core::destroy(&members);
+                    return {0};
+                }
+                kept = core::push(&members, value);
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            value_t value = kept ? _structure_value(checker, result, {.data = members.data, .count = members.count}) : value_t{0};
+            core::destroy(&members);
+            return value;
+        }
+
         value_t _default_value(_checker_t *checker, type_t type)
         {
             // A distinct type's is its representation's, a value of the representation's type (005/02 R4).
@@ -428,6 +465,10 @@ namespace pyco_script
             if (is_optional(&checker->model->types, type))
             {
                 return _none_value(checker, type); // `?T{}` is `none` (08)
+            }
+            if (is_result(&checker->model->types, type))
+            {
+                return _ok_value(checker, type, false); // `T{}` of a result is `.ok(T{})` (005/04 R2)
             }
             if (is_enumeration(&checker->model->types, type))
             {

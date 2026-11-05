@@ -155,11 +155,17 @@ static bool _structure(const built_program_t *built, core::string_builder_t *out
     {
         open_t &top = open.data[open.count - 1];
         const ir::structure_t &row = ir::structure(&built->ir, top.type);
-        // An optional as its type is written, its `some` payload its value alone: `?int { 5, true }` (005/04 U5).
-        bool some = row.kind == ir::structure_kind_t::payload && row.optional._value != 0;
-        if (top.next == 0 && row.optional._value != 0 && !some)
+        // An optional as its type is written, its `some` payload its value alone: `?int { 5, true }` (005/04 U5); a
+        // result as an enum is, by its type's name, its payloads `ok { ... }` and `failed { ... }` (R5).
+        bool result = row.checker_type._value != 0 && semantic::is_result(&built->model.types, row.checker_type);
+        bool some = row.kind == ir::structure_kind_t::payload && row.checker_type._value != 0 && !result;
+        if (top.next == 0 && result && row.kind == ir::structure_kind_t::payload)
         {
-            written = semantic::append_type_name(out, &built->model.types, row.optional) && core::append(out, core::text(" {"));
+            written = core::append(out, core::text(row.which == semantic::RESULT_FAILED ? "failed {" : "ok {"));
+        }
+        else if (top.next == 0 && row.checker_type._value != 0 && !some)
+        {
+            written = semantic::append_type_name(out, &built->model.types, row.checker_type) && core::append(out, core::text(" {"));
         }
         else if (top.next == 0 && !some)
         {

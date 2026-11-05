@@ -326,9 +326,31 @@ namespace
         {.opcode = opcode_t::move, .a = 4, .b = 10, .c = 0, .d = 0, .word = 0},
         {.opcode = opcode_t::return_values, .a = 0, .b = 5, .c = 0, .d = 0, .word = 0},
     };
+
+    // AQ122: s0 from constant 0, then `some` made into s0 from its own value, read-only through address_field at 0:
+    // the payload is read before the optional is written, so (3, 4, true) stays.
+    const type_t SELF_SOME_RESULTS[] = {type_t::int32, type_t::int32, type_t::boolean};
+    const bytecode::slot_t SELF_SOME_SLOTS[] = {{slot_kind_t::memory, 2, 0}};
+    const instruction_t SELF_SOME_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::make_case, .a = 0, .b = 1, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_frame, .a = 2, .b = OPTIONAL_INT32_BYTE, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_frame, .a = 3, .b = OPTIONAL_INT32_BYTE, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::load_frame, .a = 4, .b = OPTIONAL_BOOL_BYTE, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::move, .a = 0, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 1, .b = 3, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 2, .b = 4, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 3, .c = 0, .d = 0, .word = 0},
+    };
 } // namespace
 
 const hand_memory_t OPTIONAL_MEMORY = {{OPTIONAL_RECORDS, 4}, {OPTIONAL_CONSTANTS, 2}};
+const hand_function_t SELF_SOME_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {SELF_SOME_RESULTS, 3}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {SELF_SOME_CODE, PYCO_SCRIPT_COUNT_OF(SELF_SOME_CODE)}, .name_range = {}, .modes = {}, .slots = {SELF_SOME_SLOTS, 1}, .memory_size = 12},
+};
 const hand_function_t OPTIONAL_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {OPTIONAL_RESULTS, 5}, .write_back_count = 0, .frame_size = 11, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {OPTIONAL_CODE, PYCO_SCRIPT_COUNT_OF(OPTIONAL_CODE)}, .name_range = {}, .modes = {}, .slots = {OPTIONAL_SLOTS, 4}, .memory_size = 48},

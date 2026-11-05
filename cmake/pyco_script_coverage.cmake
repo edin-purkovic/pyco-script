@@ -21,10 +21,12 @@
 # the bytecode fuzz's rejections by rule (AQ71), the verifier's rules no mutant broke and the VM's rows no run
 # dispatched, named, and the run's time. The library alone is instrumented, so the figures are its.
 # They are printed, never asserted (R5): a fuzz that fails fails the run, and nothing else does. DEBUGGER runs each
-# process under lldb, as every suite run here is, so a crash stops in the debugger and writes no crash report. Every
+# process under lldb, the codes tool's too, as every run of a program of ours is (AQ118, pyco_script_lldb.cmake), so a
+# crash stops in the debugger and writes no crash report. Every
 # program of the preset is linked with the profile runtime, the codes tool too, so each is given its profile's path: one
 # left without writes `default.profraw` where it runs.
 
+include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
 foreach(name IN ITEMS BIN WORK ROOT SEED PROFDATA COV CODES)
     if(NOT DEFINED ${name} OR "${${name}}" STREQUAL "")
         message(FATAL_ERROR "pyco_script_coverage.cmake needs -D${name}=...")
@@ -64,17 +66,10 @@ foreach(run IN LISTS runs)
     set(program "${BIN}/${suite}")
     # No case's time limit: the instrumented build at these counts runs past the runner's 60 s, and ctest's timeout
     # bounds the whole run.
-    set(command "${program}" ${cases} ${more} "--seed=${SEED}" --case-seconds=0)
-    if(DEBUGGER)
-        set(command "${DEBUGGER}" --batch -o "process launch -X false" -k "bt 8" -k quit -- ${command})
-    endif()
-    execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env "LLVM_PROFILE_FILE=${WORK}/run${index}.profraw" "PYCO_SCRIPT_CODE_COUNTS=${WORK}/codes${index}.txt" ${command}
-        INPUT_FILE /dev/null
-        OUTPUT_VARIABLE output
-        ERROR_VARIABLE output
-        RESULT_VARIABLE result
-        TIMEOUT 3600)
+    pyco_script_lldb_run(run TIMEOUT 3600 ENVIRONMENT "LLVM_PROFILE_FILE=${WORK}/run${index}.profraw" "PYCO_SCRIPT_CODE_COUNTS=${WORK}/codes${index}.txt"
+                         COMMAND "${program}" ${cases} ${more} "--seed=${SEED}" --case-seconds=0)
+    set(output "${run_OUTPUT}")
+    set(result "${run_RESULT}")
     # Its summary line, `<suite>: N cases, M checks, 0 failed`, whatever the debugger adds around it.
     if(NOT output MATCHES "${suite}: [0-9]+ cases, [0-9]+ checks, 0 failed" OR output MATCHES "stop reason")
         message(FATAL_ERROR "pyco_script coverage: ${suite} ${cases} --seed=${SEED} failed (${result})\n--- output ---\n${output}")
@@ -179,14 +174,11 @@ string(APPEND report "pyco_script coverage: the library: lines ${total_lines_cov
 string(APPEND report "pyco_script coverage: the verifier's rejections by rule: ${rejections}\n")
 string(APPEND report "pyco_script coverage: the verifier's rules no mutant broke: ${unbroken}\n")
 
-execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env "LLVM_PROFILE_FILE=${WORK}/codes.profraw" "${CODES}" ${code_files}
-    OUTPUT_VARIABLE codes
-    ERROR_VARIABLE errors
-    RESULT_VARIABLE result)
-if(NOT result EQUAL 0)
-    message(FATAL_ERROR "pyco_script coverage: pyco-script-coverage-codes failed: ${errors}")
+pyco_script_lldb_run(run TIMEOUT 600 STDOUT "${WORK}/codes-report.txt" ENVIRONMENT "LLVM_PROFILE_FILE=${WORK}/codes.profraw" COMMAND "${CODES}" ${code_files})
+if(NOT run_RESULT STREQUAL "0")
+    message(FATAL_ERROR "pyco_script coverage: pyco-script-coverage-codes failed (${run_RESULT}): ${run_OUTPUT}")
 endif()
+file(READ "${WORK}/codes-report.txt" codes)
 string(APPEND report "${codes}")
 
 string(TIMESTAMP ended "%s" UTC)

@@ -55,9 +55,16 @@ namespace pyco_script
             if (is_structure(type) && type._value - TYPE_COUNT < dump->program->structures.count)
             {
                 const structure_t &row = structure(dump->program, type);
-                if (row.optional._value != 0)
+                if (row.checker_type._value != 0 && semantic::is_result(&dump->model->types, row.checker_type))
                 {
-                    return semantic::append_type_name(dump->out, &dump->model->types, row.optional) && (row.kind == structure_kind_t::optional || _append(dump, ".some"));
+                    // `(int or parse_error)`, its payloads `.ok` and `.failed` after it (005/04 U5).
+                    bool whole = row.kind == structure_kind_t::enumeration;
+                    return _append(dump, "(") && semantic::append_type_name(dump->out, &dump->model->types, row.checker_type) && _append(dump, ")") &&
+                           (whole || _append(dump, row.which == semantic::RESULT_FAILED ? ".failed" : ".ok"));
+                }
+                if (row.checker_type._value != 0)
+                {
+                    return semantic::append_type_name(dump->out, &dump->model->types, row.checker_type) && (row.kind == structure_kind_t::optional || _append(dump, ".some"));
                 }
                 return core::append(dump->out, core::text_of(dump->interner, semantic::symbol(dump->model, row.symbol).name));
             }

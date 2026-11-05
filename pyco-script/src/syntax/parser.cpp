@@ -447,9 +447,10 @@ namespace pyco_script
             {
                 return false;
             }
-            // A match arm whose pattern is a negative constant, `-1 => ...`, begins its line with that `-` (07).
+            // A match arm whose pattern is a negative constant, `-1 => ...`, begins its line with that `-` (07), one of
+            // alternatives too, `-1 | 1 => ...` (005/04 R15).
             token_kind_t after = _kind_ahead(parser, 2);
-            bool arm = after == token_kind_t::fat_arrow || _is_range(after) || after == token_kind_t::arrow || after == token_kind_t::colon;
+            bool arm = after == token_kind_t::fat_arrow || _is_range(after) || after == token_kind_t::arrow || after == token_kind_t::colon || after == token_kind_t::bar;
             if (_kind(parser) == token_kind_t::minus && _kind_ahead(parser, 1) == token_kind_t::integer && arm)
             {
                 return false;
@@ -1213,7 +1214,7 @@ namespace pyco_script
             return _node(parser, node_kind_t::error, first_token, last_token, 0, 0);
         }
 
-        static uint32_t _pattern(_parser_t *parser);
+        static uint32_t _patterns(_parser_t *parser);
 
         // One comparison of two operands, which don't chain (E0311), or a value's test against a pattern, `value is
         // pattern` (07), at the comparisons' level, the pattern at the operator's.
@@ -1223,7 +1224,7 @@ namespace pyco_script
             if (!parser->skipping && _kind(parser) == token_kind_t::keyword_is && _operator_continues(parser))
             {
                 _advance(parser);
-                uint32_t pattern = _pattern(parser);
+                uint32_t pattern = _patterns(parser);
                 return parser->skipping ? 0 : _node(parser, node_kind_t::is_test, _first_token(parser, left), _previous(parser), left, pattern);
             }
             if (!_comparison_follows(parser))
@@ -2567,12 +2568,39 @@ namespace pyco_script
             return _node(parser, node_kind_t::range_pattern, first_token, _previous(parser), low, high, written == token_kind_t::dot_dot_equal ? NODE_INCLUSIVE : 0);
         }
 
+        // A pattern, or two or more joined by `|` (005/04 R15): an `alternatives` node of them, made only when a `|`
+        // follows, so a single pattern's tree is as before. Patterns are literal constants, so `|` here is no bitwise
+        // operator; a line ending in one goes on, as after any binary operator (01).
+        static uint32_t _patterns(_parser_t *parser)
+        {
+            uint32_t first_token = parser->at;
+            uint32_t first = _pattern(parser);
+            // A `|` beginning a line is E0122, as any operator's, and still joins (_operator_continues).
+            if (parser->skipping || _kind(parser) != token_kind_t::bar || !_operator_continues(parser))
+            {
+                return first;
+            }
+            uint32_t mark = _mark(parser);
+            _pend(parser, first);
+            for (bool joined = true; !parser->skipping && joined; joined = _kind(parser) == token_kind_t::bar && _operator_continues(parser))
+            {
+                _advance(parser);
+                uint32_t next = _pattern(parser);
+                if (parser->skipping)
+                {
+                    return _drop(parser, mark);
+                }
+                _pend(parser, next);
+            }
+            return _list(parser, node_kind_t::alternatives, mark, first_token, _previous(parser));
+        }
+
         // One arm: `pattern => result`, the result a block, or a statement, which an expression is (07). The arm is a
         // statement of the match's block, and its result begins a statement of its own, for `++` (_postfix).
         static uint32_t _arm(_parser_t *parser)
         {
             uint32_t first_token = parser->at;
-            uint32_t pattern = _pattern(parser);
+            uint32_t pattern = _patterns(parser);
             if (parser->skipping)
             {
                 return 0;

@@ -5,8 +5,8 @@
 # Each planted target's calibration over 32 seeds, run three times, each run a process of its own: the three must print
 # the same, input for input. A value the run takes from where it was loaded, an address in the compare ring, say,
 # differs between them. Two processes are not always loaded far enough apart to show it (10-3-1's probe of row FT1), so
-# where a debugger is given one run is under it, which turns address randomization off: that run's layout is the
-# unrandomized one, and the others' are random.
+# where a debugger is given every run is under it (AQ118), the first with address randomization off, as lldb has it, so
+# its layout is the unrandomized one, and the others with it on, so theirs are random.
 #
 # Then the spec suite's two targets the same way, each on one seed, its seeds and then inputs past them, the end lines
 # alike but for the slowest input's time: the corpus's sizes and its digest, which tells two corpora apart when their
@@ -18,29 +18,19 @@
 if(NOT BINARY OR NOT SPEC)
     message(FATAL_ERROR "pyco_script_fuzzer_seeded.cmake needs -DBINARY and -DSPEC")
 endif()
-if(WIN32)
-    set(no_input NUL)
-else()
-    set(no_input /dev/null)
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
 
 foreach(target planted keyword)
     set(outputs "")
     foreach(run 1 2 3)
-        if(run EQUAL 1 AND DEBUGGER)
-            set(command "${DEBUGGER}" --batch -o "process launch -X false" -k quit -- "${BINARY}" "--calibrate-${target}=32")
-        else()
-            set(command "${BINARY}" "--calibrate-${target}=32")
+        set(randomized "")
+        if(run GREATER 1)
+            set(randomized RANDOMIZED)
         endif()
-        execute_process(
-            COMMAND ${command}
-            INPUT_FILE "${no_input}"
-            OUTPUT_VARIABLE output
-            ERROR_VARIABLE output
-            RESULT_VARIABLE result
-            TIMEOUT 300)
-        # The calibration's own lines alone: the debugger adds its own and ends lines with a carriage return too.
-        string(REPLACE "\r" "" output "${output}")
+        pyco_script_lldb_run(seeded TIMEOUT 300 ${randomized} COMMAND "${BINARY}" "--calibrate-${target}=32")
+        set(output "${seeded_OUTPUT}")
+        set(result "${seeded_RESULT}")
+        # The calibration's own lines alone: the debugger adds its own (its carriage returns already removed).
         string(REGEX MATCHALL "pyco-script-fuzzer-tests: calibration[^\n]*" lines "${output}")
         list(LENGTH lines count)
         if(NOT result EQUAL 0 OR NOT count EQUAL 33)
@@ -67,19 +57,13 @@ foreach(target "blocks_fuzzed_by_coverage;10000" "sources_fuzzed_by_coverage;120
     set(outputs "")
     foreach(run 1 2 3)
         set(arguments "${case}" "--iterations=${inputs}" "--case-seconds=0" "--seed=4242")
-        if(run EQUAL 1 AND DEBUGGER)
-            set(command "${DEBUGGER}" --batch -o "process launch -X false" -k quit -- "${SPEC}" ${arguments})
-        else()
-            set(command "${SPEC}" ${arguments})
+        set(randomized "")
+        if(run GREATER 1)
+            set(randomized RANDOMIZED)
         endif()
-        execute_process(
-            COMMAND ${command}
-            INPUT_FILE "${no_input}"
-            OUTPUT_VARIABLE output
-            ERROR_VARIABLE output
-            RESULT_VARIABLE result
-            TIMEOUT 600)
-        string(REPLACE "\r" "" output "${output}")
+        pyco_script_lldb_run(seeded TIMEOUT 600 ${randomized} COMMAND "${SPEC}" ${arguments})
+        set(output "${seeded_OUTPUT}")
+        set(result "${seeded_RESULT}")
         string(REGEX MATCH "pyco-script-fuzzer: [^\n]* ended after [^\n]*" line "${output}")
         if(NOT result EQUAL 0 OR NOT line OR NOT output MATCHES "1 cases, [0-9]+ checks, 0 failed")
             message(FATAL_ERROR "pyco_script fuzzer seeded: run ${run} of ${case} failed (${result}):\n${output}")

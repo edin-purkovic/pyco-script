@@ -106,6 +106,82 @@ void optionals_run_as_values(test::context_t *context)
     }
 }
 
+void results_run_as_values(test::context_t *context)
+{
+    // plans/005-data 04 R2, R4 and R5 by the interpreter: a result as R9's enum record of `ok` and `failed`; a value
+    // wrapped into `ok` where a result is expected; `fail` making `failed` and returning, as `return` does; a success
+    // of several values, `return a, b` made into `ok` whole, and a result forwarded; R3's `if :=` and guard on `ok`,
+    // the error discarded, each of one value and of several; `??`, `try` passing a failure up and `must`, each of one
+    // value and of several, and `must`'s trap `failure_unwrapped`; a success holding a struct, and an error with a
+    // payload passed up; `match` and `is` on a result, `.ok` of one value and of several, `.failed`'s error matched;
+    // R6's equality, by case, then payload, a value beside a result wrapped; R8's constants and defaults, `T{}` of a
+    // result its `ok` of `T{}` (R2).
+    static const char PARSE[] = "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
+                                "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n";
+    static const char SPLIT[] = "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\nforward :: function(n int) (int, int) or parse_error {\n    return split(n)\n}\n\n";
+    static const char LOCATE[] = "point :: struct { x int, y int }\nproblem :: enum { far(d int), lost }\n\n"
+                                 "locate :: function(n int) (point, int) or problem {\n    if n > 100 {\n        fail problem.far(n)\n    }\n    if n < 0 {\n        fail problem.lost\n    }\n"
+                                 "    return point { .x = n, .y = -n }, n * 3\n}\n\n"
+                                 "moved :: function(n int) (int, point) or problem {\n    p, k := try locate(n)\n    return k, p\n}\n\n";
+    char texts[10][2048] = {};
+    snprintf(texts[0], sizeof(texts[0]), "%smain :: function() (int or parse_error, int or parse_error, int or parse_error) {\n    return parse(21), parse(-3), parse(0)\n}\n", PARSE);
+    snprintf(texts[1], sizeof(texts[1]), "%s%smain :: function() (int, int) or parse_error {\n    return forward(42)\n}\n", PARSE, SPLIT);
+    snprintf(texts[2], sizeof(texts[2]),
+             "%s%sone :: function(n int) int {\n    if value := parse(n) {\n        return value\n    }\n    return -1\n}\n\n"
+             "both :: function(n int) int {\n    if tens, ones := split(n) {\n        return tens * 100 + ones\n    }\n    return -1\n}\n\n"
+             "guarded :: function(n int) int {\n    tens, _ := split(n) else {\n        return -2\n    }\n    value := parse(n) else {\n        return -3\n    }\n    return tens + value\n}\n\n"
+             "main :: function() (int, int, int, int, int, int, int) {\n    return one(4), one(0), both(57), both(-1), guarded(30), guarded(-5), guarded(0)\n}\n",
+             PARSE, SPLIT);
+    snprintf(texts[3], sizeof(texts[3]),
+             "%s%snumber :: function(a int, b int) int or parse_error {\n    x := try parse(a)\n    y := try parse(b)\n    return x + y\n}\n\n"
+             "pair :: function(n int) int or parse_error {\n    tens, ones := try split(n)\n    return tens * 10 + ones + 1\n}\n\n"
+             "sure :: function(n int) int {\n    tens, ones := must(split(n))\n    return must(parse(n)) + tens + ones\n}\n\n"
+             "main :: function() (int, int, int, int or parse_error, int, int, int or parse_error, int) {\n"
+             "    return parse(5) ?? -1, parse(0) ?? -1, parse(-1) ?? parse(3) ?? 0, number(1, -4), number(2, 3) ?? -1, pair(57) ?? -1, pair(-5), sure(12)\n}\n",
+             PARSE, SPLIT);
+    snprintf(texts[4], sizeof(texts[4]), "%smain :: function() int {\n    return must(parse(4)) + must(parse(0))\n}\n", PARSE);
+    snprintf(texts[5], sizeof(texts[5]),
+             "%sscore :: function(n int) int {\n    k, p := moved(n) else {\n        return -1\n    }\n    return k * 1000 + p.x * 10 + p.y\n}\n\n"
+             "main :: function() (int, int, int, int) {\n    q, r := must(locate(7))\n    return score(4), score(500), score(-3), q.x + q.y + r\n}\n",
+             LOCATE);
+    snprintf(texts[6], sizeof(texts[6]), "%smain :: function() (int, point) or problem {\n    return moved(500)\n}\n", LOCATE);
+    snprintf(texts[7], sizeof(texts[7]),
+             "%s%skind :: function(n int) int {\n    return match parse(n) {\n        .ok(value) => value\n        .failed(error) => match error {\n            .bad_digit(at) => -100 + at\n            .empty => -1\n        }\n    }\n}\n\n"
+             "tens :: function(n int) int {\n    return match split(n) {\n        .ok(t, _) => t\n        .failed(_) => -1\n    }\n}\n\n"
+             "main :: function() (int, int, int, int, int, bool, bool, bool) {\n    return kind(4), kind(-3), kind(0), tens(57), tens(-1), parse(0) is .failed(_), parse(2) is .ok(_), split(-1) is .ok(_, _)\n}\n",
+             PARSE, SPLIT);
+    snprintf(texts[8], sizeof(texts[8]),
+             "%s%smain :: function() (bool, bool, bool, bool, bool, bool, bool, bool) {\n"
+             "    return parse(2) == parse(2), parse(2) == parse(3), parse(-1) == parse(-1), parse(-1) == parse(-2), parse(-1) != parse(0), parse(2) == 4, 4 != parse(2), split(42) == split(42)\n}\n",
+             PARSE, SPLIT);
+    snprintf(texts[9], sizeof(texts[9]),
+             "%spoint :: struct { x int = 3, y int }\noutcome :: int or parse_error\nplace :: point or parse_error\nholder :: struct { r int or parse_error = 7, s outcome, p place }\n"
+             "START :: outcome{}\nSEVEN :: holder{}.r\n\nmain :: function() (outcome, int or parse_error, holder, bool, bool, bool) {\n    return START, SEVEN, holder{}, START != parse(0), SEVEN == holder{}.r, START == SEVEN\n}\n",
+             PARSE);
+    const _row_t ROWS[] = {
+        {"08's fail and the wrapping", texts[0],
+         "returned int or parse_error { 0, ok { 42 }, failed { parse_error { 0, bad_digit { 0 }, empty {} } } }, int or parse_error { 1, ok { 0 }, failed { parse_error { 0, bad_digit { -3 }, empty {} } } }, "
+         "int or parse_error { 1, ok { 0 }, failed { parse_error { 1, bad_digit { 0 }, empty {} } } }"},
+        {"a success of several values, forwarded", texts[1], "returned (int, int) or parse_error { 0, ok { 4, 2 }, failed { parse_error { 0, bad_digit { 0 }, empty {} } } }"},
+        {"if := and the guard on a result", texts[2], "returned 8, -1, 507, -1, 63, -2, -3"},
+        {"??, try and must on a result", texts[3],
+         "returned 10, -1, 6, int or parse_error { 1, ok { 0 }, failed { parse_error { 0, bad_digit { -4 }, empty {} } } }, 10, 58, int or parse_error { 1, ok { 0 }, failed { parse_error { 1, bad_digit { 0 }, empty {} } } }, 27"},
+        {"must on a failed result", texts[4], "trapped with failure_unwrapped at 14:29"},
+        {"constants and defaults", texts[9],
+         "returned int or parse_error { 0, ok { 0 }, failed { parse_error { 0, bad_digit { 0 }, empty {} } } }, int or parse_error { 0, ok { 7 }, failed { parse_error { 0, bad_digit { 0 }, empty {} } } }, "
+         "holder { int or parse_error { 0, ok { 7 }, failed { parse_error { 0, bad_digit { 0 }, empty {} } } }, int or parse_error { 0, ok { 0 }, failed { parse_error { 0, bad_digit { 0 }, empty {} } } }, "
+         "point or parse_error { 0, ok { point { 3, 0 } }, failed { parse_error { 0, bad_digit { 0 }, empty {} } } } }, true, true, false"},
+        {"equality", texts[8], "returned true, false, true, false, true, true, false, true"},
+        {"match and is on a result", texts[7], "returned 8, -103, -1, 5, -1, true, true, false"},
+        {"a success holding a struct", texts[5], "returned 12036, -1, -1, 21"},
+        {"an error with a payload passed up", texts[6], "returned (int, point) or problem { 1, ok { 0, point { 0, 0 } }, failed { problem { 0, far { 500 }, lost {} } } }"},
+    };
+    for (const _row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+}
+
 void checked_functions_run_as_values(test::context_t *context)
 {
     // 03's `checked_*` at run time (R7): `none` exactly where the operation would trap, by core's evaluator, at each

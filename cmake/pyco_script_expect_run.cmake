@@ -5,35 +5,26 @@
 #         [-DFORBIDDEN_OUTPUT=<regex>]
 #         -P pyco_script_expect_run.cmake
 #
-# DEBUGGER runs the program under lldb, as a run expected to crash must be run: with no stdin, a time limit, and the
-# debugger catching the trap so no crash report is written. The output checked is stdout and stderr together.
+# DEBUGGER runs the program under lldb, as every run of a test binary goes (AQ118): with no stdin, a time limit, and the
+# debugger catching a trap so no crash report is written (pyco_script_lldb.cmake). EXPECTED_EXIT is then the program's
+# own exit status, as lldb printed it, or `stopped` for one stopped by a trap or a crash. The output checked is stdout
+# and stderr together.
 
 if(NOT BINARY)
     message(FATAL_ERROR "pyco_script_expect_run.cmake needs -DBINARY=<program>")
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
 
-if(DEBUGGER)
-    # -k commands run only once the program has crashed or trapped; with -o nothing would run after the stop.
-    set(command "${DEBUGGER}" --batch -o run -k "bt 6" -k quit -- "${BINARY}")
-else()
-    set(command "${BINARY}")
-endif()
+set(arguments "")
 if(DEFINED ARGUMENT AND NOT ARGUMENT STREQUAL "")
-    list(APPEND command "${ARGUMENT}")
+    list(APPEND arguments "${ARGUMENT}")
 endif()
-if(WIN32)
-    set(no_input NUL)
-else()
-    set(no_input /dev/null)
+pyco_script_lldb_run(run TIMEOUT 60 COMMAND "${BINARY}" ${arguments})
+set(output "${run_OUTPUT}")
+set(result "${run_RESULT}")
+if(run_KILLED GREATER 0)
+    string(APPEND output "\npyco_script expect run: killed ${run_KILLED} process(es) the run left\n")
 endif()
-
-execute_process(
-    COMMAND ${command}
-    INPUT_FILE "${no_input}"
-    OUTPUT_VARIABLE output
-    ERROR_VARIABLE output
-    RESULT_VARIABLE result
-    TIMEOUT 60)
 
 set(failures "")
 if(DEFINED EXPECTED_EXIT AND NOT "${result}" STREQUAL "${EXPECTED_EXIT}")

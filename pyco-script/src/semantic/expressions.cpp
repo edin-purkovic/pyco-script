@@ -156,11 +156,52 @@ namespace pyco_script
             return _adapted_t::adapted;
         }
 
+        // A `T` where a `T or E` of one success value is expected (08, 005/04 R2): wrapped once into `ok`, an untyped
+        // constant taking `T` first, never a `?T` (a `5` for a `?int or E` is E0316); a success of several values wraps
+        // only at a `return` of them (bodies.cpp). A constant's wrapping is a constant, its tag 0 then its value, as an
+        // enum with payloads' case (R8).
+        static _adapted_t _wrap_result(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t success = result_success(types, target);
+            if (kind_of(types, success) == type_kind_t::results)
+            {
+                return _adapted_t::mismatch;
+            }
+            bool untyped = is_untyped(types, operand->type);
+            if (!(untyped && !is_optional(types, success) && !is_result(types, success)) && !same(operand->type, success))
+            {
+                return untyped ? _adapted_t::mismatch : _adapted_t::adapted; // the caller's E0316, once only (R2)
+            }
+            _adapted_t adapted = untyped ? _adapt(checker, context, 0, range, operand, success) : _adapted_t::adapted;
+            if (adapted != _adapted_t::adapted)
+            {
+                return adapted;
+            }
+            value_t wrapped = {0};
+            if (operand->value._value != 0)
+            {
+                const value_t members[] = {_typed_value(checker, TYPE_UINT32, RESULT_OK), operand->value};
+                wrapped = _structure_value(checker, target, {.data = members, .count = 2});
+            }
+            *operand = {.type = target, .value = wrapped};
+            if (node != 0)
+            {
+                _record(context, node, target, wrapped);
+                _record_wrap(checker, context, node, success);
+            }
+            return _adapted_t::adapted;
+        }
+
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
         {
             if (is_optional(&checker->model->types, target) && !same(operand->type, TYPE_ERROR) && !same(operand->type, target))
             {
                 return _wrap(checker, context, node, range, operand, target);
+            }
+            if (is_result(&checker->model->types, target) && !same(operand->type, TYPE_ERROR) && !same(operand->type, target))
+            {
+                return _wrap_result(checker, context, node, range, operand, target);
             }
             if (!is_untyped(&checker->model->types, operand->type) || same(target, TYPE_NONE) || same(target, TYPE_ERROR))
             {
@@ -210,20 +251,27 @@ namespace pyco_script
         code_t _mismatch_code(const _checker_t *checker, type_t given, type_t wanted, code_t otherwise)
         {
             const type_table_t *types = &checker->model->types;
-            return is_optional(types, given) && same(optional_value(types, given), wanted) ? code_t::e0802 : otherwise;
+            bool optional = is_optional(types, given) && same(optional_value(types, given), wanted);
+            return optional || (is_result(types, given) && same(result_success(types, given), wanted)) ? code_t::e0802 : otherwise;
         }
 
         _operand_t _valued(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand)
         {
             const type_table_t *types = &checker->model->types;
-            if (!is_optional(types, operand.type))
+            bool result = is_result(types, operand.type);
+            if (!is_optional(types, operand.type) && !result)
             {
                 return operand;
             }
             source::range_t range = _range(context, node);
             diagnostics::report(checker->diagnostics, code_t::e0802, range);
+            type_t value = result ? result_success(types, operand.type) : optional_value(types, operand.type);
+            if (kind_of(types, value) == type_kind_t::results)
+            {
+                return ERROR_OPERAND; // a success of several values, which `??` does not take (E0811)
+            }
             core::string_builder_t *fallback = _scratch(checker);
-            if (!core::append(fallback, _text(checker, range)) || !core::append(fallback, core::text(" ?? ")) || !append_type_name(fallback, types, optional_value(types, operand.type)) ||
+            if (!core::append(fallback, _text(checker, range)) || !core::append(fallback, core::text(" ?? ")) || !append_type_name(fallback, types, value) ||
                 !core::append(fallback, core::text("{}")))
             {
                 _refused(checker);
@@ -913,6 +961,20 @@ namespace pyco_script
                     kept = !equal || present == 0 || (core::push(&pending, member(model, left, 0)) && core::push(&pending, member(model, right, 0)));
                     continue;
                 }
+                if (is_result(&model->types, constant.type))
+                {
+                    // Its members: the tag, then its case's values, `ok`'s success values or `failed`'s error (R6).
+                    uint64_t tag = model->constants.data[member(model, left, 0)._value].bits;
+                    equal = tag == model->constants.data[member(model, right, 0)._value].bits;
+                    type_t success = result_success(&model->types, constant.type);
+                    bool several = tag == RESULT_OK && kind_of(&model->types, success) == type_kind_t::results;
+                    uint32_t fields = equal ? (several ? result_count(&model->types, success) : 1) : 0;
+                    for (uint32_t index = 0; index < fields && kept; index++)
+                    {
+                        kept = core::push(&pending, member(model, left, 1 + index)) && core::push(&pending, member(model, right, 1 + index));
+                    }
+                    continue;
+                }
                 if (is_enumeration(&model->types, constant.type) && has_payloads(&model->types, constant.type))
                 {
                     // Its members: the tag, then its case's payload fields.
@@ -1014,11 +1076,12 @@ namespace pyco_script
             }
             else if (!same(left.operand.type, right.operand.type))
             {
-                // A `T` beside a `?T` is wrapped (005/04 R2), and anything else is of another type.
-                bool optional = is_optional(&checker->model->types, left.operand.type);
+                // A `T` beside a `?T` or a `T or E` is wrapped (005/04 R2), and anything else is of another type.
+                const type_table_t *types = &checker->model->types;
+                bool optional = is_optional(types, left.operand.type) || is_result(types, left.operand.type);
                 _side_t *wrapped = optional ? &right : &left;
                 type_t target = optional ? left.operand.type : right.operand.type;
-                if (!is_optional(&checker->model->types, target) || _adapt(checker, context, wrapped->node, wrapped->range, &wrapped->operand, target) != _adapted_t::adapted ||
+                if (!(is_optional(types, target) || is_result(types, target)) || _adapt(checker, context, wrapped->node, wrapped->range, &wrapped->operand, target) != _adapted_t::adapted ||
                     !same(wrapped->operand.type, target))
                 {
                     _different_types(checker, left, right, range);
@@ -1026,9 +1089,10 @@ namespace pyco_script
                 }
             }
             bool equality = operation == _operator_t::equal || operation == _operator_t::not_equal;
-            if (is_optional(&checker->model->types, left.operand.type))
+            if (is_optional(&checker->model->types, left.operand.type) || is_result(&checker->model->types, left.operand.type))
             {
-                // By `==` and `!=` alone (08): an optional's order is its value's, which E0802 asks to take out first.
+                // By `==` and `!=` alone (08): an optional's order is its value's, which E0802 asks to take out first,
+                // and a result's alike (R6), its constants compared by tag, then value.
                 if (!equality)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0802, left.range);
@@ -1104,7 +1168,7 @@ namespace pyco_script
         // type (E0418), untyped arms adapting as beside an operator. Constant when its conditions and arms are.
         PYCO_SCRIPT_NOINLINE void _not_a_condition(_checker_t *checker, const _context_t &context, uint32_t part, _operand_t operand)
         {
-            if (is_optional(&checker->model->types, operand.type))
+            if (is_optional(&checker->model->types, operand.type) || is_result(&checker->model->types, operand.type))
             {
                 _valued(checker, context, part, operand); // an optional's presence is `maybe != none` (08)
                 return;
@@ -1340,6 +1404,50 @@ namespace pyco_script
             }
         }
 
+        // `T or E` (08, 005/04 R1): its success, one type or, in a signature, a `results` type of several values
+        // (`(layout, int) or parse_error`), and its error; the error type in error or either part's makes the whole.
+        static type_t _result_type(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t success_node = syntax::child(context.tree, node, 0);
+            type_t success = TYPE_ERROR;
+            if (_kind(context, success_node) == syntax::node_kind_t::results && syntax::child_count(context.tree, success_node) != 1)
+            {
+                core::array_t<type_t> listed = {.allocator = checker->allocator};
+                bool failed = false;
+                for (uint32_t index = 0; index < syntax::child_count(context.tree, success_node); index++)
+                {
+                    type_t one = _resolve_type(checker, context, syntax::child(context.tree, success_node, index));
+                    failed = failed || same(one, TYPE_ERROR);
+                    if (!core::push(&listed, one))
+                    {
+                        _refused(checker);
+                    }
+                }
+                if (!failed && !intern_results(&checker->model->types, {.data = listed.data, .count = listed.count}, &success))
+                {
+                    _refused(checker);
+                    success = TYPE_ERROR;
+                }
+                core::destroy(&listed);
+            }
+            else
+            {
+                success = _resolve_type(checker, context, _kind(context, success_node) == syntax::node_kind_t::results ? syntax::child(context.tree, success_node, 0) : success_node);
+            }
+            type_t error = _resolve_type(checker, context, syntax::child(context.tree, node, 1));
+            if (same(success, TYPE_ERROR) || same(error, TYPE_ERROR))
+            {
+                return TYPE_ERROR;
+            }
+            type_t result = TYPE_ERROR;
+            if (!intern_result(&checker->model->types, success, error, &result))
+            {
+                _refused(checker);
+                return TYPE_ERROR;
+            }
+            return _held_optional(checker, result, _range(context, node)); // E9918 and E9915 at it (R17)
+        }
+
         type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             type_t type = TYPE_ERROR;
@@ -1403,7 +1511,7 @@ namespace pyco_script
                 type = _held_optional(checker, _optional_type(checker, _resolve_type(checker, context, syntax::child(context.tree, node, 0))), range);
                 break;
             case syntax::node_kind_t::result_type:
-                _unsupported(checker, feature_t::results, context.file, range);
+                type = _result_type(checker, context, node);
                 break;
             case syntax::node_kind_t::function_type:
                 _unsupported(checker, (_node(context, node).flags & syntax::NODE_ASYNC) ? feature_t::coroutines : feature_t::function_values, context.file, range);
@@ -1679,9 +1787,10 @@ namespace pyco_script
             uint32_t count = syntax::child_count(context.tree, node);
             // A distinct struct's literal is written with its name and has its base's fields (16, 005/02 R4).
             type_t base = representation(&checker->model->types, type);
-            if (is_optional(&checker->model->types, base) && count == 1)
+            if ((is_optional(&checker->model->types, base) || is_result(&checker->model->types, base)) && count == 1)
             {
-                // `?T{}` is `none` (08); with values it is a type with no fields, below.
+                // `?T{}` is `none` (08), and a result's `T{}` its `.ok(T{})` (005/04 R2); with values it is a type with
+                // no fields, below.
                 value_t value = _default_value(checker, type);
                 return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
             }
@@ -1858,10 +1967,11 @@ namespace pyco_script
             return ERROR_OPERAND;
         }
 
-        // `a ?? b ?? 0` (08), which groups to the right: each link's left an optional, E0804 at its `??` otherwise,
-        // whose value's type every link's must be and the rest must give (E0316); the last operand takes it, and an
-        // optional there is E0802. Checked left to right as one list, never along it by recursion (K3, 005/04 U6);
-        // constant when the operands it reads are, the first present one's value or the last operand's.
+        // `a ?? b ?? 0` (08), which groups to the right: each link's left an optional or a result, E0804 at its `??`
+        // otherwise and E0811 for a success of several values, whose value's type every link's must be and the rest
+        // must give (E0316); the last operand takes it, and an optional there is E0802. Checked left to right as one
+        // list, never along it by recursion (K3, 005/04 U6); constant when the operands it reads are, the first
+        // present one's value or the last operand's.
         PYCO_SCRIPT_NOINLINE static _operand_t _fallback(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             const type_table_t *types = &checker->model->types;
@@ -1880,14 +1990,20 @@ namespace pyco_script
                     deciding = false;
                     continue;
                 }
-                if (!is_optional(types, left.type))
+                value_t held = {0};
+                type_t value = _held_value(checker, left.type, left.value, &held);
+                bool several = !same(value, TYPE_NONE) && kind_of(types, value) == type_kind_t::results;
+                if (same(value, TYPE_NONE) || several)
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e0804, _token_range(context, syntax::operator_token(context.tree, node, index + 1)));
+                    diagnostics::report(checker->diagnostics, several ? code_t::e0811 : code_t::e0804, _token_range(context, syntax::operator_token(context.tree, node, index + 1)));
+                    if (several)
+                    {
+                        diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("take the values with the `else` guard"));
+                    }
                     failed = true;
                     deciding = false;
                     continue;
                 }
-                type_t value = optional_value(types, left.type);
                 if (same(type, TYPE_NONE))
                 {
                     type = value;
@@ -1899,10 +2015,9 @@ namespace pyco_script
                 }
                 if (deciding && left.value._value != 0)
                 {
-                    value_t present = member(checker->model, left.value, 1);
-                    if (constant(checker->model, present).bits != 0)
+                    if (held._value != 0)
                     {
-                        chosen = member(checker->model, left.value, 0);
+                        chosen = held;
                         deciding = false;
                     }
                 }
@@ -1932,8 +2047,9 @@ namespace pyco_script
         }
 
         // `try maybe` (08): an optional's value, or `none` returned from the enclosing function, whose result must then
-        // be an optional (E0808 at the `try` otherwise); E0804 for an operand that is no optional, and E0416 in a
-        // deferred block, which is already leaving. A result's `try` is 04-2's.
+        // be an optional; a result's success, one value or several (005/04 R3), or its failure returned, the enclosing
+        // result's error the same type. E0808 at the `try` for an enclosing function that can't return what it would,
+        // E0804 for an operand that is neither, and E0416 in a deferred block, which is already leaving.
         PYCO_SCRIPT_NOINLINE static _operand_t _try(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             const type_table_t *types = &checker->model->types;
@@ -1949,7 +2065,9 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            if (!is_optional(types, operand.type))
+            value_t held = {0};
+            type_t value = _held_value(checker, operand.type, {0}, &held);
+            if (same(value, TYPE_NONE))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0804, keyword);
                 return ERROR_OPERAND;
@@ -1959,12 +2077,23 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            if (same(signature, TYPE_NONE) || !is_optional(types, result_type(types, signature)))
+            type_t returned = same(signature, TYPE_NONE) ? TYPE_NONE : result_type(types, signature);
+            bool returns = false;
+            if (is_optional(types, operand.type))
+            {
+                returns = !same(returned, TYPE_NONE) && is_optional(types, returned);
+            }
+            else
+            {
+                returns = !same(returned, TYPE_NONE) && is_result(types, returned) && same(result_error(types, returned), result_error(types, operand.type));
+            }
+            if (!returns)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0808, range);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("convert the error with a `match`"));
                 return ERROR_OPERAND;
             }
-            return {.type = optional_value(types, operand.type), .value = {0}};
+            return {.type = value, .value = {0}};
         }
 
         // A call's several results or none where one value goes (E0514).
@@ -1978,6 +2107,30 @@ namespace pyco_script
             return ERROR_OPERAND;
         }
 
+        type_t _held_value(const _checker_t *checker, type_t type, value_t constant, value_t *value)
+        {
+            const type_table_t *types = &checker->model->types;
+            *value = {0};
+            if (is_optional(types, type))
+            {
+                if (constant._value != 0 && semantic::constant(checker->model, member(checker->model, constant, 1)).bits != 0)
+                {
+                    *value = member(checker->model, constant, 0);
+                }
+                return optional_value(types, type);
+            }
+            if (is_result(types, type))
+            {
+                // A result's constant is `ok`'s, its tag then its one value, as the wrapping makes it.
+                if (constant._value != 0 && semantic::constant(checker->model, member(checker->model, constant, 0)).bits == RESULT_OK)
+                {
+                    *value = member(checker->model, constant, 1);
+                }
+                return result_success(types, type);
+            }
+            return TYPE_NONE;
+        }
+
         bool _is_results(const _checker_t *checker, type_t type)
         {
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(&checker->model->types, type) == type_kind_t::results;
@@ -1985,11 +2138,13 @@ namespace pyco_script
 
         _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
-            if (_kind(context, node) != syntax::node_kind_t::postfix)
+            // A call, or a `try` of a result's several success values (005/04 R3).
+            syntax::node_kind_t kind = _kind(context, node);
+            if (kind != syntax::node_kind_t::postfix && kind != syntax::node_kind_t::try_expression)
             {
                 return _expression(checker, context, node, expected);
             }
-            _operand_t result = _postfix(checker, context, node, expected);
+            _operand_t result = kind == syntax::node_kind_t::postfix ? _postfix(checker, context, node, expected) : _try(checker, context, node);
             _record(context, node, result.type, result.value);
             return result;
         }
@@ -2044,7 +2199,7 @@ namespace pyco_script
                 result = _fallback(checker, context, node);
                 break;
             case syntax::node_kind_t::try_expression:
-                result = _try(checker, context, node);
+                result = _one_value(checker, context, node, _try(checker, context, node));
                 break;
             default:
                 result = _other_expression(checker, context, node);

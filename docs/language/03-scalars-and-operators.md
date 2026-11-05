@@ -239,7 +239,7 @@ whose meaning C-family languages disagree on, or that C gets wrong, need parenth
 ```grammar
 expression    = ternary | logic .
 logic         = comparison { "&&" comparison } | comparison { "||" comparison } .
-comparison    = fallback [ comparison_operator fallback | "is" pattern ] .
+comparison    = fallback [ comparison_operator fallback | "is" pattern { "|" pattern } ] .
 fallback      = operand [ "??" fallback ] .
 operand       = arithmetic | bitwise | shift .
 arithmetic    = term { ( "+" | "-" ) term } .

@@ -119,9 +119,10 @@ namespace pyco_script
                                                        "structs", "struct values", "struct results", "field reads", "field writes", "copies changed", "struct comparisons", "field references", "NaN fields",
                                                        "methods", "mutable methods", "method calls", "mutable method calls", "distinct types", "aliases", "alias uses", "distinct conversions",
                                                        "distinct operations", "enums", "enum conversions", "enum comparisons", "enum method calls", "enum mutable method calls", "match expressions",
-                                                       "match statements", "match ranges", "matches by whole ranges", "is tests", "enums with payloads", "case values", "bindings",
+                                                       "match statements", "match ranges", "matches by whole ranges", "alternatives", "is tests", "enums with payloads", "case values", "bindings",
                                                        "optional values", "nested optionals", "fallbacks", "optional steps", "mutable optional steps", "musts", "optional comparisons",
-                                                       "if bindings", "guards", "optional locals", "try functions", "try calls"};
+                                                       "if bindings", "guards", "optional locals", "try functions", "try calls", "result functions", "result values",
+                                                       "result bindings"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -263,6 +264,10 @@ namespace pyco_script
             bool twin_planted;        // a twin's: its one planted trap is written
             uint32_t try_number;      // the root's function returning `?T` by `try`, with FEATURE_OPTIONALS, or 0
             type_t try_type;          // its `T`, an integer type, and its two parameters'
+            uint32_t result_number;   // the root's function returning `T or E`, with FEATURE_RESULTS, or 0
+            uint32_t pair_number;     // its function returning `(T, T) or E` by `try` on it
+            uint32_t fault_number;    // their error enum, `low` and `high(T)`
+            type_t result_type;       // their `T`, an integer type, and their parameters'
             type_t payload_structure; // the last root struct an enum's payload holds, or TYPE_NONE (AQ112)
             bool kept;                // false once an allocator refused
         };
@@ -1479,9 +1484,11 @@ namespace pyco_script
 
         // `match (subject) { ... }` (07): over one of the root's enums, every case in a drawn order or some of them
         // then `_`; over a `bool`, both values or one then `_`; over an integer type, a few of its small values and
-        // ranges then `_`, or a byte type's whole range by two ranges. Exhaustive by construction, and no arm covers
-        // another's values, so no program meets E0704 or W0701. Whether it varies: never when its subject does not,
-        // since the checker folds a match on a constant to its arm when that arm is constant, whatever the others hold.
+        // ranges then `_`, or a byte type's whole range by two ranges. An arm holds one to three of its patterns,
+        // joined by `|` (005/04 R15), each of values no earlier pattern has. Exhaustive by construction, and no pattern
+        // covers another's values, so no program meets E0704 or W0701. Whether it varies: never when its subject does
+        // not, since the checker folds a match on a constant to its arm when that arm is constant, whatever the others
+        // hold.
         static bool _match(_state_t *state, const _arm_t &arm, uint32_t depth)
         {
             uint32_t kind = _enums_here(state) && _below(state, 3) == 0 ? 0 : 1 + _below(state, 2); // an enum, a bool, an integer
@@ -1498,10 +1505,19 @@ namespace pyco_script
                 uint32_t order[_CASES_MOST] = {};
                 _shuffled(state, order, enumerated.case_count);
                 uint32_t listed = _below(state, 3) == 0 ? 1 + _below(state, enumerated.case_count - 1) : enumerated.case_count;
-                for (uint32_t index = 0; index < listed; index++)
+                for (uint32_t index = 0; index < listed;)
                 {
                     _arm_line(state);
-                    _write_pattern(state, enumerated, order[index]);
+                    uint32_t joined = 1 + _below(state, 3);
+                    for (uint32_t alternative = 0; alternative < joined && index < listed; alternative++, index++)
+                    {
+                        _write(state, alternative == 0 ? "" : " | ");
+                        _write_pattern(state, enumerated, order[index]);
+                        if (alternative == 1)
+                        {
+                            _count(state, construct_t::alternatives);
+                        }
+                    }
                     varying = _arm_result(state, arm) || varying;
                 }
                 if (listed < enumerated.case_count)
@@ -1541,10 +1557,19 @@ namespace pyco_script
                 uint32_t order[16] = {};
                 _shuffled(state, order, 16);
                 uint32_t values = 1 + _below(state, 3);
-                for (uint32_t index = 0; index < values; index++)
+                for (uint32_t index = 0; index < values;)
                 {
                     _arm_line(state);
-                    _write_unsigned(state, order[index]);
+                    uint32_t joined = 1 + _below(state, 3);
+                    for (uint32_t alternative = 0; alternative < joined && index < values; alternative++, index++)
+                    {
+                        _write(state, alternative == 0 ? "" : " | ");
+                        _write_unsigned(state, order[index]);
+                        if (alternative == 1)
+                        {
+                            _count(state, construct_t::alternatives);
+                        }
+                    }
                     varying = _arm_result(state, arm) || varying;
                 }
                 uint32_t range = _below(state, 3);
@@ -1576,13 +1601,26 @@ namespace pyco_script
                 const _enumeration_t enumerated = state->enumerations.data[enumeration];
                 varying = _enum_value(state, enumeration, depth);
                 _write(state, " is ");
-                _write_pattern(state, enumerated, _below(state, enumerated.case_count));
+                uint32_t first = _below(state, enumerated.case_count);
+                _write_pattern(state, enumerated, first);
+                if (_below(state, 3) == 0)
+                {
+                    // Another case, so the alternative adds a value (005/04 R15).
+                    _write(state, " | ");
+                    _write_pattern(state, enumerated, (first + 1 + _below(state, enumerated.case_count - 1)) % enumerated.case_count);
+                    _count(state, construct_t::alternatives);
+                }
             }
             else
             {
                 type_t subject = _integer_type(state);
                 varying = _expression(state, subject, depth);
-                _write(state, _below(state, 2) == 0 ? " is 3" : " is 1 ..= 9");
+                uint32_t form = _below(state, 3);
+                _write(state, form == 0 ? " is 3" : (form == 1 ? " is 1 ..= 9" : " is 3 | 10 ..= 12"));
+                if (form == 2)
+                {
+                    _count(state, construct_t::alternatives);
+                }
             }
             _write(state, ")");
             _count(state, construct_t::is_test);
@@ -2033,6 +2071,127 @@ namespace pyco_script
             return varying;
         }
 
+        // ---- results (plans/005-data 04 R10) ------------------------------------------------------------------------
+
+        // Whether the root's result functions may be called where the generator is: in the root, outside a twin.
+        static bool _results_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_RESULTS) && state->twin == _twin_mode_t::none && state->module == 0 && state->result_number != 0;
+        }
+
+        // A call of the root's function returning `T or E`, or with `pair` its `(T, T) or E`'s, on two expressions.
+        static void _result_call(_state_t *state, bool pair, uint32_t depth)
+        {
+            _write_name(state, "f_", pair ? state->pair_number : state->result_number);
+            _write(state, "(");
+            PYCO_SCRIPT_UNUSED(_expression(state, state->result_type, depth));
+            _write(state, ", ");
+            PYCO_SCRIPT_UNUSED(_expression(state, state->result_type, depth));
+            _write(state, ")");
+        }
+
+        // A call sure to succeed, `f(k, 0)` for a `k` of 0 to 9, or with `failing` one sure to fail, `f(0, 1)`.
+        static void _sure_call(_state_t *state, bool pair, bool failing)
+        {
+            const char *name = _type_name(state, state->result_type);
+            _write_name(state, "f_", pair ? state->pair_number : state->result_number);
+            _write(state, "(");
+            _write(state, name);
+            _write(state, "(");
+            _write_unsigned(state, failing ? 0 : _below(state, 10));
+            _write(state, "), ");
+            _write(state, name);
+            _write(state, failing ? "(1))" : "(0))");
+        }
+
+        // An expression of `type` from the root's result function (08, R3): `f(a, b) ?? c`; `must` of a call sure to
+        // succeed, or planted on one sure to fail; a `match` of its cases, the error's matched in turn; or, for a
+        // `bool`, `is` of a case, or two calls compared (R6). A call always varies.
+        static bool _result_value(_state_t *state, type_t type, uint32_t depth)
+        {
+            uint32_t first = _here(state);
+            if (ir::same(type, ir::TYPE_BOOL))
+            {
+                _write(state, "(");
+                _result_call(state, false, depth - 1);
+                if (_below(state, 2) == 0)
+                {
+                    _write(state, _below(state, 2) == 0 ? " is .failed(_)" : " is .ok(_)");
+                    _count(state, construct_t::is_test);
+                }
+                else
+                {
+                    _write(state, _below(state, 2) == 0 ? " == " : " != ");
+                    _result_call(state, false, depth - 1);
+                }
+                _write(state, ")");
+            }
+            else
+            {
+                uint32_t pick = _below(state, 3);
+                if (pick == 0)
+                {
+                    _write(state, "(");
+                    _result_call(state, false, depth - 1);
+                    _write(state, " ?? ");
+                    PYCO_SCRIPT_UNUSED(_expression(state, type, depth - 1));
+                    _write(state, ")");
+                    _count(state, construct_t::fallback);
+                }
+                else if (pick == 1)
+                {
+                    bool planted = _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand);
+                    _write(state, "must(");
+                    _sure_call(state, false, planted);
+                    _write(state, ")");
+                    state->program->planted[static_cast<uint32_t>(trap_t::failure_unwrapped)] += planted ? 1 : 0;
+                    _count(state, construct_t::must_call);
+                }
+                else
+                {
+                    // Its bindings read in place, as an enum's match's are.
+                    uint32_t value = _name(state);
+                    uint32_t error = _name(state);
+                    uint32_t code = _name(state);
+                    _write(state, "(match ");
+                    _result_call(state, false, depth - 1);
+                    _write(state, " {");
+                    state->indent++;
+                    _arm_line(state);
+                    _write(state, ".ok(");
+                    _write_name(state, "b_", value);
+                    _write(state, ") => ");
+                    _write_name(state, "b_", value);
+                    _arm_line(state);
+                    _write(state, ".failed(");
+                    _write_name(state, "b_", error);
+                    _write(state, ") => match ");
+                    _write_name(state, "b_", error);
+                    _write(state, " {");
+                    state->indent++;
+                    _arm_line(state);
+                    _write(state, ".low => ");
+                    PYCO_SCRIPT_UNUSED(_expression(state, type, depth - 1));
+                    _arm_line(state);
+                    _write(state, ".high(");
+                    _write_name(state, "b_", code);
+                    _write(state, ") => ");
+                    _write_name(state, "b_", code);
+                    state->indent--;
+                    _arm_line(state);
+                    _write(state, "}");
+                    state->indent--;
+                    _arm_line(state);
+                    _write(state, "})");
+                    _count(state, construct_t::match_expression);
+                    _count(state, construct_t::binding);
+                }
+            }
+            _count(state, construct_t::result_value);
+            _record(state, first, range_kind_t::expression, type);
+            return true;
+        }
+
         static bool _expression(_state_t *state, type_t type, uint32_t depth)
         {
             if (_is_structure(type))
@@ -2050,6 +2209,11 @@ namespace pyco_script
             if (_optionals_here(state) && depth > 0 && !_spent(state) && _below(state, 10) == 0)
             {
                 return _unwrapped(state, type, depth);
+            }
+            // A result's, one time in twelve, of its `T` or a `bool` (R10).
+            if (_results_here(state) && depth > 0 && !_spent(state) && (ir::same(type, state->result_type) || ir::same(type, ir::TYPE_BOOL)) && _below(state, 12) == 0)
+            {
+                return _result_value(state, type, depth);
             }
             // A distinct value converted back to its base, one time in ten, or two of one compared for a `bool`, where
             // the root's distinct types may be written (02 R9). The whole is recorded as an expression of `type`, which
@@ -3059,6 +3223,77 @@ namespace pyco_script
             _optional_local(state, method != UINT32_MAX ? receiver : type, method);
         }
 
+        // A statement taking a result's two success values out (08, R3): `if p, q := f(a, b)`, its `else` at a rate;
+        // the `else` guard, its block leaving as an optional's does, its names in scope after it; or `must` of a call
+        // sure to succeed.
+        static void _result_statement(_state_t *state, uint32_t depth)
+        {
+            uint32_t pick = _below(state, 3);
+            type_t type = state->result_type;
+            uint32_t first = _name(state);
+            uint32_t second = _name(state);
+            if (pick == 0 && depth < state->options.statement_depth)
+            {
+                _write(state, "if ");
+                _write_name(state, "v_", first);
+                _write(state, ", ");
+                _write_name(state, "v_", second);
+                _write(state, " := ");
+                _result_call(state, true, 3);
+                _write(state, " ");
+                uint32_t marked = state->scope.count;
+                _declare_as(state, first, type);
+                _declare_as(state, second, type);
+                _block(state, depth + 1, 1 + _below(state, 3));
+                state->scope.count = marked;
+                if (_below(state, 2) == 0)
+                {
+                    _write(state, " else ");
+                    _block(state, depth + 1, 1 + _below(state, 3));
+                    _count(state, construct_t::else_branch);
+                }
+                _count(state, construct_t::binding_if);
+                _count(state, construct_t::result_binding);
+                return;
+            }
+            _write_name(state, "v_", first);
+            _write(state, ", ");
+            _write_name(state, "v_", second);
+            _write(state, " := ");
+            if (pick == 1 && !state->in_defer)
+            {
+                _result_call(state, true, 3);
+                _write(state, " else {\n");
+                state->indent++;
+                _write_indent(state);
+                if (state->loop_depth > 0 && _below(state, 2) == 0)
+                {
+                    bool leaving = _below(state, 2) == 0;
+                    _write(state, leaving ? "break" : "continue");
+                    _count(state, leaving ? construct_t::break_statement : construct_t::continue_statement);
+                }
+                else
+                {
+                    _return_values(state);
+                }
+                _write(state, "\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}");
+                _count(state, construct_t::guard);
+            }
+            else
+            {
+                _write(state, "must(");
+                _sure_call(state, true, false);
+                _write(state, ")");
+                _count(state, construct_t::must_call);
+            }
+            _declare_as(state, first, type);
+            _declare_as(state, second, type);
+            _count(state, construct_t::result_binding);
+        }
+
         static void _statement(_state_t *state, uint32_t depth)
         {
             _write_indent(state);
@@ -3091,6 +3326,10 @@ namespace pyco_script
             else if (pick < 13 && _optionals_here(state) && _below(state, 2) == 0)
             {
                 _optional_statement(state, depth);
+            }
+            else if (pick < 13 && _results_here(state) && _below(state, 2) == 0)
+            {
+                _result_statement(state, depth);
             }
             else if (pick < 14 && !deep && _has(state, FEATURE_BRANCHES))
             {
@@ -3744,6 +3983,101 @@ namespace pyco_script
             _count(state, construct_t::function);
         }
 
+        // The root's error enum and its two functions returning results (005/04 R10): `f(a, b)`, `low` when `a < b` by
+        // `fail`, `high(a)` when `a - b` overflows, from an `else` guard on `checked_sub`, else the difference, through
+        // a deferred block one time in two; and `g(a, b)`, its value by `try`, then `b`, a success of two values.
+        static void _write_result_functions(_state_t *state)
+        {
+            type_t type = _integer_type(state);
+            const char *name = _type_name(state, type);
+            state->result_type = type;
+            state->fault_number = _name(state);
+            state->result_number = _name(state);
+            state->pair_number = _name(state);
+            uint32_t field = _name(state);
+            uint32_t first = _name(state);
+            uint32_t second = _name(state);
+            uint32_t difference = _name(state);
+            _write_name(state, "e_", state->fault_number);
+            _write(state, " :: enum { low, high(");
+            _write_name(state, "a_", field);
+            _write(state, " ");
+            _write(state, name);
+            _write(state, ") }\n\n");
+            for (uint32_t pair = 0; pair < 2; pair++)
+            {
+                _write_name(state, "f_", pair == 0 ? state->result_number : state->pair_number);
+                _write(state, " :: function(");
+                _write_name(state, "v_", first);
+                _write(state, " ");
+                _write(state, name);
+                _write(state, ", ");
+                _write_name(state, "v_", second);
+                _write(state, " ");
+                _write(state, name);
+                _write(state, pair == 0 ? ") " : ") (");
+                _write(state, name);
+                if (pair == 1)
+                {
+                    _write(state, ", ");
+                    _write(state, name);
+                    _write(state, ")");
+                }
+                _write(state, " or ");
+                _write_name(state, "e_", state->fault_number);
+                _write(state, " {\n");
+                if (_below(state, 2) == 0)
+                {
+                    _write(state, "    defer {\n        assert(");
+                    _write_name(state, "v_", first);
+                    _write(state, " == ");
+                    _write_name(state, "v_", first);
+                    _write(state, ")\n    }\n");
+                    _count(state, construct_t::defer);
+                }
+                if (pair == 1)
+                {
+                    _write(state, "    ");
+                    _write_name(state, "v_", difference);
+                    _write(state, " := try ");
+                    _write_name(state, "f_", state->result_number);
+                    _write(state, "(");
+                    _write_name(state, "v_", first);
+                    _write(state, ", ");
+                    _write_name(state, "v_", second);
+                    _write(state, ")\n    return ");
+                    _write_name(state, "v_", difference);
+                    _write(state, ", ");
+                    _write_name(state, "v_", second);
+                    _write(state, "\n}\n\n");
+                    _count(state, construct_t::result_function);
+                    _count(state, construct_t::function);
+                    continue;
+                }
+                _write(state, "    if ");
+                _write_name(state, "v_", first);
+                _write(state, " < ");
+                _write_name(state, "v_", second);
+                _write(state, " {\n        fail ");
+                _write_name(state, "e_", state->fault_number);
+                _write(state, ".low\n    }\n    ");
+                _write_name(state, "v_", difference);
+                _write(state, " := checked_sub(");
+                _write_name(state, "v_", first);
+                _write(state, ", ");
+                _write_name(state, "v_", second);
+                _write(state, ") else {\n        fail ");
+                _write_name(state, "e_", state->fault_number);
+                _write(state, ".high(");
+                _write_name(state, "v_", first);
+                _write(state, ")\n    }\n    return ");
+                _write_name(state, "v_", difference);
+                _write(state, "\n}\n\n");
+                _count(state, construct_t::result_function);
+                _count(state, construct_t::function);
+            }
+        }
+
         static void _write_root(_state_t *state, uint32_t modules, uint32_t file_index)
         {
             state->module = 0;
@@ -3762,6 +4096,10 @@ namespace pyco_script
             if (_has(state, FEATURE_OPTIONALS))
             {
                 _write_try_function(state);
+            }
+            if (_has(state, FEATURE_RESULTS))
+            {
+                _write_result_functions(state);
             }
             uint32_t count = _has(state, FEATURE_CALLS) ? _below(state, state->options.function_most + 1) : 0;
             for (uint32_t index = 0; index < count && state->kept && !_spent(state); index++)
@@ -4083,6 +4421,10 @@ namespace pyco_script
                               .twin_planted = false,
                               .try_number = 0,
                               .try_type = {},
+                              .result_number = 0,
+                              .pair_number = 0,
+                              .fault_number = 0,
+                              .result_type = {},
                               .payload_structure = ir::TYPE_NONE,
                               .kept = true};
             // The modules first, so the root's main.pyco is written last but listed first: its file index is 0, and

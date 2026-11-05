@@ -233,6 +233,14 @@ void enums_and_matches_run_as_values(test::context_t *context)
         const char *expected;
     };
     const row_t ROWS[] = {
+        // Patterns joined by `|` (005/04 R15): a chain of ranges and points, a switch of points to one arm, a payload
+        // bound by either of two cases in a match and in an `if`'s `is`, and an `is` of alternatives as a value.
+        // A match whose one arm takes every value, `_` or alternatives of every case, a construct in it: no region of
+        // its own (005/04-2: its selection's header held the ternary's branch, which the verifier refused).
+        {"a match of one arm", "kind :: enum { x, y, z }\n\nmain :: function() (int, int, int) {\n    n := 2\n    a := match n {\n        _ => (if n > 1 then 10 else 20)\n    }\n    b := match kind(n) {\n        .x | .y | .z => (if n > 5 then 1 else 2)\n    }\n    c := 0\n    match n {\n        _ => {\n            if n > 0 {\n                c = 7\n            }\n        }\n    }\n    return a, b, c\n}\n", "returned 10, 2, 7"},
+        // A first arm that takes every value before others, which W0701 reports, built as that arm alone (AQ124).
+        {"a match whose first arm takes every value", "main :: function() int {\n    n := 1\n    return match n {\n        _ => (if n > 0 then 3 else 4)\n        1 => 2\n    }\n}\n", "returned 3"},
+        {"alternatives", "token :: enum { a(n int), b(n int), c, d }\nkind :: enum { x, y, z, w }\n\nclassify :: function(ch uint8) int {\n    return match ch {\n        'a' ..= 'z' | 'A' ..= 'Z' | '_' => 1\n        '0' ..= '9' => 2\n        _ => 0\n    }\n}\n\npick :: function(k kind) int {\n    return match k {\n        .x | .z => 10\n        .y => 20\n        .w => 30\n    }\n}\n\nvalue :: function(t token) int {\n    return match t {\n        .a(n) | .b(n) => n\n        .c | .d => -1\n    }\n}\n\nheld :: function(t token) int {\n    total := 0\n    if t is .b(n) | .a(n) {\n        total = n * 10\n    }\n    return total\n}\n\nmain :: function() (int, int, int, int, int, int, int, int, int, int, int, bool) {\n    return classify('q'), classify('Q'), classify('5'), classify('-'), pick(kind.z), pick(kind.y), value(token.b(7)), value(token.a(3)), value(token.d), held(token.a(4)), held(token.c), token.c is .c | .d\n}\n", "returned 1, 1, 2, 0, 10, 20, 7, 3, -1, 40, 0, true"},
         {"07's priority", "priority :: enum { low = 1, normal = 5, high = 10 }\n\nmain :: function() (int, priority, priority) {\n    level := priority(5)\n    return int(priority.high), level, priority{}\n}\n",
          "returned 10, 5, 1"},
         {"a sparse set's trap", "priority :: enum { low = 1, normal = 5, high = 10 }\n\nmain :: function() priority {\n    value := 7\n    return priority(value)\n}\n", "trapped with conversion_out_of_range at 5:12"},

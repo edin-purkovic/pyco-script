@@ -126,7 +126,7 @@ main :: function() int {
 
 ```grammar
 match    = "match" expression "{" [ arm { line_end arm } [ line_end ] ] "}" .
-arm      = pattern "=>" ( expression | statement | block ) .
+arm      = pattern { "|" pattern } "=>" ( expression | statement | block ) .
 pattern  = "." member_name [ "(" binding { "," binding } [ "," ] ")" ] | constant [ ( "..<" | "..=" ) constant ]
            | "_" .
 binding  = name | "_" .
@@ -148,6 +148,11 @@ is a block, so each arm stands on a line of its own ([01](01-lexical.md#how-stat
 - **A constant** (an integer, character, string or bool) matches an equal value, and **a range of integer constants**
   (`1 ..= 3`) matches every value in it.
 - **`_`** matches anything.
+- **Patterns joined by `|`** (`'a' ..= 'z' | 'A' ..= 'Z' | '_'`) are one arm's alternatives: the arm runs when any of
+  them matches, each tried in order on the subject, which is evaluated once. Every alternative binds the same names,
+  each to a payload field of one type, so `.circle(size) | .square(size) => size` stands and `.circle(_) | .empty`
+  binds nothing; alternatives that bind other names, or a name of other types, are an error (E0712) at the first that
+  differs. A line ending in `|` goes on, and no line starts with one.
 - A pattern that is not a case of the value's enum, or a constant of another type, is an error (E0706). An integer
   constant takes the value's type, as beside an operator, so one it can't hold (`300` against a `uint8`) is E0304.
 - A result is taken apart as any enum is, by `.ok(value)` and `.failed(error)`, and an optional is not: a `match` on
@@ -158,7 +163,53 @@ is a block, so each arm stands on a line of its own ([01](01-lexical.md#how-stat
 strings needs a `_` arm. One that does not is an error (E0704) that lists what is
 missing, with a fix that adds those arms; a `match` with no arm yet, `match value { }`, is one, its fix writing an arm
 for every case. An arm that can never be reached, because an earlier arm or `_` already
-covers everything it matches, or because its range is empty (`5 ..= 3`), is a warning (W0701).
+covers everything it matches, or because its range is empty (`5 ..= 3`), is a warning (W0701). An arm of alternatives
+covers what any of them does; an alternative that adds nothing to the arms before it and to the alternatives before it
+is that warning at the alternative, `_` included.
+
+A tokenizer's classes, each one arm of alternatives, and a payload bound by either of two cases:
+
+```pyco
+classify :: function(c uint8) int {
+    return match c {
+        'a' ..= 'z' | 'A' ..= 'Z' | '_' => 1
+        '0' ..= '9' => 2
+        ' ' | '\t' | '\n' => 3
+        _ => 0
+    }
+}
+
+figure :: enum { circle(size float), square(size float), empty }
+
+size_of :: function(f figure) float {
+    return match f {
+        .circle(size) | .square(size) => size
+        .empty => 0.0
+    }
+}
+
+main :: function() (int, int, int, int, float, float, bool) {
+    round := figure.circle(1.0)
+    return classify('q'), classify('_'), classify('7'), classify('+'), size_of(figure.square(2.5)), size_of(figure.empty), round is .circle(_) | .square(_)
+}
+# expect: 1, 1, 2, 0, 2.5, 0.0, true
+```
+
+Alternatives that bind other names can't share the arm's one block:
+
+```pyco
+figure :: enum { circle(size float), square(side float) }
+
+measure :: function(f figure) float {
+    return match f {
+        .circle(size) | .square(side) => 1.0   # expect error E0712 at ".square(side)"
+    }
+}
+
+main :: function() float {
+    return measure(figure.circle(2.0))
+}
+```
 
 On an enum that will grow, prefer listing every case to writing `_`: when a case is added, every `match` without `_`
 reports it until it is handled, where a `_` would take the new case silently.
@@ -389,15 +440,15 @@ main :: function() string {
 ## is
 
 ```grammar
-comparison = fallback [ comparison_operator fallback | "is" pattern ] .
+comparison = fallback [ comparison_operator fallback | "is" pattern { "|" pattern } ] .
 ```
 
 `value is pattern` is a `bool` that asks whether a value matches one pattern, without listing the others:
 `if event is .key_pressed(code) { handle(code) }`.
 
-- Its patterns are `match`'s, every payload field listed (E0705), with `_` where one is unused, and a pattern that
-  can't match the value's type is an error (E0706). On an optional it is an error (E0806), as `match` is. A pattern
-  that matches every value (`value is _`) makes it always true, a warning (W0701).
+- Its patterns are `match`'s, alternatives joined by `|` included, every payload field listed (E0705), with `_` where
+  one is unused, and a pattern that can't match the value's type is an error (E0706). On an optional it is an error
+  (E0806), as `match` is. A pattern that matches every value (`value is _`) makes it always true, a warning (W0701).
 - **Its bindings exist only where `is` is the whole condition of an `if` or a `while`**, in the block that condition
   guards: an `if`'s first block, or a `while`'s body. Anywhere else (`pressed := event is .key_pressed(code)`, or
   inside `&&`), a pattern that binds a name is an error (E0711) whose fix writes `_` for it.

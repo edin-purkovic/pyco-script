@@ -139,7 +139,7 @@ static void features_follow_the_roadmap(test::context_t *context)
     // 13, 14, 18), M5 for the host and annotations (19, 20), M7 for coroutines (23). Nothing a supported milestone
     // built is listed, since the checker supports it.
     uint32_t count = semantic::feature_count();
-    PYCO_SCRIPT_CHECK(context, count >= 18);
+    PYCO_SCRIPT_CHECK(context, count >= 16); // 18 until 08's two were built (005/04 R12)
     for (uint32_t index = 0; index < count; index++)
     {
         semantic::feature_t feature = semantic::feature_at(index);
@@ -159,14 +159,15 @@ static void features_follow_the_roadmap(test::context_t *context)
     }
     semantic::feature_t feature = semantic::feature_t::none;
     PYCO_SCRIPT_CHECK(context, !semantic::feature_from_name(core::text("modules"), &feature)); // M3's since 003/04 R6
-    // M4a's built so far, which the checker supports: 06's and 16's (005/01, 02), 07's (005/03 U9, C8).
-    const char *const built[] = {"structs", "methods", "type_definitions", "enums", "match"};
+    // M4a's built so far, which the checker supports: 06's and 16's (005/01, 02), 07's (005/03 U9, C8), 08's (005/04
+    // R12).
+    const char *const built[] = {"structs", "methods", "type_definitions", "enums", "match", "optionals", "results"};
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(built); index++)
     {
         PYCO_SCRIPT_CHECK(context, !semantic::feature_from_name(core::text(built[index]), &feature));
     }
     PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text("host_modules"), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M5")));
-    const char *const data[] = {"optionals", "arrays", "vectors", "math_module", "strings_module"};
+    const char *const data[] = {"arrays", "vectors", "math_module", "strings_module"};
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(data); index++)
     {
         PYCO_SCRIPT_CHECK(context, semantic::feature_from_name(core::text(data[index]), &feature) && core::equal(semantic::feature_milestone(feature), core::text("M4a")));
@@ -275,9 +276,12 @@ static const test::case_t CASES[] = {
     {"optionals_compare_and_need_their_values", optionals_compare_and_need_their_values},
     {"optionals_give_their_values", optionals_give_their_values},
     {"an_optionals_constant_dumps", an_optionals_constant_dumps},
+    {"results_are_types_of_their_own", results_are_types_of_their_own},
+    {"results_give_their_values", results_give_their_values},
     {"enums_convert_and_compare", enums_convert_and_compare},
     {"enums_have_methods_and_names", enums_have_methods_and_names},
     {"matches_cover_their_subjects", matches_cover_their_subjects},
+    {"alternatives_join_patterns", alternatives_join_patterns},
     {"matches_claim_their_arms_flow", matches_claim_their_arms_flow},
     {"is_tests_one_pattern", is_tests_one_pattern},
     {"payloads_are_checked", payloads_are_checked},

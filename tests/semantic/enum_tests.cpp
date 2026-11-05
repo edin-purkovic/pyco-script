@@ -147,6 +147,55 @@ void matches_cover_their_subjects(test::context_t *context)
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
+void alternatives_join_patterns(test::context_t *context)
+{
+    // plans/005-data 04 R15: an arm's patterns joined by `|`, its cover their union; W0701 at an alternative an earlier
+    // arm or alternative covers, `_` included, at the alternative alone; E0706 for each alternative alone; E0712 where
+    // the alternatives bind other names, or a name of other types, at the first that differs, labelled at the first;
+    // and `is`'s alternatives, E0711 for names bound outside an `if`'s or a `while`'s whole condition.
+    static const char SHAPE[] = "shape :: enum { circle(r float), square(r float), count(r int), empty }\n\n";
+    char texts[12][512] = {};
+    const char *bodies[] = {
+        "main :: function() int {\n    s := shape.empty\n    return match s {\n        .circle(_) | .square(_) => 1\n        .count(_) | .empty => 2\n    }\n}\n",
+        "main :: function() int {\n    s := shape.empty\n    return match s {\n        .empty => 1\n        .circle(_) | .empty => 2\n        _ => 3\n    }\n}\n",
+        "main :: function() int {\n    n := 7\n    return match n {\n        0 ..= 9 | 3 => 1\n        _ => 2\n    }\n}\n",
+        "main :: function() int {\n    b := true\n    return match b {\n        true | false | _ => 1\n    }\n}\n",
+        "main :: function() float {\n    s := shape.empty\n    return match s {\n        .circle(r) | .square(q) => 1.0\n        _ => 2.0\n    }\n}\n",
+        "main :: function() float {\n    s := shape.empty\n    return match s {\n        .circle(r) | .count(r) => 1.0\n        _ => 2.0\n    }\n}\n",
+        "main :: function() float {\n    s := shape.empty\n    return match s {\n        .circle(r) | .empty => r\n        _ => 2.0\n    }\n}\n",
+        "main :: function() float {\n    s := shape.square(2.0)\n    return match s {\n        .circle(r) | .square(r) => r\n        _ => 0.0\n    }\n}\n",
+        "main :: function() bool {\n    s := shape.empty\n    b := s is .circle(r) | .square(r)\n    return b\n}\n",
+        "main :: function() bool {\n    n := 7\n    return n is 1 | _\n}\n",
+        "main :: function() int {\n    n := 7\n    return match n {\n        0 | .empty => 1\n        _ => 2\n    }\n}\n",
+        "main :: function() float {\n    s := shape.square(2.0)\n    if s is .circle(r) | .square(r) {\n        return r\n    }\n    return 0.0\n}\n",
+    };
+    const char *listings[] = {
+        "",
+        "W0701 main.pyco:7 `.empty`\n",
+        "W0701 main.pyco:4 `3`\n",
+        "W0701 main.pyco:4 `_`\n",
+        "E0712 main.pyco:6 `.square(q)`\n  label main.pyco:6 `.circle(r)` the first alternative, whose names and types each other alternative binds\n",
+        "E0712 main.pyco:6 `.count(r)`\n  label main.pyco:6 `.circle(r)` the first alternative, whose names and types each other alternative binds\n",
+        "E0712 main.pyco:6 `.empty`\n  label main.pyco:6 `.circle(r)` the first alternative, whose names and types each other alternative binds\n",
+        "",
+        "E0711 main.pyco:5 `r`\n",
+        "W0701 main.pyco:3 `1 | _`\n  note the pattern matches every value, so `is` is always true\n",
+        "E0706 main.pyco:6 `.empty`\n",
+        "",
+    };
+    const char *names[] = {"alternatives covering the cases", "an alternative an earlier arm covers", "an alternative an earlier alternative covers", "`_` among alternatives covering already",
+                           "alternatives binding other names", "alternatives binding a name of other types", "an alternative binding nothing beside one binding a name", "alternatives binding one name",
+                           "an `is`'s alternatives binding outside a condition", "an `is` whose alternative matches every value", "an alternative that can't match", "an `if`'s `is` of alternatives binding a name"};
+    program_case_t programs[12] = {};
+    for (uint32_t index = 0; index < 12; index++)
+    {
+        bool shaped = index != 2 && index != 3 && index != 9;
+        snprintf(texts[index], sizeof(texts[index]), "%s%s", shaped ? SHAPE : "", bodies[index]);
+        programs[index] = _one(names[index], texts[index], listings[index]);
+    }
+    run_programs(context, programs, 12, "main", __FILE__, __LINE__);
+}
+
 void matches_claim_their_arms_flow(test::context_t *context)
 {
     // R6 (owed by 003/05): a `match` statement's end is reached exactly when some arm's is; every arm returning makes

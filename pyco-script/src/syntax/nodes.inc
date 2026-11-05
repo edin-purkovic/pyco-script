@@ -115,6 +115,7 @@ PYCO_SCRIPT_NODE(match, "match", list)                     // its subject, then 
 PYCO_SCRIPT_NODE(match_arm, "arm", two)                    // pattern, then an expression, a statement or a block
 PYCO_SCRIPT_NODE(case_pattern, "case_pattern", list)       // `.name(bindings)`: its bindings; the name is its second token
 PYCO_SCRIPT_NODE(range_pattern, "range_pattern", two)      // low, high; NODE_INCLUSIVE for `..=`
+PYCO_SCRIPT_NODE(alternatives, "alternatives", list)       // two or more patterns joined by `|` (005/04 R15)
 
 // A postfix chain: its operand, then its suffixes.
 PYCO_SCRIPT_NODE(postfix, "postfix", list)

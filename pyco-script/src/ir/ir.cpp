@@ -287,6 +287,16 @@ namespace pyco_script
             return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::optional;
         }
 
+        bool is_result(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::enumeration && structure(program, type).checker_type._value != 0;
+        }
+
+        uint32_t success_count(const program_t *program, type_t result)
+        {
+            return structure(program, program->fields.data[structure(program, result).first_field + 1 + semantic::RESULT_OK]).field_count;
+        }
+
         type_t optional_payload(type_t optional)
         {
             return {optional._value - 1};

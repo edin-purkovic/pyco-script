@@ -400,7 +400,10 @@ namespace pyco_script
             uint32_t field_count;
             uint32_t leaves;
             structure_kind_t kind;
-            semantic::type_t optional; // an optional's and its payload's checker type; 0 for any other
+            // An optional's or a result's checker type, its payloads' too, by which each is named and its fields typed;
+            // 0 for any other (005/04 U5).
+            semantic::type_t checker_type;
+            uint32_t which; // a result's payload's case: semantic::RESULT_OK or RESULT_FAILED
         };
 
         // A struct constant a `copy_constant` reads: its type, and its scalars in field order from `first_leaf` on in
@@ -477,6 +480,10 @@ namespace pyco_script
         bool is_optional(const program_t *program, type_t type);
         type_t optional_payload(type_t optional);
         type_t optional_value(const program_t *program, type_t optional);
+        // Whether a type is a result, R9's enum record of `ok` and `failed` with its checker type (005/04 R5), and how
+        // many success values its `ok` holds.
+        bool is_result(const program_t *program, type_t type);
+        uint32_t success_count(const program_t *program, type_t result);
         // The scalars a type is: 1 for a scalar, a struct's leaves.
         uint32_t leaf_count(const program_t *program, type_t type);
         // The type an access reaches through its path, and the scalars before it in its slot; TYPE_NONE for a path that

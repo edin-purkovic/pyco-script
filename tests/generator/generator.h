@@ -28,7 +28,11 @@
 // `checked_*`, `checked_convert[T]` and wrapped ternary arms, nested at a rate, and take their values out by `??`, `?.`
 // and `must` of one sure to hold a value, or compare them; its statements take them apart by `if :=` and the `else`
 // guard, and hold them in locals a wrapping assigns and a mutable method changes through `?.`; and the root has a
-// function returning one by `try` through a deferred block, which its expressions call (plans/005-data 04 R10).
+// function returning one by `try` through a deferred block, which its expressions call (plans/005-data 04 R10). With
+// FEATURE_RESULTS the root has an error enum and two functions returning results: one failing by `fail`, from an `else`
+// guard too, through a deferred block at a rate, and one of two success values by `try` on it; its expressions take
+// their values out by `??`, `must` of a call sure to succeed, or planted on one that fails, and `match`, and test them
+// by `is` and `==`; its statements by `if :=`, the guard and `must` of two values (04 R10).
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -69,7 +73,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_ENUMS = 1u << 23;          // the root's enums, with payloads and without, and their methods (03 R11)
         constexpr uint32_t FEATURE_MATCH = 1u << 24;          // `match` on integers and bools, and `is` (03 R11)
         constexpr uint32_t FEATURE_OPTIONALS = 1u << 25;      // optionals, their forms, `checked_*` and `try` (04 R10)
-        constexpr uint32_t FEATURE_ALL = (1u << 26) - 1;
+        constexpr uint32_t FEATURE_RESULTS = 1u << 26;        // results, `fail`, `try` on one and their forms (04 R10)
+        constexpr uint32_t FEATURE_ALL = (1u << 27) - 1;
 
         struct options_t
         {
@@ -227,6 +232,7 @@ namespace pyco_script
             match_statement,      // `match` as a statement
             match_range,          // a range among a match's patterns
             match_whole_range,    // an integer match covering its type by ranges alone, with no `_`
+            alternatives,         // an arm's or an `is`'s patterns joined by `|` (005/04 R15)
             is_test,              // `value is pattern`
             payload_enumeration,  // an enum with payloads defined (005/03 R9)
             case_value,           // a case with a payload built from its fields' expressions
@@ -243,6 +249,9 @@ namespace pyco_script
             optional_local,       // a `?T` local, assigned a `T` by its wrapping, then read by `??`
             try_function,         // the root's function returning `?T` by `try`, through a deferred block
             try_call,             // its call, its `none` taken back by `??`
+            result_function,      // the root's functions returning results, by `fail` and by `try` (005/04 R10)
+            result_value,         // a result's value taken out by `??`, `must` or `match`, or tested by `is` or `==`
+            result_binding,       // a result's two success values taken out by `if :=`, the guard or `must`
             count,
         };
 

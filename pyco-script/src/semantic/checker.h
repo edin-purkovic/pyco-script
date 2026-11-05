@@ -360,8 +360,9 @@ namespace pyco_script
         type_t _enumeration_type(_checker_t *checker, symbol_t enumeration);
         // `?T` of `value`, interned (005/04 R1); the error type for an error's optional.
         type_t _optional_type(_checker_t *checker, type_t value);
-        // A written optional type held to E9918 and E9915 once containment has laid the records out (005/04 R17),
-        // reported at `range`: TYPE_ERROR then, else the type itself. Before containment, a field's is the struct's.
+        // A written optional or result type held to E9918 and E9915 once containment has laid the records out (005/04
+        // R17), reported at `range`: TYPE_ERROR then, else the type itself. Before containment, a field's is the
+        // struct's.
         type_t _held_optional(_checker_t *checker, type_t optional, source::range_t range);
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row);
         symbol_row_t &_row(_checker_t *checker, symbol_t symbol);
@@ -479,6 +480,10 @@ namespace pyco_script
         _operand_t _results_or_value(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
         // Whether a type is a call's several results or none, which is no value.
         bool _is_results(const _checker_t *checker, type_t type);
+        // What `??`, `try` and `must` take out of an optional or a result (08, 005/04 R3): its value's type, a result's
+        // success, a `results` type for several; TYPE_NONE for any other type. With `constant` a constant of that
+        // type, `*value` is what it holds, zero when it holds nothing.
+        type_t _held_value(const _checker_t *checker, type_t type, value_t constant, value_t *value);
         // 03's binary operators on two checked sides: arithmetic, bitwise and shifts, as a compound assignment applies
         // them (bodies.cpp).
         _operand_t _binary(_checker_t *checker, const _context_t &context, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range);
@@ -487,8 +492,9 @@ namespace pyco_script
         // What a value of `given` where `wanted` is required is: E0802 for an optional where its own value's type is
         // wanted (08), `otherwise` for anything else.
         diagnostics::code_t _mismatch_code(const _checker_t *checker, type_t given, type_t wanted, diagnostics::code_t otherwise);
-        // An optional where its value is needed, by an operator, a condition or a conversion (08): E0802 at its node,
-        // with its manual fix, `?? T{}`, and the error operand then; any other operand as it is.
+        // An optional or a result where its value is needed, by an operator, a condition or a conversion (08): E0802 at
+        // its node, with its manual fix, `?? T{}` for one value, and the error operand then; any other operand as it
+        // is.
         _operand_t _valued(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand);
         // Whether a ternary's or a `match`'s arm is a `none` that nothing expected gives a type: checked after the
         // other arms, with the type they give (005/04 R2).
@@ -524,12 +530,13 @@ namespace pyco_script
 
         // ---- patterns.cpp -------------------------------------------------------------------------------------------
 
-        // What a `match`'s or an `is`'s subject is to its patterns (07): an enum's cases, a `bool`'s two values, an
-        // integer type's range, or any other type, which only `_` matches; or in error.
+        // What a `match`'s or an `is`'s subject is to its patterns (07): an enum's cases, a result's `ok` and `failed`
+        // (08), a `bool`'s two values, an integer type's range, or any other type, which only `_` matches; or in error.
         enum class _subject_kind_t : uint32_t
         {
             error = 0,
             enumeration,
+            result,
             boolean,
             integer,
             other,
@@ -566,10 +573,14 @@ namespace pyco_script
         // An arm's pattern (07, 005/03 R4): E0706 for one that can't match the subject, E0705 for a case's bindings it
         // has not, E0304 for a constant outside the subject's type, W0701 for an empty range; its cover kept.
         void _match_pattern(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t arm, uint32_t pattern);
+        // A result's case pattern's binding at `index` (08, 005/04 R3): its success value there or its error, from the
+        // case recorded at the pattern; TYPE_NONE when the pattern is no result's case, TYPE_ERROR past its values.
+        type_t _result_field(_checker_t *checker, const _context_t &context, uint32_t pattern, uint32_t index);
         // The arms' cover once every pattern is checked: W0701 for each arm no value reaches, and E0704 with its fix
         // for the values none matches, its added arms' bodies `T{}` of `type` or, for a `statement`, `{}`. False when
         // the match is in error, which then claims nothing (005/03 R6). It frees the covers.
-        bool _match_close(_checker_t *checker, const _context_t &context, _match_t *match, type_t type, bool statement);
+        // `exhaustive` false for an `is`'s alternatives, which need not cover every value (005/04 R15).
+        bool _match_close(_checker_t *checker, const _context_t &context, _match_t *match, type_t type, bool statement, bool exhaustive);
         // `match` as an expression, and `value is pattern` (005/03 R5, R7).
         _operand_t _match_expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
         _operand_t _is_test(_checker_t *checker, const _context_t &context, uint32_t node);

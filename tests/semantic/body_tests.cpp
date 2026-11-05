@@ -347,7 +347,6 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"f :: function() {\n    name := \"ana\"\n    count := name + 1\n}\n", "strings", ""},
         {"f :: function() {\n    ready := true\n    assert(ready, \"ready\")\n}\n", "strings", ""},
         {"f :: function() {\n    items := []int{1, missing}\n}\n", "arrays", "E0202 main.pyco:2 `missing`\n"},
-        {"f :: function() {\n    fail 1\n}\n", "results", ""},
         {"f :: function() {\n    for value in 0 ..< 10 by 2 {\n    }\n}\n", "range_steps", ""},
         {"f :: function() {\n    for &value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
         {"f :: function() {\n    for index, value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
@@ -364,14 +363,7 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"f :: function() {\n    step := function(int) int\n}\n", "function_values", ""},
         {"f :: function() {\n    total := uint64(1) + []int\n}\n", "arrays", ""},
         {"show :: function(value int) {\n}\n\nf :: function() {\n    show([]int)\n}\n", "arrays", ""},
-        // 08's and 07's forms of 2026-10-25: an `else` guard, whose name is in error after it; `try` and `fail`, whose
-        // operands are checked, `fail` ending what follows as `return` does; `must`; `result`; and `is`, whose names
-        // exist in error in the block its whole `if` or `while` condition guards.
-        {"find :: function() int or int {\n    return 1\n}\n\nf :: function() int {\n    return try find() + missing\n}\n", "results", "E0202 main.pyco:6 `missing`\n"},
-        {"f :: function() int {\n    fail missing\n}\n", "results", "E0202 main.pyco:2 `missing`\n"},
-        {"f :: function() int or problem {\n    return 1\n}\n", "results", ""},
-        {"f :: function() (int, int) or problem {\n    return 1, missing\n}\n", "results", "E0202 main.pyco:2 `missing`\n"},
-        {"outcome :: int or problem\n\nf :: function() int {\n    return 1\n}\n", "results", ""},
+        // A result as a type argument goes by `generics` (08's forms are 005/04's, their rows in optional_tests.cpp).
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int or problem](2)\n}\n", "generics", ""},
         // The earliest construct, a body's before a later definition's.
         {"f :: function() {\n    name := \"ana\"\n}\n\npoint :: struct { x int }\n", "strings", ""},

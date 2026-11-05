@@ -268,7 +268,7 @@ defer_statement    = "defer" block .
 ```grammar
 expression          = ternary | logic .
 logic               = comparison { "&&" comparison } | comparison { "||" comparison } .
-comparison          = fallback [ comparison_operator fallback | "is" pattern ] .
+comparison          = fallback [ comparison_operator fallback | "is" pattern { "|" pattern } ] .
 fallback            = operand [ "??" fallback ] .
 operand             = arithmetic | bitwise | shift .
 arithmetic          = term { ( "+" | "-" ) term } .
@@ -329,14 +329,15 @@ inline_function = "function" parameters [ results ] block .
 
 ```grammar
 match    = "match" expression "{" [ arm { line_end arm } [ line_end ] ] "}" .
-arm      = pattern "=>" ( expression | statement | block ) .
+arm      = pattern { "|" pattern } "=>" ( expression | statement | block ) .
 pattern  = "." member_name [ "(" binding { "," binding } [ "," ] ")" ] | constant [ ( "..<" | "..=" ) constant ]
            | "_" .
 constant = [ "-" ] integer_literal | character_literal | string_literal | "true" | "false" .
 ```
 
 - `match`, `arm`, `pattern`, `constant`: [07](07-enums-and-match.md#match). Each arm stands on a line of its own. A
-  `match` used as a value has an expression in every arm.
+  `match` used as a value has an expression in every arm. Patterns are constants, so the `|` between an arm's or an
+  `is`'s patterns is never the bitwise operator; a line ending in one goes on, and no line starts with one.
 
 ```grammar
 await_expression = "await" unary .

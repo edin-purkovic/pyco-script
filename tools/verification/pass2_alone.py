@@ -23,6 +23,7 @@ import time
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import carry  # noqa: E402
+import processes  # noqa: E402
 
 tree, scratch, seed = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3]
 keys = next((argument[5:].split(",") for argument in sys.argv[4:] if argument.startswith("rows:")), [])
@@ -65,7 +66,8 @@ def run_suite(name, every_growth_line, preset="debug"):
     grew = [line.strip() for line in lines if " grew " in line and "times for 8 times the items" in line] if every_growth_line else []
     stops = [line.strip() for line in lines if "stop reason" in line][:1]
     ended = [] if summary else ["ENDED WITHOUT ITS SUMMARY"]
-    return fails + carry.growth_lines(lines) + grew + summary + stops + ended + [f"({time.time() - started:.0f} s)"]
+    judged = [f"lldb's verdict: {processes.lldb_verdict(run.stdout + chr(10) + run.stderr, f'pyco-script-{name}-tests')}"]
+    return fails + carry.growth_lines(lines) + grew + summary + stops + ended + judged + [f"({time.time() - started:.0f} s)"]
 
 
 # The marks of a catch that only load can make: carry.py's one list (AQ78).
@@ -84,8 +86,11 @@ def floor_of(shown):
 def verdict(shown, floor):
     ratios = [float(found.group(1)) for line in shown for found in [NOT_LINEAR.search(line)] if found]
     timed = any(mark in line for line in shown for mark in TIME_MARKS)
+    failed = any(line.startswith("lldb's verdict: FAILED") for line in shown)
     if not carry.caught(" ".join(shown)) and not timed:
-        return "not caught: stands"
+        # lldb's verdict alone (AQ118): an exit past the summary that no mark names, a leak report's, say, which load
+        # can't make, since a run load ends prints no summary.
+        return "caught by its exit status alone (lldb's verdict): stands" if failed else "not caught: stands"
     if not ratios:
         # A FAIL of a case that times nothing, an assert, a sanitizer's report or a crash stands; a time limit's
         # catch alone does not.
@@ -127,7 +132,8 @@ def main():
             say(f"BASE {name} on {preset}: BUILD FAILED")
             continue
         shown = run_suite(name, every_growth_line=True, preset=preset)
-        floors[(name, preset)] = floor_of(shown)
+        # A base that fails gives no floor: its rows' growth catches then rerun on a quiet machine.
+        floors[(name, preset)] = floor_of(shown) if any(line == "lldb's verdict: passed" for line in shown) else None
         floor = floors[(name, preset)]
         say(f"BASE {name} on {preset} (its floor {'none' if floor is None else f'{floor:.1f}'}): {' | '.join(shown)}")
     for key in keys:

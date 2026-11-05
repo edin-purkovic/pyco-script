@@ -44,12 +44,12 @@ namespace pyco_script
             return type_in(ir, semantic::lowered(&model->types, type));
         }
 
-        // Whether a type is one no host passes or takes until M5: an enum (005/03 R10) or an optional (005/04 R9), a
-        // distinct one's included.
+        // Whether a type is one no host passes or takes until M5: an enum (005/03 R10), an optional or a result
+        // (005/04 R9), a distinct one's included.
         static bool _off_the_host(const semantic::type_table_t *types, semantic::type_t type)
         {
             type = semantic::representation(types, type);
-            return semantic::is_enumeration(types, type) || semantic::is_optional(types, type);
+            return semantic::is_enumeration(types, type) || semantic::is_optional(types, type) || semantic::is_result(types, type);
         }
 
         // Whether a signature holds such a type.
@@ -107,19 +107,42 @@ namespace pyco_script
                            core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
                 }
             }
-            // Each optional of the checker's table, in its order, which interns a type's operands first, so its value's
-            // type is the IR's already: its `some` payload, then itself (R5). One whose value the IR has no type for is
-            // in no program that compiled.
+            // Each optional and each result of the checker's table, in its order, which interns a type's operands
+            // first, so its values' types are the IR's already: an optional's `some` payload, then itself (R5); a
+            // result's `ok` payload, its success values as a struct, its `failed` payload, its error, then itself, an
+            // enum of the two as R9 lays one out (R5). One whose value the IR has no type for is in no program that
+            // compiled.
             const semantic::type_table_t *types = &model->types;
             for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
             {
+                if (semantic::kind_of(types, {type}) == semantic::type_kind_t::result)
+                {
+                    semantic::type_t success = semantic::result_success(types, {type});
+                    bool several = semantic::kind_of(types, success) == semantic::type_kind_t::results;
+                    uint32_t values = several ? semantic::result_count(types, success) : 1;
+                    bool known = !same(_lowered(model, ir, semantic::result_error(types, {type})), TYPE_NONE);
+                    for (uint32_t index = 0; index < values && known; index++)
+                    {
+                        known = !same(_lowered(model, ir, several ? semantic::result_at(types, success, index) : success), TYPE_NONE);
+                    }
+                    if (!known)
+                    {
+                        continue;
+                    }
+                    uint32_t index = ir->structures.count + 2;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = values, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}, .which = semantic::RESULT_OK}) &&
+                           core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}, .which = semantic::RESULT_FAILED}) &&
+                           core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 3, .leaves = 0, .kind = structure_kind_t::enumeration, .checker_type = {type}}) &&
+                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                    continue;
+                }
                 if (semantic::kind_of(types, {type}) != semantic::type_kind_t::optional || same(_lowered(model, ir, semantic::optional_value(types, {type})), TYPE_NONE))
                 {
                     continue;
                 }
                 uint32_t index = ir->structures.count + 1;
-                kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::payload, .optional = {type}}) &&
-                       core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 2, .leaves = 0, .kind = structure_kind_t::optional, .optional = {type}}) &&
+                kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}}) &&
+                       core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 2, .leaves = 0, .kind = structure_kind_t::optional, .checker_type = {type}}) &&
                        core::insert(&ir->_by_structure, type, TYPE_COUNT + index) && core::insert(&ir->_by_optional, semantic::optional_value(types, {type})._value, TYPE_COUNT + index);
             }
             for (uint32_t index = 0; index < ir->structures.count && kept; index++)
@@ -135,8 +158,18 @@ namespace pyco_script
                         type = _lowered(model, ir, semantic::symbol(model, {row.symbol._value + 1 + field}).type);
                         break;
                     case structure_kind_t::payload:
-                        // A case's field, or an optional's value.
-                        type = row.optional._value != 0 ? _lowered(model, ir, semantic::optional_value(types, row.optional)) : _lowered(model, ir, semantic::symbol(model, {semantic::symbol(model, row.symbol).first_field + field}).type);
+                        // A case's field, an optional's value, or a result's success value or error.
+                        if (row.checker_type._value != 0 && semantic::is_result(types, row.checker_type))
+                        {
+                            semantic::type_t success = semantic::result_success(types, row.checker_type);
+                            bool several = semantic::kind_of(types, success) == semantic::type_kind_t::results;
+                            semantic::type_t held = row.which == semantic::RESULT_FAILED ? semantic::result_error(types, row.checker_type) : (several ? semantic::result_at(types, success, field) : success);
+                            type = _lowered(model, ir, held);
+                        }
+                        else
+                        {
+                            type = row.checker_type._value != 0 ? _lowered(model, ir, semantic::optional_value(types, row.checker_type)) : _lowered(model, ir, semantic::symbol(model, {semantic::symbol(model, row.symbol).first_field + field}).type);
+                        }
                         break;
                     case structure_kind_t::enumeration:
                         // The tag, then case k's payload, the structs just before the enum's own row.
@@ -737,6 +770,12 @@ namespace pyco_script
         // declared where its arm or its `if`'s block begins, which writes it.
         static void _walk_bindings(_builder_t *builder, uint32_t pattern, uint32_t depth)
         {
+            if (_kind(builder, pattern) == node_kind_t::alternatives)
+            {
+                // The first alternative's names: every other's are the same symbols (005/04 R15), declared once.
+                _walk_bindings(builder, _child(builder, pattern, 0), depth);
+                return;
+            }
             if (_kind(builder, pattern) != node_kind_t::case_pattern)
             {
                 return;
@@ -786,7 +825,7 @@ namespace pyco_script
                 return;
             }
             node_kind_t kind = _kind(builder, node);
-            if (kind == node_kind_t::case_pattern)
+            if (kind == node_kind_t::case_pattern || kind == node_kind_t::alternatives)
             {
                 _walk_bindings(builder, node, depth); // its case's value is recorded at it, and its bindings still run
                 return;
@@ -987,6 +1026,7 @@ namespace pyco_script
                 }
                 break;
             case node_kind_t::return_statement:
+            case node_kind_t::fail_statement:
                 for (uint32_t index = 0; index < _count(builder, node); index++)
                 {
                     _walk_expression(builder, _child(builder, node, index), depth);
@@ -1664,25 +1704,29 @@ namespace pyco_script
         static bool _wraps(const _builder_t *builder, uint32_t node);
         static void _wrapped_into(_builder_t *builder, uint32_t node, _place_t destination);
         static value_t _fallback(_builder_t *builder, uint32_t node, const _place_t *into);
-        static _place_t _try(_builder_t *builder, uint32_t node);
+        static _place_t _try(_builder_t *builder, uint32_t node, bool *several);
         static type_t _place_type(const _builder_t *builder, _place_t place);
         static _place_t _optional_value(_builder_t *builder, _place_t optional);
+        static value_t _holds_value(_builder_t *builder, _place_t place, source::range_t range);
+        static _place_t _taken_from(_builder_t *builder, _place_t place, source::range_t range, bool *fields);
+        static _values_t _payload_values(_builder_t *builder, _place_t payload, source::range_t range);
 
         static _place_t _no_place(const _builder_t *builder)
         {
             return {.slot = 0, .first = builder->path.count, .count = 0};
         }
 
-        // Whether a model's value is a record's: a struct's, an enum's with payloads (005/03 R9) or an optional's
-        // (005/04 R8).
+        // Whether a model's value is a record's: a struct's, an enum's with payloads (005/03 R9), an optional's or a
+        // result's (005/04 R8).
         static bool _record_value(const semantic::model_t *model, semantic::value_t value)
         {
             semantic::type_t type = semantic::representation(&model->types, semantic::constant(model, value).type);
-            return semantic::is_structure(&model->types, type) || semantic::is_optional(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
+            return semantic::is_structure(&model->types, type) || semantic::is_optional(&model->types, type) || semantic::is_result(&model->types, type) ||
+                   (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
         }
 
         // A record value's members in the model: a struct's fields, an optional's value and then its presence, as the
-        // IR holds it, or an enum's tag and then its case's payload fields.
+        // IR holds it, or an enum's tag and then its case's payload fields, a result's too, `ok`'s its success values.
         static uint32_t _value_members(const semantic::model_t *model, semantic::value_t value)
         {
             semantic::type_t type = semantic::representation(&model->types, semantic::constant(model, value).type);
@@ -1695,6 +1739,12 @@ namespace pyco_script
                 return 2;
             }
             uint64_t tag = semantic::constant(model, semantic::member(model, value, 0)).bits;
+            if (semantic::is_result(&model->types, type))
+            {
+                semantic::type_t success = semantic::result_success(&model->types, type);
+                bool several = tag == semantic::RESULT_OK && semantic::kind_of(&model->types, success) == semantic::type_kind_t::results;
+                return 1 + (several ? semantic::result_count(&model->types, success) : 1);
+            }
             return 1 + semantic::symbol(model, {semantic::enumeration_symbol(&model->types, type) + 1 + static_cast<uint32_t>(tag)}).field_count;
         }
 
@@ -1724,7 +1774,7 @@ namespace pyco_script
             {
                 open_t &top = open.data[open.count - 1];
                 semantic::type_t held = semantic::representation(&model->types, semantic::constant(model, top.value).type);
-                bool enumeration = semantic::is_enumeration(&model->types, held);
+                bool enumeration = semantic::is_enumeration(&model->types, held) || semantic::is_result(&model->types, held);
                 if (enumeration && top.next == 0)
                 {
                     // The tag, and the cases before its own as zeros; its own case's members follow.
@@ -2091,7 +2141,10 @@ namespace pyco_script
                 return place;
             }
             case node_kind_t::try_expression:
-                return _try(builder, node);
+            {
+                bool several = false;
+                return _try(builder, node, &several);
+            }
             case node_kind_t::postfix:
             {
                 uint32_t from = _fields_from(builder, node, _count(builder, node));
@@ -2454,10 +2507,15 @@ namespace pyco_script
             return is_structure(type) && structure(builder->ir, type).kind == structure_kind_t::enumeration;
         }
 
-        // A case pattern's case, by its position among its enum's cases: the symbol the checker recorded at it.
+        // A case pattern's case, by its position among its enum's cases: the symbol the checker recorded at it, or for
+        // a result's `.ok` and `.failed`, which have none, the case it recorded as the pattern's constant (005/04 R3).
         static uint32_t _case_position(const _builder_t *builder, uint32_t pattern)
         {
             semantic::symbol_t member = _symbol(builder, pattern);
+            if (member._value == 0)
+            {
+                return static_cast<uint32_t>(semantic::constant(builder->model, semantic::value_of(builder->model, builder->file, pattern)).bits);
+            }
             return member._value - semantic::symbol(builder->model, member).target._value - 1;
         }
 
@@ -2500,6 +2558,39 @@ namespace pyco_script
             return {_test_kind_t::point, bits, bits};
         }
 
+        // An arm's test (005/04 R15): its pattern's, or its alternatives' together: every value when one matches every
+        // value, none when none matches any, and else a point when each is a point or matches none, so a `switch` takes
+        // each point to the arm, or a range, the alternatives then tested in turn; the bounds are each alternative's.
+        static _test_t _arm_test(const _builder_t *builder, uint32_t pattern, type_t type)
+        {
+            if (_kind(builder, pattern) != node_kind_t::alternatives)
+            {
+                return _test(builder, pattern, type);
+            }
+            bool every = false;
+            bool none = true;
+            bool points = true;
+            for (uint32_t index = 0; index < _count(builder, pattern); index++)
+            {
+                _test_t test = _test(builder, _child(builder, pattern, index), type);
+                every = every || test.kind == _test_kind_t::every;
+                none = none && test.kind == _test_kind_t::never;
+                points = points && (test.kind == _test_kind_t::point || test.kind == _test_kind_t::never);
+            }
+            return {every ? _test_kind_t::every : (none ? _test_kind_t::never : (points ? _test_kind_t::point : _test_kind_t::range)), 0, 0};
+        }
+
+        // A pattern's alternatives, or the pattern alone as one.
+        static uint32_t _alternative_count(const _builder_t *builder, uint32_t pattern)
+        {
+            return _kind(builder, pattern) == node_kind_t::alternatives ? _count(builder, pattern) : 1;
+        }
+
+        static uint32_t _alternative(const _builder_t *builder, uint32_t pattern, uint32_t index)
+        {
+            return _kind(builder, pattern) == node_kind_t::alternatives ? _child(builder, pattern, index) : pattern;
+        }
+
         // A `match`'s or an `is`'s subject as its tests read it: its value, or an enum with payloads' tag, loaded from
         // its place, which the arm's or the block's bindings then unpack (R5, R9).
         static value_t _subject(_builder_t *builder, uint32_t node, _place_t *place)
@@ -2522,6 +2613,10 @@ namespace pyco_script
         // Whether a pattern binds a name: a case pattern's, `_` binding none.
         static bool _binds_a_name(const _builder_t *builder, uint32_t pattern)
         {
+            if (_kind(builder, pattern) == node_kind_t::alternatives)
+            {
+                return _binds_a_name(builder, _child(builder, pattern, 0)); // each alternative binds the same (R15)
+            }
             bool named = false;
             for (uint32_t index = 0; _kind(builder, pattern) == node_kind_t::case_pattern && index < _count(builder, pattern); index++)
             {
@@ -2533,19 +2628,81 @@ namespace pyco_script
         // A case pattern's bindings, as its arm or its `if`'s or `while`'s block begins (R5): the case's payload
         // unpacked from the subject's place into a temporary of its own (R9's (i)), then each binding's variable loaded
         // from its field, or its struct slot copied from it. A pattern that binds no name unpacks nothing.
-        static void _bind_taken(_builder_t *builder, uint32_t bindings, _place_t value);
+        static void _bind_taken(_builder_t *builder, uint32_t bindings, _place_t value, bool fields);
+
+        static void _bind_one_case(_builder_t *builder, uint32_t pattern, _place_t subject, type_t type);
+
+        // Alternatives that bind names (005/04 R15): the subject's tag picks the one that matched, each unpacking its
+        // case into the same variables, which a join after them takes, a range of their own; the last alternative is
+        // the one left when the others' tags are not, since the arm or the block is entered only when one matched.
+        static void _bind_alternatives(_builder_t *builder, uint32_t pattern, _place_t subject, type_t type)
+        {
+            uint32_t first = _child(builder, pattern, 0);
+            uint32_t written = builder->written_variables.count;
+            for (uint32_t index = 0; index < _count(builder, first); index++)
+            {
+                uint32_t binding = _child(builder, first, index);
+                uint32_t variable = _kind(builder, binding) == node_kind_t::name ? _variable(builder, _symbol(builder, binding)) : _NO_VARIABLE;
+                if (variable != _NO_VARIABLE)
+                {
+                    _push(builder, &builder->written_variables, variable);
+                }
+            }
+            _range_t bound = {.first = written, .count = builder->written_variables.count - written};
+            source::range_t range = _range(builder, pattern);
+            uint32_t done = _join(builder, builder->region, bound, 0, TYPE_NONE, 0);
+            uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
+            value_t tag = _load(builder, _field_of(builder, subject, 0), TYPE_UINT32, range);
+            uint32_t count = _count(builder, pattern);
+            for (uint32_t index = 0; index < count && !_stopped(builder) && builder->current != NO_BLOCK; index++)
+            {
+                uint32_t alternative = _child(builder, pattern, index);
+                uint32_t otherwise = _NO_JOIN;
+                if (index + 1 < count)
+                {
+                    value_t matched = _binary_operation(builder, opcode_t::equal, tag, _constant(builder, TYPE_UINT32, _case_position(builder, alternative)), TYPE_BOOL, _range(builder, alternative));
+                    otherwise = _join(builder, selection, {0, 0}, 0, TYPE_NONE, 0);
+                    _branch(builder, matched, otherwise, false, value_t{0}, _range(builder, alternative));
+                }
+                _bind_one_case(builder, alternative, subject, type);
+                uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, _range(builder, alternative));
+                _edge_to_join(builder, edge, done, value_t{0});
+                if (otherwise != _NO_JOIN)
+                {
+                    _start_join(builder, otherwise);
+                }
+            }
+            _close_region(builder, selection, NO_BLOCK);
+            if (_start_join(builder, done))
+            {
+                core::at(&builder->function->regions, selection).merge = builder->current;
+            }
+        }
 
         static void _bind_case(_builder_t *builder, uint32_t pattern, _place_t subject, type_t type)
         {
             if (!_stopped(builder) && builder->current != NO_BLOCK && pattern != 0 && _kind(builder, pattern) == node_kind_t::binding_condition)
             {
-                _bind_taken(builder, _child(builder, pattern, 0), _optional_value(builder, subject)); // `if value := maybe` (005/04 R3)
+                bool fields = false;
+                _place_t taken = _taken_from(builder, subject, _range(builder, pattern), &fields);
+                _bind_taken(builder, _child(builder, pattern, 0), taken, fields); // `if value := maybe` (005/04 R3)
                 return;
             }
             if (_stopped(builder) || builder->current == NO_BLOCK || !_binds_a_name(builder, pattern) || !_has_payloads(builder, type))
             {
                 return;
             }
+            if (_kind(builder, pattern) == node_kind_t::alternatives)
+            {
+                _bind_alternatives(builder, pattern, subject, type);
+                return;
+            }
+            _bind_one_case(builder, pattern, subject, type);
+        }
+
+        // One case pattern's bindings, unpacked from the subject.
+        static void _bind_one_case(_builder_t *builder, uint32_t pattern, _place_t subject, type_t type)
+        {
             uint32_t which = _case_position(builder, pattern);
             type_t payload = builder->ir->fields.data[structure(builder->ir, type).first_field + 1 + which];
             _place_t fields = _temporary(builder, payload);
@@ -2593,6 +2750,26 @@ namespace pyco_script
                 return _in_range(builder, subject, type, test.low, test.high, range);
             }
             return {0};
+        }
+
+        // Whether the subject passes a pattern, as one `bool`: its test, or any of its alternatives' (005/04 R15),
+        // their `bool`s as `uint8`s or'ed, then against 0, with no branch, so a `match`'s header still ends in its own
+        // branch and an `is` is one value; every test is pure, so testing them all changes nothing.
+        static value_t _passes_pattern(_builder_t *builder, value_t subject, type_t type, uint32_t pattern, source::range_t range)
+        {
+            if (_kind(builder, pattern) != node_kind_t::alternatives)
+            {
+                return _passes(builder, subject, _selector_type(builder, type), _test(builder, pattern, type), range);
+            }
+            value_t any = {0};
+            for (uint32_t index = 0; index < _count(builder, pattern) && !_stopped(builder); index++)
+            {
+                uint32_t one = _child(builder, pattern, index);
+                value_t passes = _passes(builder, subject, _selector_type(builder, type), _test(builder, one, type), _range(builder, one));
+                value_t bit = _unary_operation(builder, opcode_t::convert, passes, TYPE_UINT8, range);
+                any = index == 0 ? bit : _binary_operation(builder, opcode_t::bit_or, any, bit, TYPE_UINT8, range);
+            }
+            return _binary_operation(builder, opcode_t::not_equal, any, _constant(builder, TYPE_UINT8, 0), TYPE_BOOL, range);
         }
 
         static void _place_into(_builder_t *builder, uint32_t node, _place_t destination);
@@ -2648,7 +2825,7 @@ namespace pyco_script
             uint32_t tested = 0;
             for (uint32_t index = 1; index < count; index++)
             {
-                _test_t test = _test(builder, _child(builder, _child(builder, node, index), 0), type);
+                _test_t test = _arm_test(builder, _child(builder, _child(builder, node, index), 0), type);
                 if (test.kind == _test_kind_t::every || index + 1 == count)
                 {
                     default_arm = index;
@@ -2662,6 +2839,18 @@ namespace pyco_script
                 _push(builder, &builder->scratch, value_t{index});
                 tested++;
             }
+            // A match whose first arm takes every value tests nothing, so it is its arm alone, in no region of its own:
+            // a selection's header ends in its branch, and a construct in that arm opens its own (005/04-1's generator
+            // found `match n { _ => (if c then 1 else 2) }` refused by the verifier, its ternary in the header).
+            if (tested == 0)
+            {
+                builder->scratch.count = base;
+                if (!_stopped(builder) && builder->current != NO_BLOCK)
+                {
+                    _arm_result(builder, _child(builder, node, default_arm), merge, expression, place, type, into);
+                }
+                return _start_join(builder, merge) && valued ? builder->extra : value_t{0};
+            }
             uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
             if (_stopped(builder))
             {
@@ -2670,51 +2859,68 @@ namespace pyco_script
             }
             if (switched && tested > 0)
             {
-                // The selector, then each tested arm's value once, at its first arm, by its interned constant; then
-                // the arm of each case's edge; the default edge last.
+                // The selector, then each tested arm's values, each of its alternatives' (005/04 R15), once, at its
+                // first arm, by its interned constant; then each value's edge to its arm's one join, the default edge
+                // last. An arm whose every value an earlier arm has takes no edge: it is never reached.
                 core::hash_map_t<uint32_t, bool> seen = {.allocator = builder->allocator, .seed = builder->ir->map_seed};
+                core::array_t<uint32_t> value_arms = {.allocator = builder->allocator};
                 uint32_t operands = builder->scratch.count;
                 _push(builder, &builder->scratch, subject);
                 for (uint32_t index = 0; index < tested && !_stopped(builder); index++)
                 {
                     uint32_t arm = core::at(&builder->scratch, base + index)._value;
-                    value_t value = _constant(builder, selector, _test(builder, _child(builder, _child(builder, node, arm), 0), type).low);
-                    if (core::find(&seen, value._value))
+                    uint32_t pattern = _child(builder, _child(builder, node, arm), 0);
+                    for (uint32_t alternative = 0; alternative < _alternative_count(builder, pattern) && !_stopped(builder); alternative++)
                     {
-                        core::at(&builder->scratch, base + index) = value_t{0}; // a value an earlier arm has: never reached
-                        continue;
+                        _test_t test = _test(builder, _alternative(builder, pattern, alternative), type);
+                        if (test.kind != _test_kind_t::point)
+                        {
+                            continue; // an empty range's, which no value reaches
+                        }
+                        value_t value = _constant(builder, selector, test.low);
+                        if (core::find(&seen, value._value))
+                        {
+                            continue; // a value an earlier arm or alternative has: never reached by it
+                        }
+                        if (!core::insert(&seen, value._value, true) || !core::push(&value_arms, arm))
+                        {
+                            _refused(builder);
+                        }
+                        _push(builder, &builder->scratch, value);
                     }
-                    if (!core::insert(&seen, value._value, true))
-                    {
-                        _refused(builder);
-                    }
-                    _push(builder, &builder->scratch, value);
                 }
                 core::destroy(&seen);
                 uint32_t cases = builder->scratch.count - operands - 1;
                 uint32_t edge = _terminate(builder, opcode_t::switch_branch, builder->scratch.data + operands, cases + 1, cases + 1, 0, range);
-                // Each edge to a join of its own, every one taking the variables as the switch has them, so each arm
-                // starts from them whatever the arm before it wrote.
-                uint32_t joins = builder->scratch.count;
-                for (uint32_t index = 0; index <= cases && edge != UINT32_MAX && !_stopped(builder); index++)
+                // Each arm's join, every one taking the variables as the switch has them, so each arm starts from them
+                // whatever the arm before it wrote; an arm reached by several values takes an edge from each.
+                core::array_t<uint32_t> joins = {.allocator = builder->allocator};
+                if (!_stopped(builder) && !core::resize(&joins, count))
                 {
-                    uint32_t join = _join(builder, selection, variables, 0, TYPE_NONE, 0);
-                    _edge_to_join(builder, edge + index, join, value_t{0});
-                    _push(builder, &builder->scratch, value_t{join});
+                    _refused(builder);
                 }
-                uint32_t at = base;
+                for (uint32_t index = 0; index < count && !_stopped(builder); index++)
+                {
+                    core::at(&joins, index) = _NO_JOIN;
+                }
                 for (uint32_t index = 0; index <= cases && edge != UINT32_MAX && !_stopped(builder); index++)
                 {
-                    while (index < cases && core::at(&builder->scratch, at)._value == 0)
+                    uint32_t arm = index < cases ? core::at(&value_arms, index) : default_arm;
+                    if (core::at(&joins, arm) == _NO_JOIN)
                     {
-                        at++;
+                        core::at(&joins, arm) = _join(builder, selection, variables, 0, TYPE_NONE, 0);
                     }
-                    uint32_t arm = index < cases ? core::at(&builder->scratch, at++)._value : default_arm;
-                    if (_start_join(builder, core::at(&builder->scratch, joins + index)._value))
+                    _edge_to_join(builder, edge + index, core::at(&joins, arm), value_t{0});
+                }
+                for (uint32_t arm = 1; arm < count && edge != UINT32_MAX && !_stopped(builder); arm++)
+                {
+                    if (core::at(&joins, arm) != _NO_JOIN && _start_join(builder, core::at(&joins, arm)))
                     {
                         _arm_result(builder, _child(builder, node, arm), merge, expression, place, type, into);
                     }
                 }
+                core::destroy(&value_arms);
+                core::destroy(&joins);
             }
             else
             {
@@ -2722,7 +2928,7 @@ namespace pyco_script
                 {
                     uint32_t arm = core::at(&builder->scratch, base + index)._value;
                     uint32_t pattern = _child(builder, _child(builder, node, arm), 0);
-                    value_t condition = _passes(builder, subject, selector, _test(builder, pattern, type), _range(builder, pattern));
+                    value_t condition = _passes_pattern(builder, subject, type, pattern, _range(builder, pattern));
                     uint32_t otherwise = _join(builder, selection, variables, 0, TYPE_NONE, 0);
                     _branch(builder, condition, otherwise, false, value_t{0}, _range(builder, pattern));
                     _arm_result(builder, _child(builder, node, arm), merge, expression, place, type, into);
@@ -2759,8 +2965,7 @@ namespace pyco_script
             uint32_t subject_node = _child(builder, node, 0);
             value_t subject = _subject(builder, subject_node, place);
             type_t type = _type(builder, subject_node);
-            uint32_t pattern = _child(builder, node, 1);
-            return _passes(builder, subject, _selector_type(builder, type), _test(builder, pattern, type), _range(builder, node));
+            return _passes_pattern(builder, subject, type, _child(builder, node, 1), _range(builder, node));
         }
 
         static value_t _is(_builder_t *builder, uint32_t node)
@@ -2800,7 +3005,7 @@ namespace pyco_script
                 bound->pattern = condition;
                 bound->place = _place(builder, _child(builder, condition, 1));
                 bound->type = _place_type(builder, bound->place);
-                return _load(builder, _field_of(builder, bound->place, OPTIONAL_PRESENCE), TYPE_BOOL, _range(builder, condition));
+                return _holds_value(builder, bound->place, _range(builder, condition)); // a result's `ok` too (R3)
             }
             if (test == 0)
             {
@@ -3314,6 +3519,93 @@ namespace pyco_script
             return _field_of(builder, _field_of(builder, optional, OPTIONAL_PAYLOAD), 0);
         }
 
+        // Whether a place's type is a result's, an enum of `ok` and `failed` (005/04 R5).
+        static bool _is_result_type(const _builder_t *builder, type_t type)
+        {
+            return is_result(builder->ir, type);
+        }
+
+        // Whether an optional holds a value, its presence, or a result is `ok`, its tag 0 (005/04 R3), as one `bool`.
+        static value_t _holds_value(_builder_t *builder, _place_t place, source::range_t range)
+        {
+            if (_is_result_type(builder, _place_type(builder, place)))
+            {
+                value_t tag = _load(builder, _field_of(builder, place, 0), TYPE_UINT32, range);
+                return _binary_operation(builder, opcode_t::equal, tag, _constant(builder, TYPE_UINT32, semantic::RESULT_OK), TYPE_BOOL, range);
+            }
+            return _load(builder, _field_of(builder, place, OPTIONAL_PRESENCE), TYPE_BOOL, range);
+        }
+
+        // What an `if :=` or a guard binds from (005/04 R3): an optional's value, read in place, or a result's `ok`
+        // payload, unpacked into a temporary, since nothing is addressed within an enum (R9), its success values its
+        // fields; `*fields` says which.
+        static _place_t _taken_from(_builder_t *builder, _place_t place, source::range_t range, bool *fields)
+        {
+            type_t type = _place_type(builder, place);
+            *fields = _is_result_type(builder, type);
+            if (!*fields)
+            {
+                return _optional_value(builder, place);
+            }
+            type_t payload = builder->ir->fields.data[structure(builder->ir, type).first_field + 1 + semantic::RESULT_OK];
+            _place_t unpacked = _temporary(builder, payload);
+            if (_stopped(builder))
+            {
+                return _no_place(builder); // the temporary refused, so no slot to read a type from (AQ125)
+            }
+            const _place_t places[2] = {unpacked, place};
+            _emit_places(builder, opcode_t::unpack_case, nullptr, 0, nullptr, 0, semantic::RESULT_OK, range, places, 2);
+            return unpacked;
+        }
+
+        // What `??`, `try` and `must` give from an optional or a result whose value is there (R3): the value's place,
+        // a result's one success value its `ok` payload's field 0, or with `*several`, the payload, whose fields are
+        // its success values.
+        static _place_t _held_place(_builder_t *builder, _place_t place, source::range_t range, bool *several)
+        {
+            bool fields = false;
+            _place_t taken = _taken_from(builder, place, range, &fields);
+            *several = false;
+            if (_stopped(builder) || taken.slot == 0)
+            {
+                return _no_place(builder); // a refusal there leaves no place to ask its type (AQ125)
+            }
+            *several = fields && structure(builder->ir, _place_type(builder, taken)).field_count > 1;
+            return fields && !*several ? _field_of(builder, taken, 0) : taken;
+        }
+
+        // A result's several success values (R3) from its `ok` payload, laid out as a call's results are: its scalars
+        // loaded in order, so consecutive values, then its structs copied in order into consecutive temporaries.
+        static _values_t _payload_values(_builder_t *builder, _place_t payload, source::range_t range)
+        {
+            if (_stopped(builder) || payload.slot == 0)
+            {
+                return {{0}, 0, 0, nullptr};
+            }
+            const structure_t row = structure(builder->ir, _place_type(builder, payload));
+            const type_t *types = builder->ir->fields.data + row.first_field;
+            value_t first = {0};
+            for (uint32_t index = 0; index < row.field_count; index++)
+            {
+                if (!is_structure(types[index]))
+                {
+                    value_t loaded = _load(builder, _field_of(builder, payload, index), types[index], range);
+                    first = first._value == 0 ? loaded : first;
+                }
+            }
+            uint32_t first_slot = 0;
+            for (uint32_t index = 0; index < row.field_count; index++)
+            {
+                if (is_structure(types[index]))
+                {
+                    _place_t copy = _temporary(builder, types[index]);
+                    first_slot = first_slot == 0 ? copy.slot : first_slot;
+                    _copy(builder, copy, _field_of(builder, payload, index), range);
+                }
+            }
+            return {first, row.field_count, first_slot, types};
+        }
+
         // The optional at `into`, of `type`, made present (R5): its `some` payload a temporary, zeroed whole, its value
         // a scalar's `value` stored or the struct at `source` copied into it, then `make_case` of case 1 from it.
         static void _make_some(_builder_t *builder, _place_t into, type_t type, value_t value, _place_t source, source::range_t range)
@@ -3350,11 +3642,13 @@ namespace pyco_script
                 return;
             }
             type_t type = _type(builder, node);
-            if (!is_optional(builder->ir, type))
+            bool result = is_structure(type) && structure(builder->ir, type).kind == structure_kind_t::enumeration;
+            if (!is_optional(builder->ir, type) && !result)
             {
                 return; // nothing a compiled program holds
             }
-            type_t payload = optional_payload(type);
+            // An optional's `some` payload, or a result's `ok` payload, case 0, its one success value (005/04 R2).
+            type_t payload = result ? builder->ir->fields.data[structure(builder->ir, type).first_field + 1 + semantic::RESULT_OK] : optional_payload(type);
             _place_t some = _temporary(builder, payload);
             _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &some, 1);
             uint32_t outer = builder->unwrapped;
@@ -3370,12 +3664,13 @@ namespace pyco_script
             }
             builder->unwrapped = outer;
             const _place_t places[2] = {destination, {.slot = some.slot, .first = builder->path.count, .count = 0}};
-            _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
+            _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, result ? static_cast<uint32_t>(semantic::RESULT_OK) : OPTIONAL_SOME, range, places, 2);
         }
 
-        // `a ?? b ?? c` (08), one list left to right (U6): each optional's presence tested in turn, the first present
-        // one's value taken, else the last operand's, each evaluated only when needed and every one jumping to the
-        // merge: a scalar's as the merge's value, a struct's copied into `into`, which is zeroed first (005/01 R18).
+        // `a ?? b ?? c` (08), one list left to right (U6): each optional's presence, or result's `ok`, tested in turn,
+        // the first present one's value taken, else the last operand's, each evaluated only when needed and every one
+        // jumping to the merge: a scalar's as the merge's value, a struct's copied into `into`, which is zeroed first
+        // (005/01 R18).
         PYCO_SCRIPT_NOINLINE static value_t _fallback(_builder_t *builder, uint32_t node, const _place_t *into)
         {
             uint32_t count = _count(builder, node);
@@ -3391,14 +3686,15 @@ namespace pyco_script
             {
                 source::range_t range = _token_range(builder, syntax::operator_token(builder->tree, node, index + 1));
                 _place_t optional = _place(builder, _child(builder, node, index));
-                value_t present = _presence(builder, optional, range);
+                value_t present = _holds_value(builder, optional, range); // a result's `ok` too (R3)
                 if (selection == UINT32_MAX)
                 {
                     selection = _open_region(builder, region_kind_t::selection, builder->current);
                 }
                 uint32_t otherwise = _join(builder, selection, variables, 0, TYPE_NONE, 0);
                 _branch(builder, present, otherwise, false, value_t{0}, range);
-                _place_t value = _optional_value(builder, optional);
+                bool several = false; // never, by E0811
+                _place_t value = _held_place(builder, optional, range, &several);
                 value_t taken = {0};
                 if (into)
                 {
@@ -3457,6 +3753,10 @@ namespace pyco_script
             value_t present = _presence(builder, optional, range);
             uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
             _branch(builder, present, merge, false, value_t{0}, range);
+            if (_stopped(builder))
+            {
+                return; // refused, so its place has no type to ask (AQ125's class, in 04-1's `?.`)
+            }
             semantic::symbol_t member = _symbol(builder, suffix);
             const semantic::symbol_row_t row = semantic::symbol(builder->model, member);
             type_t optional_type = _place_type(builder, optional);
@@ -3565,14 +3865,58 @@ namespace pyco_script
             return values;
         }
 
-        // `try maybe` on an optional (08): its value's place when one is there, else `none` returned, the result's
-        // slot zeroed, through the defer chains as `return` goes (R4): a branch to a block of its own, its region a
-        // selection's, as an `assert`'s trap block is.
-        PYCO_SCRIPT_NOINLINE static _place_t _try(_builder_t *builder, uint32_t node)
+        // `try` on a result (R3): its failure passed up, its error unpacked and made into the enclosing result's
+        // `failed`, whose error is of the same type, in the result's slot.
+        static void _pass_failure(_builder_t *builder, _place_t failed, source::range_t range)
         {
+            uint32_t slot = core::at(&builder->result_slots, 0);
+            if (_stopped(builder) || slot == 0 || failed.slot == 0)
+            {
+                return; // a refusal before it left a slot of no type (AQ125's class)
+            }
+            _place_t result = {.slot = slot, .first = builder->path.count, .count = 0};
+            type_t own = builder->ir->fields.data[structure(builder->ir, _place_type(builder, failed)).first_field + 1 + semantic::RESULT_FAILED];
+            type_t returned = builder->ir->fields.data[structure(builder->ir, _place_type(builder, result)).first_field + 1 + semantic::RESULT_FAILED];
+            _place_t error = _temporary(builder, own);
+            if (_stopped(builder))
+            {
+                return; // refused (AQ125's class)
+            }
+            const _place_t unpacked[2] = {error, failed};
+            _emit_places(builder, opcode_t::unpack_case, nullptr, 0, nullptr, 0, semantic::RESULT_FAILED, range, unpacked, 2);
+            _place_t passed = _temporary(builder, returned);
+            if (_stopped(builder))
+            {
+                return;
+            }
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &passed, 1);
+            type_t type = field_type(builder->ir, own, 0);
+            if (is_structure(type))
+            {
+                _copy(builder, _field_of(builder, passed, 0), _field_of(builder, error, 0), range);
+            }
+            else
+            {
+                _store(builder, _field_of(builder, passed, 0), _load(builder, _field_of(builder, error, 0), type, range), range);
+            }
+            const _place_t made[2] = {result, {.slot = passed.slot, .first = builder->path.count, .count = 0}};
+            _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, semantic::RESULT_FAILED, range, made, 2);
+        }
+
+        // `try maybe` (08): an optional's value's place, or a result's success's (`_held_place`, R3), when one is
+        // there, else `none` returned, the result's slot zeroed, or the failure passed up, through the defer chains as
+        // `return` goes (R4): a branch to a block of its own, its region a selection's, as an `assert`'s trap block is.
+        PYCO_SCRIPT_NOINLINE static _place_t _try(_builder_t *builder, uint32_t node, bool *several)
+        {
+            *several = false;
             source::range_t range = _range(builder, node);
             _place_t optional = _place(builder, _child(builder, node, 0));
-            value_t present = _presence(builder, optional, range);
+            if (_stopped(builder) || optional.slot == 0)
+            {
+                return _no_place(builder);
+            }
+            bool result = _is_result_type(builder, _place_type(builder, optional));
+            value_t present = _holds_value(builder, optional, range);
             uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
             if (_stopped(builder) || builder->current == NO_BLOCK || builder->result_slots.count == 0)
             {
@@ -3586,24 +3930,37 @@ namespace pyco_script
             _start(builder, failed);
             // The chain's selector is this exit's, and the passed path's is what it was.
             value_t selector = core::at(&builder->values, _SELECTOR_VARIABLE);
-            _place_t result = {.slot = core::at(&builder->result_slots, 0), .first = builder->path.count, .count = 0};
-            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &result, 1);
+            if (result)
+            {
+                _pass_failure(builder, optional, range);
+            }
+            else
+            {
+                _place_t returned = {.slot = core::at(&builder->result_slots, 0), .first = builder->path.count, .count = 0};
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &returned, 1);
+            }
             _return_out(builder, builder->scratch.count, range);
             core::at(&builder->values, _SELECTOR_VARIABLE) = selector;
             _close_region(builder, selection, passed);
             _start(builder, passed);
-            return _optional_value(builder, optional);
+            return _held_place(builder, optional, range, several);
         }
 
-        // `must(maybe)` (08): the optional's value's place, after a branch to a block that holds only `trap
-        // none_unwrapped`, at the call (R11).
-        static _place_t _must(_builder_t *builder, uint32_t node, uint32_t arguments)
+        // `must(maybe)` (08): the optional's value's place, or a result's success's (`_held_place`, R3), after a branch
+        // to a block that holds only `trap none_unwrapped`, or `failure_unwrapped` for a result, at the call (R11).
+        static _place_t _must(_builder_t *builder, uint32_t node, uint32_t arguments, bool *several)
         {
+            *several = false;
             source::range_t range = _range(builder, node);
             range.end = _range(builder, arguments).end;
             _place_t optional = _place(builder, _argument_node(builder, _child(builder, arguments, 0)));
-            _trap_unless(builder, _presence(builder, optional, range), trap_t::none_unwrapped, range);
-            return _optional_value(builder, optional);
+            if (_stopped(builder) || optional.slot == 0)
+            {
+                return _no_place(builder);
+            }
+            bool result = _is_result_type(builder, _place_type(builder, optional));
+            _trap_unless(builder, _holds_value(builder, optional, range), result ? trap_t::failure_unwrapped : trap_t::none_unwrapped, range);
+            return _held_place(builder, optional, range, several);
         }
 
         static void _case_values(_builder_t *builder, semantic::type_t enumeration, core::array_t<uint64_t> *values);
@@ -3829,9 +4186,14 @@ namespace pyco_script
                     // The value's place, a struct's copied out whole into a temporary or a declaration's slot.
                     _place_t destination = builder->destination;
                     builder->destination = _no_place(builder);
-                    _place_t value = _must(builder, node, suffix);
-                    type_t type = _place_type(builder, value);
+                    bool several = false;
+                    _place_t value = _must(builder, node, suffix, &several);
                     source::range_t range = _range(builder, node);
+                    if (several || value.slot == 0)
+                    {
+                        return _payload_values(builder, value, range); // a result's success values (R3)
+                    }
+                    type_t type = _place_type(builder, value);
                     if (!is_structure(type))
                     {
                         return {_load(builder, value, type, range), 1, 0, nullptr};
@@ -3867,6 +4229,13 @@ namespace pyco_script
             if (_kind(builder, node) == node_kind_t::postfix && _fields_from(builder, node, _count(builder, node)) == _count(builder, node))
             {
                 return _postfix_until(builder, node, _count(builder, node));
+            }
+            if (_kind(builder, node) == node_kind_t::try_expression && semantic::kind_of(&builder->model->types, semantic::type_of(builder->model, builder->file, node)) == semantic::type_kind_t::results)
+            {
+                // `try` of a result's several success values, as a call's results (R3).
+                bool several = false;
+                _place_t payload = _try(builder, node, &several);
+                return _payload_values(builder, payload, _range(builder, node));
             }
             if (is_structure(_type(builder, node)))
             {
@@ -3943,7 +4312,10 @@ namespace pyco_script
             case node_kind_t::fallback:
                 return _fallback(builder, node, nullptr);
             case node_kind_t::try_expression:
-                return _load(builder, _try(builder, node), _type(builder, node), _range(builder, node));
+            {
+                bool several = false;
+                return _load(builder, _try(builder, node, &several), _type(builder, node), _range(builder, node));
+            }
             case node_kind_t::postfix:
             {
                 uint32_t from = _fields_from(builder, node, _count(builder, node));
@@ -4125,8 +4497,9 @@ namespace pyco_script
         }
 
         // The names an `if :=` or a guard binds (005/04 R3), from the value at `value` as its block or what follows the
-        // guard begins: variables as `:=` makes them, a scalar's loaded and a struct's slot copied into, `_` none.
-        static void _bind_taken(_builder_t *builder, uint32_t bindings, _place_t value)
+        // guard begins, or with `fields`, each from its field of it, a result's success values: variables as `:=`
+        // makes them, a scalar's loaded and a struct's slot copied into, `_` none.
+        static void _bind_taken(_builder_t *builder, uint32_t bindings, _place_t whole, bool fields)
         {
             for (uint32_t index = 0; index < _count(builder, bindings) && !_stopped(builder) && builder->current != NO_BLOCK; index++)
             {
@@ -4135,6 +4508,7 @@ namespace pyco_script
                 {
                     continue;
                 }
+                _place_t value = fields ? _field_of(builder, whole, index) : whole;
                 semantic::symbol_t symbol = _symbol(builder, binding);
                 uint32_t slot = _structure_slot(builder, symbol);
                 if (slot != 0)
@@ -4159,7 +4533,7 @@ namespace pyco_script
             uint32_t value = _child(builder, _child(builder, declaration, 1), 0);
             source::range_t range = _range(builder, value);
             _place_t optional = _place(builder, value);
-            value_t present = _load(builder, _field_of(builder, optional, OPTIONAL_PRESENCE), TYPE_BOOL, range);
+            value_t present = _holds_value(builder, optional, range); // a result's `ok` too, its error discarded (R3)
             uint32_t continuation = _join(builder, builder->region, _written(builder, node), 0, TYPE_NONE, 0);
             uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
             _branch(builder, present, continuation, true, value_t{0}, range);
@@ -4169,7 +4543,9 @@ namespace pyco_script
             {
                 core::at(&builder->function->regions, selection).merge = builder->current;
             }
-            _bind_taken(builder, _child(builder, declaration, 0), _optional_value(builder, optional));
+            bool fields = false;
+            _place_t taken = _taken_from(builder, optional, range, &fields);
+            _bind_taken(builder, _child(builder, declaration, 0), taken, fields);
         }
 
         // `if`, its `else if`s and its `else` (04): each condition, a branch to its block and to the next part, which
@@ -4400,11 +4776,80 @@ namespace pyco_script
         // return, or straight out with every `&mutable` parameter's write-back. A struct result is copied into its
         // slot as its value is made, which only the caller's own temporary is (005/01 R5), so no later value or
         // deferred block can see it; a scalar's value is carried.
+        // A result's case made into the function's result slot from its payload, built field by field (005/04 R4):
+        // `ok` from a `return`'s success values, or `failed` from `fail`'s error, each a child of `node`, or, for one
+        // child of several fields, a call's results.
+        static void _make_result(_builder_t *builder, uint32_t node, uint32_t count, uint32_t which, source::range_t range)
+        {
+            uint32_t slot = builder->result_slots.count > 0 ? core::at(&builder->result_slots, 0) : 0;
+            if (slot == 0 || _stopped(builder))
+            {
+                return;
+            }
+            _place_t result = {.slot = slot, .first = builder->path.count, .count = 0};
+            type_t type = _place_type(builder, result);
+            type_t payload = builder->ir->fields.data[structure(builder->ir, type).first_field + 1 + which];
+            _place_t fields = _temporary(builder, payload);
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &fields, 1);
+            uint32_t written = structure(builder->ir, payload).field_count;
+            if (count == 1 && written > 1)
+            {
+                _values_t values = _values(builder, _child(builder, node, 0));
+                for (uint32_t index = 0; index < values.count && index < written && values.types && !_stopped(builder); index++)
+                {
+                    _place_t field = _field_of(builder, fields, index);
+                    if (is_structure(field_type(builder->ir, payload, index)))
+                    {
+                        _copy(builder, field, _result_place(builder, values, index), range);
+                    }
+                    else
+                    {
+                        _store(builder, field, _result_value(values, index), range);
+                    }
+                }
+            }
+            else
+            {
+                for (uint32_t index = 0; index < count && !_stopped(builder); index++)
+                {
+                    uint32_t value = _child(builder, node, index);
+                    _place_t field = _field_of(builder, fields, index);
+                    if (is_structure(field_type(builder->ir, payload, index)))
+                    {
+                        _copy(builder, field, _place(builder, value), _range(builder, value));
+                    }
+                    else
+                    {
+                        _store(builder, field, _value(builder, value), _range(builder, value));
+                    }
+                }
+            }
+            const _place_t places[2] = {result, {.slot = fields.slot, .first = builder->path.count, .count = 0}};
+            _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, which, range, places, 2);
+        }
+
+        // `fail error` (08, 005/04 R4): `failed` from its error into the result's slot, then out as `return` goes,
+        // through each chain.
+        PYCO_SCRIPT_NOINLINE static void _fail(_builder_t *builder, uint32_t node)
+        {
+            uint32_t base = builder->scratch.count;
+            source::range_t range = _range(builder, node);
+            _make_result(builder, node, 1, semantic::RESULT_FAILED, range);
+            _return_out(builder, base, range);
+        }
+
         PYCO_SCRIPT_NOINLINE static void _return(_builder_t *builder, uint32_t node)
         {
             uint32_t count = _count(builder, node);
             uint32_t base = builder->scratch.count;
             source::range_t range = _range(builder, node);
+            if (count > 0 && _wraps(builder, node))
+            {
+                // A result's several success values, its `ok` made from them (R4).
+                _make_result(builder, node, count, semantic::RESULT_OK, range);
+                _return_out(builder, base, range);
+                return;
+            }
             if (count == 1 && builder->declared_results > 1)
             {
                 _values_t results = _values(builder, _child(builder, node, 0));
@@ -4548,6 +4993,9 @@ namespace pyco_script
                 break;
             case node_kind_t::return_statement:
                 _return(builder, node);
+                break;
+            case node_kind_t::fail_statement:
+                _fail(builder, node);
                 break;
             case node_kind_t::defer_statement:
                 _defer(builder, node);

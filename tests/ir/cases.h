@@ -28,6 +28,7 @@ void a_default_of_zeros_is_a_zero(pyco_script::test::context_t *context);
 // ir/optional_tests.cpp: optionals and `checked_*` run as values (005/04), and the verifier's whole-write rule.
 void optionals_run_as_values(pyco_script::test::context_t *context);
 void checked_functions_run_as_values(pyco_script::test::context_t *context);
+void results_run_as_values(pyco_script::test::context_t *context);
 void the_dump_shows_optionals(pyco_script::test::context_t *context);
 void the_verifier_refuses_writes_into_an_optional(pyco_script::test::context_t *context);
 

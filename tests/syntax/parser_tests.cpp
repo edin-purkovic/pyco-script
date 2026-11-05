@@ -1697,6 +1697,7 @@ static const _diagnosis_t DIAGNOSES[] = {
     // `is` is an operator a line can't begin (01 rule 3); a guard declares one name and one value; `fail`, `is` and
     // `try` are keywords (08, 07).
     {"main :: function() {\n    ready := event\n        is .closed\n}", code_t::e0122, 3, 9, "is", "main :: function() {\n    ready := event is\n        .closed\n}", true},
+    {"main :: function() int {\n    return match 2 {\n        1\n            | 2 => 3\n        _ => 4\n    }\n}", code_t::e0122, 4, 13, "|", "main :: function() int {\n    return match 2 {\n        1 |\n            2 => 3\n        _ => 4\n    }\n}", true},
     {"main :: function() {\n    a := first(), second() else {\n        return\n    }\n}", code_t::e0121, 2, 28, "else", nullptr, false},
     {"main :: function() {\n    found := find()\n    else {\n        return 0\n    }\n}", code_t::e0121, 3, 5, "else", nullptr, false},
     {"main :: function() {\n    fail := 1\n}", code_t::e0119, 2, 5, "fail", nullptr, false},

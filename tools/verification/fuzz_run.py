@@ -3,7 +3,8 @@
 # `release` for R3's), with any further arguments passed to the suite (a `--seed=N`), with --case-seconds=0, since a
 # long run passes the per-case limit (CLAUDE.md, "Nothing waits on stuck work"): in a session of its own under lldb
 # with a time limit, its survivors killed by path, and a timestamped progress log with a heartbeat every five minutes,
-# ending in RUN ENDED. long_fuzzes.py runs four of them per fuzz.
+# its verdict by lldb's output (processes.lldb_verdict, AQ118), and RUN ENDED last. long_fuzzes.py runs four of them per
+# fuzz.
 # Usage: python3 -I tools/verification/fuzz_run.py <preset> <suite> <case> <iterations> <limit seconds> <log> [arg...]
 import os, signal, subprocess, sys, time
 
@@ -63,4 +64,5 @@ for line in text.split("\n"):
         say(line.strip())
 if killed:
     say(f"{killed} process(es) of the binary left behind, killed")
+say(f"lldb's verdict: {processes.lldb_verdict(text, f'pyco-script-{suite}-tests')}")
 say(f"RUN ENDED: {case} after {time.time() - started:.0f} s")

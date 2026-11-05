@@ -329,6 +329,11 @@ void enums_and_matches_run_alike_on_bytecode(test::context_t *context)
         {"methods on an enum, written back through a field",
          "priority :: enum uint8 { low, high = 7 }\nplan :: struct { level priority, count int }\n\npriority.raise :: mutable function() {\n    this = priority.high\n}\n\npriority.weight :: function() int {\n    return int(this) + 1\n}\n\n"
          "main :: function() (int, int, priority) {\n    p := plan{}\n    p.level.raise()\n    q := priority.low\n    q.raise()\n    return p.level.weight(), priority.low.weight(), q\n}\n"},
+        // Patterns joined by `|` (005/04 R15): a chain, a switch of points to one arm, a payload bound by either of two
+        // cases in a match and in an `if`'s `is`, and an `is` of alternatives as a value.
+        // A match of one arm taking every value, a construct in it (005/04-2).
+        {"a match of one arm", "kind :: enum { x, y, z }\n\nmain :: function() (int, int, int) {\n    n := 2\n    a := match n {\n        _ => (if n > 1 then 10 else 20)\n    }\n    b := match kind(n) {\n        .x | .y | .z => (if n > 5 then 1 else 2)\n    }\n    c := 0\n    match n {\n        _ => {\n            if n > 0 {\n                c = 7\n            }\n        }\n    }\n    return a, b, c\n}\n"},
+        {"alternatives", "token :: enum { a(n int), b(n int), c, d }\nkind :: enum { x, y, z, w }\n\nclassify :: function(ch uint8) int {\n    return match ch {\n        'a' ..= 'z' | 'A' ..= 'Z' | '_' => 1\n        '0' ..= '9' => 2\n        _ => 0\n    }\n}\n\npick :: function(k kind) int {\n    return match k {\n        .x | .z => 10\n        .y => 20\n        .w => 30\n    }\n}\n\nvalue :: function(t token) int {\n    return match t {\n        .a(n) | .b(n) => n\n        .c | .d => -1\n    }\n}\n\nheld :: function(t token) int {\n    total := 0\n    if t is .b(n) | .a(n) {\n        total = n * 10\n    }\n    return total\n}\n\nmain :: function() (int, int, int, int, int, int, int, int, int, int, int, bool) {\n    return classify('q'), classify('Q'), classify('5'), classify('-'), pick(kind.z), pick(kind.y), value(token.b(7)), value(token.a(3)), value(token.d), held(token.a(4)), held(token.c), token.c is .c | .d\n}\n"},
         {"a distinct enum and an alias, compared",
          "priority :: enum { low, high }\nrank :: distinct priority\nlevel :: priority\n\nmain :: function() (bool, bool, int) {\n    r := rank.high\n    l := level.low\n    return priority(r) == priority.high, l != level.high, match r {\n        .low => 1\n        .high => 2\n    }\n}\n"},
         // A payload's struct built in place (AQ111, AQ112): a literal whose field does not fold, a call's struct and a
@@ -653,6 +658,78 @@ void optionals_run_alike_on_bytecode(test::context_t *context)
          "main :: function() (?shape, ?shape, int, int, int, holder, ?later, later) {\n    n := 5\n    p := ?shape{}\n    p = shape.a(n)\n"
          "    return none, NOTHING, take(p), take(none), take(shape.b), holder{}, ?later{}, later{}\n}\n"},
         {"must on an empty optional traps", "main :: function() int {\n    full := ?int{}\n    full = 4\n    empty := ?int{}\n    return must(full) + must(empty)\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
+void results_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 04 R2-R5 on bytecode three ways at O0 and optimized: a result as R9's enum record of `ok` and
+    // `failed`; the wrapping, `fail`, a success of several values made and forwarded; `if :=`, the guard, `??`, `try`
+    // passing a failure up and `must`, of one value and of several, a struct among them and an error with a payload;
+    // `must`'s trap through the `trap` row's `failure_unwrapped`; equality, `match` and `is`, constants and defaults.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"fail and the wrapping",
+         "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
+         "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n"
+         "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\n"
+         "main :: function() (int or parse_error, int or parse_error, int or parse_error) {\n    return parse(21), parse(-3), parse(0)\n}\n"},
+        {"a success of several values",
+         "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
+         "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n"
+         "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\n"
+         "main :: function() (int, int) or parse_error {\n    return split(42)\n}\n"},
+        {"if := and the guard",
+         "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
+         "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n"
+         "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\n"
+         "both :: function(n int) int {\n    if tens, ones := split(n) {\n        return tens * 100 + ones\n    }\n    return -1\n}\n\n"
+         "guarded :: function(n int) int {\n    tens, _ := split(n) else {\n        return -2\n    }\n    value := parse(n) else {\n        return -3\n    }\n    return tens + value\n}\n\n"
+         "main :: function() (int, int, int, int, int) {\n    return both(57), both(-1), guarded(30), guarded(-5), guarded(0)\n}\n"},
+        {"??, try and must",
+         "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
+         "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n"
+         "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\n"
+         "number :: function(a int, b int) int or parse_error {\n    x := try parse(a)\n    y := try parse(b)\n    return x + y\n}\n\n"
+         "pair :: function(n int) int or parse_error {\n    tens, ones := try split(n)\n    return tens * 10 + ones + 1\n}\n\n"
+         "sure :: function(n int) int {\n    tens, ones := must(split(n))\n    return must(parse(n)) + tens + ones\n}\n\n"
+         "main :: function() (int, int, int, int or parse_error, int, int, int or parse_error, int) {\n"
+         "    return parse(5) ?? -1, parse(0) ?? -1, parse(-1) ?? parse(3) ?? 0, number(1, -4), number(2, 3) ?? -1, pair(57) ?? -1, pair(-5), sure(12)\n}\n"},
+        {"a success holding a struct",
+         "point :: struct { x int, y int }\nproblem :: enum { far(d int), lost }\n\n"
+         "locate :: function(n int) (point, int) or problem {\n    if n > 100 {\n        fail problem.far(n)\n    }\n    if n < 0 {\n        fail problem.lost\n    }\n"
+         "    return point { .x = n, .y = -n }, n * 3\n}\n\n"
+         "moved :: function(n int) (int, point) or problem {\n    p, k := try locate(n)\n    return k, p\n}\n\n"
+         "score :: function(n int) int {\n    k, p := moved(n) else {\n        return -1\n    }\n    return k * 1000 + p.x * 10 + p.y\n}\n\n"
+         "main :: function() (int, int, int, int) {\n    q, r := must(locate(7))\n    return score(4), score(500), score(-3), q.x + q.y + r\n}\n"},
+        {"an error with a payload passed up", "point :: struct { x int, y int }\nproblem :: enum { far(d int), lost }\n\n"
+         "locate :: function(n int) (point, int) or problem {\n    if n > 100 {\n        fail problem.far(n)\n    }\n    if n < 0 {\n        fail problem.lost\n    }\n"
+         "    return point { .x = n, .y = -n }, n * 3\n}\n\n"
+         "moved :: function(n int) (int, point) or problem {\n    p, k := try locate(n)\n    return k, p\n}\n\n" "main :: function() (int, point) or problem {\n    return moved(500)\n}\n"},
+        {"equality, match and is",
+         "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
+         "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n"
+         "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\n"
+                  "kind :: function(n int) int {\n    return match parse(n) {\n        .ok(value) => value\n        .failed(error) => match error {\n            .bad_digit(at) => -100 + at\n            .empty => -1\n        }\n    }\n}\n\n"
+         "main :: function() (bool, bool, bool, bool, bool, int, int, int, bool) {\n"
+         "    return parse(2) == parse(2), parse(2) == parse(3), parse(-1) == parse(-1), parse(-1) != parse(0), split(42) == split(42), kind(4), kind(-3), kind(0), parse(0) is .failed(_)\n}\n"},
+        {"constants and defaults",
+         "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
+         "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n"
+         "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\n"
+                  "point :: struct { x int = 3, y int }\noutcome :: int or parse_error\nplace :: point or parse_error\nholder :: struct { r int or parse_error = 7, s outcome, p place }\n"
+         "START :: outcome{}\nSEVEN :: holder{}.r\n\nmain :: function() (outcome, int or parse_error, holder, bool, bool, bool) {\n    return START, SEVEN, holder{}, START != parse(0), SEVEN == holder{}.r, START == SEVEN\n}\n"},
+        {"must on a failed result traps", "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
+         "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n"
+         "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\n" "main :: function() int {\n    return must(parse(4)) + must(parse(0))\n}\n"},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {

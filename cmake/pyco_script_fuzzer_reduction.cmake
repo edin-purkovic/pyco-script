@@ -15,30 +15,19 @@ endif()
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 set(mapped "${WORK}/mapped")
-if(WIN32)
-    set(no_input NUL)
-else()
-    set(no_input /dev/null)
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
 
-execute_process(
-    COMMAND "${BINARY}" "--planted-two-ways=${mapped}"
-    INPUT_FILE "${no_input}"
-    OUTPUT_VARIABLE output
-    ERROR_VARIABLE output
-    RESULT_VARIABLE result
-    TIMEOUT 60)
+pyco_script_lldb_run(run TIMEOUT 60 COMMAND "${BINARY}" "--planted-two-ways=${mapped}")
+set(output "${run_OUTPUT}")
+set(result "${run_RESULT}")
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "pyco_script fuzzer reduction: the planted input was not written:\n${output}")
 endif()
 
-execute_process(
-    COMMAND "${BINARY}" "--reduce-two-ways=${mapped}" "--debugger=${DEBUGGER}"
-    INPUT_FILE "${no_input}"
-    OUTPUT_VARIABLE reduction
-    ERROR_VARIABLE reduction
-    RESULT_VARIABLE result
-    TIMEOUT 600)
+# The reducer under lldb too (AQ118), its replays under it as `--debugger` says.
+pyco_script_lldb_run(run TIMEOUT 600 COMMAND "${BINARY}" "--reduce-two-ways=${mapped}" "--debugger=${DEBUGGER}")
+set(reduction "${run_OUTPUT}")
+set(result "${run_RESULT}")
 if(NOT result EQUAL 0 OR NOT reduction MATCHES "the input fails: reported: the planted two-way target: A\n")
     message(FATAL_ERROR "pyco_script fuzzer reduction: the planted input did not fail as A:\n${reduction}")
 endif()

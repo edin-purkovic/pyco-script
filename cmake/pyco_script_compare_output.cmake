@@ -7,15 +7,16 @@ if(NOT PROGRAM OR NOT EXPECTED)
     message(FATAL_ERROR "pyco_script_compare_output.cmake needs -DPROGRAM=<program> and -DEXPECTED=<file>")
 endif()
 
-execute_process(
-    COMMAND "${PROGRAM}"
-    INPUT_FILE /dev/null
-    OUTPUT_VARIABLE output
-    RESULT_VARIABLE result
-    TIMEOUT 60)
-if(NOT result EQUAL 0)
-    message(FATAL_ERROR "${PROGRAM} ended with \"${result}\"")
+# Under lldb when -DDEBUGGER gives it (AQ118), its standard output alone sent to a file, which lldb's lines never reach.
+include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
+get_filename_component(name "${EXPECTED}" NAME)
+set(printed "${CMAKE_CURRENT_BINARY_DIR}/compare-output-${name}")
+pyco_script_lldb_run(run TIMEOUT 60 STDOUT "${printed}" COMMAND "${PROGRAM}")
+if(NOT run_RESULT STREQUAL "0")
+    message(FATAL_ERROR "${PROGRAM} ended with \"${run_RESULT}\"\n${run_OUTPUT}")
 endif()
+file(READ "${printed}" output)
+file(REMOVE "${printed}")
 file(READ "${EXPECTED}" expected)
 if(NOT output STREQUAL expected)
     message(FATAL_ERROR "${EXPECTED} is not what ${PROGRAM} prints: regenerate it, then review the difference")

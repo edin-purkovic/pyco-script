@@ -1240,7 +1240,8 @@ namespace pyco_script
 // An enum's case (005/03 R9, C6), named by its payload's record: `make_case` writes the enum whole, its tag the case,
 // the payload into its union and every other byte zero; `unpack_case` writes the payload whole, the enum's when its tag
 // is the case and zeros when it is not. The verifier holds the two slots apart: nothing is addressed within an enum.
-// An optional's `some` (005/04 R5) is `make_case` of its payload: its value at 0, its presence byte 1, the rest zero.
+// An optional's `some` (005/04 R5) is `make_case` of its payload: its value at 0, its presence byte 1, the rest zero;
+// the payload is moved first, since it may be read through a reference into that optional's own value (AQ122).
 #define PYCO_SCRIPT_VM_BODY_memory_case(format, page, result, operands, evaluation, kind, other)                                                       \
     {                                                                                                                                                \
         _check<format_t::memory_case, page_t::extended, type_class_t::none>(net, pc, registers);                                                     \
@@ -1254,8 +1255,8 @@ namespace pyco_script
         uint32_t offset = optional ? 0 : bytecode::field_offset(context->program, enumeration, which);                                               \
         if (optional)                                                                                                                                \
         {                                                                                                                                            \
-            memset(to, 0, bytecode::record_layout(context->program, enumeration).size);                                                              \
-            memcpy(to, from, size);                                                                                                                  \
+            memmove(to, from, size);                                                                                                                 \
+            memset(to + size, 0, bytecode::record_layout(context->program, enumeration).size - size);                                                \
             to[bytecode::presence_offset(context->program, enumeration)] = 1;                                                                        \
         }                                                                                                                                            \
         else if ((word >> 24) == bytecode::code_of(opcode_t::make_case))                                                                            \

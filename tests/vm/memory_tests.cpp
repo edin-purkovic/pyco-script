@@ -89,6 +89,27 @@ void optional_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     }
 }
 
+void some_from_its_own_value_keeps_it(test::context_t *context)
+{
+    // AQ122: `some` made into an optional from a read-only reference into its own value, which the verifier accepts and
+    // codegen never makes: the payload is read before the optional is written, so (3, 4, true), the evaluator's and the
+    // VM's alike.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, SELF_SOME_FUNCTIONS, 1, false, &program, &OPTIONAL_MEMORY));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "some from its own value"));
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+    bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 3 && outcome.results.data[0] == 3 && outcome.results.data[1] == 4 && outcome.results.data[2] == 1;
+    if (!returned)
+    {
+        printf("some from its own value: ran %u, trap %u, %u results, first %llu\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count, static_cast<unsigned long long>(outcome.results.count > 0 ? outcome.results.data[0] : 0));
+    }
+    PYCO_SCRIPT_CHECK(context, returned);
+    evaluator::destroy(&outcome);
+    bytecode::destroy(&program);
+}
+
 void deep_records_compare_as_the_evaluator_compares_them(test::context_t *context)
 {
     // R8 and R21: records nested 64 deep, the first a float32 and a float64, each other holding the one before, so no

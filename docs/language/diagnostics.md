@@ -198,7 +198,8 @@ what the fix does, and which kind it is.
 | E0709 | A pattern for a case with a payload written without it | machine: `_` for each field | [match](07-enums-and-match.md#match) |
 | E0710 | An underlying type that is not an integer type, or one on an enum with payloads | | [Enums without payloads](07-enums-and-match.md#enums-without-payloads) |
 | E0711 | A pattern that binds a name in an `is` that is not the whole condition of an `if` or a `while` | machine: `_` for each name | [is](07-enums-and-match.md#is) |
-| W0701 | An arm that can never be reached, an empty range's included, its note saying so; and a pattern that always matches, in `is` | | [match](07-enums-and-match.md#match) |
+| E0712 | An arm's or an `is`'s alternatives joined by `\|` that bind different names, or a name of different types, at the first alternative that differs, labelled at the first | | [match](07-enums-and-match.md#match) |
+| W0701 | An arm that can never be reached, an empty range's included, its note saying so; an alternative of an arm's that adds nothing to what is before it; and a pattern that always matches, in `is` | | [match](07-enums-and-match.md#match) |
 
 ## 08 Optionals and results
 
@@ -381,7 +382,7 @@ what the fix does, and which kind it is.
 | E9907 | A part of the program nested more than 256 levels deep, reported at the first token of the first part at level 257 | [Nesting](grammar.md#nesting) |
 | E9908 | A function whose intermediate form, the compiler's IR, would hold more than 4,096 operands plus 32 for each byte of its source, from its name to its closing `}`, block arguments included, counted as each edge to a join records its construct's written variables. It is reported at the function's name, and the function is not built further. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9909 | A function that needs more than 255 registers at once. Each value live at once takes one, and so does a constant an instruction reads from a register, at that instruction; a call's arguments or results take consecutive registers above every register in use there. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
-| E9910 | A function with more than 255 parameters, a method's receiver counted among them, or more than 255 results with its `&mutable` parameters' write-backs. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9910 | A function with more than 255 parameters, a method's receiver counted among them, or more than 255 results with its `&mutable` parameters' write-backs, a result's success values counted as results ([08](08-optionals-and-results.md#results)). Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9912 | A function whose bytecode would pass 2^30 words, a branch's reach. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9913 | A program whose bytecode would pass 4 GiB. Reported at the entry's name, or at the first function's when there is no entry. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9914 | A struct with more than 65,535 fields. Reported at the struct's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |

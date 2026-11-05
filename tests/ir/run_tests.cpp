@@ -19,6 +19,7 @@ static const test::case_t CASES[] = {
     {"payloads_run_as_values", payloads_run_as_values},
     {"optionals_run_as_values", optionals_run_as_values},
     {"checked_functions_run_as_values", checked_functions_run_as_values},
+    {"results_run_as_values", results_run_as_values},
     {"the_dump_shows_optionals", the_dump_shows_optionals},
     {"the_verifier_refuses_writes_into_an_optional", the_verifier_refuses_writes_into_an_optional},
     {"a_methods_result_is_built_into_its_declaration", a_methods_result_is_built_into_its_declaration},

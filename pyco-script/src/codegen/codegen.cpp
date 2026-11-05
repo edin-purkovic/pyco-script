@@ -227,6 +227,15 @@ namespace pyco_script
             {
                 return _function_result_t::refused;
             }
+            // A result's success values count as its results (005/04 R13), though one record carries them, since a
+            // destructuring and `return a, b` treat them as several.
+            uint32_t declared = signature.result_count - signature.write_back_count;
+            if (declared == 1 && ir::is_result(ir, ir->types.data[signature.first_type + signature.parameter_count]) &&
+                ir::success_count(ir, ir->types.data[signature.first_type + signature.parameter_count]) + signature.write_back_count > bytecode::RESULTS_MAXIMUM)
+            {
+                diagnostics::report(diagnostics, diagnostics::code_t::e9910, function->name);
+                return _function_result_t::limited;
+            }
             bytecode::built_t begun = bytecode::begin_function(state->builder, core::view(name), function->name, {.data = parameters->data, .count = parameters->count}, {.data = modes->data, .count = modes->count}, {.data = results->data, .count = results->count},
                                                                signature.write_back_count, callable);
             if (begun == bytecode::built_t::refused)

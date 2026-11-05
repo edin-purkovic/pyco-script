@@ -140,10 +140,40 @@ static bool _sweep(test::context_t *context, const char *text)
 static const char FIELD_PATHS[] = "point :: struct { x int, y int }\ninner :: struct { spot point, z int }\nouter :: struct { w int, held inner }\n\n"
                                   "main :: function() int {\n    o := outer{}\n    o.held.spot.y = 4\n    o.held.z = o.held.spot.y + 1\n    return o.held.spot.y + o.held.z\n}\n";
 
+// Every builder path of results and of patterns joined by `|` (005/04-2, AQ125: a refused temporary in a result's `??`
+// left a place of no type, whose structure was asked): `fail` through a deferred block, the wrapping into `ok` and
+// several values made into it, `try` of one value and of several, `must`, `??`, the guard, `if a, b :=`, `is` with a
+// binding, `match` on a result, equality, a result's `T{}`, and alternatives whose shared binding joins as a block's
+// parameter.
+static const char RESULT_PATHS[] = "problem :: enum { low, high(code int) }\npoint :: struct { x int, y int }\noutcome :: int or problem\n"
+                                   "shape :: enum { circle(r int), square(r int), empty }\n\n"
+                                   "parse :: function(n int) int or problem {\n    seen := 0\n    defer {\n        seen += 1\n        assert(seen > 0)\n    }\n"
+                                   "    if n < 0 {\n        fail problem.high(n)\n    }\n    return n * 2\n}\n\n"
+                                   "split :: function(n int) (int, point) or problem {\n    if n == 0 {\n        fail problem.low\n    }\n    return n, point { .x = n, .y = 1 }\n}\n\n"
+                                   "sum :: function(n int) int or problem {\n    a, p := try split(n)\n    b := try parse(a)\n    return b + p.x\n}\n\n"
+                                   "size :: function(s shape) int {\n    return match s {\n        .circle(r) | .square(r) => r\n        .empty => 0\n    }\n}\n\n"
+                                   "main :: function() int {\n    total := 0\n    if a, p := split(3) {\n        total += a + p.y\n    }\n    v := parse(2) else {\n        return -1\n    }\n"
+                                   "    w, q := must(split(4))\n    k := outcome{}\n    total += (parse(-1) ?? 7) + must(parse(5)) + v + w + q.x + (sum(6) ?? 0) + (k ?? 0)\n"
+                                   "    if parse(1) is .ok(x) {\n        total += x\n    }\n    m := match parse(3) {\n        .ok(z) => z\n        .failed(_) => 0\n    }\n"
+                                   "    same := if parse(1) == parse(1) then 1 else 0\n    return total + m + same + size(shape.square(4)) + size(shape.circle(2))\n}\n";
+
+// Every builder path of optionals (005/04-1), which 04-1's sweep held none of (04-2b's verification: a refusal in
+// `?.` asked its place's type once the builder had stopped): `?.` on a field and on a mutable method, `??`, `if :=`
+// with `else if`, the guard, `must`, `try`, the checked built-ins, `none`, `?T{}`, equality, and an optional struct.
+static const char OPTIONAL_PATHS[] = "counter :: struct { value int }\n\ncounter.advance :: mutable function() {\n    this.value += 1\n}\n\n"
+                                     "half :: function(n int) ?int {\n    if n % 2 != 0 {\n        return none\n    }\n    return n / 2\n}\n\n"
+                                     "quarter :: function(n int) ?int {\n    h := try half(n)\n    return checked_add(h / 2, 0)\n}\n\n"
+                                     "main :: function() int {\n    total := 0\n    maybe := ?counter{}\n    maybe = counter{}\n    maybe?.advance()\n"
+                                     "    total += maybe?.value ?? 0\n    if v := half(4) {\n        total += v\n    } else if w := half(6) {\n        total += w\n    }\n"
+                                     "    g := half(8) else {\n        return -1\n    }\n    empty := ?int{}\n    total += g + must(half(2)) + (quarter(8) ?? 0) + (checked_mul(3, 4) ?? 0)\n"
+                                     "    same := if half(2) == half(2) && empty == none then 1 else 0\n    return total + same\n}\n";
+
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
     PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH));
     PYCO_SCRIPT_CHECK(context, _sweep(context, FIELD_PATHS));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, RESULT_PATHS));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, OPTIONAL_PATHS));
     // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
     // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).
     bool clean = true;
@@ -163,6 +193,20 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             strcat(text, "    for index in 0 ..< 3 {\n        total += index\n    }\n    return total\n}\n");
             clean = _sweep(context, text);
         }
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
+    // A `?.` after `selections` choices of three blocks, so across them the push that grows the blocks lands in the
+    // step's own join, region and branch: a refusal there stops the builder before the step asks its place's type
+    // (AQ126, which OPTIONAL_PATHS alone, its blocks' growth elsewhere, never reached).
+    for (uint32_t selections = 0; selections < 16 && clean; selections++)
+    {
+        char text[2048] = "point :: struct { x int }\n\nmain :: function() int {\n    total := 0\n    maybe := ?point{}\n    maybe = point { .x = 2 }\n";
+        for (uint32_t index = 0; index < selections; index++)
+        {
+            strcat(text, "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n");
+        }
+        strcat(text, "    return total + (maybe?.x ?? 0)\n}\n");
+        clean = _sweep(context, text);
     }
     PYCO_SCRIPT_CHECK(context, clean);
 }

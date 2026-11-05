@@ -1,8 +1,8 @@
-// tests/semantic/optional_tests.cpp - optionals in the checker (plans/005-data 04, R1-R3, R6-R8, R11, R13): `?T` as
-// a type of its own, nested, through containment; `none` and `?T{}`; the wrapping, once; equality; E0802 wherever an
-// optional's value is needed; `??`, `if :=`, the `else` guard, `must`, `?.` and `try`, with E0803-E0808; the checked
-// built-ins and their folding. The examples of 08 are the spec suite's; these hold what no example shows, each
-// diagnostic at its place.
+// tests/semantic/optional_tests.cpp - optionals and results in the checker (plans/005-data 04, R1-R4, R6-R8, R11, R13):
+// `?T` as a type of its own, nested, through containment; `none` and `?T{}`; the wrapping, once; equality; E0802
+// wherever an optional's value is needed; `??`, `if :=`, the `else` guard, `must`, `?.` and `try`, with E0803-E0808;
+// the checked built-ins and their folding; `T or E`, `fail`, and the same forms on a result, with `match` and `is`. The
+// examples of 08 are the spec suite's; these hold what no example shows, each diagnostic at its place.
 
 #include "cases.h"
 #include "programs.h"
@@ -109,6 +109,62 @@ void optionals_give_their_values(test::context_t *context)
         _one("try in a deferred block", "maybe :: function() ?int {\n    return 1\n}\n\nwork :: function() ?int {\n    defer {\n        _ = try maybe()\n    }\n    return 1\n}\n\nmain :: function() int {\n    return work() ?? 0\n}\n",
              "E0416 main.pyco:7 `try maybe()`\n"),
         _one("try on a value", "work :: function(count int) ?int {\n    return try count\n}\n\nmain :: function() int {\n    return work(1) ?? 0\n}\n", "E0804 main.pyco:2 `try`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void results_are_types_of_their_own(test::context_t *context)
+{
+    // R1: `T or E` of every kind, a success of several values, E0810 for a second error type, E0603 through one; R2:
+    // the wrapping, once; R4: `fail` (E0316, E0809, E0416), a `return`'s values counted against the success's (E0504);
+    // R6: equality; E0802 where a result's value is needed.
+    const program_case_t PROGRAMS[] = {
+        _one("a result of every kind", "problem :: enum { bad, worse(code int) }\n\npoint :: struct { x int }\nholder :: struct { r point or problem }\n\nf :: function(a int or int, b ?point or problem) (point, int) or problem {\n    h := holder{}\n    return h.r ?? point{}, (a ?? 0) + ((b ?? none) ?? point{}).x\n}\n\nmain :: function() int {\n    q := ?point{}\n    p, n := f(1, q) else {\n        return 0\n    }\n    return p.x + n\n}\n", ""),
+        _one("a second error type", "problem :: enum { bad, worse(code int) }\n\nf :: function() int or problem or problem {\n    return 1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0810 main.pyco:3 `or problem`\n"),
+        _one("an undeclared error", "f :: function() int or problem {\n    return 1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0315 main.pyco:1 `problem`\n"),
+        _one("an undeclared error in a type definition", "outcome :: int or problem\n\nmain :: function() int {\n    return 1\n}\n", "E0315 main.pyco:1 `problem`\n"),
+        _one("several values, one missing", "f :: function() (int, int) or problem {\n    return 1, missing\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0315 main.pyco:1 `problem`\nE0202 main.pyco:2 `missing`\n"),
+        _one("a struct holding itself through a result", "problem :: enum { bad, worse(code int) }\n\nnode :: struct { value int, next int or node }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:3 `int or node`\n"),
+        _one("fail", "problem :: enum { bad, worse(code int) }\n\nf :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    return f(1) ?? 0\n}\n", ""),
+        _one("fail of another type", "problem :: enum { bad, worse(code int) }\n\nf :: function() int or problem {\n    fail 1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0316 main.pyco:4 `1`\n"),
+        _one("fail outside a result", "f :: function() {\n    fail 1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0809 main.pyco:2 `fail`\n"),
+        _one("fail of a missing name outside a result", "f :: function() int {\n    fail missing\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0809 main.pyco:2 `fail`\nE0202 main.pyco:2 `missing`\n"),
+        _one("fail in a deferred block", "problem :: enum { bad, worse(code int) }\n\nf :: function() int or problem {\n    defer {\n        fail problem.bad\n    }\n    return 1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0416 main.pyco:5 `fail`\n"),
+        _one("one value for several", "problem :: enum { bad, worse(code int) }\n\nf :: function() (int, int) or problem {\n    return 1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0504 main.pyco:4 `return 1`\n"),
+        _one("three values for two", "problem :: enum { bad, worse(code int) }\n\nf :: function() (int, int) or problem {\n    return 1, 2, 3\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0504 main.pyco:4 `return 1, 2, 3`\n"),
+        _one("a value wrapped twice", "problem :: enum { bad, worse(code int) }\n\nf :: function() ?int or problem {\n    return 5\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0316 main.pyco:4 `5`\n"),
+        _one("a result where its value is needed", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    return parse(1) + 1\n}\n", "E0802 main.pyco:11 `parse(1)`\n"),
+        _one("results compared", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() bool {\n    return parse(1) == parse(2) || parse(1) != 3\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void results_give_their_values(test::context_t *context)
+{
+    // R3 on a result: `if :=` and the guard of one value and of several (E0515), `??` (E0811), `must` and `try` of
+    // several values (E0514 as one), `try`'s error type (E0808), `?.` (E0804); `match` and `is` on `.ok` and `.failed`,
+    // with E0704, E0705, E0706 and E0709.
+    const program_case_t PROGRAMS[] = {
+        _one("if := and the guard", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    if tens, ones := split(42) {\n        return tens + ones\n    }\n    value := parse(3) else {\n        return 0\n    }\n    return value\n}\n", ""),
+        _one("one name for several values", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nmain :: function() int {\n    if both := split(42) {\n        return 1\n    }\n    return 0\n}\n", "E0515 main.pyco:11 `both`\n"),
+        _one("a fallback on several values", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nmain :: function() int {\n    return split(42) ?? 0\n}\n", "E0811 main.pyco:11 `??`\n"),
+        _one("a fallback mixing a result and an optional", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    maybe := ?int{}\n    return parse(-1) ?? maybe ?? parse(2) ?? 0\n}\n", ""),
+        _one("must of several values", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nmain :: function() int {\n    tens, ones := must(split(42))\n    return tens + ones\n}\n", ""),
+        _one("must of several values as one", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nmain :: function() int {\n    both := must(split(42))\n    return 0\n}\n", "E0514 main.pyco:11 `must(split(42))`\n"),
+        _one("?. on a result", "problem :: enum { bad, worse(code int) }\n\npoint :: struct { x int }\n\nlocate :: function() point or problem {\n    return point{}\n}\n\nmain :: function() int {\n    return locate()?.x ?? 0\n}\n", "E0804 main.pyco:10 `?.`\n"),
+        _one("try of several values", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nsum :: function(n int) int or problem {\n    tens, ones := try split(n)\n    return tens + ones\n}\n\nmain :: function() int {\n    return sum(42) ?? 0\n}\n", ""),
+        _one("try of several values as one", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nsum :: function(n int) int or problem {\n    return try split(n)\n}\n\nmain :: function() int {\n    return sum(42) ?? 0\n}\n", "E0514 main.pyco:11 `try split(n)`\n"),
+        _one("try into another error type", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nother :: enum { missing }\n\nload :: function(n int) int or other {\n    return try parse(n)\n}\n\nmain :: function() int {\n    return load(1) ?? 0\n}\n", "E0808 main.pyco:13 `try parse(n)`\n"),
+        _one("try of a result into an optional", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nload :: function(n int) ?int {\n    return try parse(n)\n}\n\nmain :: function() int {\n    return load(1) ?? 0\n}\n", "E0808 main.pyco:11 `try parse(n)`\n"),
+        _one("try of an optional into a result", "problem :: enum { bad, worse(code int) }\n\nfind :: function() ?int {\n    return 1\n}\n\nload :: function() int or problem {\n    return try find()\n}\n\nmain :: function() int {\n    return load() ?? 0\n}\n", "E0808 main.pyco:8 `try find()`\n"),
+        _one("try where nothing can be returned, beside a missing name", "find :: function() int or int {\n    return 1\n}\n\nmain :: function() int {\n    return try find() + missing\n}\n", "E0808 main.pyco:6 `try find()`\nE0202 main.pyco:6 `missing`\n"),
+        _one("match on a result", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nmain :: function() int {\n    return match split(42) {\n        .ok(tens, _) => tens\n        .failed(error) => match error {\n            .bad => -1\n            .worse(code) => code\n        }\n    }\n}\n", ""),
+        _one("match missing a case", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    return match parse(1) {\n        .ok(value) => value\n    }\n}\n", "E0704 main.pyco:11 `match`\n  note missing: `.failed`\n"),
+        _one("an arm of another kind", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    return match parse(1) {\n        .some(value) => value\n        _ => 0\n    }\n}\n", "E0706 main.pyco:12 `.some(value)`\n"),
+        _one("a case without its bindings", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nmain :: function() int {\n    return match split(1) {\n        .ok => 1\n        .failed(_) => 0\n    }\n}\n", "E0709 main.pyco:12 `.ok`\n"),
+        _one("a case of too few bindings", "problem :: enum { bad, worse(code int) }\n\nsplit :: function(n int) (int, int) or problem {\n    if n < 0 {\n        fail problem.bad\n    }\n    return n / 10, n % 10\n}\n\nmain :: function() int {\n    return match split(1) {\n        .ok(tens) => tens\n        .failed(_) => 0\n    }\n}\n", "E0705 main.pyco:12 `.ok(tens)`\n"),
+        _one("alternatives of both cases", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    return match parse(1) {\n        .ok(_) | .failed(_) => 1\n    }\n}\n", ""),
+        _one("is on a result", "problem :: enum { bad, worse(code int) }\n\nparse :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    r := parse(1)\n    if r is .failed(error) {\n        return if error == problem.bad then 1 else 2\n    }\n    return 0\n}\n", ""),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

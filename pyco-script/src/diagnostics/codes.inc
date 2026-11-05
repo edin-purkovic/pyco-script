@@ -149,6 +149,7 @@ PYCO_SCRIPT_CODE(e0708, "the arm's value has another type than the others, or no
 PYCO_SCRIPT_CODE(e0709, "the pattern needs the case's payload")
 PYCO_SCRIPT_CODE(e0710, "the underlying type must be an integer type, on an enum without payloads")
 PYCO_SCRIPT_CODE(e0711, "an `is` binds names only as the whole condition of an `if` or a `while`")
+PYCO_SCRIPT_CODE(e0712, "the alternatives bind different names, or a name of different types")
 PYCO_SCRIPT_CODE(w0701, "this arm can never be reached")
 
 // 08 Optionals and results

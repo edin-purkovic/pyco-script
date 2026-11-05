@@ -401,8 +401,10 @@ void nested_optionals_compile_to_their_limit(test::context_t *context)
     // plans/005-data 04 R17 (AQ115): an optional is two levels deeper than its value, its record and its `some`
     // payload, as bytecode lays it out, so a local, a parameter, a result and an alias hold 32 nested `?` of an int (64
     // deep), and a struct's field and an enum's payload 31 (their own levels added); one more is E9918, at the
-    // written type or at the struct or enum, never the bytecode verifier's fault. Then E9915 for an optional whose own
-    // bytes reach 2^31 though its value's don't: a value of 2^31 - 8 bytes, aligned to 8, and its presence byte.
+    // written type or at the struct or enum, never the bytecode verifier's fault. A result is two levels deeper than
+    // what it holds too, as an enum with payloads of `ok` and `failed`, so a parameter's success holds 31 and a field's
+    // or a payload's 30. Then E9915 for an optional whose own bytes reach 2^31 though its value's don't: a value of
+    // 2^31 - 8 bytes, aligned to 8, and its presence byte.
     static const _nesting_t FORMS[] = {
         {"a local", "main :: function() int {\n    x := ", "int{}\n    return 0\n}\n", 32, 2},
         {"a parameter", "take :: function(p ", "int) int {\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n", 32, 1},
@@ -410,6 +412,9 @@ void nested_optionals_compile_to_their_limit(test::context_t *context)
         {"an alias", "t :: ", "int\n\nmain :: function() int {\n    x := t{}\n    return 0\n}\n", 32, 1},
         {"a field", "s :: struct { f ", "int }\n\nmain :: function() int {\n    v := s{}\n    return 0\n}\n", 31, 1},
         {"a payload", "e :: enum { c(f ", "int), d }\n\nmain :: function() int {\n    v := e.d\n    return 0\n}\n", 31, 1},
+        {"a parameter's result", "take :: function(p ", "int or e) int {\n    return 0\n}\n\ne :: enum { bad }\n\nmain :: function() int {\n    return 0\n}\n", 31, 1},
+        {"a field's result", "s :: struct { f ", "int or e }\n\ne :: enum { bad }\n\nmain :: function() int {\n    v := s{}\n    return 0\n}\n", 30, 1},
+        {"a payload's result", "p :: enum { c(f ", "int or e), d }\n\ne :: enum { bad }\n\nmain :: function() int {\n    v := p.d\n    return 0\n}\n", 30, 1},
     };
     compiler_t *compiler = create_compiler({.allocator = context->allocator});
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);

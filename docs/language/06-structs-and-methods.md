@@ -112,6 +112,7 @@ main :: function() int {
 | Integers, floats | `0`, `0.0` |
 | `bool`, `string` | `false`, `""` |
 | `?T` | `none` ([08](08-optionals-and-results.md#optionals)) |
+| `T or E` | `ok` of `T{}`, each success value at its type's default ([08](08-optionals-and-results.md#results)) |
 | `[]T`, `[K: V]` | Empty ([09](09-arrays-and-maps.md)) |
 | `[N]T` | `N` elements, each `T{}` |
 | An enum | Its first case, each payload field at its type's default ([07](07-enums-and-match.md)) |

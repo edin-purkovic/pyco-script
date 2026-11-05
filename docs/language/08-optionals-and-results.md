@@ -95,6 +95,44 @@ main :: function() (int, int, int) {
 # expect: 42, -11, -10
 ```
 
+A result's text form names its case: `ok(...)` around the success values, or `failed(...)` around the error
+([10](10-strings.md#the-text-form-of-a-value)).
+
+```pyco
+parse_error :: enum { empty, bad_digit(position int) }
+
+digit :: function(code int, position int) int or parse_error {
+    if code == 0 {
+        fail parse_error.empty
+    }
+    if code < '0' || code > '9' {
+        fail parse_error.bad_digit(position)
+    }
+    return code - '0'
+}
+
+main :: function() (int or parse_error, int or parse_error, int or parse_error) {
+    return digit('7', 0), digit('x', 1), digit(0, 2)
+}
+# expect: ok(7), failed(parse_error.bad_digit(1)), failed(parse_error.empty)
+```
+
+```pyco
+parse_error :: enum { empty }
+
+split :: function(code int) (int, int) or parse_error {
+    if code < 0 {
+        fail parse_error.empty
+    }
+    return code / 10, code % 10
+}
+
+main :: function() (int, int) or parse_error {
+    return split(42)
+}
+# expect: ok(4, 2)
+```
+
 ```pyco
 problem :: enum { negative }
 

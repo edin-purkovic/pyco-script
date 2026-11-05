@@ -2112,26 +2112,65 @@ namespace pyco_script
             return _row(checker, target).kind == symbol_kind_t::enum_case ? _row(checker, target).target : target;
         }
 
-        // The record a field holds by value, a struct or an enum with payloads, or 0 (06: `[]T` and `[K: V]` hold
-        // theirs elsewhere; an optional holds its value's, 005/04 R1; `[N]T` joins in stage 06).
-        static symbol_t _held_record(_checker_t *checker, symbol_t field)
+        // An edge of containment by value: a record's field, and a record it holds.
+        struct _containment_edge_t
+        {
+            symbol_t field;
+            symbol_t held;
+        };
+
+        // Whether a symbol is a record, a struct or an enum with payloads (005/03 R1).
+        static bool _is_record(_checker_t *checker, uint32_t index)
+        {
+            const symbol_row_t &row = core::at(&checker->model->symbols, index);
+            const type_table_t *types = &checker->model->types;
+            return row.kind == symbol_kind_t::structure || (row.kind == symbol_kind_t::enumeration && is_enumeration(types, row.type) && has_payloads(types, row.type));
+        }
+
+        // The records a field holds by value, each an edge from it: a struct or an enum with payloads (06: `[]T` and
+        // `[K: V]` hold theirs elsewhere; `[N]T` joins in stage 06), through an optional's value and a result's success
+        // values and error (005/04 R1), by a stack of the types still to open (K3). False when it is refused.
+        static bool _held_records(_checker_t *checker, symbol_t field, core::array_t<type_t> *pending, core::array_t<_containment_edge_t> *edges)
         {
             const symbol_row_t &row = _row(checker, field);
             const type_table_t *types = &checker->model->types;
-            type_t held = representation(types, row.type); // a distinct struct holds its base
             if (row.flags & SYMBOL_ERRONEOUS)
             {
-                return {0};
+                return true;
             }
-            while (is_optional(types, held))
+            core::clear(pending);
+            bool kept = core::push(pending, row.type);
+            while (kept && pending->count > 0)
             {
-                held = representation(types, optional_value(types, held));
+                type_t held = representation(types, pending->data[--pending->count]); // a distinct struct holds its base
+                if (is_optional(types, held))
+                {
+                    kept = core::push(pending, optional_value(types, held));
+                }
+                else if (is_result(types, held))
+                {
+                    type_t success = result_success(types, held);
+                    kept = core::push(pending, result_error(types, held));
+                    if (kind_of(types, success) != type_kind_t::results)
+                    {
+                        kept = kept && core::push(pending, success);
+                        continue;
+                    }
+                    for (uint32_t index = result_count(types, success); index > 0 && kept; index--)
+                    {
+                        kept = core::push(pending, result_at(types, success, index - 1));
+                    }
+                }
+                else if (is_structure(types, held))
+                {
+                    kept = core::push(edges, _containment_edge_t{.field = field, .held = _structure_of(checker, held)});
+                }
+                else if (is_enumeration(types, held) && has_payloads(types, held))
+                {
+                    kept = core::push(edges, _containment_edge_t{.field = field, .held = {enumeration_symbol(types, held)}});
+                }
             }
-            if (is_structure(types, held))
-            {
-                return _structure_of(checker, held);
-            }
-            return is_enumeration(types, held) && has_payloads(types, held) ? symbol_t{enumeration_symbol(types, held)} : symbol_t{0};
+            return kept;
         }
 
         // A type's layout as a field holds it: a scalar's, an earlier record's, or an optional's around its value's
@@ -2146,6 +2185,37 @@ namespace pyco_script
             {
                 bytecode::layout_t value = _type_layout(checker, optional_value(types, held), layouts);
                 return value.alignment == 0 ? value : bytecode::lay_out_optional(bytecode::lay_out({.data = &value, .count = 1}, nullptr), nullptr);
+            }
+            if (is_result(types, held))
+            {
+                // An enum with payloads of two cases (005/04 R5), `ok` its success values as a struct and `failed` its
+                // error, so two levels deeper than what it holds, as an enum is (R17).
+                type_t success = result_success(types, held);
+                bool several = kind_of(types, success) == type_kind_t::results;
+                uint32_t count = several ? result_count(types, success) : 1;
+                core::array_t<bytecode::layout_t> values = {.allocator = checker->allocator};
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    bytecode::layout_t value = _type_layout(checker, several ? result_at(types, success, index) : success, layouts);
+                    if (value.alignment == 0 || !core::push(&values, value))
+                    {
+                        if (value.alignment != 0)
+                        {
+                            _refused(checker);
+                        }
+                        core::destroy(&values);
+                        return {.size = 0, .alignment = 0};
+                    }
+                }
+                bytecode::layout_t error = _type_layout(checker, result_error(types, held), layouts);
+                bytecode::layout_t laid = error;
+                if (error.alignment != 0)
+                {
+                    const bytecode::layout_t payloads[2] = {bytecode::lay_out({.data = values.data, .count = values.count}, nullptr), bytecode::lay_out({.data = &error, .count = 1}, nullptr)};
+                    laid = bytecode::lay_out_enumeration({.data = payloads, .count = 2}, nullptr);
+                }
+                core::destroy(&values);
+                return laid;
             }
             if (is_structure(types, held))
             {
@@ -2203,26 +2273,33 @@ namespace pyco_script
             return laid_out;
         }
 
+        // A record's edges of containment, its fields' held records in field order (`_held_records`), from `first` on.
+        struct _edges_t
+        {
+            const _containment_edge_t *edges;
+            const uint32_t *first; // a record's first edge, and the next record's after its last
+        };
+
         // A finished component of containment by value: E0603 once when it holds a cycle (R1), at its first field in
         // program order that is on it, labelled at each other struct's first such field, each member then in error with
         // its fields; else its one struct laid out, and E9918 when it nests past the limit (R21), or E9915 when its
-        // size reaches it (R12), its holders quiet. `stacked` marks Tarjan's stack, whose marks a field of a member
-        // reaches only on the component itself, since any other record it holds is finished: so a field is tested in
+        // size reaches it (R12), its holders quiet. `stacked` marks Tarjan's stack, whose marks an edge of a member
+        // reaches only on the component itself, since any other record it holds is finished: so an edge is tested in
         // constant time, and a cycle of n structs costs n, not n squared (005/04-1's R13 case found the scan).
-        static void _finish_structures(_checker_t *checker, core::view_t<symbol_t> component, const core::array_t<bool> *stacked, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
+        static void _finish_structures(_checker_t *checker, core::view_t<symbol_t> component, const _edges_t &edges, const core::array_t<bool> *stacked, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
         {
             bool cycle = component.count > 1;
             symbol_t first = {UINT32_MAX};
             for (uint32_t member = 0; member < component.count; member++)
             {
-                uint32_t from = 0;
-                uint32_t count = _record_fields(checker, component.data[member], &from);
-                for (uint32_t field = from; field < from + count; field++)
+                uint32_t record = component.data[member]._value;
+                for (uint32_t edge = edges.first[record]; edge < edges.first[record + 1]; edge++)
                 {
-                    symbol_t held = _held_record(checker, {field});
-                    bool inside = held._value != 0 && stacked->data[held._value];
-                    cycle = cycle || (inside && held._value == component.data[member]._value);
-                    first = inside && field < first._value ? symbol_t{field} : first;
+                    symbol_t held = edges.edges[edge].held;
+                    symbol_t field = edges.edges[edge].field;
+                    bool inside = stacked->data[held._value];
+                    cycle = cycle || (inside && held._value == record);
+                    first = inside && field._value < first._value ? field : first;
                 }
             }
             if (!cycle)
@@ -2250,15 +2327,11 @@ namespace pyco_script
             for (uint32_t member = 0; member < component.count; member++)
             {
                 symbol_t structure = component.data[member];
-                uint32_t from = 0;
-                uint32_t count = _record_fields(checker, structure, &from);
-                for (uint32_t field = from; field < from + count && structure._value != reported_owner._value; field++)
+                for (uint32_t edge = edges.first[structure._value]; edge < edges.first[structure._value + 1] && structure._value != reported_owner._value; edge++)
                 {
-                    symbol_t held = _held_record(checker, {field});
-                    bool inside = held._value != 0 && stacked->data[held._value];
-                    if (inside)
+                    if (stacked->data[edges.edges[edge].held._value])
                     {
-                        const symbol_row_t &labelled = _row(checker, {field});
+                        const symbol_row_t &labelled = _row(checker, edges.edges[edge].field);
                         _context_t at = _context(checker, labelled.file);
                         diagnostics::label(checker->diagnostics, _range(at, _field_type_node(checker, at, labelled.node)), core::text("in the cycle"));
                         break;
@@ -2293,9 +2366,10 @@ namespace pyco_script
 
         // E0603, E9915 and E9918 (06, 005/01 R1, R12 and R21): Tarjan's algorithm over the records, the structs and the
         // enums with payloads (005/03 R1), a record reaching each record a field holds by value, an enum's fields its
-        // payloads', on explicit stacks (K3), so it is linear in the fields however deep the nesting. A component is
-        // finished after every one it reaches, so each record is laid out after the records it holds, and an enum
-        // counts as a level of depth (E9918).
+        // payloads', through optionals and results (005/04 R1), on explicit stacks (K3), so it is linear in the fields
+        // however deep the nesting: each record's edges are found once, before the walk. A component is finished after
+        // every one it reaches, so each record is laid out after the records it holds, and an enum counts as a level of
+        // depth (E9918).
         static void _check_containment(_checker_t *checker, uint32_t collected)
         {
             core::array_t<uint32_t> order = {.allocator = checker->allocator}; // Tarjan's index, from 1
@@ -2305,13 +2379,29 @@ namespace pyco_script
             core::array_t<_containment_frame_t> frames = {.allocator = checker->allocator};
             core::array_t<bytecode::layout_t> layouts = {.allocator = checker->allocator};
             core::array_t<bytecode::layout_t> fields = {.allocator = checker->allocator};
-            bool kept = core::resize(&order, collected) && core::resize(&low, collected) && core::resize(&stacked, collected) && core::resize(&layouts, collected);
+            core::array_t<uint32_t> first_edge = {.allocator = checker->allocator};
+            core::array_t<_containment_edge_t> held_edges = {.allocator = checker->allocator};
+            core::array_t<type_t> pending = {.allocator = checker->allocator};
+            bool kept = core::resize(&order, collected) && core::resize(&low, collected) && core::resize(&stacked, collected) && core::resize(&layouts, collected) && core::resize(&first_edge, collected + 1);
+            for (uint32_t record = checker->model->first_declared; record < collected && kept; record++)
+            {
+                first_edge.data[record] = held_edges.count;
+                uint32_t from = 0;
+                uint32_t count = _is_record(checker, record) ? _record_fields(checker, {record}, &from) : 0;
+                for (uint32_t field = from; field < from + count && kept; field++)
+                {
+                    kept = _held_records(checker, {field}, &pending, &held_edges);
+                }
+            }
+            if (kept)
+            {
+                first_edge.data[collected] = held_edges.count;
+            }
+            const _edges_t edges = {.edges = held_edges.data, .first = first_edge.data};
             uint32_t visits = 0;
             for (uint32_t start = checker->model->first_declared; start < collected && kept && !checker->refused; start++)
             {
-                const symbol_row_t &started = core::at(&checker->model->symbols, start);
-                bool record = started.kind == symbol_kind_t::structure || (started.kind == symbol_kind_t::enumeration && is_enumeration(&checker->model->types, started.type) && has_payloads(&checker->model->types, started.type));
-                if (!record || order.data[start] != 0)
+                if (!_is_record(checker, start) || order.data[start] != 0)
                 {
                     continue;
                 }
@@ -2322,15 +2412,10 @@ namespace pyco_script
                 {
                     _containment_frame_t &frame = frames.data[frames.count - 1];
                     uint32_t current = frame.structure._value;
-                    uint32_t from = 0;
-                    if (frame.next < _record_fields(checker, frame.structure, &from))
+                    if (edges.first[current] + frame.next < edges.first[current + 1])
                     {
-                        symbol_t held = _held_record(checker, {from + frame.next});
+                        symbol_t held = edges.edges[edges.first[current] + frame.next].held;
                         frame.next++;
-                        if (held._value == 0)
-                        {
-                            continue;
-                        }
                         if (order.data[held._value] == 0)
                         {
                             order.data[held._value] = low.data[held._value] = ++visits;
@@ -2356,7 +2441,7 @@ namespace pyco_script
                         kept = component.count < 2 || core::stable_sort(component, _symbol_less, nullptr, checker->allocator);
                         if (kept)
                         {
-                            _finish_structures(checker, component, &stacked, &layouts, &fields);
+                            _finish_structures(checker, component, edges, &stacked, &layouts, &fields);
                         }
                         for (uint32_t member = 0; member < component.count; member++)
                         {
@@ -2381,14 +2466,17 @@ namespace pyco_script
             core::destroy(&stack);
             core::destroy(&frames);
             core::destroy(&fields);
-            // Kept for the optional types written after containment (R17).
+            core::destroy(&first_edge);
+            core::destroy(&held_edges);
+            core::destroy(&pending);
+            // Kept for the optional and result types written after containment (R17).
             core::destroy(&checker->layouts);
             checker->layouts = layouts;
         }
 
         type_t _held_optional(_checker_t *checker, type_t optional, source::range_t range)
         {
-            if (checker->layouts.count == 0 || !is_optional(&checker->model->types, optional))
+            if (checker->layouts.count == 0 || !(is_optional(&checker->model->types, optional) || is_result(&checker->model->types, optional)))
             {
                 return optional;
             }

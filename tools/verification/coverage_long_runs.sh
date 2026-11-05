@@ -83,7 +83,9 @@ for target in $TARGETS; do
     for k in $(seq 1 $PROCESSES); do
         out=$W/${target}_$k.log
         base=$W/${target}_$k
-        if grep -q '1 cases, [0-9]* checks, 0 failed' $base.stdout && ! grep -q 'stop reason' $base.lldb && [ -f $base.corpus ]; then
+        # lldb_verdict.sh's rule on the split files (AQ118): the summary, nothing stopped, and the exit of status 0 lldb
+        # printed, so an exit past the summary, a leak report's, is a finding too.
+        if grep -q '1 cases, [0-9]* checks, 0 failed' $base.stdout && ! grep -q 'stop reason' $base.lldb && grep -q 'exited with status = 0 ' $base.lldb && [ -f $base.corpus ]; then
             corpora="$corpora,$W/${target}_$k.corpus"
             verdict="ended"
         elif ! cat $base.stdout $base.stderr $base.lldb | grep -q -E 'ended after|stop reason|passed its|fuzz failure'; then

@@ -57,6 +57,83 @@ namespace pyco_script
             }
         }
 
+        static void _specifier(_disassembly_t *disassembly, const text_format_t &format);
+
+        static const char *const _TEXT_KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct"};
+
+        // A text name, or its place as numbers when it passes the names (an unverified program's).
+        static void _text_name(_disassembly_t *disassembly, uint32_t first, uint32_t length)
+        {
+            if (uint64_t{first} + length <= text_names_size(disassembly->program))
+            {
+                _text(disassembly, text_name(disassembly->program, first, length));
+                return;
+            }
+            _text(disassembly, core::text("name "));
+            _unsigned(disassembly, first);
+            _text(disassembly, core::text("+"));
+            _unsigned(disassembly, length);
+        }
+
+        // A `text` write's format (plans/005-data 05 R27), decoded: its form's index, kind and name or type, then its
+        // specifier as 10 writes one, after a `:`, when it has one; an index past the program's as a number alone.
+        static void _text_format(_disassembly_t *disassembly, uint32_t index)
+        {
+            const program_t *program = disassembly->program;
+            _text(disassembly, core::text("text "));
+            if (index >= text_format_count(program))
+            {
+                _text(disassembly, core::text("format "));
+                _unsigned(disassembly, index);
+                return;
+            }
+            const text_format_t &format = text_format_at(program, index);
+            _text(disassembly, core::text("#"));
+            _unsigned(disassembly, format.form);
+            if (format.form < text_form_count(program))
+            {
+                const text_form_t &form = text_form(program, format.form);
+                uint32_t kind = static_cast<uint32_t>(form.kind);
+                _text(disassembly, core::text(" "));
+                _text(disassembly, kind < PYCO_SCRIPT_COUNT_OF(_TEXT_KINDS) ? core::text(_TEXT_KINDS[kind]) : core::text("?"));
+                if (form.name_length != 0)
+                {
+                    _text(disassembly, core::text(" "));
+                    _text_name(disassembly, form.name_first, form.name_length);
+                }
+                if (form.kind == text_kind_t::scalar || form.kind == text_kind_t::enumeration)
+                {
+                    _text(disassembly, core::text(" "));
+                    _text(disassembly, form.operand < TYPE_COUNT ? type_name(static_cast<type_t>(form.operand)) : core::text("?"));
+                }
+            }
+            _specifier(disassembly, format);
+        }
+
+        // A format's specifier as 10 writes one, after ` :`, when it has one (R27).
+        static void _specifier(_disassembly_t *disassembly, const text_format_t &format)
+        {
+            core::format_specifier_t specifier = text_specifier(format);
+            if (!specifier.zero_pad && specifier.width == 0 && !specifier.has_precision && specifier.letter == core::specifier_letter_t::none)
+            {
+                return;
+            }
+            static const char *const LETTERS[] = {"", "x", "b", "e"};
+            _text(disassembly, core::text(" :"));
+            _text(disassembly, core::text(specifier.zero_pad ? "0" : ""));
+            if (specifier.width != 0)
+            {
+                _unsigned(disassembly, specifier.width);
+            }
+            if (specifier.has_precision)
+            {
+                _text(disassembly, core::text("."));
+                _unsigned(disassembly, specifier.precision);
+            }
+            uint32_t letter = static_cast<uint32_t>(specifier.letter);
+            _text(disassembly, core::text(letter < 4 ? LETTERS[letter] : "?"));
+        }
+
         static void _type_and_value(_disassembly_t *disassembly, type_t type, uint64_t bits)
         {
             _text(disassembly, type_name(type));
@@ -347,6 +424,35 @@ namespace pyco_script
                 }
                 return;
             }
+            case format_t::string_call:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                if (built_in_of(instruction) == built_in_t::text)
+                {
+                    _text_format(disassembly, text_format_of(instruction));
+                    return;
+                }
+                {
+                    // 10's methods by name, and the second string's register where the built-in reads one.
+                    static const char *const NAMES[] = {"text", "contains", "starts_with", "ends_with", "find", "trim"};
+                    uint32_t built_in = static_cast<uint32_t>(built_in_of(instruction));
+                    if (built_in >= PYCO_SCRIPT_COUNT_OF(NAMES))
+                    {
+                        _text(disassembly, core::text("built-in "));
+                        _unsigned(disassembly, built_in);
+                        return;
+                    }
+                    _text(disassembly, core::text(NAMES[built_in]));
+                    if (built_in_of(instruction) != built_in_t::trim)
+                    {
+                        _text(disassembly, core::text(" "));
+                        _register(disassembly, built_in_third(instruction));
+                    }
+                }
+                return;
             case format_t::string_slice:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
@@ -356,6 +462,12 @@ namespace pyco_script
                 _register(disassembly, slice_first(instruction));
                 _text(disassembly, core::text(slice_inclusive(instruction) ? " ..= " : " ..< "));
                 _register(disassembly, slice_last(instruction));
+                return;
+            case format_t::trap_message:
+                _text(disassembly, core::text(" "));
+                _text(disassembly, instruction.a < TRAP_COUNT ? trap_name(static_cast<trap_t>(instruction.a)) : core::text("?"));
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
                 return;
             case format_t::trap:
                 _text(disassembly, core::text(" "));
@@ -640,6 +752,78 @@ namespace pyco_script
                     }
                 }
                 _text(disassembly, core::text("\"\n"));
+            }
+            // The text forms and the formats (plans/005-data 05 R25, R27): `text form 2: struct point, record 1: x form
+            // 0, name form 1`, an enumeration's cases by their values, `level, int32: low 0, high 5`, a distinct type's
+            // base `form 3`, and `format 3: form 0 :05x`.
+            const program_t *program = disassembly->program;
+            for (uint32_t index = 0; index < text_form_count(program); index++)
+            {
+                const text_form_t &form = text_form(program, index);
+                uint32_t kind = static_cast<uint32_t>(form.kind);
+                _text(disassembly, core::text("text form "));
+                _unsigned(disassembly, index);
+                _text(disassembly, core::text(": "));
+                if (kind < PYCO_SCRIPT_COUNT_OF(_TEXT_KINDS))
+                {
+                    _text(disassembly, core::text(_TEXT_KINDS[kind]));
+                }
+                else
+                {
+                    _text(disassembly, core::text("kind "));
+                    _unsigned(disassembly, kind);
+                }
+                if (form.name_length != 0)
+                {
+                    _text(disassembly, core::text(" "));
+                    _text_name(disassembly, form.name_first, form.name_length);
+                }
+                bool typed = form.kind == text_kind_t::scalar || form.kind == text_kind_t::enumeration;
+                _text(disassembly, core::text(", "));
+                if (typed && form.operand < TYPE_COUNT)
+                {
+                    _text(disassembly, type_name(static_cast<type_t>(form.operand)));
+                }
+                else
+                {
+                    _text(disassembly, typed ? core::text("type ") : form.kind == text_kind_t::distinct ? core::text("form ") : core::text("record "));
+                    _unsigned(disassembly, form.operand);
+                }
+                for (uint32_t child = 0; child < form.child_count; child++)
+                {
+                    _text(disassembly, core::text(child == 0 ? ": " : ", "));
+                    if (uint64_t{form.first_child} + child >= text_child_count(program))
+                    {
+                        _text(disassembly, core::text("child "));
+                        _unsigned(disassembly, uint64_t{form.first_child} + child);
+                        continue;
+                    }
+                    const text_child_t &row = text_child(program, form.first_child + child);
+                    if (row.name_length != 0)
+                    {
+                        _text_name(disassembly, row.name_first, row.name_length);
+                        _text(disassembly, core::text(" "));
+                    }
+                    if (form.kind == text_kind_t::enumeration)
+                    {
+                        uint64_t bits = uint64_t{row.value_high} << 32 | row.value_low;
+                        _value(disassembly, form.operand < TYPE_COUNT ? static_cast<type_t>(form.operand) : type_t::uint64, bits);
+                        continue;
+                    }
+                    _text(disassembly, core::text("form "));
+                    _unsigned(disassembly, row.form);
+                }
+                _text(disassembly, core::text("\n"));
+            }
+            for (uint32_t index = 0; index < text_format_count(program); index++)
+            {
+                const text_format_t &format = text_format_at(program, index);
+                _text(disassembly, core::text("format "));
+                _unsigned(disassembly, index);
+                _text(disassembly, core::text(": form "));
+                _unsigned(disassembly, format.form);
+                _specifier(disassembly, format);
+                _text(disassembly, core::text("\n"));
             }
         }
 

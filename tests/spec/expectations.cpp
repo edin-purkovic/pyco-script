@@ -84,8 +84,9 @@ namespace pyco_script
         // 005/02-2, 16's E1601 and E1602; from 005/03-1, 07's codes for enums without payloads, `match` and `is`, and
         // E9919 (E0709 and E0711, which only a payload gives, are 03-2's); from 005/04-1, 08's E0801 to E0807 (E0808,
         // which a result's `try` gives too, is 04-2's); from 005/04-2, E0712 for alternatives (R15); from 005/05-1,
-        // 10's E1001 and E1006 and the limit E9920 (R17, R18), E1002 to E1004 being 05-2's and E1005 06's (R8); from
-        // 005/05-1b, E1802 (R24), which only a constant's slice reaches while a compile-time call is unsupported.
+        // 10's E1001 and E1006 and the limit E9920 (R17, R18), E1005 being 06's (R8); from 005/05-1b, E1802 (R24),
+        // which only a constant's slice reaches while a compile-time call is unsupported; from 005/05-2, 10's E1002 and
+        // E1003 and the limit E9921 (R7, R26), E1004 waiting for a function's value (M4's function_values).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -163,6 +164,9 @@ namespace pyco_script
             case code_t::e1006:
             case code_t::e1802:
             case code_t::e9920:
+            case code_t::e1002:
+            case code_t::e1003:
+            case code_t::e9921:
                 return true;
             default:
                 return false;
@@ -385,10 +389,19 @@ namespace pyco_script
                 }
             }
             bool started = kept;
-            vm::ran_t ran = kept ? vm::run(&machine, &compiled->bytecode, entry, {.data = arguments.data, .count = arguments.count}, raw.data) : vm::ran_t::returned;
+            // N16: the run's strings from a capped tracker of its own, which the run, its areas released, leaves empty.
+            core::tracking_allocator_t run = {.parent = compiled->allocator, .limit_bytes = differential::RUN_BYTES_MOST};
+            vm::ran_t ran = kept ? vm::run(&machine, &compiled->bytecode, entry, {.data = arguments.data, .count = arguments.count}, raw.data, core::allocator_of(&run)) : vm::ran_t::returned;
             kept = kept && !(ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory);
             compiled->vm_trap = ran == vm::ran_t::trapped ? machine.trap : bytecode::trap_t::none;
             compiled->vm_range = machine.trap_range;
+            // Its message, copied out before the context's next run frees it (005/05 R28).
+            compiled->vm_has_message = ran == vm::ran_t::trapped && machine.has_message;
+            kept = kept && (!compiled->vm_has_message || core::resize(&compiled->vm_message, machine.message_length));
+            if (kept && compiled->vm_has_message && machine.message_length > 0)
+            {
+                memcpy(compiled->vm_message.data, machine.message, machine.message_length);
+            }
             // The results as the interpreter lists them: each declared result in order, a struct's scalars from its
             // area (the struct results' areas follow the struct parameters'), then the write-backs.
             core::clear(&compiled->vm_results);
@@ -411,6 +424,11 @@ namespace pyco_script
             {
                 vm::release_area(&machine, area_record.data[area], areas.data + area_first.data[area]);
             }
+            if (started && (core::live_count(&run) != 0 || core::error_count(&run) != 0))
+            {
+                kept = core::append(&compiled->internal, core::text("the VM's run left a string of its allocator's, or misused it"));
+            }
+            core::destroy(&run);
             core::destroy(&arguments);
             core::destroy(&raw);
             core::destroy(&areas);
@@ -477,6 +495,8 @@ namespace pyco_script
             compiled->vm_text = {.allocator = allocator};
             compiled->vm_trap = bytecode::trap_t::none;
             compiled->vm_range = {};
+            compiled->vm_message = {.allocator = allocator};
+            compiled->vm_has_message = false;
             compiled->optimized = {.allocator = allocator};
             compiled->bytecode = {};
             compiled->internal = {.bytes = {.allocator = allocator}};
@@ -895,6 +915,7 @@ namespace pyco_script
             core::destroy(&compiled->internal.bytes);
             core::destroy(&compiled->vm_results);
             core::destroy(&compiled->vm_text);
+            core::destroy(&compiled->vm_message);
             bytecode::destroy(&compiled->bytecode);
             interpreter::destroy(&compiled->optimized);
             interpreter::destroy(&compiled->outcome);
@@ -1017,6 +1038,19 @@ namespace pyco_script
             source::position_t position = source::position(&compiled->registry, compiled->vm_range.start);
             uint32_t file = position.file < compiled->example_files.count ? compiled->example_files.data[position.file] : UINT32_MAX;
             *met = file == expected.file && position.line == _line_in(specification->files.data[expected.file].text, expected.at);
+            // Its message as the tag writes it, quoted, or none when the tag has none (005/05 R28).
+            if (*met && (expected.message.length > 0) != compiled->vm_has_message)
+            {
+                *met = false;
+            }
+            else if (*met && compiled->vm_has_message)
+            {
+                core::string_builder_t written = {.bytes = {.allocator = compiled->allocator}};
+                bool kept = _append_quoted(&written, {.data = compiled->vm_message.data, .count = compiled->vm_message.count}, uint64_t{compiled->vm_message.count});
+                *met = kept && core::equal(core::view(&written), expected.message);
+                core::destroy(&written.bytes);
+                return kept;
+            }
             return true;
         }
 

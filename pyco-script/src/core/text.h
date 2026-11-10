@@ -71,6 +71,24 @@ namespace pyco_script
         [[nodiscard]] bool append_byte(string_builder_t *builder, char byte);
         [[nodiscard]] bool append_repeated(string_builder_t *builder, char byte, uint32_t count); // `count` copies of `byte`
         [[nodiscard]] bool append_code_point(string_builder_t *builder, uint32_t code_point);     // a scalar value, else false
+        // A string's bytes as its quoted literal holds them, the quotes not written (10 "The text form of a value", the
+        // README's expectations): `\\`, `\"`, `\n`, `\t`, `\r` and `\0` escaped, any other control byte (below 0x20,
+        // and 0x7F) as `\xNN` in lower case, and every other byte as it is.
+        [[nodiscard]] bool append_escaped(string_builder_t *builder, string_view_t text);
+
+        // ---- a string's methods (10, plans/005-data 05) -------------------------------------------------------------
+        //
+        // The one routine of each, on bytes, which the VM, the evaluator and the IR interpreter all call (N11). The
+        // empty string occurs in every string (10's edges).
+
+        // The byte offset of `needle`'s first occurrence in `text`, or false: Crochemore and Perrin's two-way search,
+        // linear in the two lengths in time and constant in space, whatever the bytes, as a script's input may be any;
+        // `find` above is the compiler's own, on short texts it controls.
+        bool find_bytes(string_view_t text, string_view_t needle, uint32_t *offset);
+        // `starts_with` and `ends_with` are the ones above.
+        // `trim()`'s range of `text`: from its first byte that is no space, tab, line feed or carriage return to just
+        // past its last such; an empty range at 0 when every byte is one.
+        void trim_range(string_view_t text, uint32_t *first, uint32_t *end);
         string_view_t view(const string_builder_t *builder);
         // The text with a NUL after it, not counted, for C functions such as fprintf; 0 when the allocator refuses.
         const char *c_string(string_builder_t *builder);

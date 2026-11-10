@@ -167,7 +167,7 @@ namespace pyco_script
         vm::interrupt(&context->machine);
     }
 
-    call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count)
+    call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const allocator_t *run_allocator)
     {
         // The boundary (V8): the handle a function a host can call, an argument for each parameter of its type, and
         // room for each result and write-back. Anything else is the host's error, and nothing runs (R6). A mismatched
@@ -192,7 +192,7 @@ namespace pyco_script
         context->program = function._program;
         // The VM runs the entry in Pyco Script's float environment, and the host's is back once it returns or traps
         // (R7).
-        if (vm::run(&context->machine, &function._program->verified, function._index, {bits, argument_count}, returned) == vm::ran_t::trapped)
+        if (vm::run(&context->machine, &function._program->verified, function._index, {bits, argument_count}, returned, run_allocator) == vm::ran_t::trapped)
         {
             return call_status_t::trapped;
         }
@@ -254,6 +254,18 @@ namespace pyco_script
         return core::append(out, api::view(frame.position.file)) && core::append_byte(out, ':') && core::append_unsigned(out, frame.position.line) && core::append_byte(out, ':') && core::append_unsigned(out, frame.position.column);
     }
 
+    text_t trap_message(const context_t *context)
+    {
+        const vm::context_t &machine = context->machine;
+        bool shown = context->program && machine.trap != bytecode::trap_t::none && machine.has_message;
+        return shown ? api::text({.data = machine.message, .length = machine.message_length}) : text_t{};
+    }
+
+    bool trap_message_lost(const context_t *context)
+    {
+        return context->program && context->machine.trap != bytecode::trap_t::none && context->machine.message_lost;
+    }
+
     text_t render_trap(context_t *context)
     {
         core::clear(&context->rendered);
@@ -263,7 +275,12 @@ namespace pyco_script
         {
             trap_t frame = trap_frame(context, index);
             kept = index == 0 ? core::append(&context->rendered, api::view(frame.name)) && core::append(&context->rendered, core::text(" in ")) : core::append(&context->rendered, core::text("  called from "));
-            kept = kept && core::append(&context->rendered, api::view(frame.function)) && core::append(&context->rendered, core::text(" at ")) && _append_place(&context->rendered, frame) && core::append_byte(&context->rendered, '\n');
+            kept = kept && core::append(&context->rendered, api::view(frame.function)) && core::append(&context->rendered, core::text(" at ")) && _append_place(&context->rendered, frame);
+            if (kept && index == 0 && context->machine.has_message)
+            {
+                kept = core::append(&context->rendered, core::text(": ")) && core::append(&context->rendered, api::view(trap_message(context)));
+            }
+            kept = kept && core::append_byte(&context->rendered, '\n');
         }
         return kept ? api::text(core::view(&context->rendered)) : text_t{};
     }

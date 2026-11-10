@@ -628,14 +628,15 @@ namespace pyco_script
         {
             if (word != 0 && _text(word)->count != bytecode::STRING_PROGRAMS && --_text(word)->count == 0)
             {
-                core::free(context->allocator, _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity, 8);
+                core::free(context->run_allocator, _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity, 8);
             }
         }
 
-        // A string of the run's, `length` bytes and room for `capacity`, counted once; 0 when the allocator refused.
+        // A string of the run's, `length` bytes and room for `capacity`, counted once, of the run's allocator (W6); 0
+        // when it refused.
         static uint64_t _new_text(const context_t *context, uint32_t length, uint32_t capacity)
         {
-            auto *made = static_cast<bytecode::string_header_t *>(core::allocate(context->allocator, sizeof(bytecode::string_header_t) + capacity, 8));
+            auto *made = static_cast<bytecode::string_header_t *>(core::allocate(context->run_allocator, sizeof(bytecode::string_header_t) + capacity, 8));
             if (made == nullptr)
             {
                 return 0;
@@ -770,17 +771,59 @@ namespace pyco_script
             _zero_counted(context->program, function, memory);
         }
 
-        // `a += b` (R5): grown in place, doubling, when `a` holds its string's only count; else a new string. False
-        // past R1's bound or when the allocator refused, `a` then as it was.
-        static bool _append_text(const context_t *context, uint8_t *to, uint64_t piece)
+        // ---- a trap's message (R28) ---------------------------------------------------------------------------------
+
+        static void _free_message(context_t *context)
+        {
+            if (context->message != nullptr)
+            {
+                core::free(context->allocator, context->message, context->message_length, 1);
+            }
+            context->message = nullptr;
+            context->message_length = 0;
+            context->has_message = false;
+            context->message_lost = false;
+        }
+
+        // The retained message's bytes into the context's allocator, then the string released: after the frames' own
+        // strings are, before the run returns to its host.
+        static void _take_message(context_t *context)
+        {
+            uint64_t word = context->message_word;
+            if (word == 0 && !context->has_message)
+            {
+                return;
+            }
+            uint32_t length = _text_length(word);
+            char *copied = length == 0 ? nullptr : static_cast<char *>(core::allocate(context->allocator, length, 1));
+            if (length > 0 && copied == nullptr)
+            {
+                context->has_message = false;
+                context->message_lost = true;
+            }
+            else
+            {
+                if (length > 0)
+                {
+                    memcpy(copied, _text_bytes(word), length);
+                }
+                context->message = copied;
+                context->message_length = length;
+            }
+            _release_text(context, word);
+            context->message_word = 0;
+        }
+
+        // `a += bytes` as an append of a string does it: `piece` the string the bytes are, or 0 for bytes of no string,
+        // so the bytes move with `a`'s string when they are its own. False as an append is.
+        static bool _append_bytes(const context_t *context, uint8_t *to, const uint8_t *bytes, uint32_t piece_length, uint64_t piece)
         {
             uint64_t held = _word_at(to);
-            uint64_t length = uint64_t{_text_length(held)} + _text_length(piece);
+            uint64_t length = uint64_t{_text_length(held)} + piece_length;
             if (length > bytecode::STRING_BYTES_MAXIMUM)
             {
                 return false;
             }
-            uint32_t piece_length = _text_length(piece);
             if (piece_length == 0)
             {
                 return true;
@@ -791,7 +834,7 @@ namespace pyco_script
                 if (header->capacity < length)
                 {
                     uint32_t capacity = core::grown_capacity(header->capacity, length);
-                    void *grown = core::reallocate(context->allocator, header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity, 8);
+                    void *grown = core::reallocate(context->run_allocator, header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity, 8);
                     if (grown == nullptr)
                     {
                         return false;
@@ -799,10 +842,10 @@ namespace pyco_script
                     header = static_cast<bytecode::string_header_t *>(grown);
                     header->capacity = capacity;
                     // `text += text`: the piece was the string itself, moved with it.
-                    piece = piece == held ? reinterpret_cast<uintptr_t>(header) : piece;
+                    bytes = piece != 0 && piece == held ? reinterpret_cast<uint8_t *>(header + 1) : bytes;
                     _set_word(to, reinterpret_cast<uintptr_t>(header));
                 }
-                memcpy(reinterpret_cast<uint8_t *>(header + 1) + header->length, _text_bytes(piece), piece_length);
+                memcpy(reinterpret_cast<uint8_t *>(header + 1) + header->length, bytes, piece_length);
                 header->length = static_cast<uint32_t>(length);
                 return true;
             }
@@ -815,10 +858,84 @@ namespace pyco_script
             {
                 memcpy(_text_bytes(made), _text_bytes(held), _text_length(held));
             }
-            memcpy(_text_bytes(made) + _text_length(held), _text_bytes(piece), piece_length);
+            memcpy(_text_bytes(made) + _text_length(held), bytes, piece_length);
             _release_text(context, held);
             _set_word(to, made);
             return true;
+        }
+
+        // `a += b` (R5): grown in place, doubling, when `a` holds its string's only count; else a new string. False
+        // past R1's bound or when the allocator refused, `a` then as it was.
+        static bool _append_text(const context_t *context, uint8_t *to, uint64_t piece)
+        {
+            uint32_t piece_length = _text_length(piece);
+            return _append_bytes(context, to, piece_length == 0 ? nullptr : _text_bytes(piece), piece_length, piece);
+        }
+
+        static bytecode::trap_t _slice_text(const context_t *context, uint8_t *to, uint64_t from, int32_t first, int32_t last, bool inclusive);
+
+        // A string's bytes, as core's routines take them.
+        static core::string_view_t _text_view(uint64_t word)
+        {
+            return {.data = word == 0 ? nullptr : reinterpret_cast<const char *>(_text_bytes(word)), .length = _text_length(word)};
+        }
+
+        // A `string_call` (R6, R27): its built-in. `text` writes b's text form by its format on the context's
+        // allocator, held to what a's string has room for below R1's bound, then appends it; past the bound, or
+        // refused, it traps with `out_of_memory`, a's string as it was. A search writes a's bool; `find` writes a's
+        // `?int32` whole, its value at 0 and its presence after it, its padding zero, as the verifier holds a's record;
+        // `trim` writes a's string whole, as a slice does.
+        static bytecode::trap_t _call_built_in(const context_t *context, uint32_t second, uint64_t *registers, uint8_t a, uint8_t b)
+        {
+            bytecode::built_in_t built_in = static_cast<bytecode::built_in_t>(second & 0xFF);
+            uint8_t c = static_cast<uint8_t>(second >> 8);
+            switch (built_in)
+            {
+            case bytecode::built_in_t::text:
+            {
+                uint8_t *to = reinterpret_cast<uint8_t *>(registers[a]);
+                core::string_builder_t written = {.bytes = {.allocator = context->run_allocator}};
+                uint64_t room = bytecode::STRING_BYTES_MAXIMUM - _text_length(_word_at(to));
+                bytecode::text_written_t made = bytecode::append_text(&written, context->program, second >> 8, registers[b], room);
+                bool appended = made == bytecode::text_written_t::written && _append_bytes(context, to, reinterpret_cast<const uint8_t *>(written.bytes.data), written.bytes.count, 0);
+                core::destroy(&written);
+                return appended ? bytecode::trap_t::none : bytecode::trap_t::out_of_memory;
+            }
+            case bytecode::built_in_t::contains:
+            case bytecode::built_in_t::starts_with:
+            case bytecode::built_in_t::ends_with:
+            {
+                core::string_view_t text = _text_view(_word_at(reinterpret_cast<const uint8_t *>(registers[b])));
+                core::string_view_t sought = _text_view(_word_at(reinterpret_cast<const uint8_t *>(registers[c])));
+                uint32_t offset = 0;
+                bool holds = built_in == bytecode::built_in_t::contains ? core::find_bytes(text, sought, &offset) : built_in == bytecode::built_in_t::starts_with ? core::starts_with(text, sought) : core::ends_with(text, sought);
+                registers[a] = holds ? 1 : 0;
+                return bytecode::trap_t::none;
+            }
+            case bytecode::built_in_t::find:
+            {
+                uint32_t offset = 0;
+                bool found = core::find_bytes(_text_view(_word_at(reinterpret_cast<const uint8_t *>(registers[b]))), _text_view(_word_at(reinterpret_cast<const uint8_t *>(registers[c]))), &offset);
+                uint64_t presence = 0;
+                bytecode::layout_t optional = bytecode::lay_out_optional(bytecode::scalar_layout(bytecode::type_t::int32), &presence);
+                uint8_t *to = reinterpret_cast<uint8_t *>(registers[a]);
+                memset(to, 0, optional.size);
+                uint32_t value = found ? offset : 0;
+                memcpy(to, &value, sizeof(value));
+                to[presence] = found ? 1 : 0;
+                return bytecode::trap_t::none;
+            }
+            case bytecode::built_in_t::trim:
+            {
+                uint64_t from = _word_at(reinterpret_cast<const uint8_t *>(registers[b]));
+                uint32_t first = 0;
+                uint32_t end = 0;
+                core::trim_range(_text_view(from), &first, &end);
+                return _slice_text(context, reinterpret_cast<uint8_t *>(registers[a]), from, static_cast<int32_t>(first), static_cast<int32_t>(end), false);
+            }
+            }
+            PYCO_SCRIPT_ASSERT(false, "a built-in of the table (005/05 R27)");
+            return bytecode::trap_t::none;
         }
 
         // `a = b + c`, read before `a` is released, since either may be it. False as an append is.
@@ -1256,6 +1373,40 @@ namespace pyco_script
                 {
                     PYCO_SCRIPT_ASSERT(a < frame && ((F != format_t::memory_copy && F != format_t::memory_case) || b < frame) && (F != format_t::memory_compare || (b < frame && c < frame)), "registers inside the frame (08 R1's 5)");
                     PYCO_SCRIPT_ASSERT(F == format_t::memory_constant ? pc[1] < bytecode::memory_constant_count(net.program) : (pc[1] >> 8) < bytecode::record_count(net.program), "a record, or a struct constant, of the program's (005/01 R17)");
+                }
+                else if constexpr (F == format_t::string_pair || F == format_t::string_measure || F == format_t::string_join || F == format_t::string_compare)
+                {
+                    // a written or a reference, b a reference, and a join's or a comparison's c a reference too.
+                    bool third = F == format_t::string_join || F == format_t::string_compare;
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && (!third || c < frame), "registers inside the frame (08 R1's 5)");
+                    PYCO_SCRIPT_ASSERT(registers[b] != 0 && (!third || registers[c] != 0) && ((F != format_t::string_pair && F != format_t::string_join) || registers[a] != 0), "a reference a string's address (005/05 R6)");
+                }
+                else if constexpr (F == format_t::string_at)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && c < frame, "registers inside the frame (08 R1's 5)");
+                    PYCO_SCRIPT_ASSERT(registers[b] != 0, "a reference a string's address (005/05 R6)");
+                    PYCO_SCRIPT_ASSERT(bytecode::is_canonical(bytecode::type_t::int32, registers[c]), "an offset an int32 (005/05 R6)");
+                }
+                else if constexpr (F == format_t::trap_message)
+                {
+                    PYCO_SCRIPT_ASSERT(b < frame && registers[b] != 0, "a message's reference inside the frame (005/05 R28)");
+                    PYCO_SCRIPT_ASSERT(a < bytecode::TRAP_COUNT && (bytecode::opcode_info(opcode_t::trap_message).traps & bytecode::trap_bit(static_cast<bytecode::trap_t>(a))) != 0, "a trap of the row's (08 R1's 10)");
+                }
+                else if constexpr (F == format_t::string_call)
+                {
+                    // The built-in's: `text` a format of the program's above its byte, the others their third register.
+                    bool text = (pc[1] & 0xFFu) == static_cast<uint32_t>(bytecode::built_in_t::text);
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && (text || (pc[1] >> 8 & 0xFFu) < frame), "registers inside the frame (005/05 R6)");
+                    PYCO_SCRIPT_ASSERT((pc[1] & 0xFFu) < bytecode::BUILT_IN_COUNT && (!text || (pc[1] >> 8) < bytecode::text_format_count(net.program)), "a built-in and a format of the program's (005/05 R27)");
+                }
+                else if constexpr (F == format_t::string_slice)
+                {
+                    // The second word: the first offset's register, the last's above it, then 1 for `..=`.
+                    uint32_t first = pc[1] & 0xFFu;
+                    uint32_t last = (pc[1] >> 8) & 0xFFu;
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && first < frame && last < frame, "registers inside the frame (08 R1's 5)");
+                    PYCO_SCRIPT_ASSERT(registers[a] != 0 && registers[b] != 0, "a reference a string's address (005/05 R6)");
+                    PYCO_SCRIPT_ASSERT(bytecode::is_canonical(bytecode::type_t::int32, registers[first]) && bytecode::is_canonical(bytecode::type_t::int32, registers[last]), "an offset an int32 (005/05 R6)");
                 }
                 else
                 {
@@ -1758,6 +1909,28 @@ namespace pyco_script
         PYCO_SCRIPT_VM_NEXT();                                                                                                                    \
     }
 
+#define PYCO_SCRIPT_VM_BODY_trap_message(format, page, result, operands, evaluation, kind, other)                                                  \
+    {                                                                                                                                             \
+        _check<format_t::trap_message, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
+        context->message_word = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                                \
+        _retain_text(context->message_word);                                                                                                      \
+        context->has_message = true;                                                                                                              \
+        trap = static_cast<bytecode::trap_t>(_a(word));                                                                                           \
+        goto _trapped;                                                                                                                            \
+    }
+
+#define PYCO_SCRIPT_VM_BODY_string_call(format, page, result, operands, evaluation, kind, other)                                                   \
+    {                                                                                                                                             \
+        _check<format_t::string_call, page_t::extended, type_class_t::none>(net, pc, registers);                                                  \
+        trap = _call_built_in(context, pc[1], registers, _a(word), _b(word));                                                                     \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                                                          \
+        {                                                                                                                                         \
+            goto _trapped;                                                                                                                        \
+        }                                                                                                                                         \
+        pc += _WORDS<format_t::string_call, page_t::extended>;                                                                                    \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                    \
+    }
+
         // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
         static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
         {
@@ -1841,7 +2014,7 @@ namespace pyco_script
                 goto _budget_trapped;
             }
             uint32_t index = pc[1];
-            bytecode::function_t callee = bytecode::function(program, index);
+            const bytecode::callee_t &callee = bytecode::callee(context->program, index);
             uint32_t base = frame->base + _a(word);
             bool held = _hold_registers(context, uint64_t(base) + callee.frame_size, base + _b(word)) && _hold_frames(context);
             // Either may have moved its stack: no pointer into one outlives a call, so `frame` and `registers` are
@@ -1853,20 +2026,36 @@ namespace pyco_script
                 goto _trapped;
             }
             PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
-            frame_t made = {.function = index, .base = base, .call = pc, .constants = callee.constants.data, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
-            if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
+            // A function of no frame memory, so of no counted slot, takes none and its return gives none back: its
+            // record's `chunk` and `used` are never read, so a call pays what M3's did (AQ137).
+            if (callee.memory_size == 0) [[likely]]
             {
-                trap = bytecode::trap_t::out_of_memory;
-                goto _trapped;
+                PYCO_SCRIPT_ASSERT(callee.counted_count == 0, "a counted slot is frame memory's (R19)");
+                frame = &context->frames[context->frame_count++];
+                frame->function = index;
+                frame->base = base;
+                frame->call = pc;
+                frame->constants = callee.constants;
+                frame->memory = nullptr;
+                frame->counted = 0;
             }
-            _zero_counted(context->program, callee, made.memory);
-            frame = &context->frames[context->frame_count++];
-            *frame = made;
+            else
+            {
+                frame_t made = {.function = index, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
+                if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
+                {
+                    trap = bytecode::trap_t::out_of_memory;
+                    goto _trapped;
+                }
+                _zero_counted(context->program, bytecode::function(program, index), made.memory);
+                frame = &context->frames[context->frame_count++];
+                *frame = made;
+            }
             context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
             registers = context->registers + base;
-            _poison(registers, callee.parameters.count, callee.frame_size);
+            _poison(registers, callee.parameter_count, callee.frame_size);
             _watch(&net, program, index);
-            pc = callee.code.data;
+            pc = callee.code;
             constants = frame->constants;
             PYCO_SCRIPT_VM_NEXT();
         }
@@ -1879,11 +2068,16 @@ namespace pyco_script
             _check<format_t::return_values, page_t::primary, type_class_t::none>(net, pc, registers);
             uint32_t first = _a(word);
             uint32_t count = _b(word);
-            if (frame->counted != 0)
+            // A frame of no memory took none, and every call it made gave back what that call took, so the memory
+            // stack stands as it did at its call (AQ137).
+            if (frame->memory != nullptr) [[unlikely]]
             {
-                _release_counted(context, bytecode::function(program, frame->function), frame->memory);
+                if (frame->counted != 0)
+                {
+                    _release_counted(context, bytecode::function(program, frame->function), frame->memory);
+                }
+                _release_memory(context, frame);
             }
-            _release_memory(context, frame);
             if (context->frame_count == 1)
             {
                 for (uint32_t slot = 0; slot < count; slot++)
@@ -1941,7 +2135,8 @@ namespace pyco_script
             bool found = bytecode::debug_range(program, frame->function, offset, &context->trap_range);
             PYCO_SCRIPT_ASSERT(found || !bytecode::has_debug(program), "a trapping instruction's range (08 R1's 12)");
             context->steps = steps;
-            // Every frame's strings released, the records kept for the host to read (005/05 R11).
+            // Every frame's strings released, the records kept for the host to read (005/05 R11), then the message
+            // copied out (R28).
             for (uint32_t standing = 0; standing < context->frame_count; standing++)
             {
                 const frame_t &held = context->frames[standing];
@@ -1950,6 +2145,7 @@ namespace pyco_script
                     _release_counted(context, bytecode::function(program, held.function), held.memory);
                 }
             }
+            _take_message(context);
             return ran_t::trapped;
         }
         }
@@ -1985,6 +2181,7 @@ namespace pyco_script
             uint32_t frames = (capacity + bytecode::FRAME_REGISTERS_MAXIMUM - 1) / bytecode::FRAME_REGISTERS_MAXIMUM;
             frames = frames > limit ? limit : frames;
             *context = {.allocator = options.allocator,
+                        .run_allocator = options.allocator,
                         .recursion_limit = limit,
                         .step_budget = options.step_budget,
                         .relocate_at_every_call = options.relocate_at_every_call,
@@ -2038,6 +2235,7 @@ namespace pyco_script
 
         void destroy(context_t *context)
         {
+            _free_message(context);
             _free_chunks(context);
             core::free(context->allocator, context->chunks, sizeof(memory_chunk_t) * context->chunk_capacity, alignof(memory_chunk_t));
             core::free(context->allocator, context->registers, size_t(context->register_capacity) * sizeof(uint64_t), alignof(uint64_t));
@@ -2056,7 +2254,7 @@ namespace pyco_script
             return ran_t::trapped;
         }
 
-        ran_t run(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results)
+        ran_t run(context_t *context, const bytecode::verified_program_t *verified, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator)
         {
             const bytecode::program_t *program = bytecode::program(verified);
             PYCO_SCRIPT_ASSERT(function < bytecode::function_count(program), "a function of the program (V8: the API checks it)");
@@ -2068,6 +2266,9 @@ namespace pyco_script
                                    "an argument canonical for its parameter, or a struct's address aligned to 8 (V8: the API checks it)");
             }
             context->program = verified;
+            context->run_allocator = run_allocator != nullptr ? run_allocator : context->allocator;
+            _free_message(context);
+            context->message_word = 0;
             context->trap = bytecode::trap_t::none;
             context->trap_function = function;
             context->trap_offset = 0;

@@ -590,7 +590,7 @@ main :: function() int {
     health := 10
     assert(health > 0, "health must stay positive, is {health}")
     health -= 15
-    assert(health > 0, "health must stay positive, is {health}")   # expect trap assertion_failed
+    assert(health > 0, "health must stay positive, is {health}")   # expect trap assertion_failed: "health must stay positive, is -5"
     return health
 }
 ```

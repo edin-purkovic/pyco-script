@@ -49,6 +49,28 @@ namespace pyco_script
     // The C library's heap, honouring every alignment up to MAXIMUM_ALIGNMENT: the allocator a null pointer means.
     const allocator_t *heap_allocator();
 
+    // A bump allocator over a host's buffer (W6), made for a call's run allocator: each block is taken from the
+    // buffer's unused end, aligned as asked, and refused once the buffer can't hold it, so the buffer's size caps what
+    // a call's strings take, and a run past it traps with out_of_memory. A free gives nothing back; a reallocation of
+    // the last block taken grows it in place while the buffer holds it. reset() frees every block at once, once
+    // nothing made from the arena is in use: after the call it served has returned or trapped, since a call releases
+    // every string it made, and copies a trap's message into the context's allocator. The arena is the host's to keep
+    // in place while its allocator is in use, since the allocator points at it; one thread at a time, as any.
+    struct arena_t
+    {
+        allocator_t allocator;
+        uint8_t *buffer;
+        size_t capacity; // the cap: the buffer's size in bytes
+        size_t used;     // the bytes taken since the last reset, alignment's padding included
+        size_t last;     // the offset of the last block taken, which a reallocation grows in place; SIZE_MAX none
+    };
+
+    // An arena over `capacity` bytes at `buffer`, which the host keeps alive and unchanged while the arena is used.
+    void initialize(arena_t *arena, void *buffer, size_t capacity);
+    // The allocator to pass to `call` (or any other place that takes one), valid while the arena stays in place.
+    const allocator_t *allocator_of(arena_t *arena);
+    void reset(arena_t *arena);
+
     // ---- text and values ----------------------------------------------------------------------------------------
 
     // Bytes held by whoever gives them, Pyco Script's text in UTF-8, with no terminator needed: a path, a file's text,
@@ -276,7 +298,11 @@ namespace pyco_script
     // `results`, in Pyco Script's float environment whatever the thread's, which is the host's again when it returns or
     // traps. The entry counts one level and one step. [[nodiscard]]: a trap, among them budget_exhausted and
     // out_of_memory, or a mismatch is seen only here.
-    [[nodiscard]] call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count);
+    //
+    // `run_allocator` (W6), 0 the context's, gives every string the call makes, and gets each back by the time the call
+    // returns or traps, so a host may reset an arena (arena_t) after each call instead. The context's stacks and its
+    // frames' memory stay the context's allocator's, as does a trap's message.
+    [[nodiscard]] call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const allocator_t *run_allocator = nullptr);
 
     enum class trap_kind_t : uint32_t
     {
@@ -317,8 +343,14 @@ namespace pyco_script
     // name are the trap's on every frame.
     uint32_t trap_frame_count(const context_t *context);
     trap_t trap_frame(const context_t *context, uint32_t index); // all zero at an index past trap_frame_count
-    // The last trap as text, a line for it and one for each frame it was called from, as
-    // "division_by_zero in inner at main.pyco:3:13" and "  called from main at main.pyco:7:12". The context's until its
-    // next call; empty when it did not trap, or when the allocator refused.
+    // The last trap's message (docs/language/04 `assert`, 08 `must`): the bytes its `assert` or `must` made, copied
+    // into the context's allocator before the call returned, so a reset of the call's allocator leaves it whole; valid
+    // until the context's next call or its destruction. Empty when the trap carries none, and when its copy was
+    // refused, which trap_message_lost then says; the trap is the same either way.
+    text_t trap_message(const context_t *context);
+    bool trap_message_lost(const context_t *context);
+    // The last trap as text, a line for it and one for each frame it was called from, as "division_by_zero in inner at
+    // main.pyco:3:13" and "  called from main at main.pyco:7:12", the first line ending in ": " and its message when it
+    // carries one. The context's until its next call; empty when it did not trap, or when the allocator refused.
     text_t render_trap(context_t *context);
 } // namespace pyco_script

@@ -46,11 +46,28 @@ struct hand_constant_t
     pyco_script::core::view_t<const uint8_t> bytes;
 };
 
+// A text form and a format of a hand-built program (plans/005-data 05 R25, R27), added after its constants.
+struct hand_text_form_t
+{
+    pyco_script::bytecode::text_kind_t kind;
+    pyco_script::core::string_view_t name;
+    uint32_t operand;
+    pyco_script::core::view_t<const pyco_script::bytecode::text_child_input_t> children;
+};
+
+struct hand_text_format_t
+{
+    uint32_t form;
+    pyco_script::core::format_specifier_t specifier;
+};
+
 struct hand_memory_t
 {
     pyco_script::core::view_t<const hand_record_t> records;
     pyco_script::core::view_t<const hand_constant_t> constants;
     pyco_script::core::view_t<const pyco_script::core::string_view_t> strings; // the program's strings (005/05 R1)
+    pyco_script::core::view_t<const hand_text_form_t> text_forms;               // its text forms and formats (R25, R27)
+    pyco_script::core::view_t<const hand_text_format_t> text_formats;
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -76,6 +93,16 @@ extern const hand_function_t SELF_SOME_FUNCTIONS[1]; // `some` made from its own
 // (12, 195, 233, 2, false, 0, 7); and `drain`, which copies its `&` string into its own slot and gives its length.
 extern const hand_memory_t STRING_MEMORY;
 extern const hand_function_t STRING_FUNCTIONS[2];
+// The text program of programs.cpp (plans/005-data 05 R25, R27): a struct holding a string, an enum with payloads, an
+// optional, a payload-less enum's form and a distinct type's, a format of each, and `main`, which appends each one's
+// text form to a string by `string_call` and returns whether it is the text TEXT_EXPECTED and its length.
+extern const hand_memory_t TEXT_MEMORY;
+extern const hand_function_t TEXT_FUNCTIONS[1];
+extern const char TEXT_EXPECTED[];
+// plans/005-data 05 R28: a function that traps with assertion_failed and the message MESSAGE_EXPECTED, over
+// TEXT_MEMORY; then the same trapping with division_by_zero, and one naming an int32 register for its message.
+extern const hand_function_t MESSAGE_FUNCTIONS[3];
+extern const char MESSAGE_EXPECTED[];
 // build_hand() unverified, for a program malformed on purpose, which its case says.
 bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr);
 // The program's disassembly is `expected`, printed when it is not.
@@ -107,6 +134,8 @@ void the_block_is_bounded(pyco_script::test::context_t *context);
 // disassembler_tests.cpp: goldens of hand-built programs.
 void the_disassembly_shows_every_format(pyco_script::test::context_t *context);
 void the_disassembly_shows_records_and_slots(pyco_script::test::context_t *context);
+void the_disassembly_shows_text_forms_and_formats(pyco_script::test::context_t *context);
+void the_disassembly_shows_a_trap_message(pyco_script::test::context_t *context);
 void the_disassembly_shows_a_malformed_program_by_number(pyco_script::test::context_t *context);
 
 // evaluator_tests.cpp: hand-built programs run.

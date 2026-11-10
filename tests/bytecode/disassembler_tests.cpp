@@ -187,6 +187,114 @@ function 0 main () -> (uint32, int64, bool, int32, uint32), frame 11, memory 104
     bytecode::destroy(&enumerated);
 }
 
+void the_disassembly_shows_a_trap_message(test::context_t *context)
+{
+    // A trap's message (programs.cpp's message program, plans/005-data 05 R28): the row's trap by name and its string
+    // slot's reference, after the text program's memory, which the_disassembly_shows_text_forms_and_formats holds.
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, MESSAGE_FUNCTIONS, 1, false, &program, &TEXT_MEMORY));
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_REQUIRE(context, bytecode::disassemble(&program, nullptr, &out));
+    static const char EXPECTED[] = R"text(
+function 0 fails () -> (), frame 1, memory 8, counted slots 0 to 0
+  slot 0: memory, record 0 at 0
+     0  address_of r0, [frame + 0]
+     2  copy_constant r0, struct constant 4
+     4  trap_message assertion_failed, r0
+)text";
+    core::string_view_t written = core::view(&out);
+    size_t length = sizeof(EXPECTED) - 1;
+    bool ends = written.length >= length && memcmp(written.data + written.length - length, EXPECTED, length) == 0;
+    if (!ends)
+    {
+        printf("the message program: the disassembly is:\n%.*s", static_cast<int>(written.length), written.data);
+    }
+    PYCO_SCRIPT_CHECK(context, ends);
+    core::destroy(&out);
+    bytecode::destroy(&program);
+}
+
+void the_disassembly_shows_text_forms_and_formats(test::context_t *context)
+{
+    // The text program (programs.cpp, plans/005-data 05 R25, R27): its text forms, each kind's operand and children,
+    // its formats with their specifiers, each `string_call`'s format decoded, and 10's methods by name (05-2).
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, TEXT_FUNCTIONS, 1, false, &program, &TEXT_MEMORY));
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, &program, R"text(record 0: string
+record 1: int32, record 0
+record 2: float64
+record 3:
+record 4: enum of record 2, record 3
+record 5: int32
+record 6: kind 2, record 5
+struct constant 0: record 1, 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+struct constant 1: record 4, 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 40
+struct constant 2: record 6, 05 00 00 00 01 00 00 00
+struct constant 3: record 0, 01 00 00 00 00 00 00 00
+struct constant 4: record 0, 02 00 00 00 00 00 00 00
+string 0: "a\"b"
+string 1: "point { .x = 7, .name = \"a\\\"b\" }shape.circle(2.5)5000fflevel.highmeters(2.5)"
+string 2: " \x09ab c\x0a"
+text form 0: scalar, int32
+text form 1: string, record 0
+text form 2: struct point, record 1: x form 0, name form 1
+text form 3: scalar, float64
+text form 4: payload, record 2: form 3
+text form 5: payload, record 3
+text form 6: cases shape, record 4: circle form 4, dot form 5
+text form 7: optional, record 6: form 0
+text form 8: enum level, int32: low 0, high 5
+text form 9: distinct meters, form 3
+format 0: form 2
+format 1: form 6
+format 2: form 7
+format 3: form 0 :05x
+format 4: form 8
+format 5: form 9
+function 0 main () -> (bool, int32, bool, bool, bool, int32, uint8, int32), frame 17, memory 64, counted slots 0 to 2
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 1 at 8
+  slot 2: memory, record 0 at 24
+  slot 3: memory, record 4 at 32
+  slot 4: memory, record 6 at 48
+  slot 5: memory, record 6 at 56
+  constant 0: 0x4004000000000000
+     0  address_of r0, [frame + 0]
+     2  address_of r1, [frame + 8]
+     4  address_of r2, [frame + 24]
+     6  address_of r3, [frame + 32]
+     8  address_of r4, [frame + 48]
+    10  zero r0, record 0
+    12  copy_constant r1, struct constant 0
+    14  copy_constant r2, struct constant 3
+    16  copy_constant r3, struct constant 1
+    18  copy_constant r4, struct constant 2
+    20  string_call r0, r1, text #2 struct point
+    22  string_call r0, r3, text #6 cases shape
+    24  string_call r0, r4, text #7 optional
+    26  load_immediate r5, int32 255
+    28  string_call r0, r5, text #0 scalar int32 :05x
+    30  load_immediate r6, int32 5
+    32  string_call r0, r6, text #8 enum level int32
+    34  load_constant r7, float64 constant 0 (2.5)
+    36  string_call r0, r7, text #9 distinct meters
+    38  equal_records r8, r0, r2, record 0
+    40  string_length r9, r0
+    41  copy_constant r2, struct constant 4
+    43  address_of r16, [frame + 56]
+    45  string_call r10, r0, contains r2
+    47  string_call r11, r0, starts_with r0
+    49  string_call r12, r2, ends_with r2
+    51  string_call r16, r0, find r0
+    53  load_frame r13, int32 [frame + 56]
+    55  load_frame r14, uint8 [frame + 60]
+    57  string_call r2, r2, trim
+    59  string_length r15, r2
+    60  return_values r8, 8
+)text", "the text program"));
+    bytecode::destroy(&program);
+}
+
 // ---- a malformed program's fallbacks (AQ68) -----------------------------------------------------------------------
 
 template <typename T>

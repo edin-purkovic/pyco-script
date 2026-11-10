@@ -622,22 +622,7 @@ void the_evaluator_refuses_malformed_code(test::context_t *context)
     uint32_t free_code = bytecode::page_count(bytecode::page_t::primary);
     if (free_code < 256)
     {
-        bytecode::builder_t builder = {.allocator = context->allocator,
-                                       .debug = false,
-                                       .function_words_maximum = 0,
-                                       .program_bytes_maximum = 0,
-                                       .functions = {.allocator = context->allocator},
-                                       .types = {.allocator = context->allocator},
-                                       .modes = {.allocator = context->allocator},
-                                       .constants = {.allocator = context->allocator},
-                                       .code = {.allocator = context->allocator},
-                                       .table_directory = {.allocator = context->allocator},
-                                       .tables = {.allocator = context->allocator},
-                                       .names = {.allocator = context->allocator},
-                                       .entries = {.allocator = context->allocator},
-                                       .callable = {.allocator = context->allocator},
-                                       ._pool = {.allocator = context->allocator},
-                                       ._open = false};
+        bytecode::builder_t builder = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
         PYCO_SCRIPT_CHECK(context, bytecode::begin_function(&builder, core::text("unknown"), {}, {}, {}, {}, 0, true) == bytecode::built_t::kept);
         PYCO_SCRIPT_CHECK(context, bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept && bytecode::emit(&builder, _op(opcode_t::step, 0, 0, 0), {}) == bytecode::built_t::kept);
         builder.code.data[builder.code.count - 1] = free_code;

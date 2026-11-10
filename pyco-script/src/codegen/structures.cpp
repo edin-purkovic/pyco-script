@@ -167,6 +167,104 @@ namespace pyco_script
             }
         }
 
+        // A text type's form as bytecode holds it: its kind, its operand (a scalar's type, a record, or a distinct
+        // type's base's form), its name and its children, each child's form one made before it.
+        static bytecode::text_kind_t _text_kind(ir::text_kind_t kind)
+        {
+            return static_cast<bytecode::text_kind_t>(static_cast<uint32_t>(kind));
+        }
+
+        bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form)
+        {
+            const ir::program_t *ir = state->ir;
+            if (state->text_forms.data[text] != _NONE)
+            {
+                *form = state->text_forms.data[text];
+                return true;
+            }
+            // The type and every type it names without a form yet, each made once all its children's are.
+            core::clear(&state->text_stack);
+            if (!core::push(&state->text_stack, text))
+            {
+                return false;
+            }
+            while (state->text_stack.count > 0)
+            {
+                uint32_t top = state->text_stack.data[state->text_stack.count - 1];
+                if (state->text_forms.data[top] != _NONE)
+                {
+                    state->text_stack.count--;
+                    continue;
+                }
+                const ir::text_type_t &row = ir::text_type(ir, top);
+                bool pending = false;
+                bool distinct = row.kind == ir::text_kind_t::distinct;
+                if (distinct && state->text_forms.data[row.base] == _NONE)
+                {
+                    pending = true;
+                    if (!core::push(&state->text_stack, row.base))
+                    {
+                        return false;
+                    }
+                }
+                for (uint32_t child = 0; child < row.child_count && row.kind != ir::text_kind_t::enumeration; child++)
+                {
+                    uint32_t named = ir::text_child(ir, row, child).text_type;
+                    if (state->text_forms.data[named] == _NONE)
+                    {
+                        pending = true;
+                        if (!core::push(&state->text_stack, named))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                if (pending)
+                {
+                    continue;
+                }
+                uint32_t operand = 0;
+                switch (row.kind)
+                {
+                case ir::text_kind_t::scalar:
+                case ir::text_kind_t::enumeration:
+                    operand = static_cast<uint32_t>(type_of(row.type));
+                    break;
+                case ir::text_kind_t::distinct:
+                    operand = state->text_forms.data[row.base];
+                    break;
+                default:
+                    if (!_record_of(state, row.type, &operand))
+                    {
+                        return false;
+                    }
+                    break;
+                }
+                core::clear(&state->text_children);
+                for (uint32_t child = 0; child < row.child_count; child++)
+                {
+                    const ir::text_child_t &held = ir::text_child(ir, row, child);
+                    bytecode::text_child_input_t made = {.name = ir::text_name(ir, held.name_first, held.name_length), .form = 0, .value = held.value};
+                    made.form = row.kind == ir::text_kind_t::enumeration ? 0 : state->text_forms.data[held.text_type];
+                    if (!core::push(&state->text_children, made))
+                    {
+                        return false;
+                    }
+                }
+                uint32_t added = 0;
+                bytecode::built_t built = bytecode::add_text_form(state->builder, _text_kind(row.kind), ir::text_name(ir, row.name_first, row.name_length), operand, {.data = state->text_children.data, .count = state->text_children.count}, &added);
+                if (built != bytecode::built_t::kept)
+                {
+                    state->records_past = built == bytecode::built_t::limited;
+                    return false;
+                }
+                state->text_forms.data[top] = added;
+                state->text_stack.count--;
+            }
+            *form = state->text_forms.data[text];
+            return true;
+        }
+
         bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index)
         {
             if (state->constant_indices.data[constant] != _NONE)

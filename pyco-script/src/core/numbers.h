@@ -118,6 +118,51 @@ namespace pyco_script
             bool zero_pad;
         };
 
+        // A format specifier, the text after an interpolation's `:` (10 "Format specifiers"):
+        // `[0][width][.precision][x|b|e]`, each part optional, so an empty one asks for nothing. The checker reads it
+        // once to fix its meaning and the IR's builder reads it again from the same text, so nothing reads one at run
+        // time (005/05 R7). Each part's place is kept for E1003, which names the part that does not suit the value:
+        // the `0` and the width run from 0 to `padding_end`, the `.precision` to `precision_end`, the letter to the
+        // end.
+        // A width or a precision is at most FORMAT_FIELD_MAXIMUM (E9921, AQ139); one past it is read as one more, for
+        // the checker to report, so a piece an interpolation writes is never longer than that and its natural form.
+        enum class specifier_letter_t : uint32_t
+        {
+            none = 0,
+            hexadecimal, // `x`
+            binary,      // `b`
+            scientific,  // `e`
+        };
+
+        struct format_specifier_t
+        {
+            bool zero_pad;
+            bool has_width;
+            bool has_precision;
+            specifier_letter_t letter;
+            uint32_t width;
+            uint32_t precision;
+            uint32_t padding_end;
+            uint32_t precision_end;
+        };
+
+        constexpr uint32_t FORMAT_FIELD_MAXIMUM = 65535;
+
+        enum class specifier_error_t : uint32_t
+        {
+            none = 0,
+            unknown,     // not of the form (E1002)
+            python_form, // of the form but for a last `f` or `d`, Python's spelling (`.2f`): E1002, its fix the rest
+        };
+
+        specifier_error_t parse_format_specifier(string_view_t text, format_specifier_t *specifier);
+
+        // What a specifier asks of a value it suits, the checker having held it to the value's type (E1003): an
+        // integer's base, width and padding; a float's form, precision, width and padding. The one reading the three
+        // writers of the text form share (005/05 R25).
+        integer_format_t integer_format(const format_specifier_t &specifier);
+        float_format_t float_format(const format_specifier_t &specifier);
+
         [[nodiscard]] bool append_float(string_builder_t *builder, float64_t value, const float_format_t &format = {});
         [[nodiscard]] bool append_float(string_builder_t *builder, float32_t value, const float_format_t &format = {});
         [[nodiscard]] bool append_integer(string_builder_t *builder, int64_t value, const integer_format_t &format = {});

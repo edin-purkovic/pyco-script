@@ -150,12 +150,12 @@ namespace pyco_script
                 bytecode::format_t format = bytecode::opcode_info(instruction.opcode).format;
                 bool control = format == bytecode::format_t::jump || format == bytecode::format_t::branch_registers || format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_short ||
                                format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless || format == bytecode::format_t::switch_table || format == bytecode::format_t::return_values ||
-                               format == bytecode::format_t::trap;
+                               format == bytecode::format_t::trap || format == bytecode::format_t::trap_message;
                 if (control && at + length < words)
                 {
                     leader[at + length] = 1;
                 }
-                if (format != bytecode::format_t::switch_table && format != bytecode::format_t::return_values && format != bytecode::format_t::trap && control)
+                if (format != bytecode::format_t::switch_table && format != bytecode::format_t::return_values && format != bytecode::format_t::trap && format != bytecode::format_t::trap_message && control)
                 {
                     int64_t target = bytecode::target_of(at, length, instruction.word);
                     if (target < 0 || target >= words || instruction_at[target] == _NONE)
@@ -296,7 +296,8 @@ namespace pyco_script
                     {
                         successors[successor_count++] = static_cast<uint32_t>(bytecode::target_of(last_at, length, last.word));
                     }
-                    if (format != bytecode::format_t::jump && format != bytecode::format_t::switch_table && format != bytecode::format_t::return_values && format != bytecode::format_t::trap && last_at + length < words)
+                    if (format != bytecode::format_t::jump && format != bytecode::format_t::switch_table && format != bytecode::format_t::return_values && format != bytecode::format_t::trap && format != bytecode::format_t::trap_message &&
+                        last_at + length < words)
                     {
                         successors[successor_count++] = last_at + length;
                     }

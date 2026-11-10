@@ -40,6 +40,16 @@ namespace pyco_script
                                    _trap(difference, static_cast<uint32_t>(bytecode->trap), bytecode->range, bytecode->function));
                 return false;
             }
+            // A trap's message (005/05 R28), byte for byte.
+            bool messages = ir->has_message == bytecode->has_message && ir->message.bytes.count == bytecode->message.count &&
+                            (bytecode->message.count == 0 || memcmp(ir->message.bytes.data, bytecode->message.data, bytecode->message.count) == 0);
+            if (!messages)
+            {
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the traps' messages differ: the IR's \"")) && core::append(difference, core::view(&ir->message)) &&
+                                   core::append(difference, core::text("\", bytecode's \"")) && core::append(difference, {.data = reinterpret_cast<const char *>(bytecode->message.data), .length = bytecode->message.count}) &&
+                                   core::append(difference, core::text("\"")));
+                return false;
+            }
             if (ir->trap == ir::trap_t::none)
             {
                 // The IR's results in its declared order, a struct's scalars inline, against bytecode's: its scalar
@@ -112,6 +122,16 @@ namespace pyco_script
                 bytecode::trap_t vm_trap = trapped ? context->trap : bytecode::trap_t::none;
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the evaluator's run ends ")) && _vm_trap(difference, static_cast<uint32_t>(bytecode->trap), bytecode->range, bytecode->function, bytecode->offset) &&
                                    core::append(difference, core::text(", the VM's ")) && _vm_trap(difference, static_cast<uint32_t>(vm_trap), context->trap_range, context->trap_function, context->trap_offset));
+                return false;
+            }
+            // A trap's message (005/05 R28): the VM's copied out, byte for byte, and present as the evaluator's is.
+            bool messages = !trapped || (context->has_message == bytecode->has_message && context->message_length == bytecode->message.count &&
+                                         (bytecode->message.count == 0 || memcmp(context->message, bytecode->message.data, bytecode->message.count) == 0));
+            if (!messages)
+            {
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the traps' messages differ: the evaluator's \"")) &&
+                                   core::append(difference, {.data = reinterpret_cast<const char *>(bytecode->message.data), .length = bytecode->message.count}) && core::append(difference, core::text("\", the VM's \"")) &&
+                                   core::append(difference, {.data = context->message, .length = context->message_length}) && core::append(difference, core::text("\"")));
                 return false;
             }
             if (!trapped)
@@ -319,7 +339,10 @@ namespace pyco_script
                     compared = compared_t::refused;
                     break;
                 }
-                vm::ran_t ran = vm::run(&context, program, entry, {.data = passed.data, .count = passed.count}, results.data);
+                // N16: the run's strings from a tracker of its own, capped, so an input holds no more than
+                // RUN_BYTES_MOST and leaves none.
+                core::tracking_allocator_t run = {.parent = allocator, .limit_bytes = RUN_BYTES_MOST};
+                vm::ran_t ran = vm::run(&context, program, entry, {.data = passed.data, .count = passed.count}, results.data, core::allocator_of(&run));
                 if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory)
                 {
                     compared = compared_t::refused;
@@ -366,6 +389,12 @@ namespace pyco_script
                     vm::release_area(&context, area_record.data[area], areas.data + area_first.data[area]);
                 }
                 vm::destroy(&context);
+                if (compared != compared_t::refused && (core::live_count(&run) != 0 || core::error_count(&run) != 0))
+                {
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run left a string of its allocator's, or misused it")) && core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                    compared = compared_t::different;
+                }
+                core::destroy(&run);
             }
             core::destroy(&results);
             core::destroy(&passed);

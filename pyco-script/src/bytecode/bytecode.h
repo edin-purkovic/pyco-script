@@ -187,6 +187,12 @@ namespace pyco_script
             string_at,      // extended: a written, of the row's type; b a reference read; c an int32 read, the low byte
             string_slice,   // extended: a a mutable reference, b a reference, read; the second word the first offset's
                             // register, the last's above it, then 1 above that for `..=`
+            // The built-in call (plans/005-data 05 R6, R27): the second word's low byte the built-in, and the rest as
+            // that built-in reads it: `text` a format's index above it.
+            string_call, // extended: as its built-in says (built_in_info)
+            // A trap with a message (plans/005-data 05 R28): `a` the trap_t raised, `b` a reference to the string slot
+            // its failing path made, read.
+            trap_message, // extended: a the trap, b a reference read
         };
 
         enum class page_t : uint8_t
@@ -315,6 +321,50 @@ namespace pyco_script
             return (instruction.word >> 16) != 0;
         }
 
+        // The built-in functions a `string_call` row calls (plans/005-data 05 R6, R27), its second word's low byte,
+        // each reading the rest of the word as its own and every bit it does not read zero:
+        //
+        //   text         a: a mutable reference to a string, appended to; b: its form's value; above: a format's index
+        //   contains     a: a bool written; b and c: references to strings, c the second word's second byte
+        //   starts_with  as `contains`
+        //   ends_with    as `contains`
+        //   find         a: a mutable reference to a `?int32`, written whole; b and c as `contains`'
+        //   trim         a: a mutable reference to a string, written whole; b: a reference to a string
+        enum class built_in_t : uint8_t
+        {
+            text = 0,
+            contains,
+            starts_with,
+            ends_with,
+            find,
+            trim,
+        };
+
+        constexpr uint32_t BUILT_IN_COUNT = 6;
+
+        constexpr built_in_t built_in_of(const instruction_t &instruction)
+        {
+            return static_cast<built_in_t>(instruction.word & 0xFF);
+        }
+
+        // Whether a built-in writes a value into `a`: the three that answer whether one string holds another.
+        constexpr bool built_in_writes(built_in_t built_in)
+        {
+            return built_in == built_in_t::contains || built_in == built_in_t::starts_with || built_in == built_in_t::ends_with;
+        }
+
+        // A built-in's third register, `c`: the second word's second byte, for those that read two strings.
+        constexpr uint8_t built_in_third(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word >> 8);
+        }
+
+        // A `text` row's format: the second word's upper 24 bits.
+        constexpr uint32_t text_format_of(const instruction_t &instruction)
+        {
+            return instruction.word >> 8;
+        }
+
         // How many words an instruction of `opcode` takes: 1, or 2 with a second word.
         uint32_t instruction_words(opcode_t opcode);
         // Writes the instruction's words into `out`, which has room for 2, and gives how many it wrote.
@@ -417,6 +467,12 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFF, .second_is_c = true, .second_is_d = false};
             case format_t::string_slice:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0x1FFFF, .second_is_c = false, .second_is_d = false};
+            case format_t::string_call:
+                // Every bit a field's, as its built-in reads them; the verifier holds the bits that built-in leaves
+                // zero.
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::trap_message:
+                return {.a = true, .b = true, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
             }
             return {};
         }
@@ -574,14 +630,95 @@ namespace pyco_script
             core::view_t<const uint8_t> bytes;
         };
 
+        // ---- text forms (plans/005-data 05 R25, R27) ----------------------------------------------------------------
+
+        // A text form says how to write a value of one type as text (10 "The text form of a value"): what its record
+        // can't tell, the names, a distinct type's and an enum's, and a payload-less enum's cases; the value itself is
+        // walked by its verified record. It is part of the program's meaning, kept without debug info. Forms are in
+        // containment order, as records are: a child's form and a distinct type's base come before it. By kind, its
+        // `operand`, its name and its children:
+        //
+        //   scalar       a scalar type below TYPE_COUNT           no name     none
+        //   string       a string's record                       no name     none
+        //   structure    a struct's record                       its name    a field each, in order: its name, its form
+        //   enumeration  an integer type, its tag's              its name    a case each: its name and its value's bits
+        //   cases        an enum with payloads' record           its name    a case each: its name, a `payload` form
+        //   payload      a case's payload's struct record        no name     a field each: its form, no name
+        //   optional     an optional's record                    no name     one: its value's form
+        //   result       a result's record, `ok` then `failed`   no name     two: each a `payload` form, no name
+        //   distinct     its base's form                         its name    none
+        //
+        // A name is the one 10 writes, a type of a module other than the root module's with its module's path. Every
+        // word a kind does not use is zero.
+        enum class text_kind_t : uint32_t
+        {
+            scalar = 0,
+            string,
+            structure,
+            enumeration,
+            cases,
+            payload,
+            optional,
+            result,
+            distinct,
+        };
+
+        constexpr uint32_t TEXT_KIND_COUNT = 9;
+
+        struct text_form_t
+        {
+            text_kind_t kind;
+            uint32_t name_first; // in the text names
+            uint32_t name_length;
+            uint32_t operand;
+            uint32_t first_child; // in the text children
+            uint32_t child_count;
+        };
+
+        struct text_child_t
+        {
+            uint32_t name_first;
+            uint32_t name_length;
+            uint32_t form;        // a field's or a payload's; zero for a payload-less enum's case
+            uint32_t value_low;   // a payload-less enum's case: its value's bits, canonical for the tag's type
+            uint32_t value_high;
+        };
+
+        // A format (R27): a form and a specifier (10 "Format specifiers"), interned, so a `string_call`'s `text` names
+        // both in its 24 bits. The specifier's width and precision, each at most core::FORMAT_FIELD_MAXIMUM, in
+        // `fields`, the precision above the width's 16 bits; in `flags` the padding's `0` (TEXT_ZERO_PAD), whether it
+        // has a precision (TEXT_PRECISION; without one the precision is zero) and its letter above them
+        // (core::specifier_letter_t). A width of 0 pads nothing, as none does. Its parts suit its form's kind as 10 has
+        // them: padding and a width an integer's or a float's scalar form, a precision and `e` a float's, `x` and `b`
+        // an integer's.
+        struct text_format_t
+        {
+            uint32_t form;
+            uint32_t fields;
+            uint32_t flags;
+        };
+
+        constexpr uint32_t TEXT_ZERO_PAD = 1u << 0;
+        constexpr uint32_t TEXT_PRECISION = 1u << 1;
+        constexpr uint32_t TEXT_LETTER_SHIFT = 2;
+        constexpr uint32_t TEXT_FLAGS = 0xF; // every flag bit a format has
+
+        // Forms and formats are named by 24 bits, a row's (R27): past either, E9913, as records past RECORDS_MAXIMUM.
+        constexpr uint32_t TEXT_FORMS_MAXIMUM = 1u << 24;
+
+        // A specifier as a format holds it, and back.
+        text_format_t text_format(uint32_t form, const core::format_specifier_t &specifier);
+        core::format_specifier_t text_specifier(const text_format_t &format);
+
         // ---- programs (bytecode_program.cpp) ------------------------------------------------------------------------
 
         // The sections of a program's block, in their order: the functions' records, the signatures' types, the
         // constant pools, the code, the jump tables' directory and the tables, the names, the callable functions by
         // name, the debug entries, the parameters' modes (plans/003 09 R14), the debug info's paths (R15), then the
         // records and their fields, the functions' slots, and the struct constants' directory and bytes (plans/005-data
-        // 01 R17), and the strings' directory and headers (plans/005-data 05 R1).
-        constexpr uint32_t SECTION_COUNT = 18;
+        // 01 R17), the strings' directory and headers (plans/005-data 05 R1), and the text forms, their children, their
+        // formats and their names (05 R25, R27).
+        constexpr uint32_t SECTION_COUNT = 22;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -683,6 +820,16 @@ namespace pyco_script
         // into this header's address.
         uint32_t string_count(const program_t *program);
         const string_header_t *string(const program_t *program, uint32_t index);
+        // The program's text forms, their children and names, and its formats (plans/005-data 05 R25, R27), read in
+        // place.
+        uint32_t text_form_count(const program_t *program);
+        const text_form_t &text_form(const program_t *program, uint32_t index);
+        const text_child_t &text_child(const program_t *program, uint32_t index); // a form's: its first_child plus one below its count
+        uint32_t text_child_count(const program_t *program);
+        core::string_view_t text_name(const program_t *program, uint32_t first, uint32_t length);
+        uint32_t text_names_size(const program_t *program);
+        uint32_t text_format_count(const program_t *program);
+        const text_format_t &text_format_at(const program_t *program, uint32_t index);
         // Every record of `program`, in containment order (layout.cpp): each one's layout into `layouts` (a record's
         // count) and each field's offset into `offsets` (record_fields' count), saturating, each field placed as
         // `lay_out` places it (R6). Each field's record must come before its own, which the verifier checks first.
@@ -774,10 +921,17 @@ namespace pyco_script
             core::array_t<uint8_t> memory_bytes;
             core::array_t<uint32_t> string_directory; // each string's header's offset in `strings`
             core::array_t<uint8_t> strings;           // each string's header and bytes, at a multiple of 8
+            core::array_t<text_form_t> text_forms;     // in containment order (R25)
+            core::array_t<text_child_t> text_children; // each form's, a run, in the forms' order
+            core::array_t<text_format_t> text_formats;
+            core::array_t<char> text_names; // each form's name and then its children's, in the forms' order
             core::hash_map_t<uint64_t, uint32_t> _pool;        // the open function's constants, by bits, to their index
             core::hash_map_t<uint64_t, uint32_t> _memory_pool; // the struct constants, by their bytes' and record's hash
             core::hash_map_t<uint64_t, uint32_t> _string_pool; // the strings, by their bytes' hash
+            core::hash_map_t<uint64_t, uint32_t> _format_pool; // the formats, by their words
             bool _open;
+            bool _made; // by make_builder alone, so a builder made by hand, whose containers may take the heap, is
+                        // refused at its first function (005/05 AQ134)
         };
 
         // A builder whose every container allocates from `allocator` (0 = the heap), with debug info from `registry`
@@ -811,10 +965,29 @@ namespace pyco_script
         // A string of the program's, valid UTF-8 within STRING_BYTES_MAXIMUM bytes, and its index, interned by its
         // bytes.
         [[nodiscard]] bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index);
+        // A text form's child, as add_text_form takes it: a field's or a case's name, its form, and a payload-less
+        // enum's case's value bits.
+        struct text_child_input_t
+        {
+            core::string_view_t name;
+            uint32_t form;
+            uint64_t value;
+        };
+
+        // Adds a text form (R25) of `kind`, `name`, `operand` and `children`, after every form it names, and gives its
+        // index. Limited past TEXT_FORMS_MAXIMUM.
+        [[nodiscard]] built_t add_text_form(builder_t *builder, text_kind_t kind, core::string_view_t name, uint32_t operand, core::view_t<const text_child_input_t> children, uint32_t *index);
+        // The format of `form` and `specifier` (R27), interned by both, and its index. Limited past TEXT_FORMS_MAXIMUM.
+        [[nodiscard]] built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index);
         // Ends the open function with its frame's size in registers, its memory's in bytes, and its counted slots, a
         // run of `counted_count` memory slots from `counted_first`. Limited past FRAME_REGISTERS_MAXIMUM or
         // MEMORY_BYTES_MAXIMUM.
         [[nodiscard]] built_t end_function(builder_t *builder, uint32_t frame_size, uint32_t memory_size, uint32_t counted_first = 0, uint32_t counted_count = 0);
+        // Drops the open function, or the function just ended, and everything begun for it: its name, signature, code,
+        // constants, tables, debug entries and slots, and its place among the callable, so the next function begun
+        // takes its index. A record, a struct constant or a string it added stays, interned for any function to use
+        // (005/05 AQ136: codegen's back-off to a function's unoptimized form).
+        void abandon_function(builder_t *builder);
         // Lays out the program, its block from the builder's allocator. The builder can then be destroyed. Limited when
         // the block would pass the builder's block-byte maximum.
         [[nodiscard]] built_t finish(const builder_t *builder, program_t *program);
@@ -907,9 +1080,22 @@ namespace pyco_script
         // A program `verify` accepted, held as the proof that it was (plans/003 09 R6): the only kind the VM runs. The
         // verifying `verify` below is the one function that fills `_program`, by moving an accepted block into it, so a
         // program codegen made or a loader read is verified once, and the VM's entry needs no check of its own (D5).
+        // What a call needs of its callee (AQ137), one dense record a function, which verify makes once so the VM's
+        // call reads it in one place rather than the block's sections.
+        struct callee_t
+        {
+            const uint32_t *code;
+            const uint64_t *constants;
+            uint32_t frame_size;
+            uint32_t memory_size;
+            uint32_t parameter_count;
+            uint32_t counted_count;
+        };
+
         struct verified_program_t
         {
             program_t _program;
+            callee_t *_callees; // each function's, as `function` reads it
             layout_t *_layouts; // each record's, laid out by `lay_out_records` (R6)
             uint32_t *_offsets; // each record field's, as record_fields numbers them
             // Each record's: no float and no padding anywhere in it, so `==` compares its bytes (R8). A verified
@@ -929,7 +1115,15 @@ namespace pyco_script
             const allocator_t *_allocator;
             uint32_t _record_count;
             uint32_t _field_count;
+            uint32_t _function_count;
         };
+
+        // The function at `index`'s call record, inline, since every call reads it.
+        inline const callee_t &callee(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_function_count, "a function of the program");
+            return verified->_callees[index];
+        }
 
         // Verifies `program` as `verify` does; when it is accepted, moves its block into `verified`, `program` then
         // holding nothing, and otherwise leaves `program` as it was and `verified` empty.
@@ -958,26 +1152,46 @@ namespace pyco_script
         // walks' 21 for a word, and the slots' dominance's 76 a block and 4 an edge (R18)), 8 a table's entry (its
         // edge's 4 among them) and 1 a table; for the program's records and their fields, a record's layout (16) and
         // its enum, a payload's (4, plans/005-data 03 C6), whether it is counted (1, 05 R4), and a field's offset (8);
-        // for the largest function's slots, each one's written depth and log (8); and VERIFY_SCRATCH_FIXED, 1,040 of it
-        // the walk a constant's fields take, two words a level of RECORD_DEPTH_MAXIMUM and one (R21). No function is
-        // larger than its block's code, tables and slots, and the records are the block's, so a host loading a block
-        // (D18) can give an allocator of 188 bytes a byte of the block and 1,120 more, and a refusal is `refused` (D8).
+        // for the largest function's slots, each one's written depth and log (8); for the text forms, each one's
+        // value's type (4, 05 R25); and VERIFY_SCRATCH_FIXED, 1,040 of it the walk a constant's fields take, two words
+        // a level of RECORD_DEPTH_MAXIMUM and one (R21). No function is larger than its block's code, tables and slots,
+        // and the records and the forms (24 bytes each) are the block's, so a host loading a block (D18) can give an
+        // allocator of 188 bytes a byte of the block and 1,120 more, and a refusal is `refused` (D8).
         constexpr uint64_t VERIFY_SCRATCH_PER_WORD = 751;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE_ENTRY = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_TABLE = 1;
         constexpr uint64_t VERIFY_SCRATCH_PER_RECORD = 21;
         constexpr uint64_t VERIFY_SCRATCH_PER_FIELD = 8;
         constexpr uint64_t VERIFY_SCRATCH_PER_SLOT = 8;
+        constexpr uint64_t VERIFY_SCRATCH_PER_TEXT_FORM = 4;
         constexpr uint64_t VERIFY_SCRATCH_FIXED = 1120;
 
-        constexpr uint64_t verify_scratch_bound(uint64_t words, uint64_t entries, uint64_t tables, uint64_t records = 0, uint64_t fields = 0, uint64_t slots = 0)
+        constexpr uint64_t verify_scratch_bound(uint64_t words, uint64_t entries, uint64_t tables, uint64_t records = 0, uint64_t fields = 0, uint64_t slots = 0, uint64_t text_forms = 0)
         {
             return VERIFY_SCRATCH_PER_WORD * words + VERIFY_SCRATCH_PER_TABLE_ENTRY * entries + VERIFY_SCRATCH_PER_TABLE * tables + VERIFY_SCRATCH_PER_RECORD * records + VERIFY_SCRATCH_PER_FIELD * fields +
-                   VERIFY_SCRATCH_PER_SLOT * slots + VERIFY_SCRATCH_FIXED;
+                   VERIFY_SCRATCH_PER_SLOT * slots + VERIFY_SCRATCH_PER_TEXT_FORM * text_forms + VERIFY_SCRATCH_FIXED;
         }
         uint32_t rule_count();
         core::string_view_t rule_name(rule_t rule); // as rules.inc names it: "record_frame"
         core::string_view_t rule_text(rule_t rule); // what a program it rejects does
+
+        // ---- the text writer (text_writer.cpp) ----------------------------------------------------------------------
+
+        enum class text_written_t : uint8_t
+        {
+            written = 0,
+            too_long, // past the limit, with `out` as it was
+            refused,  // the allocator refused, with `out` as it was
+        };
+
+        // The library's writer of a value's text form (10, plans/005-data 05 R25, R27), one of the three R25 compares:
+        // appends to `out` the value of format `format`'s form, by that format's specifier, walking its record by the
+        // verified program's layouts and the form's names. `value` is a register's bits for a scalar's or an
+        // enumeration's form, and otherwise the address of the record's bytes, as a reference holds it; a string's word
+        // there points at its header, as the VM holds one. The text is held to `limit` bytes after each piece, a name,
+        // a scalar or 64 KiB of a string, so it passes the limit by at most one piece, on a walk of its own bounded by
+        // RECORD_DEPTH_MAXIMUM, never allocated. A tag of no case is written as its integer.
+        [[nodiscard]] text_written_t append_text(core::string_builder_t *out, const verified_program_t *verified, uint32_t format, uint64_t value, uint64_t limit);
 
         // ---- the disassembler (disassembler.cpp) --------------------------------------------------------------------
 

@@ -51,6 +51,12 @@ main :: function() int {
 
 ```pyco-bytes
 main :: function() int {
+    return r"one\x0Dtwo".length()    # expect error E0103 at column 17
+}
+```
+
+```pyco-bytes
+main :: function() int {
     return 1 \x0C   # expect error E0105 at column 14
 }
 ```
@@ -300,7 +306,17 @@ line ending stands for itself; a raw tab is allowed.
   reported at the opening quote. An unknown escape such as `\d` is an error (E0113). An escape of a value it can't
   have (`\x80` to `\xFF`, a surrogate `\u{D800}` to `\u{DFFF}`, anything above `\u{10FFFF}`, or a malformed `\u{}`)
   is an error (E0114).
-- Raw strings and multi-line strings are not in this version of the language.
+- **Raw strings.** `r"C:\data\maps"` and `r#"{"name": "ana"}"#` hold their text as written, between the quotes: no
+  escape and no interpolation, so `\`, `{` and `}` are text, and so is `"` inside a fence of one `#` or more. A raw
+  string closes at a quote followed by as many `#` as its opening; a quote followed by fewer is text. It may span lines,
+  each line ending in it one line feed, whichever form the file uses, and its indentation and a line ending right after
+  its opening quote are kept. A carriage return with no line feed after it is E0103 there too, and read as a line
+  ending. The end of the file before its close is E0112, at the `r`. `r` starts a raw string only
+  as a whole name followed at once by `"`, or by `#`s and then `"`, so `r #"` is the name `r` and a comment.
+
+```grammar
+raw_string = "r" { "#" } `"` { raw_character } `"` { "#" } .
+```
 
 The value of a string literal has the type `string`, specified in [10](10-strings.md).
 

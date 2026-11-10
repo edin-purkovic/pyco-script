@@ -121,19 +121,36 @@ namespace pyco_script
         // E9908 is the builder's, and E9909 to E9913 codegen's, each reported before the list is finished.
         kept = kept && (!clean || ir::build_program(&compiler->model, &compiler->program, &compiler->registry, &compiler->diagnostics, &compiler->ir));
         clean = clean && kept && !diagnostics::has_errors(&compiler->diagnostics) && !diagnostics::out_of_memory(&compiler->diagnostics);
-        // Each function verified as built, then optimized, its passes verifying it after each (plans/003 06).
+        // Each function verified as built, then optimized, its passes verifying it after each (plans/003 06). At the
+        // optimized level each is copied first, as built, so codegen decides every limit on that form, as at O0, and
+        // whether a program compiles never depends on the level (005/05 AQ136, D6).
         ir::verified_t held = ir::verified_t::held;
-        for (uint32_t function = 0; clean && held == ir::verified_t::held && function < compiler->ir.functions.count; function++)
+        core::array_t<ir::function_t> plain = {.allocator = allocator};
+        bool copied = options.unoptimized || !clean || core::resize(&plain, compiler->ir.functions.count);
+        uint32_t plain_count = 0;
+        for (uint32_t function = 0; clean && copied && held == ir::verified_t::held && function < compiler->ir.functions.count; function++)
         {
             held = ir::verify(&compiler->ir, function, &compiler->fault);
-            held = held == ir::verified_t::held && !options.unoptimized ? ir::optimize(&compiler->ir, function, &compiler->fault) : held;
+            if (held == ir::verified_t::held && !options.unoptimized)
+            {
+                copied = ir::copy_function(&plain.data[function], &compiler->ir.functions.data[function], allocator);
+                plain_count += copied ? 1 : 0;
+                held = copied ? ir::optimize(&compiler->ir, function, &compiler->fault) : held;
+            }
         }
+        compiler->refused = compiler->refused || !copied;
         bytecode::verified_program_t verified = {};
         codegen::generated_t generated = codegen::generated_t::generated;
-        if (clean && held == ir::verified_t::held)
+        if (clean && copied && held == ir::verified_t::held)
         {
-            generated = codegen::generate(allocator, &compiler->ir, &compiler->registry, &compiler->diagnostics, &verified, &compiler->fault, {.debug = !options.without_debug_info, .function_words_maximum = 0, .program_bytes_maximum = 0});
+            generated = codegen::generate(allocator, &compiler->ir, &compiler->registry, &compiler->diagnostics, &verified, &compiler->fault,
+                                          {.debug = !options.without_debug_info, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = {.data = plain.data, .count = options.unoptimized ? 0u : plain_count}});
         }
+        for (uint32_t function = 0; function < plain_count; function++)
+        {
+            ir::_destroy_body(&plain.data[function]);
+        }
+        core::destroy(&plain);
         // A diagnostic the list could not keep is lost, so a compile that refused one is refused, never a program whose
         // diagnostics are short.
         kept = kept && diagnostics::finish(&compiler->diagnostics, &compiler->registry, {.warnings_as_errors = options.warnings_as_errors}) && !diagnostics::out_of_memory(&compiler->diagnostics);

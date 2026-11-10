@@ -1214,6 +1214,97 @@ static const _rule_case_t STRING_CASES[] = {
     {"a move from a read-only string", bytecode::rule_t::reference_mutable, 1, 2, false, _move_from_a_read_only_string},
 };
 
+// ---- the text program's rules (plans/005-data 05 R25, R27) ----------------------------------------------------------
+
+// Form 0, int32's scalar, of kind 9, past every kind.
+static void _form_of_no_kind(bytecode::program_t *program)
+{
+    _section<bytecode::text_form_t>(program, bytecode::_section_t::text_forms)[0].kind = static_cast<bytecode::text_kind_t>(9);
+}
+
+// `point`'s first byte made 0xFF, which is no UTF-8.
+static void _form_name_not_utf8(bytecode::program_t *program)
+{
+    _section<char>(program, bytecode::_section_t::text_names)[0] = static_cast<char>(0xFF);
+}
+
+// Form 0's operand `address`, no scalar.
+static void _scalar_form_of_an_address(bytecode::program_t *program)
+{
+    _section<bytecode::text_form_t>(program, bytecode::_section_t::text_forms)[0].operand = static_cast<uint32_t>(type_t::address);
+}
+
+// `point`'s form with one child, its record two fields.
+static void _struct_form_missing_a_field(bytecode::program_t *program)
+{
+    _section<bytecode::text_form_t>(program, bytecode::_section_t::text_forms)[2].child_count = 1;
+}
+
+// `point`'s `x` of the string's form, its field an int32.
+static void _field_form_of_another_type(bytecode::program_t *program)
+{
+    _section<bytecode::text_child_t>(program, bytecode::_section_t::text_children)[0].form = 1;
+}
+
+// Format 3, int32's `05x`, with a precision of 2 too.
+static void _precision_on_an_integer(bytecode::program_t *program)
+{
+    bytecode::text_format_t &format = _section<bytecode::text_format_t>(program, bytecode::_section_t::text_formats)[3];
+    format.flags |= bytecode::TEXT_PRECISION;
+    format.fields |= 2u << 16;
+}
+
+// main's first `string_call` names built-in 6, past the table's six.
+static void _call_of_no_built_in(bytecode::program_t *program)
+{
+    _code(program, 0)[21] = bytecode::BUILT_IN_COUNT;
+}
+
+// main's first `string_call` made `trim` with a stray bit above its byte, which `trim` does not read.
+static void _trim_with_a_stray_bit(bytecode::program_t *program)
+{
+    _code(program, 0)[21] = static_cast<uint32_t>(bytecode::built_in_t::trim) | 1u << 8;
+}
+
+// main's first `string_call` made `contains` of r1 and r2, with a stray bit above its third register.
+static void _search_with_a_stray_bit(bytecode::program_t *program)
+{
+    _code(program, 0)[21] = static_cast<uint32_t>(bytecode::built_in_t::contains) | 2u << 8 | 1u << 16;
+}
+
+// main's first `string_call` names format 6, past the six.
+static void _write_of_no_format(bytecode::program_t *program)
+{
+    _code(program, 0)[21] = static_cast<uint32_t>(bytecode::built_in_t::text) | 6u << 8;
+}
+
+// main's first `string_call` writes s3, a shape, by point's format.
+static void _write_of_another_record(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[20], 2, 3);
+}
+
+// main's `string_call` of r7's float64 by format 3, an int32's: bits no int32 holds (R2's sets, not names).
+static void _write_of_another_scalar(bytecode::program_t *program)
+{
+    _code(program, 0)[37] = static_cast<uint32_t>(bytecode::built_in_t::text) | 3u << 8;
+}
+
+static const _rule_case_t TEXT_CASES[] = {
+    {"a text form of no kind", bytecode::rule_t::text_form_kind, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _form_of_no_kind},
+    {"a text form's name not UTF-8", bytecode::rule_t::text_form_name, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _form_name_not_utf8},
+    {"a scalar form of an address", bytecode::rule_t::text_form_operand, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _scalar_form_of_an_address},
+    {"a struct form missing a field", bytecode::rule_t::text_form_children, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _struct_form_missing_a_field},
+    {"a field's form of another type", bytecode::rule_t::text_form_child, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _field_form_of_another_type},
+    {"a precision on an integer's format", bytecode::rule_t::text_format, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _precision_on_an_integer},
+    {"a call of no built-in", bytecode::rule_t::built_in, 0, 20, false, _call_of_no_built_in},
+    {"a trim with a stray bit", bytecode::rule_t::built_in, 0, 20, false, _trim_with_a_stray_bit},
+    {"a search with a stray bit", bytecode::rule_t::built_in, 0, 20, false, _search_with_a_stray_bit},
+    {"a text write of no format", bytecode::rule_t::built_in, 0, 20, false, _write_of_no_format},
+    {"a text write of another record", bytecode::rule_t::reference_record, 0, 20, false, _write_of_another_record},
+    {"a text write of another scalar", bytecode::rule_t::operand_type, 0, 36, false, _write_of_another_scalar},
+};
+
 static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record_size,      bytecode::rule_t::record_depth, bytecode::rule_t::argument_reference, bytecode::rule_t::slot_unwritten,
                                                         bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result};
 
@@ -1462,6 +1553,47 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
+    // The text base's, each breaking one rule of a text form, a format or a text write alone (plans/005-data 05 R25,
+    // R27).
+    for (const _rule_case_t &rule_case : TEXT_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, TEXT_FUNCTIONS, 1, rule_case.debug, &program, &TEXT_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    // R28: a trap's message accepted, then its trap one that carries none (trap_code), and its message an int32
+    // register, no string slot's reference (reference_read), each at its `trap_message` row.
+    {
+        const bytecode::rule_t expected[] = {bytecode::rule_t::trap_code, bytecode::rule_t::trap_code, bytecode::rule_t::reference_read}; // the base's unread
+        const uint32_t offsets[] = {bytecode::NO_OFFSET, 4, 6};
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(expected); index++)
+        {
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &MESSAGE_FUNCTIONS[index], 1, false, &program, &TEXT_MEMORY));
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+            bool named = index == 0 ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == expected[index] && rejection.function == 0 && rejection.offset == offsets[index];
+            if (!named)
+            {
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("the message program %u: verified %u, %.*s at function %u, offset %u\n", index, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+            }
+            PYCO_SCRIPT_CHECK(context, named);
+            bytecode::destroy(&program);
+        }
+    }
     // Paths in a block without debug info, which no patch of the base reaches: a program of one function that can't
     // trap, so it has no entries, built with debug info, then its flag and its name's range and position cleared.
     {
@@ -1525,6 +1657,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
         for (const _rule_case_t &rule_case : STRING_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
+        for (const _rule_case_t &rule_case : TEXT_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
@@ -1679,6 +1815,18 @@ void the_verifiers_scratch_is_within_its_bound(test::context_t *context)
         printf("pyco-script-bytecode-tests: the verifier's scratch, %s: %zu bytes for %llu words, %.1f a word, its bound %llu\n", shape.name, peak, static_cast<unsigned long long>(shape.words), static_cast<double>(peak) / static_cast<double>(shape.words),
                static_cast<unsigned long long>(bound));
         PYCO_SCRIPT_CHECK(context, within && near);
+        core::destroy(&tracking);
+        bytecode::destroy(&program);
+    }
+    // The text program's (plans/005-data 05 R25): its 10 forms counted, 4 bytes each, with its 7 records and 7 fields.
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, TEXT_FUNCTIONS, 1, false, &program, &TEXT_MEMORY));
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        bytecode::rejection_t rejection = {};
+        bool accepted = bytecode::verify(core::allocator_of(&tracking), &program, &rejection) == bytecode::verified_t::accepted;
+        uint64_t bound = bytecode::verify_scratch_bound(bytecode::function(&program, 0).code.count, 0, 0, 7, 7, 6, 10);
+        PYCO_SCRIPT_CHECK(context, accepted && core::peak_bytes(&tracking) <= bound && core::live_count(&tracking) == 0);
         core::destroy(&tracking);
         bytecode::destroy(&program);
     }

@@ -82,8 +82,8 @@ namespace pyco_script
         // optional (005/04 U5), its fields' types, and its scalars, each struct's after those of the structs it holds:
         // a walk on an explicit stack (K3), which ends since no struct holds itself (E0603) in a program that compiled.
         // Whether the program uses a string anywhere (005/05 R1): a symbol of one, a type of the checker's table that
-        // holds one, or a constant of one; so a program with none declares no string structure, and its records are as
-        // they were.
+        // holds one, a result's, whose `must` makes one (R28), or a constant of one; so a program with none declares no
+        // string structure, and its records are as they were.
         static bool _uses_strings(const semantic::model_t *model)
         {
             const semantic::type_table_t *types = &model->types;
@@ -106,11 +106,8 @@ namespace pyco_script
                     }
                     break;
                 case semantic::type_kind_t::result:
-                    if (holds(semantic::result_success(types, {type})) || holds(semantic::result_error(types, {type})))
-                    {
-                        return true;
-                    }
-                    break;
+                    // A failed result's `must` makes a string, its message (005/05 R28), whatever the result holds.
+                    return true;
                 case semantic::type_kind_t::results:
                     for (uint32_t index = 0; index < semantic::result_count(types, {type}); index++)
                     {
@@ -313,6 +310,13 @@ namespace pyco_script
             ir->_by_structure = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->_by_constant = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->_by_optional = {.allocator = ir->allocator, .seed = options.map_seed};
+            ir->text_types.allocator = ir->allocator;
+            ir->text_children.allocator = ir->allocator;
+            ir->text_names.allocator = ir->allocator;
+            ir->_by_text = {.allocator = ir->allocator, .seed = options.map_seed};
+            ir->_formats = {.allocator = ir->allocator, .seed = options.map_seed};
+            ir->format_count = 0;
+            ir->_separator = UINT32_MAX;
             if (!_declare_structures(model, ir))
             {
                 return false;
@@ -550,6 +554,7 @@ namespace pyco_script
         {
             const semantic::model_t *model;
             const semantic::program_t *program;
+            const source::registry_t *registry; // the sources, whose text gives a text type's names (005/05 R25)
             program_t *ir;
             function_t *function;
             const syntax::tree_t *tree;
@@ -2257,6 +2262,392 @@ namespace pyco_script
             return into;
         }
 
+        // ---- text types and interpolation (005/05 R7, R25, R27) -----------------------------------------------------
+
+        // What a text type is built for: a checker's type, a case's payload by the case's symbol, or a result's `ok`
+        // or `failed` payload by the result's type, each a key of the program's `_by_text` of its own.
+        enum class _text_item_kind_t : uint32_t
+        {
+            type = 0,
+            case_payload,
+            ok_payload,
+            failed_payload,
+        };
+
+        struct _text_item_t
+        {
+            _text_item_kind_t kind;
+            uint32_t of; // the type's, or the case's symbol
+            bool expanded;
+        };
+
+        static uint64_t _text_key(_text_item_kind_t kind, uint32_t of)
+        {
+            return uint64_t{static_cast<uint32_t>(kind)} << 32 | of;
+        }
+
+        // A text item's children, `count` of them, each the item it needs built first; `at` from 0.
+        static uint32_t _text_child_count(const _builder_t *builder, const _text_item_t &item)
+        {
+            const semantic::model_t *model = builder->model;
+            const semantic::type_table_t *types = &model->types;
+            switch (item.kind)
+            {
+            case _text_item_kind_t::case_payload:
+                return semantic::symbol(model, {item.of}).field_count;
+            case _text_item_kind_t::ok_payload:
+            {
+                semantic::type_t success = semantic::result_success(types, {item.of});
+                return semantic::kind_of(types, success) == semantic::type_kind_t::results ? semantic::result_count(types, success) : 1;
+            }
+            case _text_item_kind_t::failed_payload:
+                return 1;
+            case _text_item_kind_t::type:
+                break;
+            }
+            semantic::type_t type = {item.of};
+            switch (semantic::kind_of(types, type))
+            {
+            case semantic::type_kind_t::distinct:
+            case semantic::type_kind_t::optional:
+                return 1;
+            case semantic::type_kind_t::result:
+                return 2;
+            case semantic::type_kind_t::structure:
+                return semantic::symbol(model, {semantic::structure_symbol(types, type)}).field_count;
+            case semantic::type_kind_t::enumeration:
+                return semantic::has_payloads(types, type) ? semantic::symbol(model, {semantic::enumeration_symbol(types, type)}).field_count : 0;
+            default:
+                return 0;
+            }
+        }
+
+        static _text_item_t _text_child_item(const _builder_t *builder, const _text_item_t &item, uint32_t at)
+        {
+            const semantic::model_t *model = builder->model;
+            const semantic::type_table_t *types = &model->types;
+            switch (item.kind)
+            {
+            case _text_item_kind_t::case_payload:
+                return {.kind = _text_item_kind_t::type, .of = semantic::symbol(model, {semantic::symbol(model, {item.of}).first_field + at}).type._value, .expanded = false};
+            case _text_item_kind_t::ok_payload:
+            {
+                semantic::type_t success = semantic::result_success(types, {item.of});
+                bool several = semantic::kind_of(types, success) == semantic::type_kind_t::results;
+                return {.kind = _text_item_kind_t::type, .of = (several ? semantic::result_at(types, success, at) : success)._value, .expanded = false};
+            }
+            case _text_item_kind_t::failed_payload:
+                return {.kind = _text_item_kind_t::type, .of = semantic::result_error(types, {item.of})._value, .expanded = false};
+            case _text_item_kind_t::type:
+                break;
+            }
+            semantic::type_t type = {item.of};
+            switch (semantic::kind_of(types, type))
+            {
+            case semantic::type_kind_t::distinct:
+                return {.kind = _text_item_kind_t::type, .of = semantic::distinct_base(types, type)._value, .expanded = false};
+            case semantic::type_kind_t::optional:
+                return {.kind = _text_item_kind_t::type, .of = semantic::optional_value(types, type)._value, .expanded = false};
+            case semantic::type_kind_t::result:
+                return {.kind = at == 0 ? _text_item_kind_t::ok_payload : _text_item_kind_t::failed_payload, .of = type._value, .expanded = false};
+            case semantic::type_kind_t::structure:
+                return {.kind = _text_item_kind_t::type, .of = semantic::symbol(model, {semantic::structure_symbol(types, type) + 1 + at}).type._value, .expanded = false};
+            default:
+                // An enum with payloads' case.
+                return {.kind = _text_item_kind_t::case_payload, .of = semantic::enumeration_symbol(types, type) + 1 + at, .expanded = false};
+            }
+        }
+
+        static uint32_t _built_text(const _builder_t *builder, const _text_item_t &item)
+        {
+            const uint32_t *found = core::find(&builder->ir->_by_text, _text_key(item.kind, item.of));
+            return found ? *found : UINT32_MAX;
+        }
+
+        // A symbol's name as its source writes it, appended to the program's text names, its module's dotted path and
+        // a `.` before it when `qualified` and the module is not the root's (10).
+        static void _text_name(_builder_t *builder, semantic::symbol_t symbol, bool qualified, uint32_t *first, uint32_t *length)
+        {
+            program_t *ir = builder->ir;
+            const semantic::symbol_row_t &row = semantic::symbol(builder->model, symbol);
+            *first = ir->text_names.count;
+            if (qualified && row.module != 0)
+            {
+                core::string_view_t path = core::at(&builder->program->modules, row.module).path;
+                for (uint32_t at = 0; at < path.length; at++)
+                {
+                    _push(builder, &ir->text_names, path.data[at]);
+                }
+                _push(builder, &ir->text_names, '.');
+            }
+            const syntax::tree_t *tree = core::at(&builder->program->files, row.file);
+            core::string_view_t name = source::text(builder->registry, syntax::range(tree, row.name_node));
+            for (uint32_t at = 0; at < name.length; at++)
+            {
+                _push(builder, &ir->text_names, name.data[at]);
+            }
+            *length = ir->text_names.count - *first;
+        }
+
+        // An item's text type, its children built: its kind, its name, its value's IR type and its children's.
+        static void _build_text(_builder_t *builder, const _text_item_t &item)
+        {
+            const semantic::model_t *model = builder->model;
+            const semantic::type_table_t *types = &model->types;
+            program_t *ir = builder->ir;
+            text_type_t made = {.kind = text_kind_t::payload, .name_first = 0, .name_length = 0, .type = TYPE_NONE, .base = 0, .first_child = ir->text_children.count, .child_count = 0};
+            semantic::symbol_t named = {0};       // the definition its name is, qualified
+            bool named_children = false;          // its children's names are its fields' or its cases'
+            semantic::symbol_t first_named = {0}; // the first child's symbol, the rest after it
+            uint32_t count = _text_child_count(builder, item);
+            switch (item.kind)
+            {
+            case _text_item_kind_t::case_payload:
+            {
+                const semantic::symbol_row_t &found = semantic::symbol(model, {item.of});
+                type_t enumeration = _lowered(model, ir, semantic::symbol(model, found.target).type);
+                made.type = field_type(ir, enumeration, 1 + (item.of - found.target._value - 1));
+                break;
+            }
+            case _text_item_kind_t::ok_payload:
+            case _text_item_kind_t::failed_payload:
+                made.type = field_type(ir, _lowered(model, ir, {item.of}), item.kind == _text_item_kind_t::ok_payload ? 1 : 2);
+                break;
+            case _text_item_kind_t::type:
+            {
+                semantic::type_t type = {item.of};
+                made.type = _lowered(model, ir, type);
+                switch (semantic::kind_of(types, type))
+                {
+                case semantic::type_kind_t::string:
+                    made.kind = text_kind_t::string;
+                    break;
+                case semantic::type_kind_t::distinct:
+                    made.kind = text_kind_t::distinct;
+                    named = {semantic::distinct_symbol(types, type)};
+                    break;
+                case semantic::type_kind_t::structure:
+                    made.kind = text_kind_t::structure;
+                    named = {semantic::structure_symbol(types, type)};
+                    named_children = true;
+                    first_named = {named._value + 1};
+                    break;
+                case semantic::type_kind_t::enumeration:
+                    made.kind = semantic::has_payloads(types, type) ? text_kind_t::cases : text_kind_t::enumeration;
+                    named = {semantic::enumeration_symbol(types, type)};
+                    named_children = true;
+                    first_named = {named._value + 1};
+                    break;
+                case semantic::type_kind_t::optional:
+                    made.kind = text_kind_t::optional;
+                    break;
+                case semantic::type_kind_t::result:
+                    made.kind = text_kind_t::result;
+                    break;
+                default:
+                    made.kind = text_kind_t::scalar;
+                    break;
+                }
+                break;
+            }
+            }
+            if (named._value != 0)
+            {
+                _text_name(builder, named, true, &made.name_first, &made.name_length);
+            }
+            if (made.kind == text_kind_t::enumeration)
+            {
+                // Its cases by their values, as the IR holds its tag.
+                count = semantic::symbol(model, named).field_count;
+            }
+            for (uint32_t at = 0; at < count && !_stopped(builder); at++)
+            {
+                text_child_t child = {.name_first = 0, .name_length = 0, .text_type = 0, .value = 0};
+                if (named_children)
+                {
+                    _text_name(builder, {first_named._value + at}, false, &child.name_first, &child.name_length);
+                }
+                if (made.kind == text_kind_t::enumeration)
+                {
+                    child.value = semantic::constant(model, semantic::symbol(model, {first_named._value + at}).value).bits;
+                }
+                else
+                {
+                    uint32_t built = _built_text(builder, _text_child_item(builder, item, at));
+                    PYCO_SCRIPT_ASSERT(built != UINT32_MAX, "a text type's children built before it");
+                    child.text_type = built;
+                }
+                if (made.kind == text_kind_t::distinct)
+                {
+                    made.base = child.text_type;
+                    continue;
+                }
+                _push(builder, &ir->text_children, child);
+                made.child_count++;
+            }
+            made.first_child = made.child_count == 0 ? 0 : made.first_child;
+            uint32_t index = ir->text_types.count;
+            _push(builder, &ir->text_types, made);
+            if (!_stopped(builder) && !core::insert(&ir->_by_text, _text_key(item.kind, item.of), index))
+            {
+                _refused(builder);
+            }
+        }
+
+        // The text type of a checker's type (005/05 R25), built once for the program with every type it holds first, on
+        // a stack of the items open (K3), so no nesting of types recurses.
+        static uint32_t _text_type(_builder_t *builder, semantic::type_t type)
+        {
+            _text_item_t root = {.kind = _text_item_kind_t::type, .of = type._value, .expanded = false};
+            uint32_t found = _built_text(builder, root);
+            if (found != UINT32_MAX)
+            {
+                return found;
+            }
+            core::array_t<_text_item_t> open = {.allocator = builder->allocator};
+            _push(builder, &open, root);
+            while (open.count > 0 && !_stopped(builder))
+            {
+                _text_item_t top = open.data[open.count - 1];
+                if (_built_text(builder, top) != UINT32_MAX)
+                {
+                    open.count--;
+                    continue;
+                }
+                if (!top.expanded)
+                {
+                    open.data[open.count - 1].expanded = true;
+                    uint32_t count = _text_child_count(builder, top);
+                    for (uint32_t at = 0; at < count && !_stopped(builder); at++)
+                    {
+                        _text_item_t child = _text_child_item(builder, top, at);
+                        if (_built_text(builder, child) == UINT32_MAX)
+                        {
+                            _push(builder, &open, child);
+                        }
+                    }
+                    continue;
+                }
+                _build_text(builder, top);
+                open.count--;
+            }
+            core::destroy(&open);
+            return _stopped(builder) ? 0 : _built_text(builder, root);
+        }
+
+        // An interpolation's specifier, read again from its token's text (R7), the checker having held it.
+        static core::format_specifier_t _specifier(const _builder_t *builder, uint32_t interpolation)
+        {
+            core::format_specifier_t specifier = {};
+            if ((_node(builder, interpolation).flags & syntax::NODE_FORMATTED) != 0)
+            {
+                core::string_view_t text = source::text(builder->registry, _token_range(builder, _node(builder, interpolation).last_token));
+                core::specifier_error_t error = core::parse_format_specifier(text, &specifier);
+                PYCO_SCRIPT_ASSERT(error == core::specifier_error_t::none, "a checked specifier");
+                PYCO_SCRIPT_UNUSED(error); // checked by the assert only
+            }
+            return specifier;
+        }
+
+        // A value's text form at `value`, of checker type `type`, appended to `into` by `string_text` with no
+        // specifier: a struct's from its place, a scalar's loaded first (005/05 R28, a failed result's error).
+        static void _text_into(_builder_t *builder, _place_t into, semantic::type_t type, _place_t value, source::range_t range)
+        {
+            uint32_t text = _text_type(builder, type);
+            if (_stopped(builder))
+            {
+                return;
+            }
+            type_t lowered = text_type(builder->ir, text).type;
+            if (is_structure(lowered))
+            {
+                const _place_t pair[2] = {into, value};
+                _emit_places(builder, opcode_t::string_text, nullptr, 0, nullptr, 0, text, range, pair, 2);
+                return;
+            }
+            value_t loaded = _load(builder, value, lowered, range);
+            _emit_places(builder, opcode_t::string_text, &loaded, 1, nullptr, 0, text, range, &into, 1);
+        }
+
+        // `"a{x}b{y:5}"` (10, 005/05 R7): its pieces in order into `into`, a temporary or a declaration's new slot: its
+        // first literal piece copied in, or "" written when it starts with a value, then each literal piece appended,
+        // a string value appended as it is, and every other value's text form written by `string_text` with its text
+        // type and specifier, each right after its value is evaluated, so the string grows in place (R5).
+        PYCO_SCRIPT_NOINLINE static _place_t _interpolated_into(_builder_t *builder, uint32_t node, _place_t into)
+        {
+            type_t string = builder->ir->string_type;
+            bool started = false;
+            for (uint32_t index = 0; index < _count(builder, node) && !_stopped(builder); index++)
+            {
+                uint32_t part = _child(builder, node, index);
+                source::range_t range = _range(builder, part);
+                if (_kind(builder, part) == node_kind_t::string_part)
+                {
+                    semantic::value_t piece = semantic::value_of(builder->model, builder->file, part);
+                    if (piece._value == 0 || semantic::string_constant(builder->model, piece).length == 0)
+                    {
+                        continue;
+                    }
+                    if (!started)
+                    {
+                        _constant_into(builder, piece, into, range);
+                        started = true;
+                        continue;
+                    }
+                    _place_t pair[2] = {into, _constant_place(builder, string, piece, range)};
+                    _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, range, pair, 2);
+                    continue;
+                }
+                if (!started)
+                {
+                    _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &into, 1);
+                    started = true;
+                }
+                uint32_t expression = _child(builder, part, 0);
+                uint32_t text = _text_type(builder, semantic::type_of(builder->model, builder->file, expression));
+                core::format_specifier_t specifier = _specifier(builder, part);
+                uint64_t packed = pack_specifier(specifier);
+                type_t type = _type(builder, expression);
+                if (_stopped(builder))
+                {
+                    break;
+                }
+                // Each distinct format met (R27), a level-independent count for E9913.
+                uint64_t format = uint64_t{text} << 40 | packed;
+                if (!core::find(&builder->ir->_formats, format))
+                {
+                    if (!core::insert(&builder->ir->_formats, format, builder->ir->format_count))
+                    {
+                        _refused(builder);
+                        break;
+                    }
+                    builder->ir->format_count++;
+                }
+                if (is_structure(type))
+                {
+                    _place_t pair[2] = {into, _place(builder, expression)};
+                    bool direct = text_type(builder->ir, text).kind == text_kind_t::string;
+                    uint32_t instruction = _emit_places(builder, direct ? opcode_t::string_append : opcode_t::string_text, nullptr, 0, nullptr, 0, direct ? 0 : text, range, pair, 2);
+                    if (instruction != UINT32_MAX && !direct)
+                    {
+                        core::at(&builder->function->instructions, instruction).specifier = packed;
+                    }
+                    continue;
+                }
+                value_t value = _value(builder, expression);
+                uint32_t instruction = _emit_places(builder, opcode_t::string_text, &value, 1, nullptr, 0, text, range, &into, 1);
+                if (instruction != UINT32_MAX)
+                {
+                    core::at(&builder->function->instructions, instruction).specifier = packed;
+                }
+            }
+            if (!started)
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), &into, 1);
+            }
+            return into;
+        }
+
         // Where a struct-typed expression's value is: a variable's own place, read in place, or a temporary that holds
         // it. A folded one is its constant, copied.
         static _place_t _place(_builder_t *builder, uint32_t node)
@@ -2288,6 +2679,8 @@ namespace pyco_script
                 return _literal(builder, node, type);
             case node_kind_t::sum:
                 return _joined_into(builder, node, _temporary(builder, type));
+            case node_kind_t::interpolated_string:
+                return _interpolated_into(builder, node, _temporary(builder, type));
             case node_kind_t::ternary:
                 return _ternary_place(builder, node, type);
             case node_kind_t::match:
@@ -2352,6 +2745,9 @@ namespace pyco_script
                 return;
             case node_kind_t::sum:
                 _joined_into(builder, node, destination);
+                return;
+            case node_kind_t::interpolated_string:
+                _interpolated_into(builder, node, destination);
                 return;
             case node_kind_t::ternary:
                 _ternary_into(builder, node, destination);
@@ -2775,6 +3171,11 @@ namespace pyco_script
         static value_t _subject(_builder_t *builder, uint32_t node, _place_t *place)
         {
             *place = _no_place(builder);
+            if (is_string(builder->ir, _type(builder, node)))
+            {
+                *place = _place(builder, node); // a string's tests compare its place with each constant (005/05 R23)
+                return {0};
+            }
             if (!_has_payloads(builder, _type(builder, node)))
             {
                 return _value(builder, node);
@@ -2914,8 +3315,18 @@ namespace pyco_script
             }
         }
 
-        // Whether the subject passes a test, as one `bool`.
-        static value_t _passes(_builder_t *builder, value_t subject, type_t type, const _test_t &test, source::range_t range)
+        // Whether a string subject's place holds the bytes of the constant at `pattern`, by `equal_structures` (005/05
+        // R23), the constant copied into a temporary as any string literal is.
+        static value_t _string_equals(_builder_t *builder, _place_t subject, uint32_t pattern, source::range_t range)
+        {
+            _place_t places[2] = {subject, _place(builder, pattern)};
+            uint32_t instruction = _emit_places(builder, opcode_t::equal_structures, nullptr, 0, &TYPE_BOOL, 1, 0, range, places, 2);
+            return instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+        }
+
+        // Whether the subject passes a test, as one `bool`: a string subject's by its place, the others' by their
+        // value.
+        static value_t _passes(_builder_t *builder, value_t subject, _place_t place, type_t type, uint32_t pattern, const _test_t &test, source::range_t range)
         {
             switch (test.kind)
             {
@@ -2924,6 +3335,10 @@ namespace pyco_script
             case _test_kind_t::never:
                 return _constant(builder, TYPE_BOOL, 0);
             case _test_kind_t::point:
+                if (is_string(builder->ir, type))
+                {
+                    return _string_equals(builder, place, pattern, range);
+                }
                 return _binary_operation(builder, opcode_t::equal, subject, _constant(builder, type, test.low), TYPE_BOOL, range);
             case _test_kind_t::range:
                 return _in_range(builder, subject, type, test.low, test.high, range);
@@ -2934,17 +3349,17 @@ namespace pyco_script
         // Whether the subject passes a pattern, as one `bool`: its test, or any of its alternatives' (005/04 R15),
         // their `bool`s as `uint8`s or'ed, then against 0, with no branch, so a `match`'s header still ends in its own
         // branch and an `is` is one value; every test is pure, so testing them all changes nothing.
-        static value_t _passes_pattern(_builder_t *builder, value_t subject, type_t type, uint32_t pattern, source::range_t range)
+        static value_t _passes_pattern(_builder_t *builder, value_t subject, _place_t place, type_t type, uint32_t pattern, source::range_t range)
         {
             if (_kind(builder, pattern) != node_kind_t::alternatives)
             {
-                return _passes(builder, subject, _selector_type(builder, type), _test(builder, pattern, type), range);
+                return _passes(builder, subject, place, _selector_type(builder, type), pattern, _test(builder, pattern, type), range);
             }
             value_t any = {0};
             for (uint32_t index = 0; index < _count(builder, pattern) && !_stopped(builder); index++)
             {
                 uint32_t one = _child(builder, pattern, index);
-                value_t passes = _passes(builder, subject, _selector_type(builder, type), _test(builder, one, type), _range(builder, one));
+                value_t passes = _passes(builder, subject, place, _selector_type(builder, type), one, _test(builder, one, type), _range(builder, one));
                 value_t bit = _unary_operation(builder, opcode_t::convert, passes, TYPE_UINT8, range);
                 any = index == 0 ? bit : _binary_operation(builder, opcode_t::bit_or, any, bit, TYPE_UINT8, range);
             }
@@ -3107,7 +3522,7 @@ namespace pyco_script
                 {
                     uint32_t arm = core::at(&builder->scratch, base + index)._value;
                     uint32_t pattern = _child(builder, _child(builder, node, arm), 0);
-                    value_t condition = _passes_pattern(builder, subject, type, pattern, _range(builder, pattern));
+                    value_t condition = _passes_pattern(builder, subject, place, type, pattern, _range(builder, pattern));
                     uint32_t otherwise = _join(builder, selection, variables, 0, TYPE_NONE, 0);
                     _branch(builder, condition, otherwise, false, value_t{0}, _range(builder, pattern));
                     _arm_result(builder, _child(builder, node, arm), merge, expression, place, type, into);
@@ -3144,7 +3559,7 @@ namespace pyco_script
             uint32_t subject_node = _child(builder, node, 0);
             value_t subject = _subject(builder, subject_node, place);
             type_t type = _type(builder, subject_node);
-            return _passes_pattern(builder, subject, type, _child(builder, node, 1), _range(builder, node));
+            return _passes_pattern(builder, subject, *place, type, _child(builder, node, 1), _range(builder, node));
         }
 
         static value_t _is(_builder_t *builder, uint32_t node)
@@ -3230,7 +3645,78 @@ namespace pyco_script
 
         // A block that holds only `trap`, reached when `condition` is false, its region a selection's (R4), as an
         // `assert`'s is.
-        static void _trap_unless(_builder_t *builder, value_t condition, trap_t trap, source::range_t range)
+        static void _text_into(_builder_t *builder, _place_t into, semantic::type_t type, _place_t value, source::range_t range);
+
+        // The constant ": " (005/05 R28) as the program's string constant, made once.
+        static uint32_t _separator_constant(_builder_t *builder)
+        {
+            program_t *ir = builder->ir;
+            if (ir->_separator != UINT32_MAX)
+            {
+                return ir->_separator;
+            }
+            uint32_t first = ir->string_bytes.count;
+            _push(builder, &ir->string_bytes, uint8_t{':'});
+            _push(builder, &ir->string_bytes, uint8_t{' '});
+            _push(builder, &ir->strings, string_constant_t{.first = first, .length = 2});
+            uint32_t index = ir->constants.count;
+            _push(builder, &ir->constants, structure_constant_t{.type = ir->string_type, .first_leaf = ir->leaves.count});
+            _push(builder, &ir->leaves, uint64_t{ir->strings.count - 1});
+            ir->_separator = _stopped(builder) ? UINT32_MAX : index;
+            return index;
+        }
+
+        // A failing path's trap (005/05 R28): `trap` alone, or with its message made here, where the trap is known to
+        // happen: the author's `message` (0 for none), then for a failed result `failed`'s error's text form, after
+        // ": " when there is a message, so a trap while it is made is that trap, at its own position.
+        static void _trap_with(_builder_t *builder, trap_t trap, source::range_t range, uint32_t message, _place_t failed, semantic::type_t result)
+        {
+            bool failure = failed.slot != 0;
+            if (message == 0 && !failure)
+            {
+                _terminate(builder, opcode_t::trap, nullptr, 0, 0, static_cast<uint32_t>(trap), range);
+                return;
+            }
+            type_t string = builder->ir->string_type;
+            _place_t text = _temporary(builder, string);
+            if (message != 0)
+            {
+                _place_into(builder, message, text);
+            }
+            else
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &text, 1);
+            }
+            if (failure && !_stopped(builder) && builder->current != NO_BLOCK)
+            {
+                if (message != 0)
+                {
+                    _place_t separator = _temporary(builder, string);
+                    _emit_places(builder, opcode_t::copy_constant, nullptr, 0, nullptr, 0, _separator_constant(builder), range, &separator, 1);
+                    const _place_t pair[2] = {text, separator};
+                    _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, range, pair, 2);
+                }
+            }
+            // A refusal in the separator stops the builder, whose places then have no type to ask (AQ125's class).
+            if (failure && !_stopped(builder) && builder->current != NO_BLOCK)
+            {
+                // The error, out of the failed case's payload, its field 0 (005/04 R5).
+                type_t payload = builder->ir->fields.data[structure(builder->ir, _place_type(builder, failed)).first_field + 1 + semantic::RESULT_FAILED];
+                _place_t unpacked = _temporary(builder, payload);
+                const _place_t pair[2] = {unpacked, failed};
+                _emit_places(builder, opcode_t::unpack_case, nullptr, 0, nullptr, 0, semantic::RESULT_FAILED, range, pair, 2);
+                _text_into(builder, text, semantic::result_error(&builder->model->types, result), _field_of(builder, unpacked, 0), range);
+            }
+            if (_stopped(builder) || builder->current == NO_BLOCK)
+            {
+                return;
+            }
+            uint32_t instruction = _emit_places(builder, opcode_t::trap_message, nullptr, 0, nullptr, 0, static_cast<uint32_t>(trap), range, &text, 1);
+            PYCO_SCRIPT_UNUSED(instruction);
+            builder->current = NO_BLOCK;
+        }
+
+        static void _trap_unless(_builder_t *builder, value_t condition, trap_t trap, source::range_t range, uint32_t message = 0, _place_t failed_place = {}, semantic::type_t result = {})
         {
             uint32_t selection = _open_region(builder, region_kind_t::selection, builder->current);
             if (_stopped(builder))
@@ -3243,7 +3729,7 @@ namespace pyco_script
             _edge_to_block(builder, edge, passed, nullptr, 0);
             _edge_to_block(builder, edge == UINT32_MAX ? edge : edge + 1, failed, nullptr, 0);
             _start(builder, failed);
-            _terminate(builder, opcode_t::trap, nullptr, 0, 0, static_cast<uint32_t>(trap), range);
+            _trap_with(builder, trap, range, message, failed_place, result);
             _close_region(builder, selection, passed);
             _start(builder, passed);
         }
@@ -3374,7 +3860,7 @@ namespace pyco_script
             _edge_to_block(builder, edge, passed, nullptr, 0);
             _edge_to_block(builder, edge == UINT32_MAX ? edge : edge + 1, failed, nullptr, 0);
             _start(builder, failed);
-            _terminate(builder, opcode_t::trap, nullptr, 0, 0, static_cast<uint32_t>(trap_t::assertion_failed), range);
+            _trap_with(builder, trap_t::assertion_failed, range, _count(builder, arguments) > 1 ? _child(builder, arguments, 1) : 0, _no_place(builder), {});
             _close_region(builder, selection, passed);
             _start(builder, passed);
         }
@@ -3914,6 +4400,34 @@ namespace pyco_script
             return into ? value_t{0} : builder->extra;
         }
 
+        static _values_t _string_method(_builder_t *builder, uint32_t node, uint32_t end, bool length, _place_t receiver);
+        static _values_t _string_search(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, _place_t receiver);
+
+        // Whether a call's resolution is one of a string's own methods (10, 005/05).
+        static bool _is_string_method(semantic::resolution_t resolution)
+        {
+            return resolution == semantic::resolution_t::string_length || resolution == semantic::resolution_t::string_byte || resolution == semantic::resolution_t::string_find ||
+                   resolution == semantic::resolution_t::string_contains || resolution == semantic::resolution_t::string_starts_with || resolution == semantic::resolution_t::string_ends_with ||
+                   resolution == semantic::resolution_t::string_trim;
+        }
+
+        // A string method's result type, as the checker gives it, `find`'s value's (its `?int` a `?.` step's own).
+        static semantic::type_t _string_method_result(semantic::resolution_t resolution)
+        {
+            switch (resolution)
+            {
+            case semantic::resolution_t::string_length:
+            case semantic::resolution_t::string_find:
+                return semantic::TYPE_INT32;
+            case semantic::resolution_t::string_byte:
+                return semantic::TYPE_UINT8;
+            case semantic::resolution_t::string_trim:
+                return semantic::TYPE_STRING;
+            default:
+                return semantic::TYPE_BOOL;
+            }
+        }
+
         // One `?.` step (08), from the optional at `optional`: `into`, an optional of `type`, zeroed, then, when a
         // value is there, its field read or its method called, and the result made present (R5). A method's receiver is
         // the value in place, read only, but a mutable method's is a copy of it in a `some` payload, written back whole
@@ -3936,66 +4450,91 @@ namespace pyco_script
             {
                 return; // refused, so its place has no type to ask (AQ125's class, in 04-1's `?.`)
             }
-            semantic::symbol_t member = _symbol(builder, suffix);
-            const semantic::symbol_row_t row = semantic::symbol(builder->model, member);
-            type_t optional_type = _place_type(builder, optional);
-            _place_t value = _optional_value(builder, optional);
-            if (row.kind == semantic::symbol_kind_t::field)
+            semantic::resolution_t resolution = called ? semantic::resolution_of(builder->model, builder->file, _child(builder, node, selector + 1)) : semantic::resolution_t::none;
+            if (_is_string_method(resolution))
             {
-                type_t value_type = optional_value(builder->ir, optional_type);
-                uint32_t index = semantic::field_index(builder->model, member);
-                _place_t field = _field_of(builder, value, index);
-                type_t read = field_type(builder->ir, value_type, index);
-                if (is_optional(builder->ir, read))
-                {
-                    _copy(builder, *into, field, range); // a `?T` field, kept at one level
-                }
-                else
-                {
-                    _make_some(builder, *into, type, is_structure(read) ? value_t{0} : _load(builder, field, read, range), field, range);
-                }
-            }
-            else if (!_stopped(builder))
-            {
-                bool mutating = (row.flags & semantic::SYMBOL_MUTABLE) != 0;
-                type_t receiver_type = _lowered(builder->model, builder->ir, semantic::symbol(builder->model, {member._value + 1}).type);
-                _place_t some = _no_place(builder);
-                if (mutating)
-                {
-                    some = _temporary(builder, optional_payload(optional_type));
-                    _copy(builder, some, _field_of(builder, optional, OPTIONAL_PAYLOAD), range);
-                    value = _field_of(builder, some, 0);
-                    some.first = builder->path.count;
-                    some.count = 0;
-                }
-                _receiver_t receiver = {.place = _no_place(builder), .value = {0}, .scalar = !is_structure(receiver_type), .written_back = false, .variable = _NO_VARIABLE, .field = _no_place(builder)};
-                if (!receiver.scalar)
-                {
-                    receiver.place = value;
-                }
-                else
-                {
-                    receiver.value = _load(builder, value, receiver_type, range);
-                    receiver.written_back = mutating;
-                    receiver.field = value;
-                }
+                // A string's own method on the value in place (AQ142), its result made present, `find`'s `?int` copied.
+                bool scalar = resolution == semantic::resolution_t::string_length || resolution == semantic::resolution_t::string_byte;
+                _place_t value = _optional_value(builder, optional);
                 builder->destination = _no_place(builder);
-                _values_t results = _call(builder, range, suffix, _child(builder, node, selector + 1), &receiver);
-                if (mutating)
+                _values_t results = scalar ? _string_method(builder, node, selector + 2, resolution == semantic::resolution_t::string_length, value) : _string_search(builder, node, selector + 2, resolution, value);
+                _place_t held = {.slot = results.first_slot, .first = builder->path.count, .count = 0};
+                if (into && !_stopped(builder) && builder->current != NO_BLOCK)
                 {
-                    const _place_t places[2] = {optional, some};
-                    _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
-                }
-                if (into && results.count == 1 && results.types)
-                {
-                    type_t result = results.types[0];
-                    if (is_optional(builder->ir, result))
+                    if (resolution == semantic::resolution_t::string_find)
                     {
-                        _copy(builder, *into, _result_place(builder, results, 0), range);
+                        _copy(builder, *into, held, range);
                     }
                     else
                     {
-                        _make_some(builder, *into, type, is_structure(result) ? value_t{0} : _result_value(results, 0), is_structure(result) ? _result_place(builder, results, 0) : _no_place(builder), range);
+                        bool placed = resolution == semantic::resolution_t::string_trim;
+                        _make_some(builder, *into, type, placed ? value_t{0} : results.first, placed ? held : _no_place(builder), range);
+                    }
+                }
+            }
+            else
+            {
+                semantic::symbol_t member = _symbol(builder, suffix);
+                const semantic::symbol_row_t row = semantic::symbol(builder->model, member);
+                type_t optional_type = _place_type(builder, optional);
+                _place_t value = _optional_value(builder, optional);
+                if (row.kind == semantic::symbol_kind_t::field)
+                {
+                    type_t value_type = optional_value(builder->ir, optional_type);
+                    uint32_t index = semantic::field_index(builder->model, member);
+                    _place_t field = _field_of(builder, value, index);
+                    type_t read = field_type(builder->ir, value_type, index);
+                    if (is_optional(builder->ir, read))
+                    {
+                        _copy(builder, *into, field, range); // a `?T` field, kept at one level
+                    }
+                    else
+                    {
+                        _make_some(builder, *into, type, is_structure(read) ? value_t{0} : _load(builder, field, read, range), field, range);
+                    }
+                }
+                else if (!_stopped(builder))
+                {
+                    bool mutating = (row.flags & semantic::SYMBOL_MUTABLE) != 0;
+                    type_t receiver_type = _lowered(builder->model, builder->ir, semantic::symbol(builder->model, {member._value + 1}).type);
+                    _place_t some = _no_place(builder);
+                    if (mutating)
+                    {
+                        some = _temporary(builder, optional_payload(optional_type));
+                        _copy(builder, some, _field_of(builder, optional, OPTIONAL_PAYLOAD), range);
+                        value = _field_of(builder, some, 0);
+                        some.first = builder->path.count;
+                        some.count = 0;
+                    }
+                    _receiver_t receiver = {.place = _no_place(builder), .value = {0}, .scalar = !is_structure(receiver_type), .written_back = false, .variable = _NO_VARIABLE, .field = _no_place(builder)};
+                    if (!receiver.scalar)
+                    {
+                        receiver.place = value;
+                    }
+                    else
+                    {
+                        receiver.value = _load(builder, value, receiver_type, range);
+                        receiver.written_back = mutating;
+                        receiver.field = value;
+                    }
+                    builder->destination = _no_place(builder);
+                    _values_t results = _call(builder, range, suffix, _child(builder, node, selector + 1), &receiver);
+                    if (mutating)
+                    {
+                        const _place_t places[2] = {optional, some};
+                        _emit_places(builder, opcode_t::make_case, nullptr, 0, nullptr, 0, OPTIONAL_SOME, range, places, 2);
+                    }
+                    if (into && results.count == 1 && results.types)
+                    {
+                        type_t result = results.types[0];
+                        if (is_optional(builder->ir, result))
+                        {
+                            _copy(builder, *into, _result_place(builder, results, 0), range);
+                        }
+                        else
+                        {
+                            _make_some(builder, *into, type, is_structure(result) ? value_t{0} : _result_value(results, 0), is_structure(result) ? _result_place(builder, results, 0) : _no_place(builder), range);
+                        }
                     }
                 }
             }
@@ -4031,9 +4570,19 @@ namespace pyco_script
             {
                 bool called = selector + 1 < end && _kind(builder, _child(builder, node, selector + 1)) == node_kind_t::arguments;
                 uint32_t next = selector + (called ? 2 : 1);
-                const semantic::symbol_row_t &row = semantic::symbol(builder->model, _symbol(builder, _child(builder, node, selector)));
-                semantic::type_t result = row.kind == semantic::symbol_kind_t::field ? row.type : semantic::result_type(types, row.type);
-                bool nothing = row.kind != semantic::symbol_kind_t::field && semantic::kind_of(types, result) == semantic::type_kind_t::results;
+                semantic::resolution_t resolution = called ? semantic::resolution_of(builder->model, builder->file, _child(builder, node, selector + 1)) : semantic::resolution_t::none;
+                semantic::type_t result = semantic::TYPE_NONE;
+                bool nothing = false;
+                if (_is_string_method(resolution))
+                {
+                    result = _string_method_result(resolution); // a string's own method (AQ142)
+                }
+                else
+                {
+                    const semantic::symbol_row_t &row = semantic::symbol(builder->model, _symbol(builder, _child(builder, node, selector)));
+                    result = row.kind == semantic::symbol_kind_t::field ? row.type : semantic::result_type(types, row.type);
+                    nothing = row.kind != semantic::symbol_kind_t::field && semantic::kind_of(types, result) == semantic::type_kind_t::results;
+                }
                 type_t type = nothing ? TYPE_NONE : _optional_of(builder, result);
                 _place_t into = nothing ? _no_place(builder) : (next == end && destination.slot != 0 ? destination : _temporary(builder, type));
                 _optional_step(builder, node, selector, optional, nothing ? nullptr : &into, type);
@@ -4138,7 +4687,10 @@ namespace pyco_script
                 return _no_place(builder);
             }
             bool result = _is_result_type(builder, _place_type(builder, optional));
-            _trap_unless(builder, _holds_value(builder, optional, range), result ? trap_t::failure_unwrapped : trap_t::none_unwrapped, range);
+            // Its message (005/05 R28): the author's, and a failed result's error's text form.
+            uint32_t message = _count(builder, arguments) > 1 ? _child(builder, arguments, 1) : 0;
+            semantic::type_t checked = semantic::type_of(builder->model, builder->file, _argument_node(builder, _child(builder, arguments, 0)));
+            _trap_unless(builder, _holds_value(builder, optional, range), result ? trap_t::failure_unwrapped : trap_t::none_unwrapped, range, message, result ? optional : _no_place(builder), checked);
             return _held_place(builder, optional, range, several);
         }
 
@@ -4258,15 +4810,16 @@ namespace pyco_script
         }
 
         // A string's `length()` or `byte(i)` (10, 005/05), its receiver read in place, kept from its argument's
-        // evaluation, the call's postfix where it traps.
-        PYCO_SCRIPT_NOINLINE static _values_t _string_method(_builder_t *builder, uint32_t node, uint32_t end, bool length)
+        // evaluation, the call's postfix where it traps. Its receiver the postfix before it, or `receiver` when that
+        // has a slot: a `?.` step's value (AQ142).
+        PYCO_SCRIPT_NOINLINE static _values_t _string_method(_builder_t *builder, uint32_t node, uint32_t end, bool length, _place_t receiver)
         {
             uint32_t arguments = _child(builder, node, end - 1);
             type_t type = builder->ir->string_type;
             source::range_t range = _range(builder, node);
             range.end = _range(builder, arguments).end;
             builder->destination = _no_place(builder); // a scalar's, so none is its
-            _place_t text = _prefix_place(builder, node, end - 2, type);
+            _place_t text = receiver.slot != 0 ? receiver : _prefix_place(builder, node, end - 2, type);
             value_t offset = {0};
             if (!length)
             {
@@ -4276,6 +4829,43 @@ namespace pyco_script
             }
             type_t result = length ? TYPE_INT32 : TYPE_UINT8;
             uint32_t instruction = _emit_places(builder, length ? opcode_t::string_length : opcode_t::string_byte, &offset, length ? 0 : 1, &result, 1, 0, range, &text, 1);
+            return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
+        }
+
+        // 10's other methods (005/05-2): the string kept from its argument's evaluation; `contains`, `starts_with` and
+        // `ends_with` a `bool`, `find` a `?int` and `trim` a string, each of these two in a temporary or the
+        // declaration's slot it is built in, its slot then the value. Its receiver as `_string_method`'s.
+        PYCO_SCRIPT_NOINLINE static _values_t _string_search(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution, _place_t receiver)
+        {
+            uint32_t arguments = _child(builder, node, end - 1);
+            type_t type = builder->ir->string_type;
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, arguments).end;
+            _place_t text = receiver.slot != 0 ? receiver : _prefix_place(builder, node, end - 2, type);
+            if (resolution == semantic::resolution_t::string_trim)
+            {
+                _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, type), text};
+                _emit_places(builder, opcode_t::string_trim, nullptr, 0, nullptr, 0, 0, range, places, 2);
+                return {{0}, 1, places[0].slot, nullptr};
+            }
+            uint32_t argument = _argument_node(builder, _child(builder, arguments, 0));
+            text = _kept_from(builder, text, type, argument, range);
+            _place_t sought = _place(builder, argument);
+            if (resolution == semantic::resolution_t::string_find)
+            {
+                type_t found = _optional_of(builder, semantic::TYPE_INT32);
+                _place_t places[3] = {destination.slot != 0 ? destination : _temporary(builder, found), text, sought};
+                _emit_places(builder, opcode_t::string_find, nullptr, 0, nullptr, 0, 0, range, places, 3);
+                return {{0}, 1, places[0].slot, nullptr};
+            }
+            opcode_t opcode = resolution == semantic::resolution_t::string_contains      ? opcode_t::string_contains
+                              : resolution == semantic::resolution_t::string_starts_with ? opcode_t::string_starts_with
+                                                                                         : opcode_t::string_ends_with;
+            type_t result = TYPE_BOOL;
+            _place_t places[2] = {text, sought};
+            uint32_t instruction = _emit_places(builder, opcode, nullptr, 0, &result, 1, 0, range, places, 2);
             return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
         }
 
@@ -4330,7 +4920,12 @@ namespace pyco_script
             semantic::resolution_t resolution = semantic::resolution_of(builder->model, builder->file, last);
             if (end > 2 && (resolution == semantic::resolution_t::string_length || resolution == semantic::resolution_t::string_byte))
             {
-                return _string_method(builder, node, end, resolution == semantic::resolution_t::string_length);
+                return _string_method(builder, node, end, resolution == semantic::resolution_t::string_length, _no_place(builder));
+            }
+            if (end > 2 && (resolution == semantic::resolution_t::string_find || resolution == semantic::resolution_t::string_contains || resolution == semantic::resolution_t::string_starts_with ||
+                            resolution == semantic::resolution_t::string_ends_with || resolution == semantic::resolution_t::string_trim))
+            {
+                return _string_search(builder, node, end, resolution, _no_place(builder));
             }
             if (end > 1 && _kind(builder, last) == node_kind_t::slice)
             {
@@ -5551,7 +6146,6 @@ namespace pyco_script
 
         bool build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index)
         {
-            PYCO_SCRIPT_UNUSED(registry);
             function_t *function = &core::at(&ir->functions, index);
             if (function->built)
             {
@@ -5563,6 +6157,7 @@ namespace pyco_script
             _builder_t builder = {
                 .model = model,
                 .program = program,
+                .registry = registry,
                 .ir = ir,
                 .function = function,
                 .tree = tree,

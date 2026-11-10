@@ -39,6 +39,11 @@ void strings_run_as_values(test::context_t *context)
         {"string{}, alone, compared, ordered, joined and in a struct (AQ130)",
          "named :: struct { name string }\n\nmain :: function() (string, int, bool, bool, string, bool) {\n    blank := string{}\n    empty := \"\"\n    return string{}, blank.length(), blank == \"\", empty < blank, blank + empty + \"!\", named { .name = string{} } == named{}\n}\n",
          "returned \"\", 0, true, false, \"!\", true"},
+        {"strings matched (R23): arms, `|`, the empty string, a raw string, `is`, a subject made at run time",
+         "kind :: function(text string) int {\n    return match text {\n        \"apple\" | \"pear\" => 1\n        \"\" => 2\n        r\"{x}\" => 3\n        _ => 0\n    }\n}\n\nmain :: function() (int, int, int, int, int, bool, bool) {\n    made := \"pe\"\n    made += \"ar\"\n    return kind(\"apple\"), kind(made), kind(\"\"), kind(\"{{x}}\"), kind(\"plum\"), made is \"pear\" | \"fig\", made is \"apple\"\n}\n",
+         "returned 1, 1, 2, 3, 0, true, false"},
+        {"a constant string matched, folded by the checker (R23)",
+         "WORD :: \"b\"\n\nmain :: function() (int, bool) {\n    return match WORD {\n        \"a\" => 1\n        \"b\" => 2\n        _ => 3\n    }, WORD is \"c\" | \"b\"\n}\n", "returned 2, true"},
         {"a string assigned to itself",
          "main :: function() (string, int) {\n    text := \"ab\"\n    text += \"c\"\n    text = text\n    return text, text.length()\n}\n", "returned \"abc\", 3"},
         {"the orderings by bytes",
@@ -80,6 +85,41 @@ void strings_run_as_values(test::context_t *context)
          "deep :: function(text string, depth int) uint8 {\n    held := text + \"!\"\n    if depth == 0 {\n        return held.byte(99)\n    }\n    return deep(held, depth - 1)\n}\n\n"
          "main :: function() uint8 {\n    first := \"a\"\n    first += \"b\"\n    return deep(first, 3)\n}\n",
          "trapped with index_out_of_bounds at 4:16"},
+    };
+    for (const _row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+}
+
+void string_methods_and_text_forms_run(test::context_t *context)
+{
+    // 05-2: 10's methods, by core's routines, at their edges ("" everywhere, at 0; a character of two bytes before the
+    // match; no blank left or none at all), and interpolation at run time, each kind's text form, a specifier, and a
+    // distinct type over a distinct type and over a struct written as conversions around their bases (R25).
+    const _row_t ROWS[] = {
+        {"10's methods",
+         "main :: function() (?int, ?int, ?int, bool, bool, bool, bool, bool, string, string, string) {\n    word := \"h\xc3\xa9llo w\xc3\xb6rld\"\n    blank := \" \\t\\n\\r \"\n"
+         "    return word.find(\"llo\"), word.find(\"\"), word.find(\"xyz\"), word.contains(\"w\xc3\xb6\"), word.contains(\"\"), word.starts_with(\"h\xc3\xa9\"), word.ends_with(\"ld\"), \"\".ends_with(\"a\"), \"  a b \\n\".trim(), blank.trim(), word.trim()\n}\n",
+         "returned ?int { 3, true }, ?int { 0, true }, ?int { 0, false }, true, true, true, true, false, \"a b\", \"\", \"h\xc3\xa9llo w\xc3\xb6rld\""},
+        {"a method's string kept from its argument",
+         "main :: function() (bool, ?int) {\n    text := \"ab\"\n    found := text.contains(grow(&mutable text))\n    return found, text.find(\"b\")\n}\n\ngrow :: function(&mutable text string) string {\n    text += \"c\"\n    return \"c\"\n}\n",
+         "returned false, ?int { 1, true }"},
+        {"text forms made at run time",
+         "point :: struct { x int, y int }\nmeters :: distinct float64\naltitude :: distinct meters\nspot :: distinct point\nlevel :: enum { low, high }\nshape :: enum { circle(radius float), dot }\n\n"
+         "main :: function() (string, string, string) {\n    p := point { .x = 1, .y = 2 }\n    m := meters(2.5)\n    a := altitude(m)\n    s := spot(p)\n    n := 7\n    named := \"a\\\"b\"\n    maybe := checked_add(int8(1), int8(2))\n    nested := maybe2(3)\n"
+         "    return \"{a} {s} {n:03} {m} {level.high} {shape.circle(1.5)}\", \"x{p.x:x}y{named}{maybe}\", \"{nested} {p}\"\n}\n\nmaybe2 :: function(value int) ??int {\n    inner := ?int{}\n    inner = value\n    return inner\n}\n",
+         "returned \"altitude(meters(2.5)) spot(point { .x = 1, .y = 2 }) 007 meters(2.5) level.high shape.circle(1.5)\", \"x1ya\"b3\", \"some(3) point { .x = 1, .y = 2 }\""},
+        {"a string's methods through `?.` (AQ142)",
+         "main :: function() (?int, ?uint8, ?int, ?bool, ?bool, ?bool, ?string, ?int, ?int, ?string) {\n    empty := ?string{}\n    full := ?string{}\n    full = \" ab c \"\n"
+         "    return full?.length(), full?.byte(1), full?.find(\"b\"), full?.contains(\"b\"), full?.starts_with(\" a\"), full?.ends_with(\"x\"), full?.trim(), empty?.length(), empty?.find(\"b\"), empty?.trim()\n}\n",
+         "returned ?int { 6, true }, ?uint8 { 97, true }, ?int { 2, true }, ?bool { true, true }, ?bool { true, true }, ?bool { false, true }, ?string { \"ab c\", true }, ?int { 0, false }, ?int { 0, false }, ?string { \"\", false }"},
+        {"a string's methods through `?.`, each with `??` after it (AQ142)",
+         "main :: function() int {\n    maybe := ?string{}\n    empty := maybe?.length() ?? -1\n    maybe = \" ab c \"\n"
+         "    total := (maybe?.length() ?? 0) + int(maybe?.byte(1) ?? 0) + (maybe?.find(\"b\") ?? -5)\n    total += if maybe?.contains(\"b\") ?? false then 100 else 0\n"
+         "    total += if maybe?.starts_with(\" a\") ?? false then 1000 else 0\n    total += if maybe?.ends_with(\"x\") ?? false then 7 else 0\n"
+         "    total += (maybe?.trim() ?? \"\").length() * 10000\n    return total + empty\n}\n",
+         "returned 41204"},
     };
     for (const _row_t &row : ROWS)
     {

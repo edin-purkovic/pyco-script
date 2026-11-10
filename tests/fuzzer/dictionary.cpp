@@ -3,7 +3,8 @@
 // punctuation, without the backquotes. The table is read through its own macro, so a token the table gains is a word
 // here, and the fuzzer suite's case holds the words to the syntax module's `token_spelling` of every kind. Then the
 // universe's names no token spells that a stage's forms rest on: `must` and the `checked_*` functions, which give an
-// optional (plans/005-data 04 R10; `none`, `??`, `?.`, `?`, `try`, `fail` and `or` are tokens).
+// optional (plans/005-data 04 R10; `none`, `??`, `?.`, `?`, `try`, `fail` and `or` are tokens); and a raw string's
+// openings and closes, fences of none to two (005/05 R22), which no token spells, a raw string being a string token.
 
 #include "fuzzer.h"
 
@@ -19,7 +20,7 @@ namespace pyco_script
 #undef PYCO_SCRIPT_TOKEN
             };
 
-            const char *const _NAMES[] = {"must", "checked_add", "checked_sub", "checked_mul", "checked_neg", "checked_convert"};
+            const char *const _NAMES[] = {"must", "checked_add", "checked_sub", "checked_mul", "checked_neg", "checked_convert", "r\"", "r#\"", "\"#", "r##\"", "\"##"};
 
             core::string_view_t _words[PYCO_SCRIPT_COUNT_OF(_SPELLINGS) + PYCO_SCRIPT_COUNT_OF(_NAMES)];
             uint32_t _word_count = 0;

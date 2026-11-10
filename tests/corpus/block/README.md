@@ -21,4 +21,6 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   its version byte alone changed, since its records section is empty. At version 5 (005/05-1: strings and each
   function's counted slots) each function's record gained its two new words, zero (counted_first, counted_count), and
   the two new sections, the strings' directory and bytes, are empty after `memory_bytes`, the block laid out again as
-  `lay_out_block` lays it out.
+  `lay_out_block` lays it out. At version 6 (005/05-2: the text forms, their children, formats and names) the header
+  gained the four new sections' extents, the four empty after `strings`, and every section moved by them, laid out
+  again as `lay_out_block` lays it out.

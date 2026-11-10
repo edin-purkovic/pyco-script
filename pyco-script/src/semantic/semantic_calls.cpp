@@ -1139,15 +1139,11 @@ namespace pyco_script
             }
             if (count == 2)
             {
-                // A string, whose use as a message is 05-2's (plans/005-data 05 Q14), so `unsupported` until then; any
-                // other type is E0506.
+                // A string, the trap's message (005/05 R28), evaluated on the failing path alone; any other type is
+                // E0506.
                 uint32_t message = syntax::child(context.tree, arguments, 1);
                 _operand_t text = _argument(checker, context, message, TYPE_NONE);
-                if (is_string(&checker->model->types, text.type))
-                {
-                    _unsupported(checker, feature_t::strings, context.file, _range(context, message));
-                }
-                else if (!same(text.type, TYPE_ERROR))
+                if (!is_string(&checker->model->types, text.type) && !same(text.type, TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, message));
                 }
@@ -1157,7 +1153,7 @@ namespace pyco_script
 
         // `must(maybe)` and `must(maybe, message)` (08): an optional's value or a result's success, one value or
         // several (005/04 R3), E0804 for anything else, and a trap at run time when there is none; the message a
-        // `string`, 005/05-2's, as `assert`'s is. Constant when its operand is a constant that holds a value.
+        // `string`, as `assert`'s is (005/05 R28). Constant when its operand is a constant that holds a value.
         PYCO_SCRIPT_NOINLINE static _operand_t _must(_checker_t *checker, const _context_t &context, uint32_t arguments, source::range_t call)
         {
             _record_resolution(context, arguments, resolution_t::built_in_call);
@@ -1174,15 +1170,11 @@ namespace pyco_script
             _operand_t operand = _argument(checker, context, syntax::child(context.tree, arguments, 0), TYPE_NONE);
             if (count == 2)
             {
-                // A string, whose use as a message is 05-2's (plans/005-data 05 Q14), so `unsupported` until then; any
-                // other type is E0506.
+                // A string, the trap's message (005/05 R28), evaluated on the failing path alone; any other type is
+                // E0506.
                 uint32_t message = syntax::child(context.tree, arguments, 1);
                 _operand_t text = _argument(checker, context, message, TYPE_NONE);
-                if (is_string(&checker->model->types, text.type))
-                {
-                    _unsupported(checker, feature_t::strings, context.file, _range(context, message));
-                }
-                else if (!same(text.type, TYPE_ERROR))
+                if (!is_string(&checker->model->types, text.type) && !same(text.type, TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, message));
                 }
@@ -1545,10 +1537,13 @@ namespace pyco_script
             _suffix_parts(checker, context, node, index + 1);
         }
 
+        static _operand_t _string_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value);
+
         // `maybe?.field` and `maybe?.method()` (08): on an optional alone, E0804 at the `?.` otherwise; its own step,
         // its value's field read or method called, the result an optional of its type, kept at one level, so a method
         // giving `?int` gives `?int`. A method that returns nothing is a statement's (E0514 as a value), and one
-        // returning several is E0514 here, having no one value to wrap. A constant's empty optional gives `none`.
+        // returning several is E0514 here, having no one value to wrap. A constant's empty optional gives `none`. On a
+        // `?string`, the string's own methods (AQ142).
         PYCO_SCRIPT_NOINLINE static _operand_t _optional_step(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, _operand_t value)
         {
             const type_table_t *types = &checker->model->types;
@@ -1565,9 +1560,19 @@ namespace pyco_script
             bool present = known && constant(checker->model, member(checker->model, value.value, 1)).bits != 0;
             _operand_t inner = {.type = optional_value(types, value.type), .value = present ? member(checker->model, value.value, 0) : value_t{0}};
             core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, suffix).last_token).payload};
-            symbol_t found = _type_member(checker, inner.type, name);
+            symbol_t found = is_string(types, inner.type) ? symbol_t{0} : _type_member(checker, inner.type, name);
             _operand_t result = ERROR_OPERAND;
-            if (found._value != 0 && _row(checker, found).kind == symbol_kind_t::method)
+            if (is_string(types, inner.type))
+            {
+                // A string's own methods, on the value when it is there (AQ142): `maybe?.find("b")` is a `?int`. Its
+                // errors end the postfix there, as the method's own do on a string.
+                result = _string_method(checker, context, node, index, called, name, inner);
+                if (same(result.type, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
+            }
+            else if (found._value != 0 && _row(checker, found).kind == symbol_kind_t::method)
             {
                 if (!called)
                 {
@@ -1668,7 +1673,8 @@ namespace pyco_script
             // the slice, naming the trap (R24).
             core::string_view_t text = string_constant(checker->model, value.value);
             int64_t first = static_cast<int32_t>(_constant(checker, offsets[0]).bits);
-            int64_t end = static_cast<int32_t>(_constant(checker, offsets[1]).bits) + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
+            // The end in 64 bits before `..=`'s one is added, so `..= 2147483647` is past the string, no overflow.
+            int64_t end = int64_t{static_cast<int32_t>(_constant(checker, offsets[1]).bits)} + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
             if (first < 0 || first > end || end > static_cast<int64_t>(text.length))
             {
                 diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("index_out_of_bounds"));
@@ -1690,36 +1696,54 @@ namespace pyco_script
         }
 
         // A string's method (10, 005/05), the selector at `index` of `node`, its arguments after it when `called`:
-        // `length()`, an `int`, folded for a constant (R9), and `byte(i)`, a `uint8`, its index an `int` (E0316
-        // otherwise), each recorded at its arguments for the IR; 10's other methods are 05-2's and `split` 06's (R8),
-        // unsupported until then; any other name is no member (E0604), and a method not called a function value (12).
+        // `length()`, an `int`, folded for a constant (R9); `byte(i)`, a `uint8`, its index an `int` (E0316 otherwise);
+        // `find(text)`, a `?int`; `contains(text)`, `starts_with(text)` and `ends_with(text)`, each a `bool`, and
+        // `trim()`, a string (05-2), each argument a string (E0316 otherwise); each recorded at its arguments for the
+        // IR. `split` is 06's (R8), unsupported until then; any other name is no member (E0604), and a method not
+        // called a function value (12). Only `length()` folds: R9 names it and the comparisons alone.
         PYCO_SCRIPT_NOINLINE static _operand_t _string_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
         {
             uint32_t suffix = syntax::child(context.tree, node, index);
             uint32_t token = _node(context, suffix).last_token;
             core::string_view_t text = core::text_of(checker->interner, name);
-            bool length = core::equal(text, core::text("length"));
-            bool byte = core::equal(text, core::text("byte"));
-            bool later = core::equal(text, core::text("find")) || core::equal(text, core::text("contains")) || core::equal(text, core::text("starts_with")) || core::equal(text, core::text("ends_with")) ||
-                         core::equal(text, core::text("trim"));
+            struct method_t
+            {
+                const char *name;
+                resolution_t resolution;
+                uint32_t arguments;
+            };
+            static const method_t METHODS[] = {
+                {"length", resolution_t::string_length, 0},
+                {"byte", resolution_t::string_byte, 1},
+                {"find", resolution_t::string_find, 1},
+                {"contains", resolution_t::string_contains, 1},
+                {"starts_with", resolution_t::string_starts_with, 1},
+                {"ends_with", resolution_t::string_ends_with, 1},
+                {"trim", resolution_t::string_trim, 0},
+            };
+            const method_t *method = nullptr;
+            for (const method_t &candidate : METHODS)
+            {
+                method = method == nullptr && core::equal(text, core::text(candidate.name)) ? &candidate : method;
+            }
             bool split = core::equal(text, core::text("split"));
-            if (!length && !byte && !later && !split)
+            if (method == nullptr && !split)
             {
                 _no_member(checker, context.file, value.type, text, _token_range(context, token));
                 _suffix_parts(checker, context, node, index + 1);
                 return ERROR_OPERAND;
             }
-            if (later || split || !called)
+            if (split || !called)
             {
-                _unsupported(checker, split ? feature_t::arrays : (called ? feature_t::strings : feature_t::function_values), context.file, _range(context, suffix));
+                _unsupported(checker, split ? feature_t::arrays : feature_t::function_values, context.file, _range(context, suffix));
                 _suffix_parts(checker, context, node, index + 1);
                 return ERROR_OPERAND;
             }
             uint32_t arguments = syntax::child(context.tree, node, index + 1);
             source::range_t call = _through(context, node, index + 1);
             uint32_t count = syntax::child_count(context.tree, arguments);
-            _record_resolution(context, arguments, length ? resolution_t::string_length : resolution_t::string_byte);
-            if (count != (length ? 0u : 1u))
+            _record_resolution(context, arguments, method->resolution);
+            if (count != method->arguments)
             {
                 for (uint32_t at = 0; at < count; at++)
                 {
@@ -1728,28 +1752,50 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0505, call);
                 return ERROR_OPERAND;
             }
-            if (length)
+            switch (method->resolution)
+            {
+            case resolution_t::string_length:
             {
                 value_t folded = value.value._value != 0 ? _typed_value(checker, TYPE_INT32, string_constant(checker->model, value.value).length) : value_t{0};
                 return {.type = TYPE_INT32, .value = folded};
             }
+            case resolution_t::string_trim:
+                return {.type = TYPE_STRING, .value = {0}};
+            default:
+                break;
+            }
+            // One argument: `byte`'s an `int`, every other method's a string.
+            bool offset = method->resolution == resolution_t::string_byte;
+            type_t wanted = offset ? TYPE_INT32 : TYPE_STRING;
             uint32_t argument = syntax::child(context.tree, arguments, 0);
-            _operand_t at = _argument(checker, context, argument, TYPE_INT32);
+            _operand_t at = _argument(checker, context, argument, wanted);
             if (same(at.type, TYPE_ERROR))
             {
                 return ERROR_OPERAND;
             }
-            _adapted_t adapted = _adapt(checker, context, argument, _range(context, argument), &at, TYPE_INT32);
+            _adapted_t adapted = offset ? _adapt(checker, context, argument, _range(context, argument), &at, TYPE_INT32) : _adapted_t::adapted;
             if (adapted == _adapted_t::failed)
             {
                 return ERROR_OPERAND;
             }
-            if (adapted == _adapted_t::mismatch || !same(at.type, TYPE_INT32))
+            bool fits = offset ? adapted == _adapted_t::adapted && same(at.type, TYPE_INT32) : is_string(&checker->model->types, at.type);
+            if (!fits)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, argument));
                 return ERROR_OPERAND;
             }
-            return {.type = TYPE_UINT8, .value = {0}};
+            switch (method->resolution)
+            {
+            case resolution_t::string_byte:
+                return {.type = TYPE_UINT8, .value = {0}};
+            case resolution_t::string_find:
+            {
+                type_t found = _optional_type(checker, TYPE_INT32);
+                return same(found, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = found, .value = {0}};
+            }
+            default:
+                return {.type = TYPE_BOOL, .value = {0}};
+            }
         }
 
         // What follows a value, from suffix `next` on: a struct's fields and methods, and nothing of a scalar's, which

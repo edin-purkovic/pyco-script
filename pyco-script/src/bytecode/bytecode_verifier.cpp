@@ -48,7 +48,8 @@ namespace pyco_script
         // The records' sections are a record's two words, a field's one, a slot's three and a struct constant's three
         // (plans/005-data 01 R17); the strings' a directory's word and a byte (05 R1).
         static const uint32_t _ELEMENT_SIZES[SECTION_COUNT] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
-                                                                3 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 3 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t)};
+                                                                3 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 3 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
+                                                                sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -115,6 +116,17 @@ namespace pyco_script
             uint32_t string_count;
             const uint8_t *strings;
             uint32_t strings_size;
+            // The text forms and the formats (plans/005-data 05 R25, R27), and what each form's value is in a record's
+            // field or a register: a scalar type, or RECORD_BASE plus a record (a distinct type's its base's).
+            const text_form_t *text_forms;
+            uint32_t text_form_count;
+            const text_child_t *text_children;
+            uint32_t text_child_count;
+            const text_format_t *text_formats;
+            uint32_t text_format_count;
+            const char *text_names;
+            uint32_t text_names_size;
+            core::array_t<uint32_t> text_types;
             core::array_t<layout_t> layouts;
             // Each record's: whether it is a string or holds one (plans/005-data 05 R4).
             core::array_t<bool> counted;
@@ -266,6 +278,10 @@ namespace pyco_script
             verifier->memory_bytes = _view<uint8_t>(verifier, _section_t::memory_bytes, &verifier->memory_bytes_size);
             verifier->string_directory = _view<uint32_t>(verifier, _section_t::string_directory, &verifier->string_count);
             verifier->strings = _view<uint8_t>(verifier, _section_t::strings, &verifier->strings_size);
+            verifier->text_forms = _view<text_form_t>(verifier, _section_t::text_forms, &verifier->text_form_count);
+            verifier->text_children = _view<text_child_t>(verifier, _section_t::text_children, &verifier->text_child_count);
+            verifier->text_formats = _view<text_format_t>(verifier, _section_t::text_formats, &verifier->text_format_count);
+            verifier->text_names = _view<char>(verifier, _section_t::text_names, &verifier->text_names_size);
             verifier->debug = (header->flags & _HAS_DEBUG) != 0;
             return true;
         }
@@ -665,6 +681,222 @@ namespace pyco_script
             return true;
         }
 
+        // ---- the text forms and the formats (plans/005-data 05 R25, R27) --------------------------------------------
+
+        static bool _named(text_kind_t kind)
+        {
+            return kind == text_kind_t::structure || kind == text_kind_t::enumeration || kind == text_kind_t::cases || kind == text_kind_t::distinct;
+        }
+
+        // The next name in the names, at `*end` when it has one, and then valid UTF-8; empty and at 0 when it has none.
+        static bool _next_name(const _verifier_t *verifier, uint32_t first, uint32_t length, bool named, uint64_t *end)
+        {
+            if (!named)
+            {
+                return first == 0 && length == 0;
+            }
+            if (length == 0 || first != *end || *end + length > verifier->text_names_size || core::valid_utf8_length(verifier->text_names + first, length) != length)
+            {
+                return false;
+            }
+            *end += length;
+            return true;
+        }
+
+        // A record of `kind` among the program's.
+        static bool _record_of_kind(const _verifier_t *verifier, uint32_t record, record_kind_t kind)
+        {
+            return record < verifier->record_count && verifier->record_words[3 * record + 2] == static_cast<uint32_t>(kind);
+        }
+
+        static bool _check_text_operand(const _verifier_t *verifier, uint32_t index, const text_form_t &form)
+        {
+            switch (form.kind)
+            {
+            case text_kind_t::scalar:
+                return form.operand < TYPE_COUNT;
+            case text_kind_t::enumeration:
+                return form.operand < TYPE_COUNT && is_integer(static_cast<type_t>(form.operand));
+            case text_kind_t::string:
+                return _record_of_kind(verifier, form.operand, record_kind_t::string);
+            case text_kind_t::structure:
+            case text_kind_t::payload:
+                return _record_of_kind(verifier, form.operand, record_kind_t::structure);
+            case text_kind_t::cases:
+                return _record_of_kind(verifier, form.operand, record_kind_t::enumeration);
+            case text_kind_t::result:
+                return _record_of_kind(verifier, form.operand, record_kind_t::enumeration) && verifier->record_words[3 * form.operand + 1] == 2;
+            case text_kind_t::optional:
+                return _record_of_kind(verifier, form.operand, record_kind_t::optional);
+            case text_kind_t::distinct:
+                return form.operand < index && verifier->text_forms[form.operand].kind != text_kind_t::payload;
+            }
+            return false;
+        }
+
+        // How many children a form of a checked operand has: its record's fields or cases, or its kind's.
+        static bool _children_count_holds(const _verifier_t *verifier, const text_form_t &form)
+        {
+            switch (form.kind)
+            {
+            case text_kind_t::scalar:
+            case text_kind_t::string:
+            case text_kind_t::distinct:
+                return form.child_count == 0;
+            case text_kind_t::enumeration:
+                return form.child_count <= CASES_MAXIMUM;
+            case text_kind_t::structure:
+            case text_kind_t::payload:
+            case text_kind_t::cases:
+                return form.child_count == verifier->record_words[3 * form.operand + 1];
+            case text_kind_t::optional:
+                return form.child_count == 1;
+            case text_kind_t::result:
+                return form.child_count == 2;
+            }
+            return false;
+        }
+
+        // A child of a checked form, its `field`th: of its field's type, its case's payload, or its optional's value.
+        static bool _check_text_child(const _verifier_t *verifier, uint32_t index, const text_form_t &form, const text_child_t &child, uint32_t field)
+        {
+            if (form.kind == text_kind_t::enumeration)
+            {
+                uint64_t bits = uint64_t{child.value_high} << 32 | child.value_low;
+                return child.form == 0 && is_canonical(static_cast<type_t>(form.operand), bits);
+            }
+            if (child.value_low != 0 || child.value_high != 0 || child.form >= index)
+            {
+                return false;
+            }
+            const text_form_t &named = verifier->text_forms[child.form];
+            uint32_t first = verifier->record_words[3 * form.operand];
+            if (form.kind == text_kind_t::cases || form.kind == text_kind_t::result)
+            {
+                return named.kind == text_kind_t::payload && named.operand + RECORD_BASE == verifier->record_fields[first + field];
+            }
+            if (named.kind == text_kind_t::payload)
+            {
+                return false;
+            }
+            uint32_t type = verifier->text_types.data[child.form];
+            if (form.kind == text_kind_t::optional)
+            {
+                // Its payload, a struct of its value alone (plans/005-data 04 R5).
+                uint32_t payload = verifier->record_fields[first] - RECORD_BASE;
+                return verifier->record_words[3 * payload + 1] == 1 && type == verifier->record_fields[verifier->record_words[3 * payload]];
+            }
+            return type == verifier->record_fields[first + field];
+        }
+
+        // A format's parts suit its form's kind (10's table): padding and a width an integer's or a float's scalar
+        // form, a precision and `e` a float's, `x` and `b` an integer's.
+        static bool _check_format(const _verifier_t *verifier, const text_format_t &format)
+        {
+            // The letter's two bits name every letter, so no flag outside TEXT_FLAGS is one the format lacks.
+            if (format.form >= verifier->text_form_count || (format.flags & ~TEXT_FLAGS) != 0 || ((format.flags & TEXT_PRECISION) == 0 && (format.fields >> 16) != 0))
+            {
+                return false;
+            }
+            const text_form_t &form = verifier->text_forms[format.form];
+            if (form.kind == text_kind_t::payload)
+            {
+                return false; // a case's alone, never a value's
+            }
+            bool scalar = form.kind == text_kind_t::scalar;
+            bool integer = scalar && is_integer(static_cast<type_t>(form.operand));
+            bool floating = scalar && is_float(static_cast<type_t>(form.operand));
+            core::format_specifier_t specifier = text_specifier(format);
+            bool padded = specifier.zero_pad || specifier.width != 0;
+            switch (specifier.letter)
+            {
+            case core::specifier_letter_t::none:
+                break;
+            case core::specifier_letter_t::hexadecimal:
+            case core::specifier_letter_t::binary:
+                if (!integer)
+                {
+                    return false;
+                }
+                break;
+            case core::specifier_letter_t::scientific:
+                if (!floating)
+                {
+                    return false;
+                }
+                break;
+            }
+            return (!padded || integer || floating) && (!specifier.has_precision || floating);
+        }
+
+        // Each text form in containment order, its kind, its name and its children's where the previous ended, its
+        // operand of its kind, and its children one for each field or case of its record, each of its field's type;
+        // what its value is in a field or a register kept for its users; then the formats.
+        static bool _check_text_forms(_verifier_t *verifier)
+        {
+            if (!core::resize(&verifier->text_types, verifier->text_form_count))
+            {
+                verifier->refused = true;
+                return false;
+            }
+            uint64_t names = 0;
+            uint64_t children = 0;
+            for (uint32_t index = 0; index < verifier->text_form_count; index++)
+            {
+                const text_form_t &form = verifier->text_forms[index];
+                if (static_cast<uint32_t>(form.kind) >= TEXT_KIND_COUNT)
+                {
+                    return _rejected(verifier, rule_t::text_form_kind, NO_FUNCTION, NO_OFFSET);
+                }
+                if (!_next_name(verifier, form.name_first, form.name_length, _named(form.kind), &names))
+                {
+                    return _rejected(verifier, rule_t::text_form_name, NO_FUNCTION, NO_OFFSET);
+                }
+                if (!_check_text_operand(verifier, index, form))
+                {
+                    return _rejected(verifier, rule_t::text_form_operand, NO_FUNCTION, NO_OFFSET);
+                }
+                bool placed = form.child_count == 0 ? form.first_child == 0 : form.first_child == children && children + form.child_count <= verifier->text_child_count;
+                if (!placed || !_children_count_holds(verifier, form))
+                {
+                    return _rejected(verifier, rule_t::text_form_children, NO_FUNCTION, NO_OFFSET);
+                }
+                children += form.child_count;
+                // A field's and a case's children are named, a payload's, an optional's and a result's not.
+                bool named_children = form.kind == text_kind_t::structure || form.kind == text_kind_t::enumeration || form.kind == text_kind_t::cases;
+                for (uint32_t child = 0; child < form.child_count; child++)
+                {
+                    const text_child_t &row = verifier->text_children[form.first_child + child];
+                    if (!_next_name(verifier, row.name_first, row.name_length, named_children, &names))
+                    {
+                        return _rejected(verifier, rule_t::text_form_name, NO_FUNCTION, NO_OFFSET);
+                    }
+                    if (!_check_text_child(verifier, index, form, row, child))
+                    {
+                        return _rejected(verifier, rule_t::text_form_child, NO_FUNCTION, NO_OFFSET);
+                    }
+                }
+                bool scalar = form.kind == text_kind_t::scalar || form.kind == text_kind_t::enumeration;
+                verifier->text_types.data[index] = scalar ? form.operand : (form.kind == text_kind_t::distinct ? verifier->text_types.data[form.operand] : RECORD_BASE + form.operand);
+            }
+            if (children != verifier->text_child_count)
+            {
+                return _rejected(verifier, rule_t::text_form_children, NO_FUNCTION, NO_OFFSET);
+            }
+            if (names != verifier->text_names_size)
+            {
+                return _rejected(verifier, rule_t::text_form_name, NO_FUNCTION, NO_OFFSET);
+            }
+            for (uint32_t index = 0; index < verifier->text_format_count; index++)
+            {
+                if (!_check_format(verifier, verifier->text_formats[index]))
+                {
+                    return _rejected(verifier, rule_t::text_format, NO_FUNCTION, NO_OFFSET);
+                }
+            }
+            return true;
+        }
+
         // ---- the records, the tables and the names ------------------------------------------------------------------
 
         // A function's slots (plans/005-data 01 R17): each of a kind and a record; its memory slots first, in
@@ -1057,7 +1289,7 @@ namespace pyco_script
         // Whether an instruction of `format` never goes on to the next.
         static bool _ends(format_t format)
         {
-            return format == format_t::jump || format == format_t::switch_table || format == format_t::return_values || format == format_t::trap;
+            return format == format_t::jump || format == format_t::switch_table || format == format_t::return_values || format == format_t::trap || format == format_t::trap_message;
         }
 
         // Whether an instruction of `format` has a target of its own in its second word: a branch or a jump.
@@ -1196,6 +1428,30 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::string_condition, index, at);
                 }
                 break;
+            case format_t::string_call:
+            {
+                // A built-in of the table, and the bits it reads: `text` a format's index (R27), a search its third
+                // register, and every other bit zero.
+                built_in_t built_in = built_in_of(instruction);
+                bool held = static_cast<uint32_t>(built_in) < BUILT_IN_COUNT;
+                if (held && built_in == built_in_t::text)
+                {
+                    held = text_format_of(instruction) < verifier->text_format_count;
+                }
+                else if (held && built_in == built_in_t::trim)
+                {
+                    held = (instruction.word >> 8) == 0;
+                }
+                else if (held)
+                {
+                    held = (instruction.word >> 16) == 0;
+                }
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::built_in, index, at);
+                }
+                break;
+            }
             case format_t::ab_immediate:
             {
                 // The row's one concrete type, which extends its immediate.
@@ -1275,6 +1531,7 @@ namespace pyco_script
                 }
                 break;
             case format_t::trap:
+            case format_t::trap_message:
                 if (instruction.a == 0 || instruction.a >= TRAP_COUNT || (info.traps & trap_bit(static_cast<trap_t>(instruction.a))) == 0)
                 {
                     return _rejected(verifier, rule_t::trap_code, index, at);
@@ -1606,7 +1863,15 @@ namespace pyco_script
             return true;
         }
 
-        // Whether a row writes one value: a value row's result, or a load's.
+        // Whether a row writes one value: a value row's result, or a load's, or a built-in call's search.
+        static bool _writes_value(format_t format);
+
+        static bool _writes_value(const instruction_t &instruction)
+        {
+            format_t format = opcode_info(instruction.opcode).format;
+            return format == format_t::string_call ? built_in_writes(built_in_of(instruction)) : _writes_value(format);
+        }
+
         static bool _writes_value(format_t format)
         {
             switch (format)
@@ -1652,7 +1917,7 @@ namespace pyco_script
             {
                 return 1; // its reference's, whose target it reaches (R22a)
             }
-            if (!_writes_value(info.format) || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
+            if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
                 info.format == format_t::address_of || _one_type(info.result, &type))
             {
                 return 0;
@@ -1687,6 +1952,12 @@ namespace pyco_script
             if (info.format == format_t::address_of)
             {
                 return false; // a reference, which is no set: the dataflow gives its state
+            }
+            if (info.format == format_t::string_call)
+            {
+                // A search's bool (R6); no other built-in writes a register.
+                *result = type_set(type_t::boolean);
+                return built_in_writes(built_in_of(instruction));
             }
             if (_one_type(info.result, &type))
             {
@@ -2056,7 +2327,7 @@ namespace pyco_script
                         window = instruction.a;
                         continue;
                     }
-                    if (!_writes_value(format))
+                    if (!_writes_value(instruction))
                     {
                         continue;
                     }
@@ -2329,7 +2600,24 @@ namespace pyco_script
         static bool _is_string_row(format_t format)
         {
             return format == format_t::string_pair || format == format_t::string_join || format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at ||
-                   format == format_t::string_slice;
+                   format == format_t::string_slice || format == format_t::string_call || format == format_t::trap_message;
+        }
+
+        // Whether a record is a `?int32`'s, which `find` writes: an optional whose payload is a struct of one int32.
+        static bool _is_int32_optional(const _verifier_t *verifier, uint32_t record)
+        {
+            if (!_is_optional(verifier, record))
+            {
+                return false;
+            }
+            uint32_t payload = verifier->record_fields[verifier->record_words[3 * record]] - RECORD_BASE;
+            return verifier->record_words[3 * payload + 1] == 1 && verifier->record_fields[verifier->record_words[3 * payload]] == static_cast<uint32_t>(type_t::int32);
+        }
+
+        // What a `text` write's value is (R27): its format's form's scalar type, or RECORD_BASE plus its record.
+        static uint32_t _text_value_type(const _verifier_t *verifier, const instruction_t &instruction)
+        {
+            return verifier->text_types.data[verifier->text_formats[text_format_of(instruction)].form];
         }
 
         static bool _is_memory_row(format_t format)
@@ -2385,6 +2673,7 @@ namespace pyco_script
                 break;
             case format_t::memory_field:
             case format_t::string_measure:
+            case format_t::trap_message:
                 references[reference_count++] = instruction.b;
                 break;
             case format_t::string_join:
@@ -2405,6 +2694,36 @@ namespace pyco_script
                 values[value_count] = slice_last(instruction);
                 value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
                 break;
+            case format_t::string_call:
+            {
+                // `text`: the string it appends to, then its value, a reference to a record or a scalar's register; a
+                // search its two strings; `find` and `trim` the slot they write, then theirs.
+                built_in_t built_in = built_in_of(instruction);
+                if (!built_in_writes(built_in))
+                {
+                    references[reference_count++] = instruction.a;
+                }
+                if (built_in != built_in_t::text)
+                {
+                    references[reference_count++] = instruction.b;
+                    if (built_in != built_in_t::trim)
+                    {
+                        references[reference_count++] = built_in_third(instruction);
+                    }
+                    break;
+                }
+                uint32_t type = _text_value_type(verifier, instruction);
+                if (type >= RECORD_BASE)
+                {
+                    references[reference_count++] = instruction.b;
+                }
+                else
+                {
+                    values[value_count] = instruction.b;
+                    value_types[value_count++] = static_cast<uint8_t>(type);
+                }
+                break;
+            }
             default:
                 break;
             }
@@ -2446,8 +2765,27 @@ namespace pyco_script
                 case format_t::string_measure:
                 case format_t::string_at:
                 case format_t::string_slice:
+                case format_t::trap_message:
                     fits = _is_string(verifier, held);
                     break;
+                case format_t::string_call:
+                {
+                    // `find`'s first a `?int32`'s, `text`'s second its form's record, and every other a string's.
+                    built_in_t built_in = built_in_of(instruction);
+                    if (built_in == built_in_t::find && reference == 0)
+                    {
+                        fits = _is_int32_optional(verifier, held);
+                    }
+                    else if (built_in == built_in_t::text && reference == 1)
+                    {
+                        fits = held + RECORD_BASE == _text_value_type(verifier, instruction);
+                    }
+                    else
+                    {
+                        fits = _is_string(verifier, held);
+                    }
+                    break;
+                }
                 case format_t::through_load:
                 case format_t::through_store:
                     fits = _field_at(verifier, held, instruction.word, instruction.c, format == format_t::through_store);
@@ -2473,7 +2811,8 @@ namespace pyco_script
                 }
             }
             bool writes = format == format_t::through_store || format == format_t::memory_copy || format == format_t::memory_zero || format == format_t::memory_constant || format == format_t::memory_case ||
-                          format == format_t::string_pair || format == format_t::string_join || format == format_t::string_slice;
+                          format == format_t::string_pair || format == format_t::string_join || format == format_t::string_slice ||
+                          (format == format_t::string_call && !built_in_writes(built_in_of(instruction)));
             if (writes && !_is_mutable(frame[references[0]]))
             {
                 return _rejected(verifier, rule_t::reference_mutable, index, at);
@@ -2595,7 +2934,7 @@ namespace pyco_script
         static void _walk(_verifier_t *verifier, uint32_t index, const instruction_t &instruction, _state_t *frame)
         {
             format_t format = opcode_info(instruction.opcode).format;
-            if (!_writes_value(format))
+            if (!_writes_value(instruction))
             {
                 return;
             }
@@ -2842,8 +3181,42 @@ namespace pyco_script
                             break;
                         case format_t::string_measure:
                         case format_t::string_at:
+                        case format_t::trap_message:
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             break;
+                        case format_t::string_call:
+                        {
+                            // `text` appends to its string, and reads its value's slot when its value is a record's; a
+                            // search reads its two strings; `find` and `trim` read theirs and write their slot whole.
+                            built_in_t built_in = built_in_of(instruction);
+                            if (built_in == built_in_t::text)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                                if (_text_value_type(verifier, instruction) >= RECORD_BASE)
+                                {
+                                    reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                                }
+                                break;
+                            }
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            if (built_in != built_in_t::trim)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[built_in_third(instruction)]);
+                            }
+                            if (built_in_writes(built_in))
+                            {
+                                break;
+                            }
+                            if (_is_field_target(record, frame[instruction.a]))
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            else
+                            {
+                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            break;
+                        }
                         case format_t::string_join:
                         case format_t::string_slice:
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
@@ -3085,6 +3458,15 @@ namespace pyco_script
                 .string_count = 0,
                 .strings = nullptr,
                 .strings_size = 0,
+                .text_forms = nullptr,
+                .text_form_count = 0,
+                .text_children = nullptr,
+                .text_child_count = 0,
+                .text_formats = nullptr,
+                .text_format_count = 0,
+                .text_names = nullptr,
+                .text_names_size = 0,
+                .text_types = {.allocator = allocator},
                 .layouts = {.allocator = allocator},
                 .counted = {.allocator = allocator},
                 .payload_enumerations = {.allocator = allocator},
@@ -3117,11 +3499,12 @@ namespace pyco_script
                 .stack = {.allocator = allocator},
                 .dominance = {.allocator = allocator},
             };
-            bool held = _check_block(&verifier) && _check_memory_records(&verifier) && _check_records(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
+            bool held = _check_block(&verifier) && _check_memory_records(&verifier) && _check_text_forms(&verifier) && _check_records(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
             for (uint32_t index = 0; held && index < verifier.header->function_count; index++)
             {
                 held = _check_code(&verifier, index) && _check_counts(&verifier, index) && _check_types(&verifier, index) && _check_debug(&verifier, index);
             }
+            core::destroy(&verifier.text_types);
             core::destroy(&verifier.layouts);
             core::destroy(&verifier.counted);
             core::destroy(&verifier.payload_enumerations);
@@ -3182,8 +3565,11 @@ namespace pyco_script
             uint32_t *cases = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
             uint64_t *wide = fields > 0 ? static_cast<uint64_t *>(core::allocate(allocator, sizeof(uint64_t) * fields, alignof(uint64_t))) : nullptr;
             uint32_t *offsets = fields > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * fields, alignof(uint32_t))) : nullptr;
-            if ((records > 0 && (!layouts || !plain || !counted || !enumerations || !cases)) || (fields > 0 && (!wide || !offsets)))
+            uint32_t functions = function_count(program);
+            callee_t *callees = functions > 0 ? static_cast<callee_t *>(core::allocate(program->allocator, sizeof(callee_t) * functions, alignof(callee_t))) : nullptr;
+            if ((records > 0 && (!layouts || !plain || !counted || !enumerations || !cases)) || (fields > 0 && (!wide || !offsets)) || (functions > 0 && !callees))
             {
+                core::free(program->allocator, callees, sizeof(callee_t) * functions, alignof(callee_t));
                 core::free(program->allocator, layouts, sizeof(layout_t) * records, alignof(layout_t));
                 core::free(program->allocator, plain, sizeof(bool) * records, alignof(bool));
                 core::free(program->allocator, counted, sizeof(bool) * records, alignof(bool));
@@ -3241,7 +3627,18 @@ namespace pyco_script
                 plain[index] = kept && row.fields.count > 0 && filled;
             }
             core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
+            for (uint32_t index = 0; index < functions; index++)
+            {
+                function_t shown = function(program, index);
+                callees[index] = {.code = shown.code.data,
+                                  .constants = shown.constants.data,
+                                  .frame_size = shown.frame_size,
+                                  .memory_size = shown.memory_size,
+                                  .parameter_count = shown.parameters.count,
+                                  .counted_count = shown.counted_count};
+            }
             *verified = {._program = *program,
+                         ._callees = callees,
                          ._layouts = layouts,
                          ._offsets = offsets,
                          ._plain = plain,
@@ -3250,7 +3647,8 @@ namespace pyco_script
                          ._counted = counted,
                          ._allocator = program->allocator,
                          ._record_count = records,
-                         ._field_count = fields};
+                         ._field_count = fields,
+                         ._function_count = functions};
             *program = {};
             return outcome;
         }
@@ -3320,6 +3718,10 @@ namespace pyco_script
             if (verified->_offsets)
             {
                 core::free(verified->_allocator, verified->_offsets, sizeof(uint32_t) * verified->_field_count, alignof(uint32_t));
+            }
+            if (verified->_callees)
+            {
+                core::free(verified->_allocator, verified->_callees, sizeof(callee_t) * verified->_function_count, alignof(callee_t));
             }
             destroy(&verified->_program);
             *verified = {};

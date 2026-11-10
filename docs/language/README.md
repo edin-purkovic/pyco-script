@@ -111,7 +111,7 @@ The expectations are ordinary `#` comments, so an example is valid Pyco Script e
 | `# expect: <value>` | The module compiles without errors (any warnings have tags of their own) and `main` returns `<value>`, written in its text form ([10](10-strings.md#the-text-form-of-a-value)). Several results are separated by `, `. A string result is written as a string inside another value is: in double quotes, with `\\`, `\"`, `\n`, `\t`, `\r` and `\0` escaped, any other control character written as `\xNN`, and every other character, braces included, as itself. It sits on a line of its own, once per example. |
 | `# expect error E0201 at "text"` | The compiler reports error E0201 whose primary range covers exactly the first occurrence of `text` on this line. |
 | `# expect warning W0201 at "text"` | The same for a warning. |
-| `# expect trap integer_overflow` | The module compiles without errors, and running `main` traps with `integer_overflow` at an operation on this line. A host trap is written with its module, `# expect trap test.refused`. |
+| `# expect trap integer_overflow` | The module compiles without errors, and running `main` traps with `integer_overflow` at an operation on this line. A host trap is written with its module, `# expect trap test.refused`. A trap that carries a message, `assert`'s and `must`'s, writes it after a colon as a string result is written, `# expect trap assertion_failed: "health must stay positive, is -5"`; a tag without one expects the trap to carry none. |
 | `# expect emitted: test.happened(3), test.happened(4)` | The events `main` emits, in order, in the text form of a call. It sits on a line of its own, once per example; an example without it emits nothing. |
 | `# expect log: "text"` | One line `main` writes to the test host's log, as a quoted string. One tag per line, in order, each on a line of its own; an example without them writes nothing. |
 
@@ -134,10 +134,10 @@ The expectations are ordinary `#` comments, so an example is valid Pyco Script e
 - **Exactly these.** An example lists every diagnostic the module produces, no more and no fewer. A module that has
   an error reports no warnings ([diagnostics](diagnostics.md#errors-and-warnings-together)), so an example with an
   error lists only errors.
-- **The runner's limits.** The runner gives every entry a recursion limit, a step budget and an allocator that
-  refuses to hold more than 256 MiB at once, so an example that recurses or loops without end, or asks for more memory
-  than that, traps with `stack_overflow`, `budget_exhausted` or `out_of_memory` instead of running forever or
-  exhausting the machine.
+- **The runner's limits.** The runner gives every entry a recursion limit, a step budget, an allocator that refuses
+  to hold more than 256 MiB at once, and, for the values its run makes (its strings), one that refuses to hold more than
+  64 MiB of them at once. So an example that recurses or loops without end, or asks for more memory than those, traps
+  with `stack_overflow`, `budget_exhausted` or `out_of_memory` instead of running forever or exhausting the machine.
 
 ### Programs of several files
 

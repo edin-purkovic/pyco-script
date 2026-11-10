@@ -114,6 +114,13 @@ PYCO_SCRIPT_OPERATION(string_less, "string_less", compare, none, 0, none)
 PYCO_SCRIPT_OPERATION(string_less_equal, "string_less_equal", compare, none, 0, none)
 PYCO_SCRIPT_OPERATION(string_greater, "string_greater", compare, none, 0, none)
 PYCO_SCRIPT_OPERATION(string_greater_equal, "string_greater_equal", compare, none, 0, none)
+// 10's methods (005/05-2), core's routines on bytes: whether the second string occurs in the first, begins it or ends
+// it; the first occurrence's byte offset as a `?int`; and the first without its leading and trailing blanks.
+PYCO_SCRIPT_OPERATION(string_contains, "string_contains", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_starts_with, "string_starts_with", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_ends_with, "string_ends_with", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_find, "string_find", find, none, 0, none)
+PYCO_SCRIPT_OPERATION(string_trim, "string_trim", trim, none, TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(string_append, "string_append", append, none, TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(string_join, "string_join", join, none, TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(string_length, "string_length", measure, none, 0, none)
@@ -124,6 +131,9 @@ PYCO_SCRIPT_OPERATION(string_slice, "string_slice", slice, none, TRAP_INDEX_OUT_
 // bytes.
 PYCO_SCRIPT_OPERATION(string_decode, "string_decode", decode, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY, none)
 PYCO_SCRIPT_OPERATION(string_next, "string_next", decode, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY, none)
+// A value's text form appended to a string (R25, R27): the text type the immediate names walks the value, scalars
+// written by core's formatter by the instruction's specifier. Past R1's bound, or refused, `out_of_memory`.
+PYCO_SCRIPT_OPERATION(string_text, "string_text", text, none, TRAP_OUT_OF_MEMORY, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)
@@ -133,5 +143,8 @@ PYCO_SCRIPT_OPERATION(jump, "jump", jump, none, 0, none)
 PYCO_SCRIPT_OPERATION(branch, "branch", branch, bools, 0, none)
 PYCO_SCRIPT_OPERATION(switch_branch, "switch", switch_branch, integers, 0, none)
 PYCO_SCRIPT_OPERATION(return_values, "return", return_values, none, 0, none)
+// A trap with a message (005/05 R28): `assert`'s or `must`'s, its one access the string its failing path made, its
+// immediate the trap, one of those three.
+PYCO_SCRIPT_OPERATION(trap_message, "trap_message", trap_message, none, TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none)
 // Its immediate names its trap: an `assert`'s, an enum's conversion's (005/03 R3), or `must`'s (005/04 R11).
 PYCO_SCRIPT_OPERATION(trap, "trap", trap, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none)

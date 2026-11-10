@@ -500,3 +500,99 @@ void a_compilation_and_its_run_never_default_to_the_heap(test::context_t *contex
     PYCO_SCRIPT_CHECK(context, defaulted == 0 && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
     core::destroy(&tracking);
 }
+
+// `f(v)` with `dead` locals only an unused xor reads and `kept` the return's xor reads, all of `v + i`; or, when
+// `chained`, one local stepped `kept` times, so its values outnumber the frame while two are live at once.
+static void _write_pressure(char *out, size_t size, uint32_t dead, uint32_t kept, bool chained)
+{
+    size_t at = static_cast<size_t>(snprintf(out, size, "f :: function(v int) int {\n"));
+    if (chained)
+    {
+        at += static_cast<size_t>(snprintf(out + at, size - at, "    t := v\n"));
+        for (uint32_t index = 0; index < kept; index++)
+        {
+            at += static_cast<size_t>(snprintf(out + at, size - at, "    t = wrapping_add(t, %u)\n", index));
+        }
+        snprintf(out + at, size - at, "    return t\n}\n\nmain :: function() int {\n    return f(3)\n}\n");
+        return;
+    }
+    for (uint32_t index = 0; index < dead + kept; index++)
+    {
+        at += static_cast<size_t>(snprintf(out + at, size - at, "    a_%u := wrapping_add(v, %u)\n", index, index));
+    }
+    for (uint32_t part = 0; part < 2; part++)
+    {
+        at += static_cast<size_t>(snprintf(out + at, size - at, part == 0 ? "    _unused := " : "    return "));
+        uint32_t first = part == 0 ? 0 : dead;
+        uint32_t count = part == 0 ? dead : kept;
+        for (uint32_t index = first; index < first + count; index++)
+        {
+            at += static_cast<size_t>(snprintf(out + at, size - at, index == first ? "a_%u" : " ^ a_%u", index));
+        }
+        at += static_cast<size_t>(snprintf(out + at, size - at, part == 0 && count == 0 ? "0\n" : "\n"));
+    }
+    snprintf(out + at, size - at, "}\n\nmain :: function() int {\n    return f(3)\n}\n");
+}
+
+// How the text compiles at a level, E9909 at `f` or not.
+static compiled_t _compiled_at(compiler_t *compiler, const char *text, bool unoptimized, bool *e9909)
+{
+    program_t *program = nullptr;
+    compiled_t compiled = compile_text(compiler, text_of(text), {.root = {}, .files = {}, .required_entry = text_of("main"), .unoptimized = unoptimized, .without_debug_info = false, .warnings_as_errors = false}, &program);
+    destroy(program);
+    *e9909 = compiled == compiled_t::failed && diagnostic_count(compiler) == 1 && _contains(diagnostic(compiler, 0).code, "E9909") && diagnostic(compiler, 0).position.line == 1;
+    return compiled;
+}
+
+void every_limit_is_decided_alike_at_both_levels(test::context_t *context)
+{
+    // AQ136 (D6): whether a program compiles never depends on the level, so E9909 is decided on a function's form
+    // before its passes. Stage 04's long fuzz found a function whose unused xor kept locals live at O0 alone: 60 dead
+    // locals and 200 kept are E9909 at both levels now, though the optimized form, the dead ones gone, would fit.
+    // At the boundary found at O0, n locals the return reads compile at both levels and n + 1 are E9909 at both; and
+    // a local stepped 300 times, its values past the frame's register bound while two are live, compiles at both, its
+    // plain form allocated to say so.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    static char text[1 << 16];
+    bool held = true;
+    _write_pressure(text, sizeof(text), 60, 200, false);
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        bool e9909 = false;
+        held = held && _compiled_at(compiler, text, level == 0, &e9909) == compiled_t::failed && e9909;
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    uint32_t boundary = 0;
+    for (uint32_t kept = 240; kept < 270 && boundary == 0; kept++)
+    {
+        _write_pressure(text, sizeof(text), 0, kept, false);
+        bool e9909 = false;
+        boundary = _compiled_at(compiler, text, true, &e9909) == compiled_t::failed && e9909 ? kept - 1 : 0;
+    }
+    PYCO_SCRIPT_REQUIRE(context, boundary > 0);
+    for (uint32_t kept = boundary; kept <= boundary + 1; kept++)
+    {
+        _write_pressure(text, sizeof(text), 0, kept, false);
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            bool e9909 = false;
+            compiled_t compiled = _compiled_at(compiler, text, level == 0, &e9909);
+            bool alike = kept == boundary ? compiled == compiled_t::compiled : compiled == compiled_t::failed && e9909;
+            if (!alike)
+            {
+                printf("%u kept locals at %s: compiled %u\n", kept, level == 0 ? "O0" : "the optimized level", static_cast<uint32_t>(compiled));
+            }
+            held = held && alike;
+        }
+    }
+    _write_pressure(text, sizeof(text), 0, 300, true);
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        bool e9909 = false;
+        held = held && _compiled_at(compiler, text, level == 0, &e9909) == compiled_t::compiled;
+    }
+    printf("pyco-script-api-tests: AQ136's boundary, %u locals live at once, compiles at both levels and %u is E9909 at both\n", boundary, boundary + 1);
+    PYCO_SCRIPT_CHECK(context, held);
+    destroy(compiler);
+}

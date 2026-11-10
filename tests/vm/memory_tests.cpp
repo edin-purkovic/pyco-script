@@ -140,6 +140,69 @@ void string_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     }
 }
 
+void a_trap_message_is_copied_out_as_the_evaluator_reads_it(test::context_t *context)
+{
+    // plans/005-data 05 R28: the bytecode suite's message program traps with assertion_failed and its string slot's
+    // bytes as its message, the evaluator's and the VM's alike, with and without debug info; and the VM's copy is
+    // its own, the string released, freed at the next run.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, MESSAGE_FUNCTIONS, 1, debug == 1, &program, &TEXT_MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, debug == 1 ? "the message program with debug info" : "the message program"));
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        size_t length = strlen(MESSAGE_EXPECTED);
+        bool trapped = vm::run(&machine, &program, 0, {}, nullptr) == vm::ran_t::trapped && machine.trap == bytecode::trap_t::assertion_failed;
+        bool copied = trapped && machine.has_message && !machine.message_lost && machine.message_word == 0 && machine.message_length == length && memcmp(machine.message, MESSAGE_EXPECTED, length) == 0;
+        PYCO_SCRIPT_CHECK(context, copied);
+        vm::destroy(&machine);
+        bytecode::destroy(&program);
+    }
+}
+
+void text_forms_write_as_the_evaluator_writes_them(test::context_t *context)
+{
+    // plans/005-data 05 R25, R27: the bytecode suite's text program, each kind of form written by `string_call` by its
+    // format, a struct's string quoted and escaped, a specifier's padding, a payload-less enum's case and a distinct
+    // type's name: (true, the expected text's length), and 10's methods (005/05-2): (false, true, true, 0, 1, 4), the
+    // evaluator's and the VM's alike, with and without debug info.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    const uint64_t length = strlen(TEXT_EXPECTED);
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, TEXT_FUNCTIONS, 1, debug == 1, &program, &TEXT_MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, debug == 1 ? "the text program with debug info" : "the text program"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+        const uint64_t expected[] = {1, length, 0, 1, 1, 0, 1, 4};
+        bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == PYCO_SCRIPT_COUNT_OF(expected);
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(expected) && returned; index++)
+        {
+            returned = outcome.results.data[index] == expected[index];
+        }
+        if (!returned)
+        {
+            printf("the text program: ran %u, trap %u, %u results, broken %u, (%llu, %llu)\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count, static_cast<uint32_t>(outcome.broken),
+                   static_cast<unsigned long long>(outcome.results.count > 0 ? outcome.results.data[0] : 0), static_cast<unsigned long long>(outcome.results.count > 1 ? outcome.results.data[1] : 0));
+        }
+        PYCO_SCRIPT_CHECK(context, returned);
+        evaluator::destroy(&outcome);
+        // The library's writer alone, each format's text at its limit and one short of it (R26).
+        const bytecode::program_t *block = bytecode::program(&program);
+        PYCO_SCRIPT_CHECK(context, bytecode::text_format_count(block) == 6);
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        bool held = bytecode::append_text(&out, &program, 3, 255, 5) == bytecode::text_written_t::written && core::equal(core::view(&out), core::text("000ff"));
+        held = held && bytecode::append_text(&out, &program, 3, 255, 9) == bytecode::text_written_t::too_long && out.bytes.count == 5;
+        held = held && bytecode::append_text(&out, &program, 4, 7, 100) == bytecode::text_written_t::written && core::equal(core::view(&out), core::text("000ff7"));
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&out);
+        bytecode::destroy(&program);
+    }
+}
+
 void deep_records_compare_as_the_evaluator_compares_them(test::context_t *context)
 {
     // R8 and R21: records nested 64 deep, the first a float32 and a float64, each other holding the one before, so no
@@ -573,6 +636,42 @@ void appends_in_a_loop_scale_linearly(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, appended.main != UINT32_MAX);
     const char *const names[1] = {"appends of a byte"};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_appends, &appended, 4000000));
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
+void appends_grow_their_room_by_doubling(test::context_t *context)
+{
+    // R5's doubling counted, not timed: 2048 more appends of a byte take one more growth of the string's room, and a
+    // few of the frames' own, where room grown by the need alone would take 2048 (ST24). The platform's realloc may
+    // grow a block in place, which hides the copies from the timed ladder, so the allocator's calls are counted.
+    const char *text = "appended :: function(count int) int {\n    text := \"\"\n    for index in 0 ..< count {\n        text += \"x\"\n    }\n    return text.length()\n}\n\n"
+                       "main :: function() int {\n    return appended(3)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
+    uint32_t main = function_named(&program, "appended");
+    PYCO_SCRIPT_REQUIRE(context, main != UINT32_MAX);
+    uint64_t calls[2] = {};
+    bool ran = true;
+    for (uint32_t run = 0; run < 2; run++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        const uint64_t argument[1] = {run == 0 ? 2048u : 4096u};
+        uint64_t result = 0;
+        uint64_t before = core::allocation_count(&tracking);
+        ran = ran && vm::run(&machine, &program, main, {argument, 1}, &result) == vm::ran_t::returned && result == argument[0];
+        calls[run] = core::allocation_count(&tracking) - before;
+        vm::destroy(&machine);
+        core::destroy(&tracking);
+    }
+    if (!ran || calls[1] > calls[0] + 4)
+    {
+        printf("appends: ran %u, the allocator's calls %llu for 2048 and %llu for 4096\n", ran, static_cast<unsigned long long>(calls[0]), static_cast<unsigned long long>(calls[1]));
+    }
+    PYCO_SCRIPT_CHECK(context, ran && calls[1] <= calls[0] + 4);
     bytecode::destroy(&program);
     destroy(&built);
 }

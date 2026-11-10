@@ -123,7 +123,7 @@ namespace pyco_script
                                                        "optional values", "nested optionals", "fallbacks", "optional steps", "mutable optional steps", "musts", "optional comparisons",
                                                        "if bindings", "guards", "optional locals", "try functions", "try calls", "result functions", "result values",
                                                        "result bindings", "string locals", "string joins", "string appends", "string slices", "string reads",
-                                                       "string comparisons", "string loops"};
+                                                       "string comparisons", "string loops", "string matches", "string interpolations", "string methods"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -2223,11 +2223,74 @@ namespace pyco_script
             _write(state, _TEXTS[_below(state, PYCO_SCRIPT_COUNT_OF(_TEXTS))]);
         }
 
+        // An interpolated string (005/05 R7, R25): one or two values between literal pieces, each a local of a scalar
+        // or a struct type, or a typed literal of one, which makes the whole a constant the checker folds when every
+        // value is one; an integer's or a float's with a specifier of its type's half the time. True when it reads a
+        // local.
+        static bool _interpolation(_state_t *state)
+        {
+            static const char *const PIECES[] = {"", "a", "x = ", " ", "h\xc3\xa9"};
+            static const char *const INTEGER_SPECIFIERS[] = {":5", ":05", ":x", ":b", ":08x", ":0"};
+            static const char *const FLOAT_SPECIFIERS[] = {":.2", ":e", ":8.3", ":.0", ":012.3e", ":3"};
+            bool varying = false;
+            _write(state, "\"");
+            uint32_t parts = 1 + _below(state, 2);
+            for (uint32_t part = 0; part < parts; part++)
+            {
+                _write(state, PIECES[_below(state, PYCO_SCRIPT_COUNT_OF(PIECES))]);
+                _write(state, "{");
+                type_t type = _structures_here(state) && _below(state, 4) == 0 ? _structure_type(state) : _type(state, true);
+                _variable_t variable = {};
+                if (_below(state, 3) != 0 && _pick_variable(state, type, false, &variable))
+                {
+                    _write_name(state, "v_", variable.number);
+                    varying = true;
+                }
+                else
+                {
+                    _literal(state, type);
+                }
+                // A specifier its type suits (10's table): none for a bool or a struct.
+                if (!_is_structure(type) && !ir::same(type, ir::TYPE_BOOL) && _below(state, 2) == 0)
+                {
+                    _write(state, ir::is_float(type) ? FLOAT_SPECIFIERS[_below(state, PYCO_SCRIPT_COUNT_OF(FLOAT_SPECIFIERS))] : INTEGER_SPECIFIERS[_below(state, PYCO_SCRIPT_COUNT_OF(INTEGER_SPECIFIERS))]);
+                }
+                _write(state, "}");
+            }
+            _write(state, PIECES[_below(state, PYCO_SCRIPT_COUNT_OF(PIECES))]);
+            _write(state, "\"");
+            _count(state, construct_t::string_interpolation);
+            return varying;
+        }
+
         // A string: a literal, a string local, one joined with a literal on either side, or a slice of one, its whole
-        // or empty at its start; true when it reads a local. Never two locals joined, so no string grows but by a
-        // literal.
+        // or empty at its start, or one time in six an interpolation; true when it reads a local. Never two locals
+        // joined, so no string grows but by a literal.
         static bool _string_expression(_state_t *state)
         {
+            if (_below(state, 6) == 0)
+            {
+                return _interpolation(state);
+            }
+            // A string trimmed (05-2), one time in sixteen: a literal with blanks, or a local.
+            if (_below(state, 16) == 0)
+            {
+                static const char *const BLANKS[] = {"\" a \"", "\"\\t\\n x\\r\"", "\"  \"", "\"b\""};
+                _variable_t trimmed = {};
+                bool local = _pick_variable(state, _STRING, false, &trimmed) && _below(state, 2) == 0;
+                _write(state, "(");
+                if (local)
+                {
+                    _write_name(state, "v_", trimmed.number);
+                }
+                else
+                {
+                    _write(state, BLANKS[_below(state, PYCO_SCRIPT_COUNT_OF(BLANKS))]);
+                }
+                _write(state, ").trim()");
+                _count(state, construct_t::string_method);
+                return local;
+            }
             _variable_t variable = {};
             if (!_pick_variable(state, _STRING, false, &variable) || _below(state, 4) == 0)
             {
@@ -2278,12 +2341,114 @@ namespace pyco_script
             return true;
         }
 
+        // One to three of the literals, distinct, each an arm's or an alternative's, the first arm two joined by `|`
+        // when there are three: what a string `match` or `is` tests (005/05 R23).
+        static void _string_patterns(_state_t *state, bool arms, uint32_t *values)
+        {
+            uint32_t order[PYCO_SCRIPT_COUNT_OF(_TEXTS)] = {};
+            for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_TEXTS); index++)
+            {
+                uint32_t other = _below(state, index + 1);
+                order[index] = order[other];
+                order[other] = index;
+            }
+            uint32_t count = 1 + _below(state, 3);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                bool joined = count == 3 && index == 1;
+                if (arms && !joined)
+                {
+                    if (index > 0)
+                    {
+                        _write(state, " => ");
+                        _write_unsigned(state, (*values)++);
+                    }
+                    _arm_line(state);
+                }
+                else if (index > 0)
+                {
+                    _write(state, " | ");
+                }
+                _write(state, _TEXTS[order[index]]);
+            }
+            if (arms)
+            {
+                _write(state, " => ");
+                _write_unsigned(state, (*values)++);
+            }
+        }
+
         // An `int` or a `bool` read from strings: a length, a byte guarded by the length, or one planted past it or a
-        // slice planted inside a character; or two strings ordered or compared. True when it reads a local.
+        // slice planted inside a character; or two strings ordered or compared; or a string's `match` giving an `int`
+        // or its `is` (R23). True when it reads a local.
         static bool _string_value(_state_t *state, type_t type)
         {
             uint32_t first = _here(state);
             bool varying = false;
+            if (ir::same(type, ir::TYPE_BOOL) && _below(state, 3) == 0)
+            {
+                _write(state, "(");
+                varying = _string_expression(state);
+                _write(state, " is ");
+                _string_patterns(state, false, nullptr);
+                _write(state, ")");
+                _count(state, construct_t::string_match);
+                _record(state, first, range_kind_t::expression, type);
+                return varying;
+            }
+            if (!ir::same(type, ir::TYPE_BOOL) && _below(state, 4) == 0)
+            {
+                _write(state, "(match (");
+                varying = _string_expression(state);
+                _write(state, ") {");
+                state->indent++;
+                uint32_t values = 0;
+                _string_patterns(state, true, &values);
+                _arm_line(state);
+                // Its last arm typed, so the match is an `int` whatever its context would give untyped arms: a
+                // conversion's argument gives them the conversion's type (found at 05-2: E0301 beside an `int`).
+                _write(state, "_ => int(");
+                _write_unsigned(state, values);
+                _write(state, ")");
+                state->indent--;
+                _arm_line(state);
+                _write(state, "})");
+                _count(state, construct_t::string_match);
+                _record(state, first, range_kind_t::expression, type);
+                return varying;
+            }
+            // 10's methods (05-2), one time in four: a search's `bool`, or `find`'s offset with -1 for none; one time
+            // in three where optionals are, through `?.` on a `?string`, the string or none by two strings' equality,
+            // its result then `?? false` or `?? -1` (AQ142).
+            if (_below(state, 4) == 0)
+            {
+                static const char *const SEARCHES[] = {".contains(", ".starts_with(", ".ends_with("};
+                bool search = ir::same(type, ir::TYPE_BOOL);
+                bool stepped = _optionals_here(state) && _below(state, 3) == 0;
+                _write(state, "((");
+                if (stepped)
+                {
+                    _write(state, "(if ");
+                    varying = _string_expression(state);
+                    _write(state, " == ");
+                    varying = _string_expression(state) || varying;
+                    _write(state, " then ?string{} else ");
+                    varying = _string_expression(state) || varying;
+                    _write(state, "))?");
+                    _count(state, construct_t::optional_step);
+                }
+                else
+                {
+                    varying = _string_expression(state);
+                    _write(state, ")");
+                }
+                _write(state, search ? SEARCHES[_below(state, PYCO_SCRIPT_COUNT_OF(SEARCHES))] : ".find(");
+                varying = _string_expression(state) || varying;
+                _write(state, search ? (stepped ? ") ?? false)" : "))") : ") ?? -1)");
+                _count(state, construct_t::string_method);
+                _record(state, first, range_kind_t::expression, type);
+                return varying;
+            }
             if (ir::same(type, ir::TYPE_BOOL))
             {
                 static const char *const ORDERS[] = {" < ", " <= ", " == ", " != ", " > ", " >= "};

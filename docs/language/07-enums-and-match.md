@@ -130,7 +130,7 @@ arm      = pattern { "|" pattern } "=>" ( expression | statement | block ) .
 pattern  = "." member_name [ "(" binding { "," binding } [ "," ] ")" ] | constant [ ( "..<" | "..=" ) constant ]
            | "_" .
 binding  = name | "_" .
-constant = [ "-" ] integer_literal | character_literal | string_literal | "true" | "false" .
+constant = [ "-" ] integer_literal | character_literal | string_literal | raw_string | "true" | "false" .
 member_name = name | "none" .
 ```
 

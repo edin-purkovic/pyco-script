@@ -135,6 +135,7 @@ namespace pyco_script
                            // constant, or else the last
             return_values, // one value for each of the function's scalar results, write-backs included
             trap,          // nothing; the immediate is its trap_t
+            trap_message,  // one access to a string, the trap's message; the immediate is its trap_t (005/05 R28)
             load,          // one access to a scalar; one result of its type
             store,         // one access to a scalar, and one operand of its type
             copy,          // two accesses of one struct type: the destination, then the source
@@ -155,6 +156,11 @@ namespace pyco_script
                            // one's offset
             move,          // two accesses of one struct type: the destination, written whole, then the source, left
                            // zero
+            find,          // three accesses: a `?int` written whole, then the string searched and the one sought (005/05)
+            trim,          // two accesses to strings: the destination, written whole, then the source
+            text,          // an access to a string, appended to, then the value: an access to a struct's slot, or one
+                           // operand of a scalar type, as its text type's `type` is; the immediate is that text type,
+                           // and `specifier` its format specifier (005/05 R25, R27)
         };
 
         // What an operation's value operands may be.
@@ -262,7 +268,15 @@ namespace pyco_script
             source::range_t range;
             uint32_t first_access;
             uint32_t access_count;
+            // A text write's format specifier (005/05 R27), its own field as pack_specifier holds it: the checker's,
+            // read again from its source (R7); 0 for every other operation, and for a write with none.
+            uint64_t specifier;
         };
+
+        // A specifier (10 "Format specifiers") in 64 bits, the IR's own encoding: its width and precision, each at most
+        // core::FORMAT_FIELD_MAXIMUM, and its `0`, its precision's presence and its letter. 0 is no specifier.
+        uint64_t pack_specifier(const core::format_specifier_t &specifier);
+        core::format_specifier_t unpack_specifier(uint64_t packed);
 
         // A slot of a function (005/01 R3): a struct's place, never an SSA value, so nothing can hold, store, return
         // or join an address. A local or a temporary is the function's own; a parameter or a result is the caller's
@@ -383,6 +397,10 @@ namespace pyco_script
         // that it is; `_destroy_body` frees them.
         void _empty_body(function_t *function, const allocator_t *allocator, uint64_t map_seed);
         void _destroy_body(function_t *function);
+        // `to` made a copy of `from`, its body's arrays its own from `allocator`, its constants' map left empty, which
+        // only building reads: the form a function had before its passes, kept for codegen's limits (005/05 AQ136).
+        // False when the allocator refused, `to` then holding nothing to free.
+        [[nodiscard]] bool copy_function(function_t *to, const function_t *from, const allocator_t *allocator);
 
         // What a program's struct row is (005/03 R9): a struct; a case's payload, a struct of the case's fields; or an
         // enum with payloads, whose fields are its tag, a uint32, and then each case's payload in case order, every
@@ -438,6 +456,56 @@ namespace pyco_script
             uint32_t length;
         };
 
+        // ---- text types (005/05 R25, R27) ---------------------------------------------------------------------------
+
+        // How a value of a checker's type is written as text (10 "The text form of a value"): its names and what its
+        // IR type can't tell, the IR's own form of what bytecode's text forms hold. A text type's children and its
+        // base come before it, so each is built from types already built. By kind, its name and its children:
+        //
+        //   scalar       no name     none
+        //   string       no name     none
+        //   structure    its name    a field each: its name and its text type
+        //   enumeration  its name    a case each: its name and its value's bits, as the IR holds its tag
+        //   cases        its name    a case each: its name and a `payload` text type of the case's payload struct
+        //   payload      no name     a field each: its text type
+        //   optional     no name     one: its value's text type
+        //   result       no name     two: `ok`'s payload and `failed`'s, each a `payload` text type
+        //   distinct     its name    none; `base` its base's text type
+        //
+        // `type` is its value's IR type: a scalar, or a struct (a string's, an enum's, an optional's, a payload's). A
+        // name is the one 10 writes, a type of another module than the root module's with its module's path.
+        enum class text_kind_t : uint32_t
+        {
+            scalar = 0,
+            string,
+            structure,
+            enumeration,
+            cases,
+            payload,
+            optional,
+            result,
+            distinct,
+        };
+
+        struct text_type_t
+        {
+            text_kind_t kind;
+            uint32_t name_first; // in the program's text_names
+            uint32_t name_length;
+            type_t type;
+            uint32_t base; // a distinct type's base's text type
+            uint32_t first_child;
+            uint32_t child_count;
+        };
+
+        struct text_child_t
+        {
+            uint32_t name_first;
+            uint32_t name_length;
+            uint32_t text_type; // a field's or a case's payload's; 0 for a payload-less enum's case
+            uint64_t value;     // a payload-less enum's case: its value's bits
+        };
+
         // A program: every function of every module, in symbol id order, each called by its index here (R1). A
         // function is built by build_function alone, so a compile-time call can build its callee on demand (V15), and a
         // call needs only its callee's signature.
@@ -459,6 +527,18 @@ namespace pyco_script
             core::array_t<type_t> types;                        // the signatures'
             core::array_t<semantic::parameter_mode_t> modes;    // the signatures' parameters', one each
             core::array_t<char> module_paths;                   // every module's dotted path but the root's, once each
+            core::array_t<text_type_t> text_types;              // the text writes' types and theirs, in containment order (005/05 R25)
+            core::array_t<text_child_t> text_children;          // each text type's, a run
+            core::array_t<char> text_names;                     // their names
+            core::hash_map_t<uint64_t, uint32_t> _by_text;      // a checker's type, or a case's or a result's payload, to its text type
+            // The distinct formats the built functions' text writes give, a text type's and a specifier each, as the
+            // builder meets them (005/05 R27): a count no pass changes, which codegen holds E9913 to, so an
+            // interpolation the optimizer removes changes no verdict (D19's AQ136 bullet).
+            core::hash_map_t<uint64_t, uint32_t> _formats;
+            uint32_t format_count;
+            // The constant ": " a failed result's `must` message puts between its message and the error's text form
+            // (005/05 R28), made once at its first use; UINT32_MAX before.
+            uint32_t _separator;
             core::hash_map_t<uint32_t, uint32_t> _by_symbol;    // a function symbol's id to its index
             int32_t entry;                                      // the model's entry's index, or -1
             uint64_t map_seed;                                  // every map built into it, as `declare` was given (V13)
@@ -498,6 +578,10 @@ namespace pyco_script
         // A struct type's row, and the type of its field at `index`.
         const structure_t &structure(const program_t *program, type_t type);
         type_t field_type(const program_t *program, type_t type, uint32_t index);
+        // A text type of the program's (005/05 R25), and its child at `index`.
+        const text_type_t &text_type(const program_t *program, uint32_t index);
+        const text_child_t &text_child(const program_t *program, const text_type_t &type, uint32_t index);
+        core::string_view_t text_name(const program_t *program, uint32_t first, uint32_t length);
         // An optional's fields and its one case (005/04 R5): its `some` payload at [0], which holds its value as its
         // field 0, its presence at [1], and `make_case` of case 1 writing it present.
         constexpr uint32_t OPTIONAL_PAYLOAD = 0;

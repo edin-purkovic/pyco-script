@@ -195,6 +195,7 @@ struct _census_t
     uint32_t refusals[4];        // R7: no compiler, the compile refused, no context, out_of_memory
     uint32_t most_live;
     uint32_t frame_most;
+    double bound_most[3]; // the most of codegen's bound a frame, a code and a block took (005/05 AQ136)
     uint64_t runs;
     uint64_t slowest;    // milliseconds, one program's oracle
     uint64_t steps_most; // the most steps an O0 run that returned took
@@ -234,6 +235,10 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     }
     census->most_live = program->most_live > census->most_live ? program->most_live : census->most_live;
     census->frame_most = report->frame_most > census->frame_most ? report->frame_most : census->frame_most;
+    for (uint32_t which = 0; which < 3; which++)
+    {
+        census->bound_most[which] = report->bound_most[which] > census->bound_most[which] ? report->bound_most[which] : census->bound_most[which];
+    }
     census->runs += report->runs;
     for (uint32_t index = 0; index < ir::TYPE_COUNT; index++)
     {
@@ -289,6 +294,7 @@ static void _print_census(const char *program_name, const _census_t *census)
     printf("%s: the generator's census: %u programs, %llu bytes, %llu runs held alike, the slowest %llu ms, the most steps a run that returned took %llu, the most values live %u, the largest frame %u, E9909 at a pressure function %u\n", program_name, census->programs, static_cast<unsigned long long>(census->bytes),
            static_cast<unsigned long long>(census->runs), static_cast<unsigned long long>(census->slowest), static_cast<unsigned long long>(census->steps_most), census->most_live, census->frame_most, census->pressure_limited);
     printf("%s: the generator's census, the pressure functions by the values they keep live: 1 to 128 %u, 129 to 254 %u, past 254 %u\n", program_name, census->pressure_values[0], census->pressure_values[1], census->pressure_values[2]);
+    printf("%s: the generator's census, the most of codegen's bounds taken (AQ136): registers %.3f, words %.3f, bytes %.3f\n", program_name, census->bound_most[0], census->bound_most[1], census->bound_most[2]);
     printf("%s: the generator's census, the refusals (one each, R7): no compiler %u, the compile refused %u, no context %u, out_of_memory %u\n", program_name, census->refusals[0], census->refusals[1], census->refusals[2], census->refusals[3]);
     printf("%s: the generator's census, the O0 runs:", program_name);
     for (uint32_t index = 0; index < generator::TRAP_KINDS; index++)

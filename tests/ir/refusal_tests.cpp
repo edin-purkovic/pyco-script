@@ -181,10 +181,31 @@ static const char STRING_PATHS[] = "named :: struct { name string, count int }\n
                                    "    for character in t {\n        if character == 98 {\n            continue\n        }\n        total += 1\n    }\n"
                                    "    for offset, character in b {\n        total += offset\n        if offset > 0 {\n            break\n        }\n    }\n"
                                    "    same := if a == b || (a < b && b >= a) then 1 else 0\n    word := match k {\n        .word(text) => text\n        .none_yet => \"\"\n    }\n"
-                                   "    return total + same + word.length() + (maybe ?? \"\").length() + n.name.length()\n}\n";
+                                   "    kind := match t {\n        \"ab\" | r\"x\" => 1\n        \"\" => 2\n        _ => 3\n    }\n    found := if b is \"abc\" then 1 else 0\n"
+                                   "    return total + same + word.length() + (maybe ?? \"\").length() + n.name.length() + kind + found\n}\n";
+
+// Every builder path of 05-2 (interpolation, the text form, the methods, the trap messages), held as each half's are:
+// an interpolation of a string part appended directly and of every kind of form (a scalar with a specifier, a struct,
+// an enum with and without a payload, an optional, a result, a distinct type), each method, directly and through `?.`
+// on a `?string`, chained too (AQ142), `assert`'s message and `must`'s on a result, with and without its own, and on an
+// optional.
+static const char TEXT_PATHS[] = "point :: struct { x int, label string }\nshape :: enum { circle(r float64), dot }\nlevel :: enum { low, high }\n"
+                                 "meters :: distinct float64\nproblem :: enum { negative }\n\n"
+                                 "check :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.negative\n    }\n    return n\n}\n\n"
+                                 "half :: function(n int) ?int {\n    if n % 2 != 0 {\n        return none\n    }\n    return n / 2\n}\n\n"
+                                 "main :: function() int {\n    word := \" ab c \"\n    p := point { .x = 3, .label = word }\n    maybe := ?int{}\n    maybe = 4\n"
+                                 "    text := \"{word}:{p.x:05}:{p}:{shape.circle(2.5)}:{shape.dot}:{level.high}:{maybe}:{check(2)}:{meters(1.5)}:{2.5:.2}\"\n"
+                                 "    assert(text.length() > 0, \"made {text.length()} bytes\")\n"
+                                 "    total := must(check(1), \"checked {p.x}\") + must(check(2)) + must(half(4), \"halved\")\n"
+                                 "    found := text.find(\"ab\") ?? -1\n"
+                                 "    total += found + (if text.contains(\":\") && text.starts_with(\" \") && text.ends_with(\"5\") then 1 else 0)\n"
+                                 "    held := ?string{}\n    held = word\n    total += (held?.find(\"b\") ?? 0) + (held?.trim()?.length() ?? 0) + int(held?.byte(0) ?? 0)\n"
+                                 "    total += if held?.contains(\"a\") ?? false then 1 else 0\n"
+                                 "    return total + word.trim().length()\n}\n";
 
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
+    PYCO_SCRIPT_CHECK(context, _sweep(context, TEXT_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH));
     PYCO_SCRIPT_CHECK(context, _sweep(context, FIELD_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, RESULT_PATHS));
@@ -250,6 +271,56 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
         }
         strcat(text, "    joined := text + text\n    return joined[total ..< 3].length() + int(joined.byte(total))\n}\n");
         clean = _sweep(context, text);
+    }
+    // A string `match` and `is` after `selections` choices of three blocks, so the blocks' growth lands in its chain of
+    // tests, and after `strings` locals, so the slots' growth lands in an arm's constant's temporary (005/05-2 R23).
+    for (uint32_t count = 0; count < 16 && clean; count++)
+    {
+        for (uint32_t kind = 0; kind < 2 && clean; kind++)
+        {
+            char text[2048] = "main :: function() int {\n    total := 0\n    text := \"ab\"\n";
+            for (uint32_t index = 0; index < count; index++)
+            {
+                char line[96] = {};
+                snprintf(line, sizeof(line), kind == 0 ? "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n" : "    s%u := \"x\"\n", index);
+                strcat(text, line);
+            }
+            strcat(text, "    total += match text {\n        \"a\" | \"ab\" => 1\n        \"\" => 2\n        _ => 3\n    }\n    return total + (if text is \"b\" | \"c\" then 1 else 0)\n}\n");
+            clean = _sweep(context, text);
+        }
+    }
+    // An interpolation, a method, directly and through `?.`, and `must`'s and `assert`'s messages after `count` choices
+    // of three blocks, `count` string locals, or `count` structs each written by an interpolation, so across them the
+    // blocks', the slots' and the instructions' growth, and the text types' and their children's, lands in each of
+    // their paths (005/05-2).
+    for (uint32_t count = 0; count < 16 && clean; count++)
+    {
+        for (uint32_t kind = 0; kind < 3 && clean; kind++)
+        {
+            char text[8192] = "problem :: enum { negative }\n";
+            for (uint32_t index = 0; kind == 2 && index < count; index++)
+            {
+                char line[96] = {};
+                snprintf(line, sizeof(line), "t%u :: struct { v int, w float64 }\n", index);
+                strcat(text, line);
+            }
+            strcat(text, "\ncheck :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.negative\n    }\n    return n\n}\n\n"
+                         "main :: function() int {\n    total := 0\n    word := \"ab\"\n");
+            for (uint32_t index = 0; index < count; index++)
+            {
+                char line[160] = {};
+                snprintf(line, sizeof(line),
+                         kind == 0   ? "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n"
+                         : kind == 1 ? "    s%u := \"x\"\n"
+                                     : "    total += \"{t%u{}}\".length()\n",
+                         index);
+                strcat(text, line);
+            }
+            strcat(text, "    made := \"{word}{total:3}{check(1)}\"\n    assert(made.length() > 0, \"made {total}\")\n"
+                         "    total += must(check(2), \"two {word}\") + (made.find(\"b\") ?? 0) + made.trim().length()\n    held := ?string{}\n    held = made\n"
+                         "    total += (held?.find(\"b\") ?? 0) + (held?.trim()?.length() ?? 0)\n    return total\n}\n");
+            clean = _sweep(context, text);
+        }
     }
     PYCO_SCRIPT_CHECK(context, clean);
 }

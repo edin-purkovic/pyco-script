@@ -528,8 +528,20 @@ namespace pyco_script
                 access_count = 2;
                 break;
             case form_t::join:
+            case form_t::find:
                 access_count = 3;
                 break;
+            case form_t::trim:
+                access_count = 2;
+                break;
+            case form_t::text:
+            {
+                // Its value a struct's slot or a scalar's operand, as its text type's value is (005/05 R27).
+                bool record = row.immediate < verifier->program->text_types.count && is_structure(text_type(verifier->program, row.immediate).type);
+                operand_count = record ? 0 : 1;
+                access_count = record ? 2 : 1;
+                break;
+            }
             case form_t::measure:
                 result_count = 1;
                 access_count = 1;
@@ -566,6 +578,9 @@ namespace pyco_script
                 break;
             case form_t::step:
             case form_t::trap:
+                break;
+            case form_t::trap_message:
+                access_count = 1;
                 break;
             case form_t::jump:
                 edge_count = 1;
@@ -777,9 +792,14 @@ namespace pyco_script
                 return true;
             }
             case form_t::trap:
+            case form_t::trap_message:
                 if (row.immediate >= 32 || (info.traps & (1u << row.immediate)) == 0)
                 {
                     return _fail(verifier, block, instruction, "a trap raises one its operation's row does not hold");
+                }
+                if (info.form == form_t::trap_message && !is_string(verifier->program, _access_type(verifier, row, 0)))
+                {
+                    return _fail(verifier, block, instruction, "a trap's message is no string");
                 }
                 return true;
             case form_t::step:
@@ -895,6 +915,58 @@ namespace pyco_script
                 if (info.form == form_t::slice && (!same(_type(function, operands[0]), TYPE_INT32) || !same(_type(function, operands[1]), TYPE_INT32) || row.immediate > 1))
                 {
                     return _fail(verifier, block, instruction, "a slice's offsets are no int32s, or its immediate is neither 0 nor 1");
+                }
+                return true;
+            }
+            case form_t::find:
+            case form_t::trim:
+            {
+                // The searched strings, a `?int`'s or a string's destination, and none of it in an optional's or an
+                // enum's, which only their whole writes write (005/05).
+                bool tag = false;
+                type_t destination = _access_type(verifier, row, 0);
+                bool held = info.form == form_t::find ? is_optional(verifier->program, destination) && same(optional_value(verifier->program, destination), TYPE_INT32) : is_string(verifier->program, destination);
+                for (uint32_t index = 1; index < row.access_count; index++)
+                {
+                    held = held && is_string(verifier->program, _access_type(verifier, row, index));
+                }
+                if (!held || _enters_optional(verifier, row, 0) || _enters_enumeration(verifier, row, 0, &tag))
+                {
+                    return _fail(verifier, block, instruction, "a string's search or trim reaches no string, writes no `?int` or string, or writes into an optional or an enum");
+                }
+                return true;
+            }
+            case form_t::text:
+            {
+                // A text type of the program's, a canonical specifier its value suits (10's table, R26's limit), the
+                // destination a string none of an optional's or an enum's, and the value of the text type's type.
+                if (row.immediate >= verifier->program->text_types.count)
+                {
+                    return _fail(verifier, block, instruction, "a text write names no text type");
+                }
+                const text_type_t &written = text_type(verifier->program, row.immediate);
+                core::format_specifier_t specifier = unpack_specifier(row.specifier);
+                bool scalar = written.kind == text_kind_t::scalar;
+                bool integer = scalar && is_integer(written.type);
+                bool floating = scalar && is_float(written.type);
+                bool padded = specifier.zero_pad || specifier.has_width;
+                bool lettered = specifier.letter != core::specifier_letter_t::none;
+                bool letter_suits = specifier.letter == core::specifier_letter_t::scientific ? floating : integer;
+                bool canonical = pack_specifier(specifier) == row.specifier && specifier.width <= core::FORMAT_FIELD_MAXIMUM && specifier.precision <= core::FORMAT_FIELD_MAXIMUM && (specifier.has_width || specifier.width == 0) &&
+                                 (specifier.has_precision || specifier.precision == 0);
+                if (!canonical || (padded && !integer && !floating) || (specifier.has_precision && !floating) || (lettered && !letter_suits))
+                {
+                    return _fail(verifier, block, instruction, "a text write's specifier is not canonical, or has a part its value does not suit");
+                }
+                bool tag = false;
+                if (!is_string(verifier->program, _access_type(verifier, row, 0)) || _enters_optional(verifier, row, 0) || _enters_enumeration(verifier, row, 0, &tag))
+                {
+                    return _fail(verifier, block, instruction, "a text write's destination is no string, or one inside an optional or an enum");
+                }
+                type_t value = row.access_count == 2 ? _access_type(verifier, row, 1) : _type(function, operands[0]);
+                if (!same(value, written.type))
+                {
+                    return _fail(verifier, block, instruction, "a text write's value is not of its text type's type");
                 }
                 return true;
             }
@@ -1304,7 +1376,8 @@ namespace pyco_script
                         form_t form = operation_info(held.opcode).form;
                         // The accesses read, from `reads`, and those written whole after them, from `whole`.
                         uint32_t first_whole = held.access_count;
-                        if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move)
+                        if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
+                            form == form_t::find || form == form_t::trim)
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }

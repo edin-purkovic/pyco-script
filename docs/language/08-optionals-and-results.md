@@ -190,7 +190,9 @@ number of values, and one for an optional (E0515).
   `none_unwrapped` on an empty optional, and with `failure_unwrapped` on a failed result. The trap carries the
   message, a `string` evaluated only when the trap happens, as `assert`'s is ([04](04-statements.md#assert)), and for
   a result the error's text form after it ([10](10-strings.md#the-text-form-of-a-value)), so the report says why as
-  well as what. `must` is for a value that is there unless the program is wrong, and it is easy to search for.
+  well as what: `the value was checked: problem.negative`, the `: ` going with the message, and the error's text form
+  alone for `must(result)` with none. A trap while the message is made is that trap, at its own position. `must` is
+  for a value that is there unless the program is wrong, and it is easy to search for.
   `.unwrap()`, the spelling of other languages, is an error (E0805) whose fix writes `must(...)`.
 - **`maybe?.field` and `maybe?.method()`** read a field or call a method of an optional's value when there is one,
   and are `none` when there is not. The result is an optional of the field's or method's type (not nested further).
@@ -328,7 +330,7 @@ main :: function() int {
 ```pyco
 main :: function() int {
     empty := ?int{}
-    return must(empty, "the count was set")   # expect trap none_unwrapped
+    return must(empty, "the count was set")   # expect trap none_unwrapped: "the count was set"
 }
 ```
 
@@ -343,7 +345,7 @@ checked :: function(value int) int or problem {
 }
 
 main :: function() int {
-    return must(checked(-1), "the value was checked")   # expect trap failure_unwrapped
+    return must(checked(-1), "the value was checked")   # expect trap failure_unwrapped: "the value was checked: problem.negative"
 }
 ```
 

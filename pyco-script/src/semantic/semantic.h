@@ -343,6 +343,11 @@ namespace pyco_script
             case_value,    // the arguments of a case's payload, `shape.circle(2.0)`, whose case the selector before them records (07)
             string_length, // the arguments of a string's `length()` (10, 005/05)
             string_byte,   // the arguments of a string's `byte(i)`
+            string_find,        // the arguments of a string's `find(text)`, a `?int` (10, 005/05-2)
+            string_contains,    // `contains(text)`, `starts_with(text)` and `ends_with(text)`, each a `bool`
+            string_starts_with,
+            string_ends_with,
+            string_trim, // `trim()`, a string
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.
@@ -535,13 +540,34 @@ namespace pyco_script
         bool is_structure(const type_table_t *table, type_t type);
         uint32_t field_index(const model_t *model, symbol_t field);
 
+        // ---- the text form (text_forms.cpp) -------------------------------------------------------------------------
+
+        enum class text_form_t : uint32_t
+        {
+            written = 0,
+            too_long, // past the limit, with the builder as it was
+            refused,  // the allocator refused, with the builder as it was
+        };
+
+        // A constant's text form (10 "The text form of a value"), appended: the checker's writer, which folds a
+        // constant interpolation, one of the three 005/05 R25 compares with one another. `type` is the value's type
+        // where it stands, which tells what its constant can't: a distinct type's name, a payload-less enum's. A string
+        // written directly is its text, and inside another value, an optional's included, its quoted literal.
+        // `specifier`, held to the type already (E1003), applies to an integer or a float written directly; 0 for none.
+        // The text is written piece by piece, a field's name, a scalar or 64 KiB of a string, and after each the
+        // builder is held to `limit` bytes, so it never passes the limit by more than one piece (R26). Names come from
+        // `interner`, and a type of a module other than the root module is written with its module's path from
+        // `program`.
+        text_form_t append_text_form(core::string_builder_t *out, const model_t *model, const program_t *program, const core::interner_t *interner, type_t type, value_t value,
+                                     const core::format_specifier_t *specifier, uint64_t limit);
+
         // ---- the dump (semantic_dump.cpp) ---------------------------------------------------------------------------
 
         // The model as text, for golden tests (K6): the declared symbols in id order, each with its kind, name, place,
         // type and value; each file's tree as syntax::dump writes it, each node's line followed by what the checker
         // learned of it; then the status. The format is stable: tests compare it byte for byte.
         [[nodiscard]] bool dump(const model_t *model, const program_t *program, const source::registry_t *registry, const core::interner_t *interner, core::string_builder_t *out);
-        // A constant's value as the dump writes it: `21`, `-2.5`, `true`, `0.33333334 | 0.3333333333333333`.
+        // A constant's value as the dump writes it: `21`, `-2.5`, `true`, `0.33333334 | 0.3333333333333333`, `"ana"`.
         [[nodiscard]] bool append_constant(core::string_builder_t *out, const model_t *model, value_t value);
     } // namespace semantic
 } // namespace pyco_script

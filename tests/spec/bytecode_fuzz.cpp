@@ -75,10 +75,11 @@ enum class _mutation_t : uint32_t
     enumeration,     // an enum's: its constant's tag, its union, a case row's payload, a switch on its tag, its case list (03 C10)
     optional,        // an optional's: its constant's presence or value, a store, a `make_case`'s payload, a write into it (04 R10)
     string,          // a string's: its word read or written as a scalar, its bytes, a copy made a move, its slot (05 R10)
+    text,            // a text form's kind, name, operand, children or child, a format's flags, a text write's built-in or format (05 R27)
     count,
 };
 
-static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot"};
+static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
@@ -136,11 +137,13 @@ struct _change_t
     uint32_t enum_kind;     // an enum's mutation's: which of the five, from 1 (005/03 C10)
     uint32_t optional_kind; // an optional's mutation's: which of the five, from 1 (005/04 R10)
     uint32_t string_kind;   // a string's mutation's: which of the five, from 1 (005/05 R10)
+    uint32_t text_kind;     // a text form's mutation's: which of the nine, from 1 (005/05 R27)
 };
 
 constexpr uint32_t _ENUM_KINDS = 5;
 constexpr uint32_t _OPTIONAL_KINDS = 5;
 constexpr uint32_t _STRING_KINDS = 5;
+constexpr uint32_t _TEXT_KINDS = 9;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
 static uint32_t _word_at(const uint8_t *block, uint32_t offset)
@@ -862,6 +865,155 @@ static bool _mutate_string(const bytecode::verified_program_t *verified, uint8_t
     }
 }
 
+// A text mutation (plans/005-data 05 R25, R27), one of nine, each refused by the rule it is aimed at, a mutation for
+// each rule of the text forms', the formats' and the text write's: a form's kind past every kind (text_form_kind), a
+// name's first byte 0xFF (text_form_name), a form's operand past every type, record and form (text_form_operand), a
+// form whose count is held given one more child (text_form_children, at it or at the form after), a child's form its
+// own form's (text_form_child), a format's flag past its four (text_format), and a text write's built-in past the
+// table's or its format past the formats, or a method's row (05-2) a bit its built-in does not read (built_in). False
+// when the block has nothing of the kind drawn.
+static bool _mutate_text(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    uint32_t kind = change->text_kind > 0 ? change->text_kind - 1 : test::below(random, _TEXT_KINDS); // aimed, or drawn here
+    change->text_kind = kind + 1;
+    uint32_t forms = bytecode::text_form_count(program);
+    uint32_t found = 0;
+    uint32_t chosen = UINT32_MAX;
+    uint32_t offset = 0;
+    change->expects = true;
+    switch (kind)
+    {
+    case 0:
+    case 2:
+    case 3:
+    {
+        if (forms == 0)
+        {
+            return false;
+        }
+        // One more child is met by text_form_children only where the count is held exactly: not an enum's of no
+        // payload, whose cases may number up to CASES_MAXIMUM, so one more passes and the child taken from the next
+        // form meets its name's or its own rule first (seed 10700237466810920009, example 312's `level`).
+        for (uint32_t index = 0; index < forms; index++)
+        {
+            bool held = kind != 3 || bytecode::text_form(program, index).kind != bytecode::text_kind_t::enumeration;
+            chosen = held && test::below(random, ++found) == 0 ? index : chosen;
+        }
+        if (chosen == UINT32_MAX)
+        {
+            return false;
+        }
+        const bytecode::text_form_t &form = bytecode::text_form(program, chosen);
+        offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(&form) - program->block);
+        if (kind == 0)
+        {
+            _set_word(block, offset, bytecode::TEXT_KIND_COUNT, change);
+            change->expected = bytecode::rule_t::text_form_kind;
+        }
+        else if (kind == 2)
+        {
+            _set_word(block, offset + 3 * sizeof(uint32_t), UINT32_MAX, change);
+            change->expected = bytecode::rule_t::text_form_operand;
+        }
+        else
+        {
+            _set_word(block, offset + 5 * sizeof(uint32_t), form.child_count + 1, change);
+            change->expected = bytecode::rule_t::text_form_children;
+        }
+        return true;
+    }
+    case 1:
+    {
+        if (bytecode::text_names_size(program) == 0)
+        {
+            return false;
+        }
+        // A named form's first byte, or a child's, each a name's start.
+        for (uint32_t index = 0; index < forms; index++)
+        {
+            const bytecode::text_form_t &form = bytecode::text_form(program, index);
+            if (form.name_length > 0 && test::below(random, ++found) == 0)
+            {
+                chosen = form.name_first;
+            }
+        }
+        if (chosen == UINT32_MAX)
+        {
+            return false;
+        }
+        uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(bytecode::text_name(program, chosen, 1).data) - program->block);
+        _set_byte(block, at & ~3u, at & 3u, 0xFF, change);
+        change->expected = bytecode::rule_t::text_form_name;
+        return true;
+    }
+    case 4:
+    {
+        // A child of a form that names forms, made its own form's index, which is no earlier form.
+        for (uint32_t index = 0; index < forms; index++)
+        {
+            const bytecode::text_form_t &form = bytecode::text_form(program, index);
+            if (form.kind != bytecode::text_kind_t::enumeration && form.child_count > 0 && test::below(random, ++found) == 0)
+            {
+                chosen = index;
+            }
+        }
+        if (chosen == UINT32_MAX)
+        {
+            return false;
+        }
+        const bytecode::text_form_t &form = bytecode::text_form(program, chosen);
+        const bytecode::text_child_t &child = bytecode::text_child(program, form.first_child + test::below(random, form.child_count));
+        offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(&child.form) - program->block);
+        _set_word(block, offset, chosen, change);
+        change->expected = bytecode::rule_t::text_form_child;
+        return true;
+    }
+    case 5:
+    {
+        uint32_t formats = bytecode::text_format_count(program);
+        if (formats == 0)
+        {
+            return false;
+        }
+        const bytecode::text_format_t &format = bytecode::text_format_at(program, test::below(random, formats));
+        offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(&format.flags) - program->block);
+        _set_word(block, offset, format.flags | (bytecode::TEXT_FLAGS + 1), change);
+        change->expected = bytecode::rule_t::text_format;
+        return true;
+    }
+    default:
+        break;
+    }
+    // A text write's second word: its built-in past the table's, or its format past the formats.
+    instruction_t instruction = {};
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        uint32_t words = 0;
+        instruction_t at_hand = {};
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
+        {
+            bool text = at_hand.opcode == bytecode::opcode_t::string_call && bytecode::built_in_of(at_hand) == bytecode::built_in_t::text;
+            bool method = at_hand.opcode == bytecode::opcode_t::string_call && !text;
+            if ((kind == 8 ? method : text) && test::below(random, ++found) == 0)
+            {
+                offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at + 1) - program->block);
+                instruction = at_hand;
+            }
+        }
+    }
+    if (found == 0)
+    {
+        return false;
+    }
+    // A method's stray bit past what its built-in reads: above its byte for `trim`, above its third register else.
+    uint32_t stray = bytecode::built_in_of(instruction) == bytecode::built_in_t::trim ? 1u << 8 : 1u << 16;
+    uint32_t word = kind == 6 ? (instruction.word & ~0xFFu) | bytecode::BUILT_IN_COUNT : kind == 7 ? static_cast<uint32_t>(bytecode::built_in_t::text) | bytecode::text_format_count(program) << 8 : instruction.word | stray;
+    _set_word(block, offset, word, change);
+    change->expected = bytecode::rule_t::built_in;
+    return true;
+}
+
 static bool _is_field(format_t format)
 {
     return format == format_t::memory_field;
@@ -872,9 +1024,15 @@ static bool _is_call(format_t format)
     return format == format_t::call;
 }
 
+// A trap's row, a message's too (005/05 R28), so trap_code is met on both.
 static bool _is_trap(format_t format)
 {
-    return format == format_t::trap;
+    return format == format_t::trap || format == format_t::trap_message;
+}
+
+static bool _is_trap_message(format_t format)
+{
+    return format == format_t::trap_message;
 }
 
 // The first word at byte `offset` with its byte `index` set to `value`.
@@ -948,7 +1106,7 @@ static bool _offsets(const bytecode::function_t &function, core::array_t<uint32_
 
 static bool _ends_flow(format_t format)
 {
-    return format == format_t::jump || format == format_t::switch_table || format == format_t::return_values || format == format_t::trap;
+    return format == format_t::jump || format == format_t::switch_table || format == format_t::return_values || format == format_t::trap || format == format_t::trap_message;
 }
 
 // DV2's mutation (08's ruling): a register a later instruction reads moved into what a call clobbers, past its results,
@@ -1441,8 +1599,8 @@ static bool _duplicate_call(const bytecode::program_t *program, test::random_t *
     return true;
 }
 
-// Whether a function of the program has a trap, which a trap's code needs.
-static bool _has_trap(const bytecode::program_t *program)
+// Whether a function of the program has a row of a format `of` takes.
+static bool _has_format(const bytecode::program_t *program, bool (*of)(format_t))
 {
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
@@ -1451,13 +1609,19 @@ static bool _has_trap(const bytecode::program_t *program)
         uint32_t words = 0;
         for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &instruction, &words); at += words)
         {
-            if (_is_trap(bytecode::opcode_info(instruction.opcode).format))
+            if (of(bytecode::opcode_info(instruction.opcode).format))
             {
                 return true;
             }
         }
     }
     return false;
+}
+
+// Whether a function of the program has a trap, which a trap's code needs.
+static bool _has_trap(const bytecode::program_t *program)
+{
+    return _has_format(program, _is_trap);
 }
 
 // Whether the program has a table, which a table's word, a table's switch and a table directory's entry need.
@@ -1693,6 +1857,15 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
             return;
         }
         change->string_kind = 0;
+        change->expects = false;
+        change->rejects = false;
+        break;
+    case _mutation_t::text:
+        if (_mutate_text(bytecode::program(verified), block, random, change))
+        {
+            return;
+        }
+        change->text_kind = 0;
         change->expects = false;
         change->rejects = false;
         break;
@@ -2392,7 +2565,7 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
                                     .modes = {}, .slots = {_capped_slots, bytecode::SLOTS_MAXIMUM - 1}, .memory_size = 20 + 8 * (bytecode::SLOTS_MAXIMUM - 2)};
     return _add_seed(blocks, STRUCT_FUNCTIONS, 2, &STRUCT_MEMORY) && _add_seed(blocks, &_LONE, 1, &deep) && _add_seed(blocks, &_LONE, 1, &doubling) && _add_seed(blocks, &_RESULTS, 1, &point) &&
            _add_seed(blocks, _MAKER, 2, &fields) && _add_seed(blocks, &capped, 1, &fields) && _add_seed(blocks, ENUM_FUNCTIONS, 1, &ENUM_MEMORY) && _add_seed(blocks, OPTIONAL_FUNCTIONS, 1, &OPTIONAL_MEMORY) &&
-           _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY);
+           _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY) && _add_seed(blocks, TEXT_FUNCTIONS, 1, &TEXT_MEMORY);
 }
 
 static bool _corpus(test::context_t *context, spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks, core::string_builder_t *spread)
@@ -2414,8 +2587,8 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         return false;
     }
     // Each of the fuzz's own programs compiled, at both levels, and each struct seed (six, the enum's, 005/03 R11, the
-    // optional's, 005/04 R10, and the string's, 005/05 R10) at both, so a seed left out is seen whatever the mutants
-    // find (01-3b's table, FQ1).
+    // optional's, 005/04 R10, the string's, 005/05 R10, and the text forms', R27) at both, so a seed left out is seen
+    // whatever the mutants find (01-3b's table, FQ1).
     uint32_t own_blocks = 0;
     uint32_t seed_blocks = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
@@ -2423,7 +2596,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
         seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
-    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 18);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 20);
     return true;
 }
 
@@ -2445,6 +2618,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     // falling back to a bit in the many blocks without one (AQ39).
     core::array_t<uint32_t> tabled = {.allocator = context->allocator};
     core::array_t<uint32_t> trapping = {.allocator = context->allocator};
+    uint32_t messaged = 0; // the blocks with a trap's message, which trap_code then reaches
     // And the blocks with records (plans/005-data 01 R20), which the memory mutations are drawn from, and a quarter of
     // the others, so the memory rules are reached among a corpus of blocks without structs; and the blocks with an
     // address_field, which a field reference's mutation is drawn from (R22a).
@@ -2459,6 +2633,12 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     // And those with a string's record, and each string kind's (005/05 R10).
     core::array_t<uint32_t> stringed = {.allocator = context->allocator};
     core::array_t<uint32_t> stringed_by[_STRING_KINDS] = {};
+    // And each text kind's, the blocks where a probe makes it (005/05 R27).
+    core::array_t<uint32_t> texted_by[_TEXT_KINDS] = {};
+    for (core::array_t<uint32_t> &list : texted_by)
+    {
+        list.allocator = context->allocator;
+    }
     for (core::array_t<uint32_t> &list : enumerated_by)
     {
         list.allocator = context->allocator;
@@ -2488,6 +2668,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         _free_copy(&scratch);
         PYCO_SCRIPT_REQUIRE(context, !_has_tables(bytecode::program(&blocks.data[index].program)) || core::push(&tabled, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_trap(bytecode::program(&blocks.data[index].program)) || core::push(&trapping, index));
+        messaged += _has_format(bytecode::program(&blocks.data[index].program), _is_trap_message) ? 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, bytecode::record_count(bytecode::program(&blocks.data[index].program)) == 0 || core::push(&structured, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_enumeration(bytecode::program(&blocks.data[index].program)) || core::push(&enumerated, index));
         PYCO_SCRIPT_REQUIRE(context, !_has_optional(bytecode::program(&blocks.data[index].program)) || core::push(&optionaled, index));
@@ -2505,6 +2686,20 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                 _free_copy(&scratch);
             }
             PYCO_SCRIPT_REQUIRE(context, !made || core::push(&stringed_by[kind], index));
+        }
+        for (uint32_t kind = 0; kind < _TEXT_KINDS; kind++)
+        {
+            bool made = false;
+            for (uint32_t attempt = 0; attempt < 4 && !made && bytecode::text_form_count(shown) > 0; attempt++)
+            {
+                test::random_t tried = {.state = 7919u * (index + 1) + 31u * (kind + _ENUM_KINDS + _OPTIONAL_KINDS + _STRING_KINDS) + attempt};
+                _change_t probed = {.mutation = _mutation_t::text};
+                probed.text_kind = kind + 1;
+                PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
+                made = _mutate_text(shown, scratch.program.block, &tried, &probed);
+                _free_copy(&scratch);
+            }
+            PYCO_SCRIPT_REQUIRE(context, !made || core::push(&texted_by[kind], index));
         }
         // AQ123: each enum and optional kind's blocks, those where a probe makes it, four tries each, since a kind's
         // own draw may pass over its candidates; a kind is then drawn first and its block from these, so every run
@@ -2539,7 +2734,11 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, stringed_by[kind].count > 0);
     }
-    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && structured.count > 0 && fielded.count > 0 && entried.count > 0 && enumerated.count > 0 && optionaled.count > 0 && stringed.count > 0);
+    for (uint32_t kind = 0; kind < _TEXT_KINDS; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, texted_by[kind].count > 0);
+    }
+    PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && messaged > 0 && structured.count > 0 && fielded.count > 0 && entried.count > 0 && enumerated.count > 0 && optionaled.count > 0 && stringed.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     uint32_t count = test::iterations(context, 2000);
@@ -2555,6 +2754,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t enum_kinds[_ENUM_KINDS] = {}; // an enum's mutations by kind (005/03 C10)
     uint32_t optional_kinds[_OPTIONAL_KINDS] = {}; // an optional's by kind (005/04 R10)
     uint32_t string_kinds[_STRING_KINDS] = {};     // a string's by kind (005/05 R10)
+    uint32_t text_kinds[_TEXT_KINDS] = {};         // a text form's by kind (005/05 R27)
     // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
     uint32_t applied[static_cast<uint32_t>(_mutation_t::count)] = {};
     bool sound = true;
@@ -2567,6 +2767,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         uint32_t kind_drawn = mutation == _mutation_t::enumeration ? test::below(&random, _ENUM_KINDS)
                               : mutation == _mutation_t::optional  ? test::below(&random, _OPTIONAL_KINDS)
                               : mutation == _mutation_t::string    ? test::below(&random, _STRING_KINDS)
+                              : mutation == _mutation_t::text      ? test::below(&random, _TEXT_KINDS)
                                                                    : 0;
         const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
                                                : tabling                                ? &tabled
@@ -2575,6 +2776,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : mutation == _mutation_t::enumeration     ? &enumerated_by[kind_drawn]
                                                : mutation == _mutation_t::optional        ? &optionaled_by[kind_drawn]
                                                : mutation == _mutation_t::string          ? &stringed_by[kind_drawn]
+                                               : mutation == _mutation_t::text            ? &texted_by[kind_drawn]
                                                : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
                                                                                         : nullptr;
@@ -2588,12 +2790,14 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         change.enum_kind = mutation == _mutation_t::enumeration && aimed ? kind_drawn + 1 : 0;
         change.optional_kind = mutation == _mutation_t::optional && aimed ? kind_drawn + 1 : 0;
         change.string_kind = mutation == _mutation_t::string && aimed ? kind_drawn + 1 : 0;
+        change.text_kind = mutation == _mutation_t::text && aimed ? kind_drawn + 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(&chosen.program, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         trapping_pairs += change.trapping_pairs;
         enum_kinds[change.enum_kind > 0 ? change.enum_kind - 1 : 0] += change.mutation == _mutation_t::enumeration && change.enum_kind > 0 ? 1 : 0;
         optional_kinds[change.optional_kind > 0 ? change.optional_kind - 1 : 0] += change.mutation == _mutation_t::optional && change.optional_kind > 0 ? 1 : 0;
         string_kinds[change.string_kind > 0 ? change.string_kind - 1 : 0] += change.mutation == _mutation_t::string && change.string_kind > 0 ? 1 : 0;
+        text_kinds[change.text_kind > 0 ? change.text_kind - 1 : 0] += change.mutation == _mutation_t::text && change.text_kind > 0 ? 1 : 0;
         entries_moved += change.entry_moved ? 1 : 0;
         far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
         moved_indices += change.expects && change.expected == bytecode::rule_t::table_index ? 1 : 0;
@@ -2677,6 +2881,12 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, string_kinds[kind] > 0);
     }
+    printf("pyco-script-spec-tests: the bytecode fuzz's text mutations (005/05 R27): a form's kind %u, a name's byte %u, a form's operand %u, a form's children %u, a child's form %u, a format's flags %u, a text write's built-in %u, its format %u, a method's stray bit %u\n",
+           text_kinds[0], text_kinds[1], text_kinds[2], text_kinds[3], text_kinds[4], text_kinds[5], text_kinds[6], text_kinds[7], text_kinds[8]);
+    for (uint32_t kind = 0; kind < _TEXT_KINDS && count >= 2000; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, text_kinds[kind] > 0);
+    }
     printf("pyco-script-spec-tests: the bytecode fuzz's mutations as made:");
     for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
     {
@@ -2728,6 +2938,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         core::destroy(&list);
     }
     for (core::array_t<uint32_t> &list : stringed_by)
+    {
+        core::destroy(&list);
+    }
+    for (core::array_t<uint32_t> &list : texted_by)
     {
         core::destroy(&list);
     }

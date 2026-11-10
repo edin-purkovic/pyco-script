@@ -604,6 +604,7 @@ namespace pyco_script
                             .range = kept.range,
                             .first_access = made->accesses.count,
                             .access_count = folded ? 0 : kept.access_count,
+                            .specifier = folded ? 0 : kept.specifier,
                         };
                         // Its slot accesses, each with its path: slots are the function's, kept whole (005/01 R3).
                         for (uint32_t index = 0; index < emitted.access_count; index++)
@@ -970,6 +971,7 @@ namespace pyco_script
             }
             case form_t::return_values:
             case form_t::trap:
+            case form_t::trap_message:
             case form_t::step:
                 return;
             default:

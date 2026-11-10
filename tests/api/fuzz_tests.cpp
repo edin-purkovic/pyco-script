@@ -56,6 +56,10 @@ namespace
     };
 
     constexpr uint32_t _POOL = 4;
+    // N16's caps on what one call's strings hold: a tracker's live bytes (the differential's RUN_BYTES_MOST), and the
+    // arena's buffer.
+    constexpr size_t _RUN_BYTES_MOST = size_t{64} << 20;
+    constexpr size_t _ARENA_BYTES = size_t{1} << 20;
 
     // A program and what the model knows of it: whether it is _KNOWN's, and each function found in it, by kind.
     struct _program_slot_t
@@ -221,6 +225,10 @@ void api_operations_fuzzed(test::context_t *context)
         contexts[index].last_program = -1;
     }
     _census_t census = {};
+    uint8_t *arena_bytes = static_cast<uint8_t *>(core::allocate(context->allocator, _ARENA_BYTES, 8));
+    PYCO_SCRIPT_REQUIRE(context, arena_bytes != nullptr);
+    arena_t arena = {};
+    initialize(&arena, arena_bytes, _ARENA_BYTES);
     char mutated[sizeof(_KNOWN)];
     bool sound = true;
     for (uint32_t iteration = 0; iteration < count && sound; iteration++)
@@ -427,8 +435,19 @@ void api_operations_fuzzed(test::context_t *context)
                 wrong = function.signature.parameters[0].type == value_type_t::boolean ? 6 : 4;
             }
             value_t results[3] = {};
-            call_status_t status = call(machine->context, handle, arguments, argument_count, results, result_count);
+            // N16: each call's strings from a capped run allocator, a tracker the call leaves empty or the header's
+            // arena, by turns, the arena reset once the call has ended.
+            core::tracking_allocator_t run = {.parent = context->allocator, .limit_bytes = _RUN_BYTES_MOST};
+            reset(&arena);
+            const allocator_t *run_allocator = iteration % 2 == 0 ? core::allocator_of(&run) : allocator_of(&arena);
+            call_status_t status = call(machine->context, handle, arguments, argument_count, results, result_count, run_allocator);
             trap_t trapped = trap(machine->context);
+            if (core::live_count(&run) != 0 || core::error_count(&run) != 0)
+            {
+                printf("the API fuzz, seed %llu, iteration %u: call %s left a string of its run allocator's\n", static_cast<unsigned long long>(seed), iteration, function.name);
+                sound = false;
+            }
+            core::destroy(&run);
             // The handle's program, the known one or a mutant a lookup found the function in, which the call is
             // judged by (AQ41).
             bool known = programs[program_slot].known;
@@ -463,6 +482,7 @@ void api_operations_fuzzed(test::context_t *context)
         destroy(programs[index].program);
         destroy(compilers[index]);
     }
+    core::free(context->allocator, arena_bytes, _ARENA_BYTES, 8);
     printf("pyco-script-api-tests: the API fuzz, seed %llu: %u compilers, compiles %u compiled %u failed %u unsupported, %u programs destroyed, finds %u found %u not, %u contexts, %u limits, calls %u returned %u trapped (%u budget_exhausted) %u mismatched, %u of the calls into mutants\n",
            static_cast<unsigned long long>(seed), census.compilers, census.compiles[0], census.compiles[1], census.compiles[2], census.programs_destroyed, census.found, census.not_found, census.contexts, census.limits, census.calls[0], census.calls[1], census.interrupted, census.calls[2], census.into_mutants);
     PYCO_SCRIPT_CHECK(context, sound && census.calls[0] > 0 && census.calls[2] > 0);

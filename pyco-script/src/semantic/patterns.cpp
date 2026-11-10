@@ -54,6 +54,11 @@ namespace pyco_script
                 match->kind = _subject_kind_t::boolean;
                 match->highest = 1;
             }
+            else if (is_string(types, base))
+            {
+                match->kind = _subject_kind_t::string; // a point for each constant an arm names, then the rest
+                match->highest = UINT64_MAX;
+            }
             else if (is_integer(types, operand_representation(types, type)))
             {
                 match->kind = _subject_kind_t::integer;
@@ -113,6 +118,7 @@ namespace pyco_script
             match->enumeration = {0};
             match->scalar = TYPE_NONE;
             match->covers.allocator = checker->allocator;
+            match->strings.allocator = checker->allocator;
             _space(checker, match, subject.type);
         }
 
@@ -123,22 +129,53 @@ namespace pyco_script
             match->failed = true;
         }
 
-        // A constant of a pattern in an integer subject's type, or of a `bool` subject, as its point; false once it is
-        // reported: E0706 for one of another kind, E0304 for an integer that does not fit (005/03 R4).
-        static bool _constant_point(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t node, uint32_t pattern, uint64_t *point)
+        // A string constant's point in a string subject's space: the place of the first constant of its bytes the match
+        // has named, a new one's after them (005/05 R23).
+        static bool _string_point(_checker_t *checker, _match_t *match, value_t value, uint64_t *point)
         {
-            if (_kind(context, node) == syntax::node_kind_t::string)
+            core::string_view_t text = string_constant(checker->model, value);
+            for (uint32_t index = 0; index < match->strings.count; index++)
             {
-                // A string's pattern is stage 05's, with strings.
-                _unsupported(checker, feature_t::strings, context.file, _range(context, node));
-                match->failed = true;
+                if (core::equal(string_constant(checker->model, match->strings.data[index]), text))
+                {
+                    *point = index;
+                    return true;
+                }
+            }
+            *point = match->strings.count;
+            if (!core::push(&match->strings, value))
+            {
+                _refused(checker);
                 return false;
             }
+            return true;
+        }
+
+        // A constant of a pattern in an integer subject's type, a string's in a string subject's (005/05 R23), or of a
+        // `bool` subject, as its point; false once it is reported: E0706 for one of another kind, E0304 for an integer
+        // that does not fit (005/03 R4).
+        static bool _constant_point(_checker_t *checker, const _context_t &context, _match_t *match, uint32_t node, uint32_t pattern, uint64_t *point)
+        {
             _operand_t operand = _expression(checker, context, node, TYPE_NONE);
             if (same(operand.type, TYPE_ERROR))
             {
                 match->failed = true;
                 return false;
+            }
+            if (is_string(&checker->model->types, operand.type) || match->kind == _subject_kind_t::string)
+            {
+                if (match->kind != _subject_kind_t::string || !is_string(&checker->model->types, operand.type) || _kind(context, pattern) == syntax::node_kind_t::range_pattern)
+                {
+                    _not_of_subject(checker, context, match, pattern);
+                    return false;
+                }
+                _record(context, node, match->type, operand.value);
+                if (!_string_point(checker, match, operand.value, point))
+                {
+                    match->failed = true;
+                    return false;
+                }
+                return true;
             }
             bool truth = same(operand.type, TYPE_BOOL);
             if (match->kind == _subject_kind_t::boolean && truth)
@@ -450,12 +487,6 @@ namespace pyco_script
                 uint64_t point = 0;
                 if (match->kind == _subject_kind_t::enumeration || match->kind == _subject_kind_t::result || match->kind == _subject_kind_t::other)
                 {
-                    if (_kind(context, pattern) == syntax::node_kind_t::string)
-                    {
-                        _unsupported(checker, feature_t::strings, context.file, _range(context, pattern));
-                        match->failed = true;
-                        return;
-                    }
                     _expression(checker, context, pattern, TYPE_NONE);
                     _not_of_subject(checker, context, match, pattern);
                     return;
@@ -563,6 +594,8 @@ namespace pyco_script
                     return core::append(out, core::text("`")) && _append_point(out, match, low) && core::append(out, core::text("`"));
                 }
                 return core::append(out, core::text("`")) && _append_point(out, match, low) && core::append(out, core::text(" ..= ")) && _append_point(out, match, high) && core::append(out, core::text("`"));
+            case _subject_kind_t::string:
+                return core::append(out, core::text("every other string"));
             case _subject_kind_t::other:
             case _subject_kind_t::error:
                 return core::append(out, core::text("every value but `_`'s"));
@@ -684,7 +717,7 @@ namespace pyco_script
             {
                 uint64_t low = gaps.data[2 * index];
                 uint64_t high = gaps.data[2 * index + 1];
-                if (match->kind == _subject_kind_t::integer || match->kind == _subject_kind_t::other)
+                if (match->kind == _subject_kind_t::integer || match->kind == _subject_kind_t::string || match->kind == _subject_kind_t::other)
                 {
                     built = core::append(arms, core::text("\n")) && core::append(arms, indentation) && core::append(arms, core::text("_ => ")) && core::append(arms, written_body);
                     break;
@@ -799,6 +832,7 @@ namespace pyco_script
                 core::destroy(&gaps);
             }
             core::destroy(&match->covers);
+            core::destroy(&match->strings);
             return whole;
         }
 
@@ -846,6 +880,20 @@ namespace pyco_script
             case _subject_kind_t::integer:
                 point = _point(match, bits);
                 break;
+            case _subject_kind_t::string:
+            {
+                // The constant of its bytes an arm names, or none of them: the rest of the space.
+                point = match->strings.count;
+                for (uint32_t index = 0; index < match->strings.count; index++)
+                {
+                    if (core::equal(string_constant(checker->model, match->strings.data[index]), string_constant(checker->model, match->subject.value)))
+                    {
+                        point = index;
+                        break;
+                    }
+                }
+                break;
+            }
             case _subject_kind_t::other:
             case _subject_kind_t::error:
                 break;
@@ -876,6 +924,7 @@ namespace pyco_script
             {
                 _refused(checker);
                 core::destroy(&match.covers);
+                core::destroy(&match.strings);
                 return ERROR_OPERAND;
             }
             // Every arm's value is the error until it is checked, so one a refusal stopped before is never read.
@@ -1061,6 +1110,7 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(_match_close(checker, context, &match, TYPE_BOOL, false, false));
             }
             core::destroy(&match.covers);
+            core::destroy(&match.strings);
             if (failed)
             {
                 return ERROR_OPERAND;

@@ -1,7 +1,8 @@
 // bytecode/rules.inc - the bytecode verifier's rules (plans/003 08 R1, R6, R11-R17, R24, R25), one X-macro list giving
 // rule_t, each rule's name and the text a rejection names it by. `verify` reports the first rule a block breaks in the
-// order it checks them (AQ13), so one block gives one rejection: the block's own rules; each record's, record by
-// record, then what lies past the last record; the tables; the names; then function by function, its decoding,
+// order it checks them (AQ13), so one block gives one rejection: the block's own rules; the struct records, the strings
+// and the struct constants; the text forms, form by form, and the formats; each function's record, record by record,
+// then what lies past the last record; the tables; the names; then function by function, its decoding,
 // falls_off, the operand rules instruction by instruction in code order, frame_exact, table_use's unnamed tables,
 // unreachable, no_step, the type rules instruction by instruction in code order, each instruction's reads' unset rule
 // before its type rules, and its debug rules, each over all its entries. The list is in one
@@ -28,6 +29,14 @@ PYCO_SCRIPT_RULE(record_depth, "a record nests more than 64 deep")
 // The strings (plans/005-data 05 R1, R10), before the struct constants that name them.
 PYCO_SCRIPT_RULE(string_pool, "a string is not at the next multiple of 8 after the previous with zeros between, its count is not the program's, its capacity is not its length, its bytes pass the section or reach 2^31, or are not valid UTF-8, or the section holds more than the strings'")
 PYCO_SCRIPT_RULE(memory_constant, "a struct constant names no record, is not its record's size, is not at the next multiple of 8 after the previous with zeros between, holds a field not canonical for its type, a string's word that names no string of the program's, an enum's tag of no case or a byte no field of its case's payload covers that is not zero, or a byte no field covers that is not zero, or the bytes hold more than the constants'")
+
+// ---- the text forms, in containment order, and the formats (plans/005-data 05 R25, R27) ----------------------------
+PYCO_SCRIPT_RULE(text_form_kind, "a text form is of no kind")
+PYCO_SCRIPT_RULE(text_form_name, "a text form's name, or a child's, is not where the previous one ended in the names, is not valid UTF-8, is empty where its kind has one or not where it has none, or the names hold more than the forms'")
+PYCO_SCRIPT_RULE(text_form_operand, "a text form's operand is not of its kind: a scalar's a scalar type, an enumeration's an integer type, a string's, a struct's, a payload's, an enum's or an optional's form a record of its kind, a result's an enum's record of two cases, a distinct type's an earlier form that is no payload's")
+PYCO_SCRIPT_RULE(text_form_children, "a text form's children are not where the previous form's ended, or the children hold more than the forms', or they are not one for each of its record's fields or cases, one for an optional, two for a result, none for a scalar, a string or a distinct type, and at most 65,535 cases for an enumeration")
+PYCO_SCRIPT_RULE(text_form_child, "a child's form is not an earlier one of its field's type, a case's not a payload form of its case's payload record, an optional's not of its payload's one field's type, or a payload form stands as a field's; an enumeration's case has a form or a value not canonical for its tag's type, or another kind's child has a value")
+PYCO_SCRIPT_RULE(text_format, "a format names no text form or a payload's, has a flag or a letter the format does not define, or a precision without its flag, or a part its form does not suit: padding or a width but for an integer's or a float's scalar form, a precision or `e` but for a float's, `x` or `b` but for an integer's")
 
 // ---- each function's record, its ranges in order, each where the previous function's ended (R12) -------------------
 PYCO_SCRIPT_RULE(record_name, "a function's name is empty, or not where the previous function's ended in the names, or the names hold more than the functions'")
@@ -74,6 +83,7 @@ PYCO_SCRIPT_RULE(memory_access, "a load or a store of the frame's memory is not 
 PYCO_SCRIPT_RULE(address_slot, "an address_of is not at a memory slot's first byte")
 PYCO_SCRIPT_RULE(record_index, "a copy, a zeroing or a comparison names no record, a struct constant's copy no constant, or a case's make or unpack no payload record an enum lists")
 PYCO_SCRIPT_RULE(string_condition, "a string comparison names no condition")
+PYCO_SCRIPT_RULE(built_in, "a string_call names no built-in, a text write names no format, or a bit its built-in does not read is not zero")
 PYCO_SCRIPT_RULE(frame_exact, "a function's frame is not the larger of its parameters, its results and one past the highest register its code names")
 PYCO_SCRIPT_RULE(unreachable, "an instruction is reached by no path from its function's first")
 PYCO_SCRIPT_RULE(no_step, "a cycle of instructions passes no step and no call")

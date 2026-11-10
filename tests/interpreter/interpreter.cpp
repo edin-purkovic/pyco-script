@@ -524,6 +524,281 @@ namespace pyco_script
             return true;
         }
 
+        // A string's leaf's bytes.
+        static core::string_view_t _view(uint64_t leaf)
+        {
+            return {.data = leaf == 0 ? nullptr : reinterpret_cast<const char *>(_bytes(leaf)), .length = _length(leaf)};
+        }
+
+        // `trim()` (005/05-2): the source's bytes between core's trim range, a new string, the destination's released
+        // after, since the source may be it. False when the allocator refused.
+        static bool _trim(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            PYCO_SCRIPT_UNUSED(outcome); // a string no longer than its source is below R1's bound
+            uint64_t *destination = &machine->leaves.data[_leaf(machine, *frame, row, 0)];
+            uint64_t source = machine->leaves.data[_leaf(machine, *frame, row, 1)];
+            uint32_t first = 0;
+            uint32_t end = 0;
+            core::trim_range(_view(source), &first, &end);
+            uint32_t taken = end - first;
+            uint64_t made = taken == 0 ? 0 : _new_string(machine, taken, taken);
+            if (taken > 0 && made == 0)
+            {
+                return false;
+            }
+            if (taken > 0)
+            {
+                memcpy(_bytes(made), _bytes(source) + first, taken);
+            }
+            _release(machine, *destination);
+            *destination = made;
+            return true;
+        }
+
+        // ---- text forms (005/05 R25, R27) ---------------------------------------------------------------------------
+        //
+        // The IR interpreter's writer of a value's text form, one of the three R25 compares: its text type's names and
+        // its value's leaves as this machine holds them, scalars by core's formatter by the instruction's specifier.
+
+        struct _text_writer_t
+        {
+            const ir::program_t *program;
+            const uint64_t *leaves;
+            core::string_builder_t *out;
+            uint64_t limit;
+            bool too_long;
+        };
+
+        static bool _text_fits(_text_writer_t *writer)
+        {
+            writer->too_long = writer->too_long || writer->out->bytes.count > writer->limit;
+            return !writer->too_long;
+        }
+
+        static bool _text_write(_text_writer_t *writer, core::string_view_t text)
+        {
+            return core::append(writer->out, text) && _text_fits(writer);
+        }
+
+        static bool _text_name(_text_writer_t *writer, uint32_t first, uint32_t length)
+        {
+            return _text_write(writer, ir::text_name(writer->program, first, length));
+        }
+
+        static bool _text_scalar(_text_writer_t *writer, ir::type_t type, uint64_t bits, const core::format_specifier_t *specifier)
+        {
+            core::string_builder_t *out = writer->out;
+            bool written = false;
+            if (ir::same(type, ir::TYPE_BOOL))
+            {
+                written = core::append(out, bits != 0 ? core::text("true") : core::text("false"));
+            }
+            else if (ir::same(type, ir::TYPE_FLOAT32))
+            {
+                written = core::append_float(out, core::float32_of(static_cast<uint32_t>(bits)), specifier ? core::float_format(*specifier) : core::float_format_t{});
+            }
+            else if (ir::same(type, ir::TYPE_FLOAT64))
+            {
+                written = core::append_float(out, core::float64_of(bits), specifier ? core::float_format(*specifier) : core::float_format_t{});
+            }
+            else if (ir::is_signed(type))
+            {
+                written = core::append_integer(out, static_cast<int64_t>(bits), specifier ? core::integer_format(*specifier) : core::integer_format_t{});
+            }
+            else
+            {
+                written = core::append_unsigned(out, bits, specifier ? core::integer_format(*specifier) : core::integer_format_t{});
+            }
+            return written && _text_fits(writer);
+        }
+
+        // A string's leaf: its bytes directly, or quoted inside a value, its escapes core's (README's expectations).
+        static bool _text_string(_text_writer_t *writer, uint64_t leaf, bool direct)
+        {
+            core::string_view_t text = {.data = reinterpret_cast<const char *>(leaf == 0 ? nullptr : _bytes(leaf)), .length = _length(leaf)};
+            if (direct)
+            {
+                return _text_write(writer, text);
+            }
+            return _text_write(writer, core::text("\"")) && core::append_escaped(writer->out, text) && _text_fits(writer) && _text_write(writer, core::text("\""));
+        }
+
+        // The leaf a struct's field at `index` begins at, from the struct's first.
+        static uint32_t _field_leaf(const ir::program_t *program, ir::type_t type, uint32_t index)
+        {
+            return program->field_leaves.data[ir::structure(program, type).first_field + index];
+        }
+
+        // A value of text type `index`, at leaf `at` of the machine's (`bits` a scalar's at the top), its distinct
+        // types around it a loop's, and its fields' nesting a recursion the checker's E9918 bounds at 64 levels.
+        static bool _text_value(_text_writer_t *writer, uint32_t index, uint32_t at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier)
+        {
+            const ir::program_t *program = writer->program;
+            uint32_t closings = 0;
+            const ir::text_type_t *type = &ir::text_type(program, index);
+            while (type->kind == ir::text_kind_t::distinct)
+            {
+                if (!_text_name(writer, type->name_first, type->name_length) || !_text_write(writer, core::text("(")))
+                {
+                    return false;
+                }
+                closings++;
+                direct = false;
+                specifier = nullptr;
+                type = &ir::text_type(program, type->base);
+            }
+            bool written = true;
+            switch (type->kind)
+            {
+            case ir::text_kind_t::scalar:
+                written = _text_scalar(writer, type->type, top ? bits : writer->leaves[at], specifier);
+                break;
+            case ir::text_kind_t::enumeration:
+            {
+                uint64_t value = top ? bits : writer->leaves[at];
+                bool named = false;
+                for (uint32_t which = 0; which < type->child_count && !named; which++)
+                {
+                    const ir::text_child_t &child = ir::text_child(program, *type, which);
+                    if (child.value == value)
+                    {
+                        written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text(".")) && _text_name(writer, child.name_first, child.name_length);
+                        named = true;
+                    }
+                }
+                written = named ? written : _text_scalar(writer, type->type, value, nullptr);
+                break;
+            }
+            case ir::text_kind_t::string:
+                written = _text_string(writer, writer->leaves[at], direct);
+                break;
+            case ir::text_kind_t::structure:
+                written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, type->child_count == 0 ? core::text(" {}") : core::text(" { "));
+                for (uint32_t field = 0; field < type->child_count && written; field++)
+                {
+                    const ir::text_child_t &child = ir::text_child(program, *type, field);
+                    written = (field == 0 || _text_write(writer, core::text(", "))) && _text_write(writer, core::text(".")) && _text_name(writer, child.name_first, child.name_length) && _text_write(writer, core::text(" = ")) &&
+                              _text_value(writer, child.text_type, at + _field_leaf(program, type->type, field), 0, false, false, nullptr);
+                }
+                written = written && (type->child_count == 0 || _text_write(writer, core::text(" }")));
+                break;
+            case ir::text_kind_t::cases:
+            case ir::text_kind_t::result:
+            {
+                // The tag at the enum's first leaf, then its case's payload's fields, positionally.
+                uint64_t tag = writer->leaves[at];
+                PYCO_SCRIPT_ASSERT(tag < type->child_count, "an enum's tag one of its cases");
+                const ir::text_child_t &chosen = ir::text_child(program, *type, static_cast<uint32_t>(tag));
+                const ir::text_type_t &payload = ir::text_type(program, chosen.text_type);
+                uint32_t base = at + _field_leaf(program, type->type, 1 + static_cast<uint32_t>(tag));
+                bool result = type->kind == ir::text_kind_t::result;
+                written = result ? _text_write(writer, tag == 0 ? core::text("ok(") : core::text("failed("))
+                                 : _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text(".")) && _text_name(writer, chosen.name_first, chosen.name_length);
+                if (!result && payload.child_count == 0)
+                {
+                    break;
+                }
+                written = written && (result || _text_write(writer, core::text("(")));
+                for (uint32_t field = 0; field < payload.child_count && written; field++)
+                {
+                    const ir::text_child_t &child = ir::text_child(program, payload, field);
+                    written = (field == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child.text_type, base + _field_leaf(program, payload.type, field), 0, false, false, nullptr);
+                }
+                written = written && _text_write(writer, core::text(")"));
+                break;
+            }
+            case ir::text_kind_t::optional:
+            {
+                if (writer->leaves[at + _field_leaf(program, type->type, ir::OPTIONAL_PRESENCE)] == 0)
+                {
+                    written = _text_write(writer, core::text("none"));
+                    break;
+                }
+                uint32_t value = at + _field_leaf(program, type->type, ir::OPTIONAL_PAYLOAD);
+                uint32_t child = ir::text_child(program, *type, 0).text_type;
+                bool nested = ir::text_type(program, child).kind == ir::text_kind_t::optional;
+                written = (!nested || _text_write(writer, core::text("some("))) && _text_value(writer, child, value, 0, false, false, nullptr) && (!nested || _text_write(writer, core::text(")")));
+                break;
+            }
+            case ir::text_kind_t::payload:
+            case ir::text_kind_t::distinct:
+                PYCO_SCRIPT_ASSERT(false, "a value's text type");
+                return false;
+            }
+            for (uint32_t closing = 0; closing < closings && written; closing++)
+            {
+                written = _text_write(writer, core::text(")"));
+            }
+            return written;
+        }
+
+        // `string_text` (R25, R27): the value's text form written below what R1's bound leaves the destination, then
+        // appended as `string_append` appends; past the bound, `out_of_memory`. False when the allocator refused.
+        static bool _text_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::function_t &function = machine->program->functions.data[frame->function];
+            uint64_t *destination = &machine->leaves.data[_leaf(machine, *frame, row, 0)];
+            core::format_specifier_t specifier = ir::unpack_specifier(row.specifier);
+            core::string_builder_t written = {.bytes = {.allocator = machine->allocator}};
+            _text_writer_t writer = {.program = machine->program, .leaves = machine->leaves.data, .out = &written, .limit = _STRING_LIMIT - 1 - _length(*destination), .too_long = false};
+            bool record = row.access_count == 2;
+            uint32_t at = record ? _leaf(machine, *frame, row, 1) : 0;
+            uint64_t bits = record ? 0 : _read(machine, *frame, function.operands.data[row.first_operand]);
+            bool made = _text_value(&writer, row.immediate, at, bits, !record, true, &specifier);
+            if (!made)
+            {
+                core::destroy(&written);
+                if (writer.too_long)
+                {
+                    _trapped(outcome, ir::trap_t::out_of_memory, row.range, frame->function);
+                    return true;
+                }
+                return false;
+            }
+            uint32_t piece = written.bytes.count;
+            uint64_t held = *destination;
+            uint32_t before = _length(held);
+            bool kept = true;
+            if (piece > 0 && held != 0 && _string(held)->count == 1)
+            {
+                _string_t *string = _string(held);
+                if (string->capacity < uint64_t{before} + piece)
+                {
+                    uint32_t capacity = core::grown_capacity(string->capacity, uint64_t{before} + piece);
+                    void *grown = core::reallocate(machine->allocator, string, sizeof(_string_t) + string->capacity, sizeof(_string_t) + capacity, alignof(_string_t));
+                    kept = grown != nullptr;
+                    string = kept ? static_cast<_string_t *>(grown) : string;
+                    if (kept)
+                    {
+                        string->capacity = capacity;
+                        *destination = reinterpret_cast<uintptr_t>(string);
+                    }
+                }
+                if (kept)
+                {
+                    memcpy(reinterpret_cast<uint8_t *>(string + 1) + before, written.bytes.data, piece);
+                    string->length = before + piece;
+                }
+            }
+            else if (piece > 0)
+            {
+                uint64_t made_string = _new_string(machine, before + piece, core::grown_capacity(0, uint64_t{before} + piece));
+                kept = made_string != 0;
+                if (kept)
+                {
+                    if (before > 0)
+                    {
+                        memcpy(_bytes(made_string), _bytes(held), before);
+                    }
+                    memcpy(_bytes(made_string) + before, written.bytes.data, piece);
+                    _release(machine, held);
+                    *destination = made_string;
+                }
+            }
+            core::destroy(&written);
+            return kept;
+        }
+
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome)
         {
             const allocator_t *allocator = outcome->allocator;
@@ -533,6 +808,8 @@ namespace pyco_script
             outcome->results = {.allocator = allocator};
             outcome->types = {.allocator = allocator};
             outcome->text = {.allocator = allocator};
+            outcome->message = {.bytes = {.allocator = allocator}};
+            outcome->has_message = false;
             outcome->steps = 0;
             outcome->deepest = 0;
             _machine_t machine = {.program = program,
@@ -726,6 +1003,20 @@ namespace pyco_script
                 case ir::form_t::trap:
                     _trapped(outcome, static_cast<ir::trap_t>(row.immediate), row.range, frame->function);
                     break;
+                case ir::form_t::trap_message:
+                {
+                    // Its message's bytes copied out before the frames release their strings (005/05 R28).
+                    core::string_view_t message = _view(machine.leaves.data[_leaf(&machine, *frame, row, 0)]);
+                    core::clear(&outcome->message);
+                    if (!core::append(&outcome->message, message))
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
+                    outcome->has_message = true;
+                    _trapped(outcome, static_cast<ir::trap_t>(row.immediate), row.range, frame->function);
+                    break;
+                }
                 case ir::form_t::load:
                     machine.values.data[frame->base + row.first_result] = machine.leaves.data[_leaf(&machine, *frame, row, 0)];
                     break;
@@ -837,6 +1128,16 @@ namespace pyco_script
                 {
                     uint32_t left = _leaf(&machine, *frame, row, 0);
                     uint32_t right = _leaf(&machine, *frame, row, 1);
+                    if (row.opcode == ir::opcode_t::string_contains || row.opcode == ir::opcode_t::string_starts_with || row.opcode == ir::opcode_t::string_ends_with)
+                    {
+                        // 10's methods (005/05-2), by core's routines.
+                        core::string_view_t text = _view(machine.leaves.data[left]);
+                        core::string_view_t sought = _view(machine.leaves.data[right]);
+                        uint32_t offset = 0;
+                        bool holds = row.opcode == ir::opcode_t::string_contains ? core::find_bytes(text, sought, &offset) : row.opcode == ir::opcode_t::string_starts_with ? core::starts_with(text, sought) : core::ends_with(text, sought);
+                        machine.values.data[frame->base + row.first_result] = holds ? 1 : 0;
+                        break;
+                    }
                     if (row.opcode != ir::opcode_t::equal_structures && row.opcode != ir::opcode_t::not_equal_structures)
                     {
                         // A string ordering, by bytes.
@@ -858,6 +1159,23 @@ namespace pyco_script
                 case ir::form_t::join:
                 case ir::form_t::slice:
                     ran = _string_operation(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
+                case ir::form_t::text:
+                    ran = _text_operation(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
+                case ir::form_t::find:
+                {
+                    // The first occurrence's offset, present, or an empty `?int`, its value 0 (005/04 R5).
+                    uint32_t to = _leaf(&machine, *frame, row, 0);
+                    uint32_t offset = 0;
+                    bool found = core::find_bytes(_view(machine.leaves.data[_leaf(&machine, *frame, row, 1)]), _view(machine.leaves.data[_leaf(&machine, *frame, row, 2)]), &offset);
+                    ir::type_t optional = _access_type(&machine, *frame, row, 0);
+                    machine.leaves.data[to + _field_leaf(program, optional, ir::OPTIONAL_PAYLOAD)] = found ? offset : 0;
+                    machine.leaves.data[to + _field_leaf(program, optional, ir::OPTIONAL_PRESENCE)] = found ? 1 : 0;
+                    break;
+                }
+                case ir::form_t::trim:
+                    ran = _trim(&machine, frame, row, outcome) ? ran : ran_t::refused;
                     break;
                 case ir::form_t::measure:
                     machine.values.data[frame->base + row.first_result] = _length(machine.leaves.data[_leaf(&machine, *frame, row, 0)]);
@@ -958,6 +1276,7 @@ namespace pyco_script
             core::destroy(&outcome->results);
             core::destroy(&outcome->types);
             core::destroy(&outcome->text);
+            core::destroy(&outcome->message);
         }
 
         static bool _differs(core::string_builder_t *difference, const char *what, uint64_t first, uint64_t second)
@@ -979,6 +1298,12 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the trap is in function ")) && core::append_unsigned(difference, first->function) && core::append(difference, core::text(" at location ")) &&
                                    core::append_unsigned(difference, first->range.start._value) && core::append(difference, core::text(", and in function ")) && core::append_unsigned(difference, second->function) &&
                                    core::append(difference, core::text(" at location ")) && core::append_unsigned(difference, second->range.start._value));
+                return false;
+            }
+            if (first->has_message != second->has_message || !core::equal(core::view(&first->message), core::view(&second->message)))
+            {
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the traps' messages differ: \"")) && core::append(difference, core::view(&first->message)) && core::append(difference, core::text("\" and \"")) &&
+                                   core::append(difference, core::view(&second->message)) && core::append(difference, core::text("\"")));
                 return false;
             }
             if (first->results.count != second->results.count)

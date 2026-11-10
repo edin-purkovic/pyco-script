@@ -308,6 +308,197 @@ namespace pyco_script
             return true;
         }
 
+        bool append_escaped(string_builder_t *builder, string_view_t text)
+        {
+            static const char HEX[] = "0123456789abcdef";
+            uint32_t count_before = builder->bytes.count;
+            uint32_t plain = 0; // the start of the run of bytes written as they are
+            bool done = true;
+            for (uint32_t at = 0; done && at <= text.length; at++)
+            {
+                unsigned char byte = at < text.length ? static_cast<unsigned char>(text.data[at]) : 0;
+                bool special = at < text.length && (byte < 0x20 || byte == 0x7F || byte == '\\' || byte == '"');
+                if (!special && at < text.length)
+                {
+                    continue;
+                }
+                done = append(builder, {.data = text.data + plain, .length = at - plain});
+                plain = at + 1;
+                if (!done || at == text.length)
+                {
+                    break;
+                }
+                char escape = byte == '\\' ? '\\' : byte == '"' ? '"' : byte == '\n' ? 'n' : byte == '\t' ? 't' : byte == '\r' ? 'r' : byte == 0 ? '0' : 0;
+                char written[4] = {'\\', escape, 0, 0};
+                uint32_t length = 2;
+                if (escape == 0)
+                {
+                    written[1] = 'x';
+                    written[2] = HEX[byte >> 4];
+                    written[3] = HEX[byte & 15];
+                    length = 4;
+                }
+                done = append(builder, {.data = written, .length = length});
+            }
+            if (!done)
+            {
+                builder->bytes.count = count_before; // as it was
+            }
+            return done;
+        }
+
+        // ---- a string's methods -------------------------------------------------------------------------------------
+
+        static bool _blank(char byte)
+        {
+            return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+        }
+
+        void trim_range(string_view_t text, uint32_t *first, uint32_t *end)
+        {
+            uint32_t start = 0;
+            while (start < text.length && _blank(text.data[start]))
+            {
+                start++;
+            }
+            uint32_t stop = text.length;
+            while (stop > start && _blank(text.data[stop - 1]))
+            {
+                stop--;
+            }
+            *first = start == stop ? 0 : start;
+            *end = start == stop ? 0 : stop;
+        }
+
+        // Crochemore and Perrin's two-way search (1991). The needle is split once, at a critical factorization, into a
+        // left part and a right part. Each window of the text is compared over the right part forward, then over the
+        // left part backward; a mismatch on the right moves the window past it, one on the left by the needle's period.
+        // Each text byte is compared a bounded number of times, so the search is linear, and it keeps no table.
+
+        // The needle's split: the left part's length, and how far a window moves when the left part fails. A needle
+        // whose left part repeats one period on is periodic: its windows then overlap by `remembered` bytes, which a
+        // window moved by the period has already matched.
+        struct _factorization_t
+        {
+            uint32_t left_length;
+            uint32_t shift;
+            uint32_t remembered;
+        };
+
+        // The start of the needle's greatest suffix, ordered by the bytes or, `reversed`, by their reverse, and that
+        // suffix's period. The greatest suffix so far starts at `best`; the one compared with it at `rival`, the two
+        // agreeing on `matched` bytes. Agreeing for a whole period moves the rival on by it; a smaller byte in the
+        // rival rules out every start up to it and stretches the period over them; a greater one makes it the best.
+        static void _greatest_suffix(const uint8_t *needle, uint32_t length, bool reversed, uint32_t *start, uint32_t *period)
+        {
+            uint32_t best = 0;
+            uint32_t rival = 1;
+            uint32_t matched = 0;
+            uint32_t repeat = 1;
+            while (rival + matched < length)
+            {
+                uint8_t ours = needle[best + matched];
+                uint8_t theirs = needle[rival + matched];
+                if (ours == theirs)
+                {
+                    matched++;
+                    if (matched == repeat)
+                    {
+                        rival += repeat;
+                        matched = 0;
+                    }
+                }
+                else if (reversed ? theirs > ours : theirs < ours)
+                {
+                    rival += matched + 1;
+                    matched = 0;
+                    repeat = rival - best;
+                }
+                else
+                {
+                    best = rival;
+                    rival = best + 1;
+                    matched = 0;
+                    repeat = 1;
+                }
+            }
+            *start = best;
+            *period = repeat;
+        }
+
+        // The critical factorization: the later of the two greatest suffixes' starts, with its suffix's period, which
+        // is the whole needle's when the left part occurs again one period on. Otherwise the needle's period is
+        // longer than either part, so a window failing on the left moves by one more than the longer part and
+        // remembers nothing.
+        static _factorization_t _factorize(const uint8_t *needle, uint32_t length)
+        {
+            uint32_t forward_start = 0;
+            uint32_t forward_period = 0;
+            uint32_t reversed_start = 0;
+            uint32_t reversed_period = 0;
+            _greatest_suffix(needle, length, false, &forward_start, &forward_period);
+            _greatest_suffix(needle, length, true, &reversed_start, &reversed_period);
+            bool forward = forward_start >= reversed_start;
+            uint32_t left_length = forward ? forward_start : reversed_start;
+            uint32_t period = forward ? forward_period : reversed_period;
+            // The suffix's period is at most its length, so the left part's copy one period on lies in the needle.
+            if (left_length == 0 || memcmp(needle, needle + period, left_length) == 0)
+            {
+                return {.left_length = left_length, .shift = period, .remembered = length - period};
+            }
+            uint32_t right_length = length - left_length;
+            uint32_t longer = left_length > right_length ? left_length : right_length;
+            return {.left_length = left_length, .shift = longer + 1, .remembered = 0};
+        }
+
+        bool find_bytes(string_view_t text, string_view_t needle, uint32_t *offset)
+        {
+            if (needle.length == 0)
+            {
+                *offset = 0;
+                return true;
+            }
+            if (needle.length > text.length)
+            {
+                return false;
+            }
+            const uint8_t *bytes = reinterpret_cast<const uint8_t *>(text.data);
+            const uint8_t *sought = reinterpret_cast<const uint8_t *>(needle.data);
+            uint32_t length = needle.length;
+            _factorization_t split = _factorize(sought, length);
+            // `known`: how many of the window's first bytes the last window already matched (periodic needles only).
+            uint32_t known = 0;
+            // `at` is wider than a length, so a shift past the text's last window cannot wrap.
+            for (uint64_t at = 0; at <= uint64_t{text.length} - length;)
+            {
+                const uint8_t *window = bytes + at;
+                uint32_t right = split.left_length > known ? split.left_length : known;
+                while (right < length && sought[right] == window[right])
+                {
+                    right++;
+                }
+                if (right < length)
+                {
+                    at += right - split.left_length + 1;
+                    known = 0;
+                    continue;
+                }
+                uint32_t left = split.left_length;
+                while (left > known && sought[left - 1] == window[left - 1])
+                {
+                    left--;
+                }
+                if (left <= known)
+                {
+                    *offset = static_cast<uint32_t>(at);
+                    return true;
+                }
+                at += split.shift;
+                known = split.remembered;
+            }
+            return false;
+        }
+
         bool append_repeated(string_builder_t *builder, char byte, uint32_t count)
         {
             if (count == 0)

@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 using namespace pyco_script;
 
@@ -378,4 +379,168 @@ void string_views_key_a_hash_map(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, *core::find(&counts, core::string_view_t{.data = copy, .length = 3}) == 3);
     PYCO_SCRIPT_CHECK(context, *core::find(&counts, core::text("bo")) == 2 && counts.count == 3);
     core::destroy(&counts);
+}
+
+void string_methods_hold_to_their_definitions(test::context_t *context)
+{
+    // 10's methods on bytes (005/05-2): `find_bytes` against the first offset a scan finds, over strings of two and of
+    // three letters, so periodic needles and near misses are common; `starts_with` and `ends_with` by it; `trim_range`
+    // over every mix of blanks; and 10's edges: "" occurs everywhere, at 0.
+    test::random_t random = {.state = test::seed(context)};
+    static const char LETTERS[] = "abc";
+    char text[48] = {};
+    char needle[12] = {};
+    bool held = true;
+    for (uint32_t trial = 0; trial < 20000 && held; trial++)
+    {
+        uint32_t letters = 2 + test::below(&random, 2);
+        uint32_t length = test::below(&random, sizeof(text));
+        uint32_t sought = test::below(&random, sizeof(needle));
+        for (uint32_t at = 0; at < length; at++)
+        {
+            text[at] = LETTERS[test::below(&random, letters)];
+        }
+        for (uint32_t at = 0; at < sought; at++)
+        {
+            needle[at] = LETTERS[test::below(&random, letters)];
+        }
+        core::string_view_t haystack = {.data = text, .length = length};
+        core::string_view_t looked = {.data = needle, .length = sought};
+        uint32_t expected = 0;
+        uint32_t found = 0;
+        bool scanned = core::find(haystack, looked, &expected);
+        bool searched = core::find_bytes(haystack, looked, &found);
+        held = scanned == searched && (!scanned || expected == found);
+        if (!held)
+        {
+            printf("find_bytes(\"%.*s\", \"%.*s\"): %s %u, a scan %s %u\n", static_cast<int>(length), text, static_cast<int>(sought), needle, searched ? "found at" : "found nothing", found, scanned ? "found at" : "found nothing", expected);
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    uint32_t offset = 7;
+    PYCO_SCRIPT_CHECK(context, core::find_bytes(core::text(""), core::text(""), &offset) && offset == 0 && core::find_bytes(core::text("abc"), core::text(""), &offset) && offset == 0);
+    PYCO_SCRIPT_CHECK(context, !core::find_bytes(core::text(""), core::text("a"), &offset) && !core::find_bytes(core::text("ab"), core::text("abc"), &offset));
+    PYCO_SCRIPT_CHECK(context, core::find_bytes(core::text("h\xc3\xa9llo"), core::text("llo"), &offset) && offset == 3);
+    // Every string of up to four of " ", "\t", "\n", "\r" and "x", trimmed as a scan from both ends trims it.
+    static const char BLANKS[] = " \t\n\rx";
+    for (uint32_t code = 0; code < 625; code++)
+    {
+        char mixed[4] = {};
+        uint32_t length = 0;
+        for (uint32_t rest = code; length < 4; rest /= 5)
+        {
+            mixed[length++] = BLANKS[rest % 5];
+        }
+        uint32_t start = 0;
+        while (start < length && mixed[start] != 'x')
+        {
+            start++;
+        }
+        uint32_t stop = length;
+        while (stop > start && mixed[stop - 1] != 'x')
+        {
+            stop--;
+        }
+        uint32_t first = 1;
+        uint32_t end = 1;
+        core::trim_range({.data = mixed, .length = length}, &first, &end);
+        bool trimmed = start == stop ? first == 0 && end == 0 : first == start && end == stop;
+        held = held && trimmed;
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+}
+
+// `length` bytes of `pattern` over and over into `out`, the byte at `broken` (none when it is `length` or more) made
+// the next of "abc" after it, so the break differs from what the pattern holds there.
+static void _repeat_broken(char *out, const char *pattern, uint32_t length, uint32_t broken)
+{
+    uint32_t period = static_cast<uint32_t>(strlen(pattern));
+    for (uint32_t at = 0; at < length; at++)
+    {
+        out[at] = pattern[at % period];
+    }
+    if (broken < length)
+    {
+        out[broken] = out[broken] == 'c' ? 'a' : static_cast<char>(out[broken] + 1);
+    }
+}
+
+void string_search_holds_on_periodic_needles(test::context_t *context)
+{
+    // Needles and texts built to defeat a wrong period, factorization or memory (005/05-2d, AQ144): every prefix of
+    // a run of `a`, of `(ab)^n`, `(aab)^n`, `(abb)^n` and `(abc)^n` as the needle, whole and with a break at each
+    // place (`a^n b`, `b a^n`, `(ab)^n` broken anywhere), in texts of every such pattern up to 39 bytes, whole and
+    // broken at each place: `find_bytes` finds what a scan finds, where it finds it.
+    static const char *PATTERNS[] = {"a", "ab", "aab", "abb", "abc"};
+    const uint32_t pattern_count = sizeof(PATTERNS) / sizeof(PATTERNS[0]);
+    char text[40] = {};
+    char needle[13] = {};
+    bool held = true;
+    uint32_t searches = 0;
+    for (uint32_t needle_pattern = 0; needle_pattern < pattern_count && held; needle_pattern++)
+    {
+        for (uint32_t sought = 1; sought <= sizeof(needle) && held; sought++)
+        {
+            for (uint32_t needle_break = 0; needle_break <= sought && held; needle_break++)
+            {
+                _repeat_broken(needle, PATTERNS[needle_pattern], sought, needle_break);
+                for (uint32_t text_pattern = 0; text_pattern < pattern_count && held; text_pattern++)
+                {
+                    for (uint32_t length = 0; length <= sizeof(text) && held; length++)
+                    {
+                        for (uint32_t text_break = 0; text_break <= length && held; text_break++)
+                        {
+                            _repeat_broken(text, PATTERNS[text_pattern], length, text_break);
+                            core::string_view_t haystack = {.data = text, .length = length};
+                            core::string_view_t looked = {.data = needle, .length = sought};
+                            uint32_t expected = 0;
+                            uint32_t found = 0;
+                            bool scanned = core::find(haystack, looked, &expected);
+                            bool searched = core::find_bytes(haystack, looked, &found);
+                            held = scanned == searched && (!scanned || expected == found);
+                            searches++;
+                            if (!held)
+                            {
+                                printf("find_bytes(\"%.*s\", \"%.*s\"): %s %u, a scan %s %u\n", static_cast<int>(length), text, static_cast<int>(sought), needle, searched ? "found at" : "found nothing", found, scanned ? "found at" : "found nothing", expected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    PYCO_SCRIPT_CHECK(context, searches > 1000000);
+}
+
+// `find_bytes` of a needle of `count` / 2 `a`s and a `b` in `count` `a`s: a scan's worst case, n * m byte comparisons.
+static bool _measure_find(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    PYCO_SCRIPT_UNUSED(user_data);
+    char *text = static_cast<char *>(core::allocate(context->allocator, count, 1));
+    char *needle = static_cast<char *>(core::allocate(context->allocator, count / 2 + 1, 1));
+    if (text == nullptr || needle == nullptr)
+    {
+        core::free(context->allocator, text, count, 1);
+        core::free(context->allocator, needle, count / 2 + 1, 1);
+        return false;
+    }
+    memset(text, 'a', count);
+    memset(needle, 'a', count / 2);
+    needle[count / 2] = 'b';
+    clock_t start = clock();
+    uint32_t offset = 0;
+    bool found = core::find_bytes({.data = text, .length = count}, {.data = needle, .length = count / 2 + 1}, &offset);
+    seconds[0] = static_cast<double>(clock() - start) / CLOCKS_PER_SEC;
+    core::free(context->allocator, text, count, 1);
+    core::free(context->allocator, needle, count / 2 + 1, 1);
+    return !found;
+}
+
+void string_search_grows_linearly(test::context_t *context)
+{
+    // The two-way search (005/05-2): linear in the text and the needle whatever their bytes, where a scan would be
+    // quadratic, so a script's `find` and `contains` cost what their inputs' sizes do.
+    const char *name = "find_bytes of a near-miss needle";
+    PYCO_SCRIPT_CHECK(context, test::grows_linearly(context, &name, 1, _measure_find, nullptr, 1u << 24));
 }

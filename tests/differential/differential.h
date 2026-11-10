@@ -102,11 +102,17 @@ namespace pyco_script
         // R10). False when the allocator refused.
         [[nodiscard]] bool entry_arguments(const bytecode::program_t *program, uint32_t entry, core::array_t<uint64_t> *arguments);
 
+        // N16 (plans/005-data README): each run the fuzzes make takes its strings from a run allocator of its own, a
+        // tracker whose live bytes are capped here, so no input holds more; a run past it traps with out_of_memory, a
+        // refusal, and a block of it still live once the run's result areas are released is a leak, a difference.
+        constexpr size_t RUN_BYTES_MOST = size_t{64} << 20;
+
         // `entry` of `program` run by the VM with `arguments`, under `limits`, each at least 1, which the VM reads as
         // the evaluator does, and held to `expected`, the evaluator's run of it: once as a host would run it, and once
         // with both stacks moved at every call (09 R2's test mode), so a pointer one kept past a call is a use after
         // free on `sanitize`. That run starts from one register, so its calls grow the stacks too (plans/003 09 AQ16).
-        // A VM context refused, or a run trapped with out_of_memory, is `refused`.
+        // Each run's strings come from a run allocator capped at RUN_BYTES_MOST, which a run leaves holding nothing. A
+        // VM context refused, or a run trapped with out_of_memory, is `refused`.
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
                             core::string_builder_t *difference);
 

@@ -208,6 +208,8 @@ namespace pyco_script
             case form_t::join:
             case form_t::measure:
             case form_t::move:
+            case form_t::find:
+            case form_t::trim:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0);
                 break;
             case form_t::byte:
@@ -243,9 +245,33 @@ namespace pyco_script
             case form_t::trap:
                 written = written && _append(dump, " ") && core::append(dump->out, trap_name(static_cast<trap_t>(row.immediate)));
                 break;
+            case form_t::trap_message:
+                written = written && _append(dump, " ") && core::append(dump->out, trap_name(static_cast<trap_t>(row.immediate))) && _append(dump, ", ") && _accesses(dump, row, 0);
+                break;
             case form_t::fits:
                 written = written && _append(dump, " ") && _values(dump, operands, row.operand_count) && _append(dump, " to ") && _type(dump, type_t{row.immediate});
                 break;
+            case form_t::text:
+            {
+                // Its destination, its value, then its text type, by its name or kind, and its specifier (005/05 R27).
+                static const char *const KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct"};
+                const text_type_t &written_type = text_type(dump->program, row.immediate);
+                written = written && _append(dump, " ") && _accesses(dump, row, 0);
+                written = written && (row.operand_count == 0 || (_append(dump, ", ") && _value(dump, operands[0])));
+                written = written && _append(dump, ", text ") && _append(dump, KINDS[static_cast<uint32_t>(written_type.kind)]);
+                if (written && written_type.name_length > 0)
+                {
+                    written = _append(dump, " ") && core::append(dump->out, text_name(dump->program, written_type.name_first, written_type.name_length));
+                }
+                core::format_specifier_t specifier = unpack_specifier(row.specifier);
+                if (written && row.specifier != 0)
+                {
+                    static const char *const LETTERS[] = {"", "x", "b", "e"};
+                    written = _append(dump, " :") && (!specifier.zero_pad || _append(dump, "0")) && (!specifier.has_width || core::append_unsigned(dump->out, specifier.width)) &&
+                              (!specifier.has_precision || (_append(dump, ".") && core::append_unsigned(dump->out, specifier.precision))) && _append(dump, LETTERS[static_cast<uint32_t>(specifier.letter)]);
+                }
+                break;
+            }
             default:
                 if (row.operand_count > 0)
                 {

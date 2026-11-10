@@ -641,6 +641,29 @@ namespace pyco_script
                 }
                 return !state->refused;
             }
+            case ir::form_t::text:
+            {
+                // A value's text form appended (005/05 R25, R27): `string_call`'s `text`, by the format of its text
+                // type's form and its specifier, its value a reference in a register or a scalar's register. Neither
+                // the forms nor the formats pass what 24 bits name here: generate() holds the IR's counts to it first,
+                // and every record a form names is a slot's, made by the allocation.
+                uint32_t form = 0;
+                uint32_t format = 0;
+                if (!_text_form_of(state, row.immediate, &form) || bytecode::add_text_format(state->builder, form, ir::unpack_specifier(row.specifier), &format) != bytecode::built_t::kept)
+                {
+                    state->refused = true;
+                    return false;
+                }
+                uint32_t value = row.access_count == 2 ? state->access_feeds.data[row.first_access + 1] : _feed(state, row, 0);
+                bytecode::instruction_t written = {.opcode = bytecode::opcode_t::string_call, .a = _register(state, feed), .b = _register(state, value), .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::text) | format << 8};
+                if (!_put(state, written, row.range))
+                {
+                    return false;
+                }
+                _read(state, written.a, feed);
+                _read(state, written.b, value);
+                return !state->refused;
+            }
             case ir::form_t::measure:
             case ir::form_t::byte:
             case ir::form_t::decode:
@@ -685,10 +708,46 @@ namespace pyco_script
                 _read(state, _register(state, source), source);
                 return !state->refused;
             }
+            case ir::form_t::find:
+            case ir::form_t::trim:
+            {
+                // `find` and `trim` (005/05-2): `string_call`'s built-ins, writing `a`'s slot whole.
+                bool trim = row.opcode == ir::opcode_t::string_trim;
+                uint32_t text = state->access_feeds.data[row.first_access + 1];
+                uint32_t sought = trim ? _NONE : state->access_feeds.data[row.first_access + 2];
+                uint32_t word = trim ? static_cast<uint32_t>(bytecode::built_in_t::trim) : static_cast<uint32_t>(bytecode::built_in_t::find) | uint32_t{_register(state, sought)} << 8;
+                if (!_put(state, {.opcode = bytecode::opcode_t::string_call, .a = _register(state, feed), .b = _register(state, text), .c = 0, .d = 0, .word = word}, row.range))
+                {
+                    return false;
+                }
+                _read(state, _register(state, feed), feed);
+                _read(state, _register(state, text), text);
+                if (sought != _NONE)
+                {
+                    _read(state, _register(state, sought), sought);
+                }
+                return !state->refused;
+            }
             case ir::form_t::compare:
             {
                 // `==` and `!=` by records, a string's by its bytes; a string's orderings by the condition (005/05).
                 uint32_t other = state->access_feeds.data[row.first_access + 1];
+                if (row.opcode == ir::opcode_t::string_contains || row.opcode == ir::opcode_t::string_starts_with || row.opcode == ir::opcode_t::string_ends_with)
+                {
+                    // 10's searches (005/05-2): `string_call`'s built-ins, writing their bool.
+                    bytecode::built_in_t built_in = row.opcode == ir::opcode_t::string_contains      ? bytecode::built_in_t::contains
+                                                    : row.opcode == ir::opcode_t::string_starts_with ? bytecode::built_in_t::starts_with
+                                                                                                     : bytecode::built_in_t::ends_with;
+                    uint32_t word = static_cast<uint32_t>(built_in) | uint32_t{_register(state, other)} << 8;
+                    if (!_put(state, {.opcode = bytecode::opcode_t::string_call, .a = _register(state, row.first_result), .b = _register(state, feed), .c = 0, .d = 0, .word = word}, row.range))
+                    {
+                        return false;
+                    }
+                    _read(state, _register(state, feed), feed);
+                    _read(state, _register(state, other), other);
+                    _write(state, _register(state, row.first_result), row.first_result);
+                    return !state->refused;
+                }
                 bytecode::opcode_t opcode = row.opcode == ir::opcode_t::equal_structures ? bytecode::opcode_t::equal_records : bytecode::opcode_t::not_equal_records;
                 uint32_t word = record << 8;
                 if (row.opcode != ir::opcode_t::equal_structures && row.opcode != ir::opcode_t::not_equal_structures)
@@ -1060,6 +1119,17 @@ namespace pyco_script
                 return _return(state, terminator);
             case ir::opcode_t::trap:
                 return _put(state, {.opcode = bytecode::opcode_t::trap, .a = static_cast<uint8_t>(row.immediate), .b = 0, .c = 0, .d = 0, .word = 0}, row.range);
+            case ir::opcode_t::trap_message:
+            {
+                // Its message's reference in a register, loaded right before it, read by the trap (005/05 R28).
+                uint32_t message = state->access_feeds.data[row.first_access];
+                if (!_loads_for(state, terminator) || !_put(state, {.opcode = bytecode::opcode_t::trap_message, .a = static_cast<uint8_t>(row.immediate), .b = _register(state, message), .c = 0, .d = 0, .word = 0}, row.range))
+                {
+                    return false;
+                }
+                _read(state, _register(state, message), message);
+                return !state->refused;
+            }
             default:
                 PYCO_SCRIPT_ASSERT(false, "a terminator");
                 return false;

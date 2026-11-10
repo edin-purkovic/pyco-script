@@ -264,6 +264,9 @@ namespace pyco_script
             string_read,          // `length()`, or `byte(i)` guarded by the length or planted past it
             string_comparison,    // `<`, `<=`, `==` or `!=` of two strings
             string_loop,          // `for c in text`, or `for o, c in text`
+            string_match,         // a string's `match` or `is` against distinct literals, `|` among them (R23)
+            string_interpolation, // an interpolated string of values made at run time or constant, with specifiers (R7, R25)
+            string_method,        // 10's methods: a search's bool, `find`'s offset or -1, and `trim()` (05-2)
             count,
         };
 

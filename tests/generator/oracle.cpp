@@ -12,7 +12,7 @@
 
 using namespace pyco_script;
 
-static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "refused"};
+static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::refused) + 1, "a name for each check");
 
 static const char *const _TWIN_OUTCOME_NAMES[] = {"alike", "E0308 integer_overflow", "E0304 conversion_out_of_range", "E0306 division_by_zero", "E0307 shift_out_of_range", "E0309 an infinity or NaN", "E0309 inside"};
@@ -30,7 +30,7 @@ const char *twin_outcome_name(twin_outcome_t outcome)
 
 oracle_report_t empty_report(const allocator_t *allocator)
 {
-    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .runs = 0, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .detail = {.bytes = {.allocator = allocator}}};
+    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -137,6 +137,43 @@ static bool _ladder(const allocator_t *allocator, const ir::program_t *ir, uint3
 
 // One level's runs: the interpreter's, codegen's two generations and the runs on bytecode (run_alike), then the ladder.
 // False when a check failed or E9909 ended it; `expected` is the interpreter's run.
+// AQ136: each function's frame and code, and the block, within codegen's bounds of them, which decide where a plain
+// form is allocated or emitted; the most of each bound taken kept for the census.
+static bool _within_bounds(const allocator_t *allocator, const built_program_t *built, const bytecode::verified_program_t *generated, const char *level, oracle_report_t *report)
+{
+    const bytecode::program_t *block = bytecode::program(generated);
+    uint64_t bytes = codegen::program_bytes_bound(&built->ir, &built->registry, true);
+    bool within = true;
+    for (uint32_t function = 0; function < built->ir.functions.count && within; function++)
+    {
+        codegen::bounds_t bounds = {};
+        if (!codegen::function_bounds(allocator, &built->ir, &built->ir.functions.data[function], &bounds))
+        {
+            _fail(report, oracle_check_t::refused, core::text("a function's bounds"));
+            return false;
+        }
+        bytecode::function_t made = bytecode::function(block, function);
+        const double taken[2] = {static_cast<double>(made.frame_size) / static_cast<double>(bounds.registers), static_cast<double>(made.code.count) / static_cast<double>(bounds.words)};
+        for (uint32_t which = 0; which < 2; which++)
+        {
+            report->bound_most[which] = taken[which] > report->bound_most[which] ? taken[which] : report->bound_most[which];
+        }
+        within = made.frame_size <= bounds.registers && made.code.count <= bounds.words;
+        bytes += bounds.bytes;
+    }
+    double block_taken = static_cast<double>(block->size) / static_cast<double>(bytes);
+    report->bound_most[2] = block_taken > report->bound_most[2] ? block_taken : report->bound_most[2];
+    if (!within || block->size > bytes)
+    {
+        core::string_builder_t why = {.bytes = {.allocator = allocator}};
+        PYCO_SCRIPT_UNUSED(core::append(&why, core::text(!within ? "a function's frame or code past its bound" : "the block past its bound")) && core::append(&why, core::text(" (")) && core::append(&why, core::text(level)) && core::append(&why, core::text(")")));
+        _fail(report, oracle_check_t::bounds, core::view(&why));
+        core::destroy(&why.bytes);
+        return false;
+    }
+    return true;
+}
+
 static bool _level(const allocator_t *allocator, const generator::program_t *program, built_program_t *built, const char *level, interpreter::outcome_t *expected, oracle_report_t *report, oracle_fault_t fault)
 {
     uint32_t entry = static_cast<uint32_t>(built->ir.entry);
@@ -175,7 +212,7 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
             uint32_t frame = bytecode::function(bytecode::program(&generated), function).frame_size;
             report->frame_most = frame > report->frame_most ? frame : report->frame_most;
         }
-        going = _ladder(allocator, &built->ir, entry, &generated, expected->steps, expected->deepest, report, fault);
+        going = _within_bounds(allocator, built, &generated, level, report) && _ladder(allocator, &built->ir, entry, &generated, expected->steps, expected->deepest, report, fault);
     }
     bytecode::destroy(&generated);
     core::destroy(&difference.bytes);

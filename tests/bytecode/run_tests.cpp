@@ -25,6 +25,8 @@ static const test::case_t CASES[] = {
     {"the_block_is_bounded", the_block_is_bounded},
     {"the_disassembly_shows_every_format", the_disassembly_shows_every_format},
     {"the_disassembly_shows_records_and_slots", the_disassembly_shows_records_and_slots},
+    {"the_disassembly_shows_text_forms_and_formats", the_disassembly_shows_text_forms_and_formats},
+    {"the_disassembly_shows_a_trap_message", the_disassembly_shows_a_trap_message},
     {"the_disassembly_shows_a_malformed_program_by_number", the_disassembly_shows_a_malformed_program_by_number},
     {"the_evaluator_runs_each_family", the_evaluator_runs_each_family},
     {"the_evaluator_calls_through_windows", the_evaluator_calls_through_windows},

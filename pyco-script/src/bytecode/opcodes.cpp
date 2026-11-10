@@ -158,7 +158,8 @@ namespace pyco_script
         {
             return format == format_t::ab || format == format_t::abc || format == format_t::abc_count || format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero ||
                    format == format_t::memory_compare || format == format_t::memory_field || format == format_t::memory_case || format == format_t::string_pair || format == format_t::string_join ||
-                   format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at || format == format_t::string_slice;
+                   format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at || format == format_t::string_slice || format == format_t::string_call ||
+                   format == format_t::trap_message;
         }
 
         static constexpr _pages_t _layout()
@@ -376,6 +377,27 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = slice_first(instruction);
                 registers->reads[registers->read_count++] = slice_last(instruction);
+                break;
+            case format_t::string_call:
+                // `text` reads the string it appends to and its value (R27); a search writes its bool and reads its two
+                // strings; `find` and `trim` read the slot they write whole, as a reference, and their strings.
+                if (built_in_writes(built_in_of(instruction)))
+                {
+                    registers->writes[registers->write_count++] = instruction.a;
+                }
+                else
+                {
+                    registers->reads[registers->read_count++] = instruction.a;
+                }
+                registers->reads[registers->read_count++] = instruction.b;
+                if (built_in_writes(built_in_of(instruction)) || built_in_of(instruction) == built_in_t::find)
+                {
+                    registers->reads[registers->read_count++] = built_in_third(instruction);
+                }
+                break;
+            case format_t::trap_message:
+                // `a` a trap, no register; `b` its message's reference (R28).
+                registers->reads[registers->read_count++] = instruction.b;
                 break;
             }
         }

@@ -1740,8 +1740,6 @@ namespace pyco_script
                 uint32_t part = syntax::child(context.tree, node, index);
                 switch (_kind(context, part))
                 {
-                case syntax::node_kind_t::string_part:
-                    break;
                 case syntax::node_kind_t::map_entry:
                     _expression(checker, context, syntax::child(context.tree, part, 0), TYPE_NONE);
                     _expression(checker, context, syntax::child(context.tree, part, 1), TYPE_NONE);
@@ -1749,7 +1747,6 @@ namespace pyco_script
                 case syntax::node_kind_t::field_value:
                 case syntax::node_kind_t::undotted_field_value:
                 case syntax::node_kind_t::unnamed_field_value:
-                case syntax::node_kind_t::interpolation:
                     _expression(checker, context, syntax::child(context.tree, part, 0), TYPE_NONE);
                     break;
                 default:
@@ -1979,8 +1976,7 @@ namespace pyco_script
                 return value._value != 0 ? _operand_t{.type = TYPE_STRING, .value = value} : ERROR_OPERAND;
             }
             case syntax::node_kind_t::interpolated_string:
-                _unsupported(checker, feature_t::strings, context.file, range); // 005/05-2's (R7, R16)
-                break;
+                return _interpolated_string(checker, context, node);
             case syntax::node_kind_t::array_literal:
                 _unsupported(checker, feature_t::arrays, context.file, range);
                 break;

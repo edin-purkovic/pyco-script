@@ -64,6 +64,8 @@ namespace pyco_script
             uint32_t start;           // a diagnostic tag's range, byte offsets in its file
             uint32_t end;
             core::string_view_t text; // what follows the kind: the value, the trap, the events, or the quoted log line
+            // A trap tag's message after its `: `, quoted as a string result is written (005/05 R28); empty for none.
+            core::string_view_t message;
         };
 
         // One file of an example (README "Programs of several files"): the text before the first `# file:` line is
@@ -226,6 +228,8 @@ namespace pyco_script
             core::array_t<uint8_t> vm_text; // its strings' bytes, each string leaf of vm_results their place (005/05)
             bytecode::trap_t vm_trap;
             source::range_t vm_range;
+            core::array_t<uint8_t> vm_message; // its trap's message's bytes (005/05 R28), when vm_has_message
+            bool vm_has_message;
             interpreter::outcome_t optimized;      // the optimized run's, which is `outcome` when nothing is `internal`
             bytecode::verified_program_t bytecode; // the entry's program's at O0, which the optimized one names alike (AQ10)
             core::string_builder_t internal;       // why it could not run, or ran unlike itself: the verifier's first violation,

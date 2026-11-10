@@ -582,6 +582,93 @@ namespace pyco_script
             lexer->at++;
         }
 
+        // A raw string's fence (005/05 R22): at `at`, a whole `r` followed at once by `"`, or by `#`s and then `"`,
+        // gives the count of `#`s; anything else is no raw string, so `r` is a name and a `#` after a space a comment.
+        static bool _raw_opening(const _lexer_t *lexer, uint32_t at, uint32_t *hashes)
+        {
+            uint32_t next = at + 1;
+            while (_byte(lexer, next) == '#' && next < lexer->text.length)
+            {
+                next++;
+            }
+            *hashes = next - at - 1;
+            return next < lexer->text.length && _byte(lexer, next) == '"';
+        }
+
+        // `r"..."` and `r#"..."#` (005/05 R22): the text between the quotes as written, no escape and no interpolation,
+        // closed by a quote and as many `#` as the opening, so a quote with fewer is text. It may span lines, each line
+        // ending (`\n` or `\r\n`, 01's two) one line feed, so its value never depends on a checkout's endings; a lone
+        // `\r` is E0103 there as anywhere, with its fix, and read as a line ending (AQ143). The end of the file before
+        // its close is E0112, at the `r`; a NUL is E0102 and a malformed byte E0101, as in a string.
+        static void _raw_string(_lexer_t *lexer, uint32_t hashes)
+        {
+            uint32_t start = lexer->at;
+            uint32_t at = start + hashes + 2;
+            bool error = false;
+            core::clear(&lexer->decoded);
+            while (!lexer->refused)
+            {
+                if (at >= lexer->text.length)
+                {
+                    diagnostics::report(lexer->diagnostics, diagnostics::code_t::e0112, _range(lexer, start, start + 1));
+                    error = true;
+                    break;
+                }
+                char character = lexer->text.data[at];
+                if (character == '"')
+                {
+                    uint32_t fence = 0;
+                    while (fence < hashes && _byte(lexer, at + 1 + fence) == '#' && at + 1 + fence < lexer->text.length)
+                    {
+                        fence++;
+                    }
+                    if (fence == hashes)
+                    {
+                        at += 1 + hashes;
+                        break;
+                    }
+                    _append_decoded(lexer, core::text("\""));
+                    at++;
+                    continue;
+                }
+                if (character == '\r' || character == '\n')
+                {
+                    bool pair = character == '\r' && _byte(lexer, at + 1) == '\n' && at + 1 < lexer->text.length;
+                    if (character == '\r' && !pair)
+                    {
+                        diagnostics::report(lexer->diagnostics, diagnostics::code_t::e0103, _range(lexer, at, at + 1));
+                        diagnostics::fix(lexer->diagnostics, diagnostics::applicability_t::machine, core::text("end the line with a line feed"));
+                        diagnostics::edit(lexer->diagnostics, _range(lexer, at, at + 1), core::text("\n"));
+                    }
+                    _append_decoded(lexer, core::text("\n"));
+                    at += pair ? 2 : 1;
+                    continue;
+                }
+                if (character == '\0')
+                {
+                    diagnostics::report(lexer->diagnostics, diagnostics::code_t::e0102, _range(lexer, at, at + 1));
+                    error = true;
+                    at++;
+                    continue;
+                }
+                uint32_t code_point = 0;
+                uint32_t size = static_cast<unsigned char>(character) < 0x80 ? 1 : core::decode_utf8(lexer->text.data + at, lexer->text.length - at, &code_point);
+                if (size == 0)
+                {
+                    at = _invalid_run(lexer, at);
+                    _append_decoded(lexer, core::text("\xEF\xBF\xBD"));
+                    error = true;
+                    continue;
+                }
+                _append_decoded(lexer, _slice(lexer, at, at + size));
+                at += size;
+            }
+            uint32_t payload = _add_string(lexer, core::view(&lexer->decoded));
+            _emit(lexer, token_kind_t::string, start, at, payload, error ? TOKEN_ERROR : 0);
+            core::clear(&lexer->decoded);
+            lexer->at = at;
+        }
+
         // ---- character literals -------------------------------------------------------------------------------------
 
         static void _character(_lexer_t *lexer)
@@ -1143,6 +1230,12 @@ namespace pyco_script
             if (character == '"')
             {
                 _string(lexer);
+                return;
+            }
+            uint32_t hashes = 0;
+            if (character == 'r' && _raw_opening(lexer, at, &hashes))
+            {
+                _raw_string(lexer, hashes);
                 return;
             }
             if (character == '\'')

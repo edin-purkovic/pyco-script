@@ -447,6 +447,61 @@ static void strings_and_their_escapes(test::context_t *context)
     _destroy(&lexed);
 }
 
+static void raw_strings_hold_their_text(test::context_t *context)
+{
+    // R22 (005/05): no escape and no interpolation, so backslashes, braces and quotes inside a fence are text; a quote
+    // with fewer `#` than the fence is text; a fence of two; lines of either ending, each one line feed, indentation
+    // and a line ending right after the opening kept; a lone carriage return E0103 there too, still one line feed
+    // (AQ143); E0112 at the `r` at the file's end; `r #"` a name and a comment.
+    struct case_t
+    {
+        const char *source;
+        const char *value;
+    };
+    const case_t cases[] = {
+        {"r\"C:\\data\\{x}\"", "C:\\data\\{x}"},
+        {"r#\"say \"hi\" {}\"#", "say \"hi\" {}"},
+        {"r##\"one \"# two\"##", "one \"# two"},
+        {"r\"\"", ""},
+        {"r\"a\nb\"", "a\nb"},
+        {"r\"a\r\n  b\"", "a\n  b"},
+        {"r\"\nfirst\"", "\nfirst"},
+    };
+    bool held = true;
+    for (const case_t &item : cases)
+    {
+        _lexed_t lexed = {};
+        _lex(context, item.source, &lexed);
+        bool one = lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0 && lexed.tokens.tokens.count == 2 && syntax::kind(_token(&lexed, 0)) == kind_t::string && _is(_string_value(&lexed, 0), item.value);
+        if (!one)
+        {
+            test::fail_at(context, __FILE__, __LINE__, item.source);
+        }
+        held = held && one;
+        _destroy(&lexed);
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    // The token spans its lines, and what follows it on a later line has its line break.
+    _lexed_t lexed = {};
+    _lex(context, "a := r\"x\ny\"\nb", &lexed);
+    const kind_t spans[] = {kind_t::identifier, kind_t::colon_equal, kind_t::string, kind_t::identifier, kind_t::end};
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _kinds_are(&lexed, spans, PYCO_SCRIPT_COUNT_OF(spans)) && (_token(&lexed, 3).flags & syntax::TOKEN_LINE_BREAK_BEFORE) && _is(_text_of(&lexed, 2), "r\"x\ny\""));
+    _destroy(&lexed);
+    // A lone carriage return: E0103 at it, as anywhere (01), and the value a line feed, the token not marked.
+    _lex(context, "r\"a\rb\"", &lexed);
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0103, "\r") && lexed.tokens.tokens.count == 2 && _is(_string_value(&lexed, 0), "a\nb") && !(_token(&lexed, 0).flags & syntax::TOKEN_ERROR));
+    _destroy(&lexed);
+    // Unclosed to the file's end: E0112 at the `r`, the token marked, its text up to the end.
+    _lex(context, "r#\"open \" still\nopen", &lexed);
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && _one_at(&lexed, code_t::e0112, "r") && lexed.tokens.tokens.count == 2 && (_token(&lexed, 0).flags & syntax::TOKEN_ERROR));
+    _destroy(&lexed);
+    // `r` as a name: before a space, a name of its own, or `#` not followed by a quote.
+    _lex(context, "r #\"x\nrr\"y\" r#x", &lexed);
+    const kind_t names[] = {kind_t::identifier, kind_t::identifier, kind_t::string, kind_t::identifier, kind_t::end};
+    PYCO_SCRIPT_CHECK(context, lexed.lexed && diagnostics::count(&lexed.diagnostics) == 0 && _kinds_are(&lexed, names, PYCO_SCRIPT_COUNT_OF(names)) && _is(_string_value(&lexed, 2), "y"));
+    _destroy(&lexed);
+}
+
 static void interpolations_are_template_tokens(test::context_t *context)
 {
     _lexed_t lexed = {};
@@ -880,6 +935,7 @@ static const test::case_t CASES[] = {
     {"integer_literals_and_their_errors", integer_literals_and_their_errors},
     {"float_literals_and_their_errors", float_literals_and_their_errors},
     {"strings_and_their_escapes", strings_and_their_escapes},
+    {"raw_strings_hold_their_text", raw_strings_hold_their_text},
     {"interpolations_are_template_tokens", interpolations_are_template_tokens},
     {"interpolations_nest_sixteen_deep", interpolations_nest_sixteen_deep},
     {"a_folded_string_keeps_what_came_before_it", a_folded_string_keeps_what_came_before_it},

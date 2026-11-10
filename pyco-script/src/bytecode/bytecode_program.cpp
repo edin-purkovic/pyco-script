@@ -7,7 +7,7 @@
 // slots; the code, 32-bit words; the jump tables' directory and the tables; the names' bytes; the callable functions
 // by name, for `find`; the debug entries, empty without debug info; the modes and the debug info's paths; and the
 // records, each with its kind, their fields, the functions' slots and the struct constants (plans/005-data 01 R17,
-// 03 R9), and the strings (05 R1).
+// 03 R9), the strings (05 R1), and the text forms, their children, formats and names (05 R25, R27).
 
 #include "block.h"
 
@@ -102,6 +102,78 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(index < string_count(program), "a string of the program");
             uint32_t offset = _section<uint32_t>(program, _section_t::string_directory)[index];
             return reinterpret_cast<const string_header_t *>(_section<uint8_t>(program, _section_t::strings) + offset);
+        }
+
+        template <typename T>
+        static uint32_t _elements(const program_t *program, _section_t section)
+        {
+            return _header(program)->sections[static_cast<uint32_t>(section)].size / static_cast<uint32_t>(sizeof(T));
+        }
+
+        uint32_t text_form_count(const program_t *program)
+        {
+            return _elements<text_form_t>(program, _section_t::text_forms);
+        }
+
+        const text_form_t &text_form(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < text_form_count(program), "a text form of the program");
+            return _section<text_form_t>(program, _section_t::text_forms)[index];
+        }
+
+        const text_child_t &text_child(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < _elements<text_child_t>(program, _section_t::text_children), "a text form's child");
+            return _section<text_child_t>(program, _section_t::text_children)[index];
+        }
+
+        core::string_view_t text_name(const program_t *program, uint32_t first, uint32_t length)
+        {
+            PYCO_SCRIPT_ASSERT(uint64_t{first} + length <= _elements<char>(program, _section_t::text_names), "a text name of the program");
+            return {.data = _section<char>(program, _section_t::text_names) + first, .length = length};
+        }
+
+        uint32_t text_child_count(const program_t *program)
+        {
+            return _elements<text_child_t>(program, _section_t::text_children);
+        }
+
+        uint32_t text_names_size(const program_t *program)
+        {
+            return _elements<char>(program, _section_t::text_names);
+        }
+
+        uint32_t text_format_count(const program_t *program)
+        {
+            return _elements<text_format_t>(program, _section_t::text_formats);
+        }
+
+        const text_format_t &text_format_at(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < text_format_count(program), "a format of the program");
+            return _section<text_format_t>(program, _section_t::text_formats)[index];
+        }
+
+        text_format_t text_format(uint32_t form, const core::format_specifier_t &specifier)
+        {
+            PYCO_SCRIPT_ASSERT(specifier.width <= core::FORMAT_FIELD_MAXIMUM && specifier.precision <= core::FORMAT_FIELD_MAXIMUM, "a specifier within E9921's limit");
+            uint32_t width = specifier.has_width ? specifier.width : 0;
+            uint32_t precision = specifier.has_precision ? specifier.precision : 0;
+            uint32_t flags = (specifier.zero_pad ? TEXT_ZERO_PAD : 0) | (specifier.has_precision ? TEXT_PRECISION : 0) | (static_cast<uint32_t>(specifier.letter) << TEXT_LETTER_SHIFT);
+            return {.form = form, .fields = width | (precision << 16), .flags = flags};
+        }
+
+        core::format_specifier_t text_specifier(const text_format_t &format)
+        {
+            uint32_t width = format.fields & 0xFFFF;
+            return {.zero_pad = (format.flags & TEXT_ZERO_PAD) != 0,
+                    .has_width = width != 0,
+                    .has_precision = (format.flags & TEXT_PRECISION) != 0,
+                    .letter = static_cast<core::specifier_letter_t>(format.flags >> TEXT_LETTER_SHIFT),
+                    .width = width,
+                    .precision = format.fields >> 16,
+                    .padding_end = 0,
+                    .precision_end = 0};
         }
 
         table_t table(const program_t *program, uint32_t function, uint32_t index)
@@ -248,6 +320,7 @@ namespace pyco_script
         built_t begin_function(builder_t *builder, core::string_view_t name, source::range_t name_range, core::view_t<const type_t> parameters, core::view_t<const parameter_mode_t> modes, core::view_t<const type_t> results,
                                uint32_t write_back_count, bool callable)
         {
+            PYCO_SCRIPT_ASSERT(builder->_made, "a builder make_builder made, every container on its allocator (005/05 AQ134)");
             PYCO_SCRIPT_ASSERT(!builder->_open, "a function ended before the next begins");
             PYCO_SCRIPT_ASSERT(!builder->debug || builder->registry != nullptr, "the sources a program's debug info is of (09 R15)");
             PYCO_SCRIPT_ASSERT(write_back_count <= results.count && write_back_count <= parameters.count, "the write-backs are results, each a `&mutable` parameter's");
@@ -530,10 +603,16 @@ namespace pyco_script
                     .memory_bytes = {.allocator = allocator},
                     .string_directory = {.allocator = allocator},
                     .strings = {.allocator = allocator},
+                    .text_forms = {.allocator = allocator},
+                    .text_children = {.allocator = allocator},
+                    .text_formats = {.allocator = allocator},
+                    .text_names = {.allocator = allocator},
                     ._pool = {.allocator = allocator, .seed = map_seed},
                     ._memory_pool = {.allocator = allocator, .seed = map_seed},
                     ._string_pool = {.allocator = allocator, .seed = map_seed},
-                    ._open = false};
+                    ._format_pool = {.allocator = allocator, .seed = map_seed},
+                    ._open = false,
+                    ._made = true};
         }
 
         bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index)
@@ -584,6 +663,86 @@ namespace pyco_script
             return true;
         }
 
+        static bool _push_name(builder_t *builder, core::string_view_t name, uint32_t *first)
+        {
+            *first = builder->text_names.count;
+            bool kept = true;
+            for (uint32_t at = 0; at < name.length && kept; at++)
+            {
+                kept = core::push(&builder->text_names, name.data[at]);
+            }
+            return kept;
+        }
+
+        built_t add_text_form(builder_t *builder, text_kind_t kind, core::string_view_t name, uint32_t operand, core::view_t<const text_child_input_t> children, uint32_t *index)
+        {
+            uint32_t count = builder->text_forms.count;
+            if (count >= TEXT_FORMS_MAXIMUM)
+            {
+                return built_t::limited;
+            }
+            uint32_t names_before = builder->text_names.count;
+            uint32_t children_before = builder->text_children.count;
+            text_form_t form = {.kind = kind, .name_first = 0, .name_length = name.length, .operand = operand, .first_child = children_before, .child_count = children.count};
+            bool kept = _push_name(builder, name, &form.name_first);
+            for (uint32_t child = 0; child < children.count && kept; child++)
+            {
+                const text_child_input_t &given = children.data[child];
+                PYCO_SCRIPT_ASSERT(kind == text_kind_t::enumeration ? given.form == 0 : given.value == 0, "a case's value or a child's form, as its kind has");
+                text_child_t made = {.name_first = 0, .name_length = given.name.length, .form = given.form, .value_low = static_cast<uint32_t>(given.value), .value_high = static_cast<uint32_t>(given.value >> 32)};
+                kept = _push_name(builder, given.name, &made.name_first) && core::push(&builder->text_children, made);
+            }
+            // A name the form has not is empty, and so is a word its kind does not use (R27).
+            form.name_first = form.name_length == 0 ? 0 : form.name_first;
+            form.first_child = children.count == 0 ? 0 : form.first_child;
+            for (uint32_t child = children_before; child < builder->text_children.count && kept; child++)
+            {
+                text_child_t &made = builder->text_children.data[child];
+                made.name_first = made.name_length == 0 ? 0 : made.name_first;
+            }
+            kept = kept && core::push(&builder->text_forms, form);
+            if (!kept)
+            {
+                builder->text_names.count = names_before;
+                builder->text_children.count = children_before;
+                return built_t::refused;
+            }
+            *index = count;
+            return built_t::kept;
+        }
+
+        built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index)
+        {
+            text_format_t format = text_format(form, specifier);
+            uint64_t key = core::mix64((uint64_t{format.form} << 32 | format.flags) ^ core::mix64(format.fields));
+            uint32_t count = builder->text_formats.count;
+            if (const uint32_t *found = core::find(&builder->_format_pool, key))
+            {
+                const text_format_t &held = builder->text_formats.data[*found];
+                if (held.form == format.form && held.fields == format.fields && held.flags == format.flags)
+                {
+                    *index = *found;
+                    return built_t::kept;
+                }
+            }
+            if (count >= TEXT_FORMS_MAXIMUM)
+            {
+                return built_t::limited;
+            }
+            bool kept = core::push(&builder->text_formats, format);
+            if (kept && !core::find(&builder->_format_pool, key))
+            {
+                kept = core::insert(&builder->_format_pool, key, count);
+            }
+            if (!kept)
+            {
+                builder->text_formats.count = count;
+                return built_t::refused;
+            }
+            *index = count;
+            return built_t::kept;
+        }
+
         built_t end_function(builder_t *builder, uint32_t frame_size, uint32_t memory_size, uint32_t counted_first, uint32_t counted_count)
         {
             _function_record_t *record = _open(builder);
@@ -597,6 +756,29 @@ namespace pyco_script
             record->counted_count = counted_count;
             builder->_open = false;
             return built_t::kept;
+        }
+
+        void abandon_function(builder_t *builder)
+        {
+            PYCO_SCRIPT_ASSERT(builder->functions.count > 0, "a function to abandon");
+            uint32_t index = builder->functions.count - 1;
+            const _function_record_t record = builder->functions.data[index];
+            builder->names.count = record.name_first;
+            builder->types.count = record.types_first;
+            builder->modes.count = record.modes_first;
+            builder->code.count = record.code_first;
+            builder->constants.count = record.constants_first;
+            builder->tables.count = record.tables_first < builder->table_directory.count ? builder->table_directory.data[record.tables_first] : builder->tables.count;
+            builder->table_directory.count = record.tables_first;
+            builder->entries.count = record.debug_first * 8;
+            builder->slots.count = record.slots_first;
+            if (builder->callable.count > 0 && builder->callable.data[builder->callable.count - 1] == index)
+            {
+                builder->callable.count--;
+            }
+            builder->functions.count = index;
+            core::clear(&builder->_pool);
+            builder->_open = false;
         }
 
         // ---- laying out ---------------------------------------------------------------------------------------------
@@ -730,6 +912,10 @@ namespace pyco_script
                 builder->memory_bytes.count,
                 static_cast<uint64_t>(builder->string_directory.count) * sizeof(uint32_t),
                 builder->strings.count,
+                static_cast<uint64_t>(builder->text_forms.count) * sizeof(text_form_t),
+                static_cast<uint64_t>(builder->text_children.count) * sizeof(text_child_t),
+                static_cast<uint64_t>(builder->text_formats.count) * sizeof(text_format_t),
+                builder->text_names.count,
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
@@ -780,6 +966,10 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::memory_bytes)], builder->memory_bytes.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::string_directory)], builder->string_directory.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::strings)], builder->strings.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::text_forms)], builder->text_forms.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::text_children)], builder->text_children.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::text_formats)], builder->text_formats.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::text_names)], builder->text_names.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -808,7 +998,12 @@ namespace pyco_script
             core::destroy(&builder->strings);
             core::destroy(&builder->_pool);
             core::destroy(&builder->_memory_pool);
+            core::destroy(&builder->text_forms);
+            core::destroy(&builder->text_children);
+            core::destroy(&builder->text_formats);
+            core::destroy(&builder->text_names);
             core::destroy(&builder->_string_pool);
+            core::destroy(&builder->_format_pool);
             builder->_open = false;
         }
     } // namespace bytecode

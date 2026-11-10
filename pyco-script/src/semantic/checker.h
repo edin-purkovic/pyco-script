@@ -441,6 +441,10 @@ namespace pyco_script
         // directory's files are read at its first such E0202, once per compilation (003-05-2's AL1).
         void _sibling_note(_checker_t *checker, const _context_t &context, core::name_t name);
 
+        // An untyped constant where nothing gives it a type, given its default one, `int` or `float` (03), recorded at
+        // `node`; any other operand as it is.
+        _operand_t _defaulted(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand);
+
         // ---- uses.cpp -----------------------------------------------------------------------------------------------
 
         // Once every body is checked: E0206's and E0207's renames and E1706's late fixes, then, unless the compilation
@@ -519,6 +523,15 @@ namespace pyco_script
         // the types beyond M3's subset.
         type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node);
 
+        // ---- text_forms.cpp -----------------------------------------------------------------------------------------
+
+        // An interpolated string (10, 005/05 R7, R26): each interpolation's value checked with no expected type, an
+        // untyped constant given its default type; E1004 for a function's value; its specifier held to 10's grammar
+        // (E1002), to 65,535 (E9921) and to the value's type (E1003). Folded when every part is constant (R9), each
+        // piece held to a string's limit (E9920 at the string); else each literal piece recorded at its part, a
+        // constant the IR's builder appends.
+        _operand_t _interpolated_string(_checker_t *checker, const _context_t &context, uint32_t node);
+
         // ---- semantic_calls.cpp -------------------------------------------------------------------------------------
 
         _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
@@ -539,6 +552,7 @@ namespace pyco_script
             result,
             boolean,
             integer,
+            string, // each distinct constant a point by its first arm's place, the space past them every other string
             other,
         };
 
@@ -566,6 +580,7 @@ namespace pyco_script
             bool empty;  // an enum of no cases
             bool failed; // a pattern or the subject in error, which claims nothing
             core::array_t<_cover_t> covers;
+            core::array_t<value_t> strings; // a string subject's constants, each distinct by bytes, a point each (005/05 R23)
         };
 
         // The subject `subject`, checked already, of the match or `is` at `node`.

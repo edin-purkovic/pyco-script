@@ -14,8 +14,8 @@ namespace pyco_script
         constexpr uint32_t _MAGIC = 0x42435950; // "PYCB"
         // 3 from 005/01-2: records, slots and struct constants (plans/005-data 01 R17); 4 from 005/03-2: a record's
         // kind (plans/005-data 03 R9); 5 from 005/05-1: strings and each function's counted slots (plans/005-data 05
-        // R1, R19).
-        constexpr uint32_t _VERSION = 5;
+        // R1, R19); 6 from 005/05-2: the text forms and formats (plans/005-data 05 R25, R27).
+        constexpr uint32_t _VERSION = 6;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
 
         enum class _section_t : uint32_t
@@ -38,9 +38,13 @@ namespace pyco_script
             memory_bytes,     // the struct constants' bytes, each laid out by its record, each at a multiple of 8
             string_directory, // a word a string: its header's offset in `strings`
             strings,          // each string's header and then its bytes, each header at a multiple of 8
+            text_forms,       // text_form_t's six words a form, in containment order
+            text_children,    // text_child_t's five words a child, each form's a run in the forms' order
+            text_formats,     // text_format_t's three words a format
+            text_names,       // the forms' names and then their children's, in the forms' order, each after the previous
         };
 
-        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::strings) + 1, "a section for each of the block's parts");
+        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::text_names) + 1, "a section for each of the block's parts");
 
         // The `paths` section, with debug info (plans/003 09 R15): a word holding the files' count, then each file's
         // path as its first byte and its length, from the bytes' start, then the bytes, each path where the previous
@@ -72,6 +76,8 @@ namespace pyco_script
         static_assert(sizeof(_function_record_t) == 28 * sizeof(uint32_t) && alignof(_function_record_t) == alignof(uint32_t), "a function's record is 28 words, read in place");
         static_assert(sizeof(string_header_t) == 12 && alignof(string_header_t) == alignof(uint32_t), "a string's header is three words, read in place");
         static_assert(sizeof(slot_t) == 3 * sizeof(uint32_t) && alignof(slot_t) == alignof(uint32_t), "a slot is three words, read in place");
+        static_assert(sizeof(text_form_t) == 6 * sizeof(uint32_t) && sizeof(text_child_t) == 5 * sizeof(uint32_t) && sizeof(text_format_t) == 3 * sizeof(uint32_t) && alignof(text_form_t) == alignof(uint32_t),
+                      "a text form is six words, a child five and a format three, read in place");
         static_assert(sizeof(debug_position_t) == 20 && alignof(debug_position_t) == alignof(uint32_t), "a position is five words");
         static_assert(sizeof(debug_entry_t) == 32 && alignof(debug_entry_t) <= 8 && offsetof(debug_entry_t, offset) == 0 && offsetof(debug_entry_t, range) == 4 && offsetof(debug_entry_t, position) == 12,
                       "a debug entry is its offset, range and position, eight words");

@@ -43,6 +43,7 @@ void a_distinct_scalar_is_called_as_its_base(pyco_script::test::context_t *conte
 void a_function_with_an_enum_is_found_by_no_host(pyco_script::test::context_t *context);
 void compiling_runs_in_pycos_float_environment(pyco_script::test::context_t *context);
 void a_compilation_and_its_run_never_default_to_the_heap(pyco_script::test::context_t *context);
+void every_limit_is_decided_alike_at_both_levels(pyco_script::test::context_t *context);
 
 // call_tests.cpp: lookup and calls, the boundary, write-backs, traps with their stacks and positions (R15), the
 // interrupt, the limits between entries, and a refusal anywhere in the API.
@@ -51,6 +52,10 @@ void a_lookup_checks_the_signature(pyco_script::test::context_t *context);
 void a_call_runs_and_writes_back(pyco_script::test::context_t *context);
 void a_call_checks_its_arguments(pyco_script::test::context_t *context);
 void a_trap_reads_back_with_its_stack(pyco_script::test::context_t *context);
+void a_trap_carries_its_message(pyco_script::test::context_t *context);
+void a_run_allocator_holds_the_runs_strings(pyco_script::test::context_t *context);
+void an_arena_caps_a_runs_strings(pyco_script::test::context_t *context);
+void an_arena_keeps_the_allocator_contract(pyco_script::test::context_t *context);
 void a_trap_after_multibyte_characters_renders_the_diagnostics_column(pyco_script::test::context_t *context);
 void a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden(pyco_script::test::context_t *context);
 void an_interrupt_from_another_thread_stops_a_run(pyco_script::test::context_t *context);

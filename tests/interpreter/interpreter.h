@@ -40,6 +40,9 @@ namespace pyco_script
             core::array_t<ir::type_t> types;
             uint64_t steps;
             uint32_t deepest;
+            // A `trap_message`'s message (005/05 R28), its bytes copied out at the trap.
+            core::string_builder_t message;
+            bool has_message;
         };
 
         enum class ran_t : uint32_t

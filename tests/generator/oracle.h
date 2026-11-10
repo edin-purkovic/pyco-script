@@ -23,6 +23,7 @@ enum class oracle_check_t : uint32_t
     bytecode,    // codegen's two generations differed, or the evaluator or the VM ran unlike the IR
     ladder,      // a run under a budget or a recursion limit of the ladder ran unlike the others
     twins,       // a folded twin's side program: what the checker folded is not what the runs computed (R15)
+    bounds,      // a function's frame or code, or the block, past codegen's bound of it (005/05 AQ136)
     refused,     // an allocator refused, which skips the program
 };
 
@@ -51,6 +52,7 @@ struct oracle_report_t
     uint64_t steps;                               // the O0 run's
     uint32_t deepest;                             // the O0 run's
     uint32_t frame_most;                          // the largest frame codegen made, at O0
+    double bound_most[3];                         // the most of its bound a frame, a code and a block took (AQ136)
     uint32_t runs;                                // runs held to each other, the ladder's included
     pyco_script::core::array_t<uint64_t> results; // the O0 run's, when it returned
     uint32_t twin_types[pyco_script::ir::TYPE_COUNT];

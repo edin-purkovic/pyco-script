@@ -312,7 +312,7 @@ call      = postfix arguments .
   ([23](23-coroutines.md#starting-a-task)) and `emit` ([20](20-the-host.md#events-and-emit)) take them.
 
 ```grammar
-literal         = integer_literal | float_literal | string_literal | character_literal | "true" | "false" | "none" .
+literal         = integer_literal | float_literal | string_literal | raw_string | character_literal | "true" | "false" | "none" .
 struct_literal  = type "{" [ field_value { "," field_value } [ "," ] ] "}" .
 field_value     = "." name "=" expression .
 array_literal   = "[" expression { "," expression } [ "," ] "]" .
@@ -332,7 +332,7 @@ match    = "match" expression "{" [ arm { line_end arm } [ line_end ] ] "}" .
 arm      = pattern { "|" pattern } "=>" ( expression | statement | block ) .
 pattern  = "." member_name [ "(" binding { "," binding } [ "," ] ")" ] | constant [ ( "..<" | "..=" ) constant ]
            | "_" .
-constant = [ "-" ] integer_literal | character_literal | string_literal | "true" | "false" .
+constant = [ "-" ] integer_literal | character_literal | string_literal | raw_string | "true" | "false" .
 ```
 
 - `match`, `arm`, `pattern`, `constant`: [07](07-enums-and-match.md#match). Each arm stands on a line of its own. A
@@ -392,6 +392,7 @@ exponent        = "e" [ "+" | "-" ] decimals .
 
 ```grammar
 string_literal    = `"` { string_character | escape | `\"` | interpolation | "{{" | "}}" } `"` .
+raw_string        = "r" { "#" } `"` { raw_character } `"` { "#" } .
 character_literal = "'" ( quoted_character | escape | `\'` ) "'" .
 escape            = `\n` | `\t` | `\r` | `\0` | `\\` | `\x` hex_digit hex_digit | `\u{` hex_digit { hex_digit } "}" .
 interpolation     = "{" expression [ ":" format_specifier ] "}" .
@@ -402,6 +403,8 @@ precision         = decimal_digit { decimal_digit } .
 
 - `string_literal`, `escape`: [01](01-lexical.md#string-literals). A `string_character` is any character but `"`, `\`,
   `{`, `}` and a line ending.
+- `raw_string`: [01](01-lexical.md#string-literals). A `raw_character` is any character, a line ending included; the
+  close is the first quote followed by as many `#` as the opening.
 - `character_literal`: [01](01-lexical.md#character-literals). A `quoted_character` is any character but `'`, `\` and
   a line ending.
 - `interpolation`: [01](01-lexical.md#interpolation).

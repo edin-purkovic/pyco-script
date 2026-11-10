@@ -43,6 +43,17 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         uint32_t at = 0;
         kept = bytecode::add_memory_constant(&builder, memory->constants.data[index].record, memory->constants.data[index].bytes, &at) && at == index;
     }
+    for (uint32_t index = 0; memory && index < memory->text_forms.count && kept; index++)
+    {
+        const hand_text_form_t &form = memory->text_forms.data[index];
+        uint32_t at = 0;
+        kept = bytecode::add_text_form(&builder, form.kind, form.name, form.operand, form.children, &at) == bytecode::built_t::kept && at == index;
+    }
+    for (uint32_t index = 0; memory && index < memory->text_formats.count && kept; index++)
+    {
+        uint32_t at = 0;
+        kept = bytecode::add_text_format(&builder, memory->text_formats.data[index].form, memory->text_formats.data[index].specifier, &at) == bytecode::built_t::kept && at == index;
+    }
     for (uint32_t index = 0; index < count && kept; index++)
     {
         const hand_function_t &hand = functions[index];
@@ -415,4 +426,160 @@ const hand_function_t STRING_FUNCTIONS[2] = {
      .code = {STRING_CODE, PYCO_SCRIPT_COUNT_OF(STRING_CODE)}, .name_range = {}, .modes = {}, .slots = {STRING_SLOTS, 5}, .memory_size = 48, .counted_first = 0, .counted_count = 5},
     {.name = "drain", .parameters = {DRAIN_PARAMETERS, 1}, .results = {DRAIN_RESULTS, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {DRAIN_CODE, PYCO_SCRIPT_COUNT_OF(DRAIN_CODE)}, .name_range = {}, .modes = {DRAIN_MODES, 1}, .slots = {DRAIN_SLOTS, 2}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+};
+
+// ---- a text program (plans/005-data 05 R25, R27) -------------------------------------------------------------------
+//
+// Records: 0 a string; 1 point { int32 x, string name }, 16 bytes; 2 circle { float64 radius } and 3 dot {}, the
+// payloads of 4 shape { circle, dot }, 16 bytes; 5 the payload { int32 } of 6 ?int32, 8 bytes. Strings: 0 `a"b`, 1
+// TEXT_EXPECTED. Constants: 0 point { 7, string 0 }; 1 shape.circle(2.5); 2 some(5); 3 the string 1. Forms: 0 int32,
+// 1 string, 2 point, 3 float64, 4 circle's payload, 5 dot's, 6 shape, 7 ?int32, 8 level { low = 0, high = 5 } over
+// int32, 9 meters over float64. Formats: 0 point, 1 shape, 2 ?int32, 3 int32 `05x`, 4 level, 5 meters. `main`'s slots,
+// the first three counted: s0 a string at 0, s1 point at 8, s2 a string at 24, s3 shape at 32 and s4 ?int32 at 48.
+// Its words: address_of r0..r4 at 0 to 8; zero s0 at 10; copy_constant s1, s2, s3 and s4 at 12 to 18; string_call r0
+// of r1, r3 and r4 by formats 0, 1 and 2 at 20, 22 and 24; 255 into r5 at 26 and its call by format 3 at 28; 5 into r6
+// at 30 and its call by format 4 at 32; 2.5 into r7 at 34 and its call by format 5 at 36; equal_records r8 = s0 == s2
+// at 38; string_length r9 of s0 at 40; then 10's methods (005/05-2): s2 made " \tab c\n" at 41, r16 s5's address at
+// 43, a ?int32 at 56, r10 whether s0 contains s2, r11 whether s0 starts with itself, r12 whether s2 ends with itself,
+// s5 s0's offset in itself, its value and presence loaded into r13 and r14, s2 trimmed in place and its length into
+// r15; the return at 60: (true, its length, false, true, true, 0, 1, 4).
+
+const char TEXT_EXPECTED[] = "point { .x = 7, .name = \"a\\\"b\" }shape.circle(2.5)5000fflevel.highmeters(2.5)";
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::text_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint32_t TEXT_INT32 = static_cast<uint32_t>(type_t::int32);
+    constexpr uint32_t TEXT_FLOAT64 = static_cast<uint32_t>(type_t::float64);
+
+    const uint32_t TEXT_POINT_FIELDS[] = {TEXT_INT32, bytecode::RECORD_BASE + 0};
+    const uint32_t TEXT_CIRCLE_FIELDS[] = {TEXT_FLOAT64};
+    const uint32_t TEXT_SHAPE_FIELDS[] = {bytecode::RECORD_BASE + 2, bytecode::RECORD_BASE + 3};
+    const uint32_t TEXT_INT_FIELDS[] = {TEXT_INT32};
+    const uint32_t TEXT_OPTIONAL_FIELDS[] = {bytecode::RECORD_BASE + 5};
+    const hand_record_t TEXT_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string},
+                                          {{TEXT_POINT_FIELDS, 2}},
+                                          {{TEXT_CIRCLE_FIELDS, 1}},
+                                          {{nullptr, 0}},
+                                          {{TEXT_SHAPE_FIELDS, 2}, bytecode::record_kind_t::enumeration},
+                                          {{TEXT_INT_FIELDS, 1}},
+                                          {{TEXT_OPTIONAL_FIELDS, 1}, bytecode::record_kind_t::optional}};
+    const core::string_view_t TEXT_STRINGS[] = {core::text("a\"b"), {.data = TEXT_EXPECTED, .length = sizeof(TEXT_EXPECTED) - 1}, core::text(" \tab c\n")};
+    const uint8_t TEXT_POINT_BYTES[] = {7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t TEXT_SHAPE_BYTES[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04, 0x40};
+    const uint8_t TEXT_SOME_BYTES[] = {5, 0, 0, 0, 1, 0, 0, 0};
+    const uint8_t TEXT_EXPECTED_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t TEXT_BLANKS_BYTES[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t TEXT_CONSTANTS[] = {{1, {TEXT_POINT_BYTES, 16}}, {4, {TEXT_SHAPE_BYTES, 16}}, {6, {TEXT_SOME_BYTES, 8}}, {0, {TEXT_EXPECTED_BYTES, 8}}, {0, {TEXT_BLANKS_BYTES, 8}}};
+
+    const bytecode::text_child_input_t TEXT_POINT_CHILDREN[] = {{core::text("x"), 0, 0}, {core::text("name"), 1, 0}};
+    const bytecode::text_child_input_t TEXT_CIRCLE_CHILDREN[] = {{{}, 3, 0}};
+    const bytecode::text_child_input_t TEXT_SHAPE_CHILDREN[] = {{core::text("circle"), 4, 0}, {core::text("dot"), 5, 0}};
+    const bytecode::text_child_input_t TEXT_OPTIONAL_CHILDREN[] = {{{}, 0, 0}};
+    const bytecode::text_child_input_t TEXT_LEVEL_CHILDREN[] = {{core::text("low"), 0, 0}, {core::text("high"), 0, 5}};
+    const hand_text_form_t TEXT_FORMS[] = {
+        {text_kind_t::scalar, {}, TEXT_INT32, {}},
+        {text_kind_t::string, {}, 0, {}},
+        {text_kind_t::structure, core::text("point"), 1, {TEXT_POINT_CHILDREN, 2}},
+        {text_kind_t::scalar, {}, TEXT_FLOAT64, {}},
+        {text_kind_t::payload, {}, 2, {TEXT_CIRCLE_CHILDREN, 1}},
+        {text_kind_t::payload, {}, 3, {}},
+        {text_kind_t::cases, core::text("shape"), 4, {TEXT_SHAPE_CHILDREN, 2}},
+        {text_kind_t::optional, {}, 6, {TEXT_OPTIONAL_CHILDREN, 1}},
+        {text_kind_t::enumeration, core::text("level"), TEXT_INT32, {TEXT_LEVEL_CHILDREN, 2}},
+        {text_kind_t::distinct, core::text("meters"), 3, {}},
+    };
+    const hand_text_format_t TEXT_FORMATS[] = {
+        {2, {}},
+        {6, {}},
+        {7, {}},
+        {0, {.zero_pad = true, .has_width = true, .has_precision = false, .letter = core::specifier_letter_t::hexadecimal, .width = 5, .precision = 0, .padding_end = 0, .precision_end = 0}},
+        {8, {}},
+        {9, {}},
+    };
+
+    const uint64_t TEXT_POOL[] = {0x4004000000000000ull}; // 2.5
+    const type_t TEXT_RESULTS[] = {type_t::boolean, type_t::int32, type_t::boolean, type_t::boolean, type_t::boolean, type_t::int32, type_t::uint8, type_t::int32};
+    const bytecode::slot_t TEXT_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 1, 8}, {slot_kind_t::memory, 0, 24}, {slot_kind_t::memory, 4, 32}, {slot_kind_t::memory, 6, 48}, {slot_kind_t::memory, 6, 56}};
+    constexpr uint32_t TEXT_CALL = static_cast<uint32_t>(bytecode::built_in_t::text);
+    const instruction_t TEXT_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 48},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 2, .b = 0, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::copy_constant, .a = 3, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::copy_constant, .a = 4, .b = 0, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = TEXT_CALL | 0u << 8},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 3, .c = 0, .d = 0, .word = TEXT_CALL | 1u << 8},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 4, .c = 0, .d = 0, .word = TEXT_CALL | 2u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 5, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 255},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 5, .c = 0, .d = 0, .word = TEXT_CALL | 3u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 6, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 5},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 6, .c = 0, .d = 0, .word = TEXT_CALL | 4u << 8},
+        {.opcode = opcode_t::load_constant, .a = 7, .b = static_cast<uint8_t>(type_t::float64), .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 7, .c = 0, .d = 0, .word = TEXT_CALL | 5u << 8},
+        {.opcode = opcode_t::equal_records, .a = 8, .b = 0, .c = 2, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_length, .a = 9, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 2, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::address_of, .a = 16, .b = 0, .c = 0, .d = 0, .word = 56},
+        {.opcode = opcode_t::string_call, .a = 10, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::contains) | 2u << 8},
+        {.opcode = opcode_t::string_call, .a = 11, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::starts_with) | 0u << 8},
+        {.opcode = opcode_t::string_call, .a = 12, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::ends_with) | 2u << 8},
+        {.opcode = opcode_t::string_call, .a = 16, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::find) | 0u << 8},
+        {.opcode = opcode_t::load_frame, .a = 13, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 56},
+        {.opcode = opcode_t::load_frame, .a = 14, .b = static_cast<uint8_t>(type_t::uint8), .c = 0, .d = 0, .word = 60},
+        {.opcode = opcode_t::string_call, .a = 2, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::trim)},
+        {.opcode = opcode_t::string_length, .a = 15, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 8, .b = 8, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t TEXT_MEMORY = {{TEXT_RECORDS, 7}, {TEXT_CONSTANTS, 5}, {TEXT_STRINGS, 3}, {TEXT_FORMS, 10}, {TEXT_FORMATS, 6}};
+const hand_function_t TEXT_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {TEXT_RESULTS, 8}, .write_back_count = 0, .frame_size = 17, .constants = {TEXT_POOL, 1}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {TEXT_CODE, PYCO_SCRIPT_COUNT_OF(TEXT_CODE)}, .name_range = {}, .modes = {}, .slots = {TEXT_SLOTS, 6}, .memory_size = 64, .counted_first = 0, .counted_count = 3},
+};
+
+// plans/005-data 05 R28: a trap's message over the text program's memory. 0 makes the string slot the text program's
+// constant 4, " \tab c\n", and traps with assertion_failed and it as its message; 1 traps with division_by_zero, which
+// carries no message (trap_code); 2 names an int32 register for the message (a string slot's reference).
+namespace
+{
+    const bytecode::slot_t MESSAGE_SLOTS[] = {{slot_kind_t::memory, 0, 0}};
+    constexpr uint8_t MESSAGE_ASSERTION = static_cast<uint8_t>(bytecode::trap_t::assertion_failed);
+    const instruction_t MESSAGE_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::trap_message, .a = MESSAGE_ASSERTION, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    const instruction_t MESSAGE_OTHER_TRAP[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::trap_message, .a = static_cast<uint8_t>(bytecode::trap_t::division_by_zero), .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    const instruction_t MESSAGE_OF_AN_INT[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::load_immediate, .a = 1, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 5},
+        {.opcode = opcode_t::trap_message, .a = MESSAGE_ASSERTION, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const char MESSAGE_EXPECTED[] = " \tab c\n";
+const hand_function_t MESSAGE_FUNCTIONS[3] = {
+    {.name = "fails", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {MESSAGE_CODE, PYCO_SCRIPT_COUNT_OF(MESSAGE_CODE)}, .name_range = {}, .modes = {}, .slots = {MESSAGE_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+    {.name = "fails", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {MESSAGE_OTHER_TRAP, PYCO_SCRIPT_COUNT_OF(MESSAGE_OTHER_TRAP)}, .name_range = {}, .modes = {}, .slots = {MESSAGE_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+    {.name = "fails", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {MESSAGE_OF_AN_INT, PYCO_SCRIPT_COUNT_OF(MESSAGE_OF_AN_INT)}, .name_range = {}, .modes = {}, .slots = {MESSAGE_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
 };

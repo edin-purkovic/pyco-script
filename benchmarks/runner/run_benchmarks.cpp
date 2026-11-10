@@ -705,6 +705,9 @@ static const char *const _COMPILER = "MSVC";
 static const char *const _COMPILER = "gcc " __VERSION__;
 #endif
 
+// How much Pyco Script's time may grow against the recorded table before `--against` warns (AQ137).
+constexpr double _AGAINST_WARNING = 0.10;
+
 // R8: this run's table beside a recorded one, `--against=<file>` (benchmarks/m3-baseline.txt, the runner's own
 // output): each benchmark's Pyco Script optimized and C++ times then and now, the least and the median, since a least
 // alone can mislead where a run spreads (fib_iterative on computed goto, plan 11's audit; AQ47). The recorded header's
@@ -722,6 +725,7 @@ static void _compare_against(const char *path)
     char line[4096];
     bool same_machine = false;
     bool same_compiler = false;
+    uint32_t warnings = 0;
     while (fgets(line, sizeof(line), file))
     {
         if (strstr(line, "pyco-script-benchmark-tests: --benchmark on "))
@@ -750,12 +754,25 @@ static void _compare_against(const char *path)
             printf("pyco-script-benchmark-tests: against %s: %s Pyco Script optimized least %.2f ms then, %.2f now (%+.1f%%), median %.2f then, %.2f now (%+.1f%%); C++ least %.2f then, %.2f now, median %.2f then, %.2f now\n", path, now.name, pyco_then / 1e6,
                    now.pyco / 1e6, (now.pyco / pyco_then - 1) * 100, pyco_median_then / 1e6, now.pyco_median / 1e6, pyco_median_then > 0 ? (now.pyco_median / pyco_median_then - 1) * 100 : 0.0, plain_then / 1e6, now.plain / 1e6, plain_median_then / 1e6,
                    now.plain_median / 1e6);
+            // AQ137's guard: Pyco Script's least time, now against then, on the same machine and compiler; printed,
+            // never failing on a time (D3, V10). Not over C++'s, whose own spread (5-7% between quiet runs, 10:34 on
+            // 2026-11-10) would add to Pyco Script's.
+            double grown = pyco_then > 0 ? now.pyco / pyco_then : 0;
+            if (same_machine && same_compiler && grown > 1 + _AGAINST_WARNING)
+            {
+                warnings++;
+                printf("pyco-script-benchmark-tests: against %s: WARNING: %s's Pyco Script optimized time grew %.1f%%, past %.0f%%\n", path, now.name, (grown - 1) * 100, _AGAINST_WARNING * 100);
+            }
         }
     }
     fclose(file);
     if (!same_machine || !same_compiler)
     {
         printf("pyco-script-benchmark-tests: against %s: the recorded %s differs from this one's, so the figures don't compare\n", path, !same_machine ? "machine" : "compiler");
+    }
+    else
+    {
+        printf("pyco-script-benchmark-tests: against %s: %u warnings\n", path, warnings);
     }
 }
 

@@ -131,6 +131,15 @@ static instruction_t _sample(opcode_t opcode)
         instruction.b = 2;
         instruction.word = 0x0001FE07; // the first offset's r7, the last's r254, `..=`
         break;
+    case format_t::string_call:
+        instruction.a = 254;
+        instruction.b = 3;
+        instruction.word = 0xFEDCBA00; // a format's index above `text`'s byte (R27)
+        break;
+    case format_t::trap_message:
+        instruction.a = 5;
+        instruction.b = 254;
+        break;
     }
     return instruction;
 }
@@ -248,6 +257,10 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, false, 2, 0xFFFF}; // c the low byte, the condition above it
     case format_t::string_slice:
         return {true, true, false, 2, 0x1FFFF}; // two registers, then the `..=` bit
+    case format_t::string_call:
+        return {true, true, false, 2, UINT32_MAX}; // the built-in, then what it reads (R27)
+    case format_t::trap_message:
+        return {true, true, false, 1, 0}; // a trap, then its message's reference (R28)
     }
     return {};
 }
@@ -384,9 +397,13 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::string_length, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "2", "1", -1},
         {{.opcode = opcode_t::string_byte, .a = 1, .b = 2, .c = 3, .d = 0, .word = 0}, "23", "1", -1},
         {{.opcode = opcode_t::string_slice, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 5u << 8 | 1u << 16}, "1245", "", -1},
+        // The built-in call (R27): `text` reads the string it appends to and its value.
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 7u << 8}, "12", "", -1},
+        // A trap's message (R28): its trap no register, its message's reference read.
+        {{.opcode = opcode_t::trap_message, .a = 5, .b = 2, .c = 0, .d = 0, .word = 0}, "2", "", -1},
     };
-    // A slot for each format, the last a string's slice.
-    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::string_slice) + 1;
+    // A slot for each format, the last a trap's message.
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::trap_message) + 1;
     bytecode::registers_t registers = {};
     uint32_t reads[FORMATS] = {};
     uint32_t writes[FORMATS] = {};

@@ -89,6 +89,9 @@ namespace pyco_script
             core::destroy(&state->record_words);
             core::destroy(&state->record_layouts);
             core::destroy(&state->constant_bytes);
+            core::destroy(&state->text_forms);
+            core::destroy(&state->text_stack);
+            core::destroy(&state->text_children);
         }
 
         _function_state_t _make_state(const allocator_t *allocator, uint64_t map_seed)
@@ -142,6 +145,7 @@ namespace pyco_script
                     .temporary_used = false,
                     .temporary = 0,
                     .out_of_registers = false,
+                    .registers_bounded = false,
                     .live_past_registers = false,
                     .labels = {.allocator = allocator},
                     .fixups = {.allocator = allocator},
@@ -193,7 +197,10 @@ namespace pyco_script
                     .record_stack = {.allocator = allocator},
                     .record_words = {.allocator = allocator},
                     .record_layouts = {.allocator = allocator},
-                    .constant_bytes = {.allocator = allocator}};
+                    .constant_bytes = {.allocator = allocator},
+                    .text_forms = {.allocator = allocator},
+                    .text_stack = {.allocator = allocator},
+                    .text_children = {.allocator = allocator}};
         }
 
         // What one function gave.
@@ -205,8 +212,20 @@ namespace pyco_script
             faulted,
         };
 
+        // A limit reported at `at`, unless `diagnostics` is null: a form tried quietly, which a back-off replaces
+        // (AQ136).
+        static void _limit(diagnostics::list_t *diagnostics, diagnostics::code_t code, source::range_t at)
+        {
+            if (diagnostics != nullptr)
+            {
+                diagnostics::report(diagnostics, code, at);
+            }
+        }
+
+        // `measured`: the function's limits alone, up to its allocation, nothing begun in the builder but records
+        // (AQ136).
         static _function_result_t _function(_function_state_t *state, const source::registry_t *registry, diagnostics::list_t *diagnostics, core::array_t<bytecode::type_t> *parameters, core::array_t<bytecode::parameter_mode_t> *modes,
-                                            core::array_t<bytecode::type_t> *results, core::string_builder_t *name)
+                                            core::array_t<bytecode::type_t> *results, core::string_builder_t *name, bool measured)
         {
             const ir::program_t *ir = state->ir;
             const ir::function_t *function = state->function;
@@ -233,18 +252,19 @@ namespace pyco_script
             if (declared == 1 && ir::is_result(ir, ir->types.data[signature.first_type + signature.parameter_count]) &&
                 ir::success_count(ir, ir->types.data[signature.first_type + signature.parameter_count]) + signature.write_back_count > bytecode::RESULTS_MAXIMUM)
             {
-                diagnostics::report(diagnostics, diagnostics::code_t::e9910, function->name);
+                _limit(diagnostics, diagnostics::code_t::e9910, function->name);
                 return _function_result_t::limited;
             }
-            bytecode::built_t begun = bytecode::begin_function(state->builder, core::view(name), function->name, {.data = parameters->data, .count = parameters->count}, {.data = modes->data, .count = modes->count}, {.data = results->data, .count = results->count},
-                                                               signature.write_back_count, callable);
+            bytecode::built_t begun = measured ? (parameters->count > bytecode::PARAMETERS_MAXIMUM || results->count > bytecode::RESULTS_MAXIMUM ? bytecode::built_t::limited : bytecode::built_t::kept)
+                                               : bytecode::begin_function(state->builder, core::view(name), function->name, {.data = parameters->data, .count = parameters->count}, {.data = modes->data, .count = modes->count},
+                                                                          {.data = results->data, .count = results->count}, signature.write_back_count, callable);
             if (begun == bytecode::built_t::refused)
             {
                 return _function_result_t::refused;
             }
             if (begun == bytecode::built_t::limited)
             {
-                diagnostics::report(diagnostics, diagnostics::code_t::e9910, function->name);
+                _limit(diagnostics, diagnostics::code_t::e9910, function->name);
                 return _function_result_t::limited;
             }
             // The first allocation hoists every loaded constant before its loop; one past r254 is tried again with each
@@ -255,7 +275,7 @@ namespace pyco_script
             {
                 if (state->records_past)
                 {
-                    diagnostics::report(diagnostics, diagnostics::code_t::e9913, function->name);
+                    _limit(diagnostics, diagnostics::code_t::e9913, function->name);
                     return _function_result_t::limited;
                 }
                 return _function_result_t::refused;
@@ -263,7 +283,7 @@ namespace pyco_script
             // R19's limits, at the function's name: its struct values live at once, and its frame's memory.
             if (state->slots_past || state->memory_past)
             {
-                diagnostics::report(diagnostics, state->slots_past ? diagnostics::code_t::e9917 : diagnostics::code_t::e9916, function->name);
+                _limit(diagnostics, state->slots_past ? diagnostics::code_t::e9917 : diagnostics::code_t::e9916, function->name);
                 return _function_result_t::limited;
             }
             if (state->out_of_registers && !state->live_past_registers)
@@ -276,8 +296,12 @@ namespace pyco_script
             }
             if (state->out_of_registers)
             {
-                diagnostics::report(diagnostics, diagnostics::code_t::e9909, function->name);
+                _limit(diagnostics, diagnostics::code_t::e9909, function->name);
                 return _function_result_t::limited;
+            }
+            if (measured)
+            {
+                return _function_result_t::kept;
             }
             if (!_declare_slots(state))
             {
@@ -291,7 +315,7 @@ namespace pyco_script
                 }
                 if (state->limited)
                 {
-                    diagnostics::report(diagnostics, diagnostics::code_t::e9912, function->name);
+                    _limit(diagnostics, diagnostics::code_t::e9912, function->name);
                     return _function_result_t::limited;
                 }
                 return _function_result_t::refused;
@@ -310,11 +334,235 @@ namespace pyco_script
             return _function_result_t::kept;
         }
 
+        // ---- AQ136's bounds -----------------------------------------------------------------------------------------
+        //
+        // What codegen's form of a function can need at most, from its IR alone (codegen.h). Each counts by the most
+        // codegen writes for each IR part, so a form under a bound can't pass the limit it guards:
+        // - registers: every IR value its own register at once, a constant's or an address's load one more at each
+        //   operand and access that takes one (a hoisted constant's load is one operand's), a call's window above all
+        //   of them, its arguments and results, the frame's own window of parameters and results, and the temporary;
+        // - instructions: an IR instruction's own rows, at most three (a terminator's conditional and its jump, a
+        //   call's row); at each operand a constant's load, a move into a window and a cycle's break through the
+        //   temporary, and a comparison of a switch chain, four; at each result a move out and its break, two; at each
+        //   access its `address_of` and an `address_field` for each step of its path; at each edge argument a move, a
+        //   break and a constant's load, three; at each edge a stub's jump and a conditional, two, and a loop's hoisted
+        //   constants, at most every constant of the function; at each block two; and the return's moves of the frame's
+        //   results; every instruction at most two words;
+        // - bytes: a function's record (28 words), its types and modes, a constant (8 bytes) and a debug entry (32) for
+        //   each instruction, its code, its switch tables (a header of three words and at most four entries a case,
+        //   the default among them), its name with its module's path, its name index's word, and a slot (12 bytes) for
+        //   each IR slot, parameter and result; the program's records (three words each) and their fields (a word
+        //   each) for every structure and field and the string's, every struct constant's entry and bytes (at most
+        //   16 a leaf), every string's word, header and bytes, each padded to 8, the paths with debug info, and the
+        //   block's header and its sections' alignment.
+
+        static uint64_t _parameters_and_results(const ir::function_t *function)
+        {
+            return uint64_t{function->signature.parameter_count} + function->signature.result_count;
+        }
+
+        static uint64_t _register_bound(const ir::function_t *function)
+        {
+            uint64_t window = 0;
+            for (uint32_t index = 0; index < function->instructions.count; index++)
+            {
+                const ir::instruction_t &row = function->instructions.data[index];
+                uint64_t call = row.opcode == ir::opcode_t::call ? uint64_t{row.operand_count} + row.access_count + row.result_count : 0;
+                window = call > window ? call : window;
+            }
+            return uint64_t{function->values.count} + function->operands.count + function->accesses.count + window + _parameters_and_results(function) + 2;
+        }
+
+        static uint64_t _instructions_bound(const ir::function_t *function)
+        {
+            uint64_t constants = 0;
+            for (uint32_t value = 0; value < function->values.count; value++)
+            {
+                constants += function->values.data[value].kind == ir::value_kind_t::constant ? 1 : 0;
+            }
+            uint64_t results = 0;
+            for (uint32_t index = 0; index < function->instructions.count; index++)
+            {
+                results += function->instructions.data[index].result_count;
+            }
+            uint64_t paths = 0;
+            for (uint32_t access = 0; access < function->accesses.count; access++)
+            {
+                paths += 1 + uint64_t{function->accesses.data[access].index_count};
+            }
+            return 3 * uint64_t{function->instructions.count} + 4 * uint64_t{function->operands.count} + 2 * results + paths + 3 * uint64_t{function->arguments.count} +
+                   uint64_t{function->edges.count} * (2 + constants) + 2 * uint64_t{function->blocks.count} + 2 * _parameters_and_results(function) + 8;
+        }
+
+        static uint64_t _words_bound(const ir::function_t *function)
+        {
+            return 2 * _instructions_bound(function);
+        }
+
+        static uint64_t _function_bytes_bound(const ir::function_t *function)
+        {
+            uint64_t instructions = _instructions_bound(function);
+            uint64_t tables = 0;
+            for (uint32_t index = 0; index < function->instructions.count; index++)
+            {
+                const ir::instruction_t &row = function->instructions.data[index];
+                tables += row.opcode == ir::opcode_t::switch_branch ? 4 * (3 + 4 * uint64_t{row.operand_count} + 1) : 0;
+            }
+            uint64_t name = uint64_t{function->module_path_length} + 1 + (function->name.end._value - function->name.start._value);
+            return 112 + 2 * _parameters_and_results(function) + 8 * instructions + 32 * instructions + 4 * 2 * instructions + tables + name + 4 + 12 * (uint64_t{function->slots.count} + _parameters_and_results(function)) + 64;
+        }
+
+        bool function_bounds(const allocator_t *allocator, const ir::program_t *ir, const ir::function_t *function, bounds_t *bounds)
+        {
+            PYCO_SCRIPT_UNUSED(ir);
+            ir::function_t expanded = {};
+            bool expanding = function->built && _has_tests(function);
+            if (expanding && !_expand_tests(allocator, function, &expanded))
+            {
+                return false;
+            }
+            const ir::function_t *laid = expanding ? &expanded : function;
+            *bounds = {.registers = _register_bound(laid), .words = _words_bound(laid), .bytes = _function_bytes_bound(laid)};
+            if (expanding)
+            {
+                ir::_destroy_body(&expanded);
+            }
+            return true;
+        }
+
+        uint64_t program_bytes_bound(const ir::program_t *ir, const source::registry_t *registry, bool debug)
+        {
+            uint64_t bytes = 4096 + 64 * uint64_t{bytecode::SECTION_COUNT};
+            bytes += 12 * (uint64_t{ir->structures.count} + 2) + 4 * (uint64_t{ir->fields.count} + 2);
+            for (uint32_t index = 0; index < ir->constants.count; index++)
+            {
+                bytes += 12 + 16 * uint64_t{ir::leaf_count(ir, ir->constants.data[index].type)} + 8;
+            }
+            bytes += 4 + 4 * uint64_t{ir->strings.count} + ir->string_bytes.count + 24 * uint64_t{ir->strings.count};
+            // The text forms, their children and names, one for each of the IR's, and the formats (005/05 R27).
+            bytes += sizeof(bytecode::text_form_t) * uint64_t{ir->text_types.count} + sizeof(bytecode::text_child_t) * uint64_t{ir->text_children.count} + ir->text_names.count +
+                     sizeof(bytecode::text_format_t) * uint64_t{ir->format_count};
+            for (uint32_t file = 0; debug && registry != nullptr && file < source::file_count(registry); file++)
+            {
+                bytes += 16 + source::file(registry, file).path.length;
+            }
+            return bytes;
+        }
+
+        // One program's generation: its builder, its state, and the scratch every function's generation shares.
+        struct _generation_t
+        {
+            bytecode::builder_t builder;
+            _lookup_t lookup;
+            _function_state_t state;
+            core::array_t<bytecode::type_t> parameters;
+            core::array_t<bytecode::parameter_mode_t> modes;
+            core::array_t<bytecode::type_t> results;
+            core::string_builder_t name;
+            uint64_t bytes_bound; // a plain generation's: its functions' shares of the program's bytes bound
+        };
+
+        // Every container on `allocator` (AQ128: the records', slots' and struct constants' were the heap's); false
+        // when it refused, the generation then ended by _end_generation as any other.
+        static bool _begin_generation(_generation_t *generation, const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, core::string_builder_t *message, const options_t &options)
+        {
+            *generation = {.builder = bytecode::make_builder(allocator, options.debug, registry, options.function_words_maximum, options.program_bytes_maximum, options.map_seed),
+                           .lookup = {.rows = {.allocator = allocator}},
+                           .state = _make_state(allocator, options.map_seed),
+                           .parameters = {.allocator = allocator},
+                           .modes = {.allocator = allocator},
+                           .results = {.allocator = allocator},
+                           .name = {.bytes = {.allocator = allocator}}};
+            _function_state_t *state = &generation->state;
+            state->ir = ir;
+            state->lookup = &generation->lookup;
+            state->builder = &generation->builder;
+            state->message = message;
+            // The program's records and struct constants, each made once, on first use.
+            if (!_fill(&state->structure_records, ir->structures.count, _NONE) || !_fill(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state->field_offsets, ir->fields.count, uint64_t{0}) ||
+                !_fill(&state->constant_indices, ir->constants.count, _NONE) || !_fill(&state->text_forms, ir->text_types.count, _NONE))
+            {
+                return false;
+            }
+            state->moves = _make_moves(allocator);
+            return state->moves != nullptr;
+        }
+
+        static void _end_generation(_generation_t *generation, const allocator_t *allocator)
+        {
+            if (generation->state.moves != nullptr)
+            {
+                _destroy_moves(allocator, generation->state.moves);
+            }
+            _destroy_state(&generation->state);
+            core::destroy(&generation->lookup.rows);
+            core::destroy(&generation->parameters);
+            core::destroy(&generation->modes);
+            core::destroy(&generation->results);
+            core::destroy(&generation->name.bytes);
+            bytecode::destroy(&generation->builder);
+        }
+
+        // One function into a generation, its limits reported into `diagnostics`, or none when it is null. A function
+        // with R7's tests is laid out from a copy of it with each in existing rows (005/04 R16).
+        // `plain`: a plain form, measured for its limits alone where its bounds allow, emitted only where its words'
+        // bound reaches the function's limit or `exact` asks for it (AQ136).
+        static _function_result_t _one_function(_generation_t *generation, const ir::function_t *function, uint32_t index, const source::registry_t *registry, diagnostics::list_t *diagnostics, bool plain = false, bool exact = false)
+        {
+            _function_state_t *state = &generation->state;
+            ir::function_t expanded = {};
+            bool expanding = function->built && _has_tests(function);
+            if (expanding && !_expand_tests(state->allocator, function, &expanded))
+            {
+                return _function_result_t::refused;
+            }
+            state->function = expanding ? &expanded : function;
+            state->index = index;
+            state->refused = false;
+            bool measured = false;
+            state->registers_bounded = false;
+            if (plain)
+            {
+                uint64_t words_maximum = state->builder->function_words_maximum > 0 && state->builder->function_words_maximum < bytecode::FUNCTION_WORDS_MAXIMUM ? state->builder->function_words_maximum : bytecode::FUNCTION_WORDS_MAXIMUM;
+                measured = !exact && _words_bound(state->function) < words_maximum;
+                state->registers_bounded = measured && _register_bound(state->function) < bytecode::FRAME_REGISTERS_MAXIMUM;
+                generation->bytes_bound += _function_bytes_bound(state->function);
+            }
+            _function_result_t result = _function(state, registry, diagnostics, &generation->parameters, &generation->modes, &generation->results, &generation->name, measured);
+            state->registers_bounded = false;
+            if (expanding)
+            {
+                ir::_destroy_body(&expanded);
+            }
+            return result;
+        }
+
+        // The plain program whole, every function emitted, into `built`: a generation of its own in `plain`'s place,
+        // its limits already reported but E9913's, which `limited` says (AQ136).
+        static generated_t _plain_program(_generation_t *plain, const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, core::string_builder_t *message,
+                                          const options_t &options, bytecode::program_t *built)
+        {
+            _end_generation(plain, allocator);
+            if (!_begin_generation(plain, allocator, ir, registry, message, options))
+            {
+                return generated_t::refused;
+            }
+            for (uint32_t index = 0; index < ir->functions.count; index++)
+            {
+                _function_result_t result = _one_function(plain, &options.unoptimized.data[index], index, registry, diagnostics, true, true);
+                if (result != _function_result_t::kept)
+                {
+                    return result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted);
+                }
+            }
+            bytecode::built_t finished = bytecode::finish(&plain->builder, built);
+            return finished == bytecode::built_t::kept ? generated_t::generated : (finished == bytecode::built_t::limited ? generated_t::limited : generated_t::refused);
+        }
+
         generated_t generate(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, bytecode::verified_program_t *program, core::string_builder_t *message,
                              const options_t &options)
         {
             *program = {};
-            bytecode::program_t built = {.allocator = allocator, .block = nullptr, .size = 0};
             // Every function built, or the program is no compiled one: the pipeline runs codegen only on a compilation
             // with no error, and E9908 is one.
             for (uint32_t index = 0; index < ir->functions.count; index++)
@@ -336,109 +584,129 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(core::append(message, core::text("the program uses a capability bytecode does not declare: ")) && core::append(message, ir::capability_name(used.lacking)));
                 return generated_t::faulted;
             }
-            // Every container on `allocator` (AQ128: the records', slots' and struct constants' were the heap's).
-            bytecode::builder_t builder = bytecode::make_builder(allocator, options.debug, registry, options.function_words_maximum, options.program_bytes_maximum, options.map_seed);
-            _lookup_t lookup = {.rows = {.allocator = allocator}};
-            _function_state_t state = _make_state(allocator, options.map_seed);
-            core::array_t<bytecode::type_t> parameters = {.allocator = allocator};
-            core::array_t<bytecode::parameter_mode_t> modes = {.allocator = allocator};
-            core::array_t<bytecode::type_t> results = {.allocator = allocator};
-            core::string_builder_t name = {.bytes = {.allocator = allocator}};
-            state.ir = ir;
-            state.lookup = &lookup;
-            // The program's records and struct constants, each made once, on first use.
-            if (!_fill(&state.structure_records, ir->structures.count, _NONE) || !_fill(&state.structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state.field_offsets, ir->fields.count, uint64_t{0}) ||
-                !_fill(&state.constant_indices, ir->constants.count, _NONE))
+            // The text forms and formats, by the IR's counts, which no pass changes, so an interpolation the optimizer
+            // removes changes no verdict (005/05 R27, D19's AQ136 bullet): past what 24 bits name, E9913, as records.
+            if (ir->text_types.count > bytecode::TEXT_FORMS_MAXIMUM || ir->format_count > bytecode::TEXT_FORMS_MAXIMUM)
             {
-                _destroy_state(&state);
-                core::destroy(&lookup.rows);
-                bytecode::destroy(&builder);
-                return generated_t::refused;
+                diagnostics::report(diagnostics, diagnostics::code_t::e9913, ir->functions.count > 0 ? ir->functions.data[ir->entry >= 0 ? static_cast<uint32_t>(ir->entry) : 0].name : source::range_t{});
+                return generated_t::limited;
             }
-            state.builder = &builder;
-            state.message = message;
-            state.moves = _make_moves(allocator);
-            generated_t generated = state.moves == nullptr ? generated_t::refused : generated_t::generated;
+            // A level-independent program (005/05 AQ136, D6): at the optimized level `options.unoptimized` holds each
+            // function's form before its passes, which is generated first, into a program of its own, as O0 would, and
+            // every limit is that program's, reported as at O0. The optimized form is then generated, quietly; a
+            // function that passes a limit its plain form fits is abandoned and its plain form generated instead, and a
+            // program past 4 GiB where the plain one fits is the plain program whole.
+            bool plain_level = options.unoptimized.count > 0;
+            PYCO_SCRIPT_ASSERT(!plain_level || options.unoptimized.count == ir->functions.count, "a plain form for each function");
+            _generation_t real = {};
+            _generation_t plain = {};
+            generated_t generated = _begin_generation(&real, allocator, ir, registry, message, options) && (!plain_level || _begin_generation(&plain, allocator, ir, registry, message, options)) ? generated_t::generated : generated_t::refused;
             for (uint32_t index = 0; index < ir->functions.count && generated == generated_t::generated; index++)
             {
-                // A function with R7's tests is laid out from a copy of it with each in existing rows (005/04 R16).
-                const ir::function_t *function = &ir->functions.data[index];
-                ir::function_t expanded = {};
-                bool expanding = function->built && _has_tests(function);
-                if (expanding && !_expand_tests(allocator, function, &expanded))
+                _function_result_t result = _function_result_t::kept;
+                if (plain_level)
                 {
-                    generated = generated_t::refused;
-                    break;
+                    result = _one_function(&plain, &options.unoptimized.data[index], index, registry, diagnostics, true);
                 }
-                state.function = expanding ? &expanded : function;
-                state.index = index;
-                state.refused = false;
-                _function_result_t result = _function(&state, registry, diagnostics, &parameters, &modes, &results, &name);
+                if (result == _function_result_t::kept)
+                {
+                    result = _one_function(&real, &ir->functions.data[index], index, registry, plain_level ? nullptr : diagnostics);
+                    if (plain_level && result == _function_result_t::limited)
+                    {
+                        // Past a limit its plain form fits: that form, in the optimized one's place.
+                        if (real.builder.functions.count > index)
+                        {
+                            bytecode::abandon_function(&real.builder);
+                        }
+                        result = _one_function(&real, &options.unoptimized.data[index], index, registry, diagnostics);
+                    }
+                }
                 generated = result == _function_result_t::kept ? generated_t::generated : (result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted));
-                if (expanding)
+            }
+            // At the entry's name, the function the host runs, or the first function's (R14).
+            source::range_t entry = ir->functions.count > 0 ? ir->functions.data[ir->entry >= 0 ? static_cast<uint32_t>(ir->entry) : 0].name : source::range_t{};
+            bytecode::program_t built = {.allocator = allocator, .block = nullptr, .size = 0};
+            bytecode::program_t plain_built = {.allocator = allocator, .block = nullptr, .size = 0};
+            // The plain program's bytes: under their bound it fits, and past it, it is generated whole, exactly, to
+            // say.
+            uint64_t bytes_maximum = options.program_bytes_maximum > 0 && options.program_bytes_maximum < bytecode::PROGRAM_BYTES_MAXIMUM ? options.program_bytes_maximum : bytecode::PROGRAM_BYTES_MAXIMUM;
+            bool plain_whole = false;
+            if (generated == generated_t::generated && plain_level && plain.bytes_bound + program_bytes_bound(ir, registry, options.debug) > bytes_maximum)
+            {
+                generated = _plain_program(&plain, allocator, ir, registry, diagnostics, message, options, &plain_built);
+                if (generated == generated_t::limited)
                 {
-                    ir::_destroy_body(&expanded);
+                    diagnostics::report(diagnostics, diagnostics::code_t::e9913, entry);
                 }
+                plain_whole = true;
             }
             if (generated == generated_t::generated)
             {
-                bytecode::built_t finished = bytecode::finish(&builder, &built);
-                if (finished == bytecode::built_t::limited)
+                bytecode::built_t finished = bytecode::finish(&real.builder, &built);
+                if (finished == bytecode::built_t::limited && plain_level)
                 {
-                    // At the entry's name, the function the host runs, or the first function's (R14).
-                    uint32_t at = ir->entry >= 0 ? static_cast<uint32_t>(ir->entry) : 0;
-                    diagnostics::report(diagnostics, diagnostics::code_t::e9913, ir->functions.count > 0 ? ir->functions.data[at].name : source::range_t{});
+                    // Past 4 GiB where the plain program fits: that program, whole.
+                    bytecode::destroy(&built);
+                    generated = plain_whole ? generated_t::generated : _plain_program(&plain, allocator, ir, registry, diagnostics, message, options, &plain_built);
+                    if (generated == generated_t::limited)
+                    {
+                        diagnostics::report(diagnostics, diagnostics::code_t::e9913, entry);
+                    }
+                    built = plain_built;
+                    plain_built = {.allocator = allocator, .block = nullptr, .size = 0};
+                }
+                else if (finished == bytecode::built_t::limited)
+                {
+                    diagnostics::report(diagnostics, diagnostics::code_t::e9913, entry);
                     generated = generated_t::limited;
                 }
                 else if (finished == bytecode::built_t::refused)
                 {
                     generated = generated_t::refused;
                 }
-                else
+            }
+            if (generated == generated_t::generated)
+            {
+                // Every program codegen makes is verified (plans/003 08 R6), once, into the proof the VM takes (09 R6):
+                // a rejection is codegen's own fault.
+                bytecode::rejection_t rejection = {};
+                bytecode::verified_t verified = bytecode::verify(allocator, &built, &rejection, program);
+                if (verified == bytecode::verified_t::refused)
                 {
-                    // Every program codegen makes is verified (plans/003 08 R6), once, into the proof the VM takes (09
-                    // R6): a rejection is codegen's own fault.
-                    bytecode::rejection_t rejection = {};
-                    bytecode::verified_t verified = bytecode::verify(allocator, &built, &rejection, program);
-                    if (verified == bytecode::verified_t::refused)
+                    generated = generated_t::refused;
+                }
+                else if (verified == bytecode::verified_t::rejected)
+                {
+                    core::clear(message);
+                    bool written = core::append(message, core::text("the bytecode verifier rejects "));
+                    if (rejection.function == bytecode::NO_FUNCTION)
                     {
-                        generated = generated_t::refused;
+                        written = written && core::append(message, core::text("the block"));
                     }
-                    else if (verified == bytecode::verified_t::rejected)
+                    else
                     {
-                        core::clear(message);
-                        bool written = core::append(message, core::text("the bytecode verifier rejects "));
-                        if (rejection.function == bytecode::NO_FUNCTION)
-                        {
-                            written = written && core::append(message, core::text("the block"));
-                        }
-                        else
-                        {
-                            written = written && core::append(message, core::text("function ")) && core::append_unsigned(message, rejection.function);
-                        }
-                        if (rejection.offset != bytecode::NO_OFFSET)
-                        {
-                            written = written && core::append(message, core::text(" at offset ")) && core::append_unsigned(message, rejection.offset);
-                        }
-                        PYCO_SCRIPT_UNUSED(written && core::append(message, core::text(": ")) && core::append(message, bytecode::rule_text(rejection.rule)));
-                        generated = generated_t::faulted;
+                        written = written && core::append(message, core::text("function ")) && core::append_unsigned(message, rejection.function);
                     }
+                    if (rejection.offset != bytecode::NO_OFFSET)
+                    {
+                        written = written && core::append(message, core::text(" at offset ")) && core::append_unsigned(message, rejection.offset);
+                    }
+                    PYCO_SCRIPT_UNUSED(written && core::append(message, core::text(": ")) && core::append(message, bytecode::rule_text(rejection.rule)));
+                    generated = generated_t::faulted;
                 }
             }
-            _destroy_moves(allocator, state.moves);
-            _destroy_state(&state);
-            core::destroy(&lookup.rows);
-            core::destroy(&parameters);
-            core::destroy(&modes);
-            core::destroy(&results);
-            core::destroy(&name.bytes);
-            bytecode::destroy(&builder);
+            _end_generation(&real, allocator);
+            if (plain_level)
+            {
+                _end_generation(&plain, allocator);
+            }
             if (generated != generated_t::generated)
             {
                 bytecode::destroy(program);
                 *program = {};
             }
             bytecode::destroy(&built);
+            bytecode::destroy(&plain_built);
             return generated;
         }
     } // namespace codegen

@@ -28,7 +28,8 @@ expectations use.
 - **Methods:** `find(text)` is the byte offset of the first occurrence as a `?int`; `contains`, `starts_with` and
   `ends_with` take a string and give a `bool`; `split(separator)` gives a `[]string`; `trim()` removes leading and
   trailing spaces, tabs and line endings. Case conversion, parsing numbers and the rest are in the `strings` module
-  ([22](22-strings.md)).
+  ([22](22-strings.md)). On a `?string`, `?.` calls them on the value when there is one
+  ([08](08-optionals-and-results.md)), so `name?.find("b")` is a `?int`.
 - **At the edges.** The empty string occurs in every string: `find("")` is `0`, and `contains("")`,
   `starts_with("")` and `ends_with("")` are `true`. `split` cuts at every separator, so consecutive separators give
   empty pieces and a separator at either end an empty first or last piece, and `"".split(",")` is `[""]`.
@@ -42,6 +43,29 @@ main :: function() (int, uint8, string, bool, ?int, []string) {
     return word.length(), word.byte(0), word[0 ..< 1], word.starts_with("h"), word.find("llo"), "a,b,c".split(",")
 }
 # expect: 6, 104, "h", true, 3, ["a", "b", "c"]
+```
+
+```pyco
+main :: function() (?int, ?int, int, bool) {
+    name := ?string{}
+    missing := name?.find("b")
+    name = " bob "
+    return missing, name?.find("b"), name?.trim()?.length() ?? 0, name?.ends_with(" ") ?? false
+}
+# expect: none, 1, 3, true
+```
+
+A raw string ([01](01-lexical.md#string-literals)) holds backslashes and braces as written, and may span lines:
+
+```pyco
+main :: function() (string, string, string, int) {
+    path := r"C:\data\maps"
+    json := r#"{"name": "ana"}"#
+    lines := r"first
+  second"
+    return path, json, lines, r"{x}".length()
+}
+# expect: "C:\\data\\maps", "{\"name\": \"ana\"}", "first\n  second", 3
 ```
 
 A string in an optional or a struct is a value like any other:
@@ -156,7 +180,8 @@ format_specifier = [ "0" ] [ width ] [ "." precision ] [ "x" | "b" | "e" ] .
 | `e` | Scientific form, with the shortest digits (or `precision` digits after the point), and the exponent as in [03](03-scalars-and-operators.md#formatting) | Floats |
 
 An unknown specifier is an error (E1002), and so is one that does not suit the value's type (E1003). `.2f`, Python's
-spelling, gets E1002 with a fix to `.2`.
+spelling, gets E1002 with a fix to `.2`. A width or a precision is at most 65,535 (E9921), a limit of the language's
+version, the same for every host.
 
 ```pyco
 main :: function() string {
@@ -177,6 +202,12 @@ main :: function() string {
 main :: function() string {
     ratio := 0.5
     return "{ratio:x}"   # expect error E1003 at "x"
+}
+```
+
+```pyco
+main :: function() string {
+    return "{7:70000}"   # expect error E9921 at "70000"
 }
 ```
 
@@ -217,6 +248,35 @@ main :: function() string {
     return "{spot} {names} {vec2(0.5, 1.0)} {nothing} {names[0]}"
 }
 # expect: "point { .x = 1, .y = 2 } [\"ana\", \"bo\"] vec2(0.5, 1.0) none ana"
+```
+
+A struct's string is quoted inside it, an enum's case written with its enum, a result's case and an optional's value
+as each holds it, and a distinct type's value as its conversion:
+
+```pyco
+point :: struct { x int, y int }
+labelled :: struct { name string, at point }
+shape :: enum { circle(radius float), dot }
+priority :: enum { low = 1, high = 5 }
+meters :: distinct float64
+problem :: enum { empty }
+
+measure :: function(text string) int or problem {
+    if text == "" {
+        fail problem.empty
+    }
+    return text.length()
+}
+
+main :: function() string {
+    tag := labelled { .name = "a\"b", .at = point { .x = 1, .y = -2 } }
+    round := shape.circle(2.0)
+    level := priority.high
+    wide := checked_add(int8(100), int8(27))
+    over := checked_add(int8(100), int8(28))
+    return "{tag} {round} {shape.dot} {level} {wide} {over} {measure("ab")} {measure("")} {meters(2.5)}"
+}
+# expect: "labelled { .name = \"a\\\"b\", .at = point { .x = 1, .y = -2 } } shape.circle(2.0) shape.dot priority.high 127 none ok(2) failed(problem.empty) meters(2.5)"
 ```
 
 ```pyco

@@ -78,6 +78,7 @@ pyco_script_add_module(core
     pyco-script/src/core/dominators.cpp
     pyco-script/src/core/evaluate.cpp
     pyco-script/src/core/heap_allocator.cpp
+    pyco-script/src/core/arena_allocator.cpp
     pyco-script/src/core/exact_integer.cpp
     pyco-script/src/core/float_environment.cpp
     pyco-script/src/core/numbers.cpp
@@ -104,6 +105,7 @@ pyco_script_add_module(bytecode
     pyco-script/src/bytecode/layout.cpp
     pyco-script/src/bytecode/bytecode_program.cpp
     pyco-script/src/bytecode/disassembler.cpp
+    pyco-script/src/bytecode/text_writer.cpp
     pyco-script/src/bytecode/bytecode_verifier.cpp)
 pyco_script_add_module(vm
     pyco-script/src/vm/vm.cpp)
@@ -134,6 +136,7 @@ pyco_script_add_module(semantic
     pyco-script/src/semantic/semantic_calls.cpp
     pyco-script/src/semantic/patterns.cpp
     pyco-script/src/semantic/folding.cpp
+    pyco-script/src/semantic/text_forms.cpp
     pyco-script/src/semantic/semantic_dump.cpp)
 pyco_script_add_module(ir
     pyco-script/src/ir/ir.cpp

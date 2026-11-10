@@ -289,7 +289,7 @@ namespace pyco_script
         {
             return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || form == ir::form_t::call || form == ir::form_t::make_case ||
                    form == ir::form_t::unpack_case || form == ir::form_t::append || form == ir::form_t::join || form == ir::form_t::measure || form == ir::form_t::byte || form == ir::form_t::slice ||
-                   form == ir::form_t::decode || form == ir::form_t::move;
+                   form == ir::form_t::decode || form == ir::form_t::move || form == ir::form_t::text || form == ir::form_t::find || form == ir::form_t::trim || form == ir::form_t::trap_message;
         }
 
         // Each IR local's and temporary's interval over the layout's positions, from its first access to its last, and
@@ -718,11 +718,15 @@ namespace pyco_script
                     case ir::form_t::join:
                     case ir::form_t::measure:
                     case ir::form_t::move:
+                    case ir::form_t::find:
+                    case ir::form_t::trim:
                         break;
                     case ir::form_t::byte:
                     case ir::form_t::decode:
                     case ir::form_t::slice:
-                        // A string's offsets in registers, a constant loaded into one (005/05).
+                    case ir::form_t::text:
+                        // A string's offsets in registers, a constant loaded into one (005/05), and a text write's
+                        // scalar value (R27).
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)
                         {
                             if (!_register_feed(state, function->operands.data[first + slot]._value, instruction, &state->feeds.data[first + slot]))
@@ -790,6 +794,7 @@ namespace pyco_script
                     }
                     case ir::form_t::jump:
                     case ir::form_t::trap:
+                    case ir::form_t::trap_message:
                     case ir::form_t::step:
                         break;
                     default:
@@ -1344,6 +1349,10 @@ namespace pyco_script
             if (state->slots_past || state->memory_past)
             {
                 return true; // E9917 or E9916, which no register allocation changes
+            }
+            if (state->registers_bounded)
+            {
+                return true; // a plain form that can't need past r254, measured for its other limits (AQ136)
             }
             if (!_plan(state) || !_live_ranges(state))
             {

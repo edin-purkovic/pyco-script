@@ -423,11 +423,24 @@ namespace pyco_script
                 tag->text = core::slice(rest, 2, rest.length);
                 return true;
             }
-            if (core::starts_with(rest, core::text(" trap ")) && _is_trap_name(core::slice(rest, 6, rest.length)))
+            if (core::starts_with(rest, core::text(" trap ")))
             {
-                tag->kind = tag_kind_t::trap;
-                tag->text = core::slice(rest, 6, rest.length);
-                return true;
+                // The trap's name, then its message when it has one: `: "..."` (005/05 R28).
+                core::string_view_t named = core::slice(rest, 6, rest.length);
+                uint32_t colon = 0;
+                core::string_view_t message = {};
+                if (core::find(named, core::text(": \""), &colon) && named.data[named.length - 1] == '"' && named.length >= colon + 4)
+                {
+                    message = core::slice(named, colon + 2, named.length);
+                    named = core::slice(named, 0, colon);
+                }
+                if (_is_trap_name(named))
+                {
+                    tag->kind = tag_kind_t::trap;
+                    tag->text = named;
+                    tag->message = message;
+                    return true;
+                }
             }
             if (core::starts_with(rest, core::text(" emitted: ")) && rest.length > 10)
             {

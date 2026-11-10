@@ -82,6 +82,9 @@ namespace pyco_script
         struct context_t
         {
             const allocator_t *allocator;
+            // The run's (W6): every string a run makes, and its text writer's scratch; the entry's own, or the
+            // context's. The stacks, the frames' memory and a trap's message stay the context's.
+            const allocator_t *run_allocator;
             uint32_t recursion_limit;
             uint64_t step_budget;
             bool relocate_at_every_call;
@@ -107,6 +110,15 @@ namespace pyco_script
             bool trap_at_entry;
             uint64_t steps;
             uint32_t deepest;
+            // A trap's message (plans/005-data 05 R28): the string a `trap_message` names, retained at the trap, then
+            // its bytes copied into the context's allocator before the run returns, so a host's reset of a run
+            // allocator leaves the message whole; freed at the next run or the context's destruction. `message_lost`
+            // when that copy was refused: the trap stands, its message empty.
+            uint64_t message_word;
+            char *message;
+            uint32_t message_length;
+            bool has_message;
+            bool message_lost;
         };
 
         // A context with its first stacks; false when the allocator refused them, the context then holding nothing.
@@ -138,8 +150,9 @@ namespace pyco_script
         // struct result's is the area the run writes it to (plans/005-data 01 R10), which a host never calls, since no
         // function with an address in its signature is callable. The entry counts one level, then one step, as a call
         // does. An allocation refused in the run, the register stack's, the frame records' or the frames' memory's
-        // growth, traps with out_of_memory at the call that needed it, or at the entry.
-        [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results);
+        // growth, traps with out_of_memory at the call that needed it, or at the entry. The run's strings come from
+        // `run_allocator` (W6), 0 the context's, and each is released to it by the time the run returns, a trap's too.
+        [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator = nullptr);
 
         // Releases the strings a struct area of `record` holds (plans/005-data 05 R3), and zeroes it: an entry's
         // struct parameter's or result's area, which a run writes and its host owns, once it has read them, whether the

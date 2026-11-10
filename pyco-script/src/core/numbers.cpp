@@ -1396,5 +1396,71 @@ namespace pyco_script
             parts.exponent = (field ? static_cast<int64_t>(field) : 1) - 150;
             return _append_float(builder, parts, true, 0.0, value, format);
         }
+
+        // ---- format specifiers --------------------------------------------------------------------------------------
+
+        // The decimal digits at `*at`, their value held at one past FORMAT_FIELD_MAXIMUM; false when there are none.
+        static bool _specifier_digits(string_view_t text, uint32_t *at, uint32_t *value)
+        {
+            uint64_t read = 0;
+            uint32_t first = *at;
+            while (*at < text.length && text.data[*at] >= '0' && text.data[*at] <= '9')
+            {
+                read = read * 10 + static_cast<uint64_t>(text.data[*at] - '0');
+                read = read <= FORMAT_FIELD_MAXIMUM ? read : uint64_t{FORMAT_FIELD_MAXIMUM} + 1;
+                (*at)++;
+            }
+            *value = static_cast<uint32_t>(read);
+            return *at > first;
+        }
+
+        specifier_error_t parse_format_specifier(string_view_t text, format_specifier_t *specifier)
+        {
+            *specifier = {};
+            uint32_t at = 0;
+            if (at < text.length && text.data[at] == '0')
+            {
+                specifier->zero_pad = true;
+                at++;
+            }
+            specifier->has_width = _specifier_digits(text, &at, &specifier->width);
+            specifier->padding_end = at;
+            if (at < text.length && text.data[at] == '.')
+            {
+                at++;
+                if (!_specifier_digits(text, &at, &specifier->precision))
+                {
+                    return specifier_error_t::unknown;
+                }
+                specifier->has_precision = true;
+            }
+            specifier->precision_end = at;
+            if (at < text.length)
+            {
+                char letter = text.data[at];
+                specifier->letter = letter == 'x' ? specifier_letter_t::hexadecimal : letter == 'b' ? specifier_letter_t::binary : letter == 'e' ? specifier_letter_t::scientific : specifier_letter_t::none;
+                if (specifier->letter != specifier_letter_t::none)
+                {
+                    at++;
+                }
+                else if ((letter == 'f' || letter == 'd') && at + 1 == text.length)
+                {
+                    return specifier_error_t::python_form;
+                }
+            }
+            return at == text.length ? specifier_error_t::none : specifier_error_t::unknown;
+        }
+
+        integer_format_t integer_format(const format_specifier_t &specifier)
+        {
+            uint32_t base = specifier.letter == specifier_letter_t::hexadecimal ? 16 : specifier.letter == specifier_letter_t::binary ? 2 : 10;
+            return {.base = base, .width = specifier.width, .zero_pad = specifier.zero_pad};
+        }
+
+        float_format_t float_format(const format_specifier_t &specifier)
+        {
+            float_form_t form = specifier.letter == specifier_letter_t::scientific ? float_form_t::scientific : specifier.has_precision ? float_form_t::fixed : float_form_t::shortest;
+            return {.form = form, .precision = specifier.precision, .has_precision = specifier.has_precision, .width = specifier.width, .zero_pad = specifier.zero_pad};
+        }
     } // namespace core
 } // namespace pyco_script

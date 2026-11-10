@@ -229,6 +229,7 @@ namespace pyco_script
             bool temporary_used;      // a parallel move's cycle needed the temporary
             uint32_t temporary;       // the temporary's register
             bool out_of_registers;    // the allocation needed a register past r254
+            bool registers_bounded;   // a plain form whose register bound fits: its registers are not allocated (AQ136)
             bool live_past_registers; // more IR values than r0-r254 live at a block's start: E9909 whatever is hoisted
 
             // Emission.
@@ -286,6 +287,11 @@ namespace pyco_script
             core::array_t<uint32_t> record_words;
             core::array_t<bytecode::layout_t> record_layouts;
             core::array_t<uint8_t> constant_bytes;
+            // The program's text types as bytecode's text forms (005/05 R25, R27), made once, on demand, each after the
+            // forms it names, as a record is.
+            core::array_t<uint32_t> text_forms; // an IR text type's form, or _NONE
+            core::array_t<uint32_t> text_stack;
+            core::array_t<bytecode::text_child_input_t> text_children;
 
             // The check's scratch.
             core::array_t<bytecode::instruction_t> decoded;
@@ -324,6 +330,9 @@ namespace pyco_script
         // verifier's descent stops at the last level whose field begins past zero, the shallowest record there,
         // `reach`; its struct, `reached`. Each step after it is a level at offset 0.
         void _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached);
+        // The bytecode text form of an IR text type (005/05 R25), added with every form it names first; false when the
+        // builder refused, or `records_past` when the encoding names no more.
+        [[nodiscard]] bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form);
         // The program's struct constant of an IR one, its bytes laid out by its record; false when refused.
         [[nodiscard]] bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index);
         // The signature's bytecode parameters and results (01-2 design §2): each declared parameter, a struct's an

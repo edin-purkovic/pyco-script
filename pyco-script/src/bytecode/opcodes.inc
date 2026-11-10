@@ -414,6 +414,12 @@ PYCO_SCRIPT_OPCODE(move_record, memory_copy, extended, none, address, 0, none, n
 // shallowest record there, its reference mutable only when b's is. It keeps b's slot, so the slot's written bit and its
 // dominance are as they were, and writing the field needs the slot written.
 PYCO_SCRIPT_OPCODE(address_field, memory_field, extended, address, address, 0, none, none, none, "a = the address of the field of b's record that the offset begins")
+// The built-in call (plans/005-data 05 R6, R27): the second word's low byte the built-in (bytecode.h's table), `text`
+// appending the text form of b to a's string by the format its upper 24 bits name, b a reference to its form's record
+// or a register of its scalar type, and 10's methods on two strings' references, c the second word's second byte.
+PYCO_SCRIPT_OPCODE(string_call, string_call, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, "the built-in in the second word: `text` appends b's text form to a's string by a format; `contains`, `starts_with` and `ends_with` make a = whether b's string holds c's so; `find` makes a's ?int32 c's offset in b's; `trim` makes a's string b's without its blanks")
+// A trap carrying a message (R28): `assert`'s and `must`'s, `a` the trap and `b` the string its failing path made.
+PYCO_SCRIPT_OPCODE(trap_message, trap_message, extended, none, address, TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none, none, none, "raise the trap in a, b's string its message")
 
 // Control (R4, 06 R5). `jump_table` is the IR's `switch`; `step` counts V14's step at a loop body's entry; `call`
 // checks the depth, then counts its step, then enters the callee with its window at register a, b arguments in, c

@@ -36,6 +36,10 @@ namespace pyco_script
             uint32_t function_words_maximum; // 0, or a lower limit than the encoding's for E9912 (R14)
             uint64_t program_bytes_maximum;  // 0, or a lower limit than the encoding's for E9913 (R14)
             uint64_t map_seed;               // every map codegen makes, the builder's pool's included (V13, plans/003 10 R8)
+            // At the optimized level, every function's form before its passes, by index: each limit is decided on that
+            // form, as at O0, and a function past one its plain form fits is generated in that form (005/05 AQ136, D6).
+            // Empty at O0.
+            core::view_t<const ir::function_t> unoptimized;
         };
 
         // Generates every function of `ir`, each built, into `program`, in the IR's order, so an IR call's callee index
@@ -44,6 +48,23 @@ namespace pyco_script
         // text is appended to `message`. On anything but `generated`, `program` holds nothing.
         [[nodiscard]] generated_t generate(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, bytecode::verified_program_t *program, core::string_builder_t *message,
                                            const options_t &options = {});
+
+        // Upper bounds, from its IR alone, of what codegen's form of a function needs, its tests expanded (005/05
+        // AQ136): its registers at once, its code's words, and its share of the program's bytes; and the program's own
+        // bytes beside its functions'. Codegen allocates a plain form's registers only when their bound passes the
+        // frame, and emits it only when its words' or the program's bytes' bound reaches its limit, so every limit is
+        // still decided exactly where it can be reached. Each is derived in codegen.cpp and held by the codegen suite.
+        struct bounds_t
+        {
+            uint64_t registers; // at once, the frame's
+            uint64_t words;     // of its code
+            uint64_t bytes;     // its share of the program's block
+        };
+
+        // A function's bounds, its tests expanded first as codegen lays it out; false when the allocator refused.
+        [[nodiscard]] bool function_bounds(const allocator_t *allocator, const ir::program_t *ir, const ir::function_t *function, bounds_t *bounds);
+        // The block's bytes beside its functions' shares, with debug info or without.
+        uint64_t program_bytes_bound(const ir::program_t *ir, const source::registry_t *registry, bool debug);
 
         // The bytecode type of an IR scalar type.
         bytecode::type_t type_of(ir::type_t type);

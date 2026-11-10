@@ -159,6 +159,11 @@ namespace pyco_script
             {
                 return core::append(out, shown.bits ? core::text("true") : core::text("false"));
             }
+            if (same(type, TYPE_STRING))
+            {
+                // Its quoted literal, as the text form writes a string inside a value (10).
+                return core::append_byte(out, '"') && core::append_escaped(out, string_constant(model, value)) && core::append_byte(out, '"');
+            }
             if (same(type, TYPE_FLOAT32))
             {
                 return core::append_float(out, core::float32_of(static_cast<uint32_t>(shown.bits)));
@@ -256,6 +261,16 @@ namespace pyco_script
                 return core::text("string_length");
             case resolution_t::string_byte:
                 return core::text("string_byte");
+            case resolution_t::string_find:
+                return core::text("string_find");
+            case resolution_t::string_contains:
+                return core::text("string_contains");
+            case resolution_t::string_starts_with:
+                return core::text("string_starts_with");
+            case resolution_t::string_ends_with:
+                return core::text("string_ends_with");
+            case resolution_t::string_trim:
+                return core::text("string_trim");
             }
             return {};
         }

@@ -2,6 +2,8 @@
 
 #include "ir.h"
 
+#include <string.h>
+
 namespace pyco_script
 {
     namespace ir
@@ -152,6 +154,7 @@ namespace pyco_script
             case form_t::switch_branch:
             case form_t::return_values:
             case form_t::trap:
+            case form_t::trap_message:
                 return true;
             default:
                 return false;
@@ -161,7 +164,28 @@ namespace pyco_script
         bool has_effect(opcode_t opcode)
         {
             const operation_info_t &info = operation_info(opcode);
-            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::unpack_case || info.form == form_t::append || info.form == form_t::join || info.form == form_t::slice || info.form == form_t::move;
+            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::unpack_case || info.form == form_t::append || info.form == form_t::join || info.form == form_t::slice || info.form == form_t::move || info.form == form_t::text || info.form == form_t::find || info.form == form_t::trim;
+        }
+
+        // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then
+        // its `0`, whether it has a width and a precision, and its letter's two bits.
+        uint64_t pack_specifier(const core::format_specifier_t &specifier)
+        {
+            PYCO_SCRIPT_ASSERT(specifier.width <= core::FORMAT_FIELD_MAXIMUM && specifier.precision <= core::FORMAT_FIELD_MAXIMUM, "a specifier within E9921's limit");
+            return uint64_t{specifier.width} | uint64_t{specifier.precision} << 16 | uint64_t{specifier.zero_pad} << 32 | uint64_t{specifier.has_width} << 33 | uint64_t{specifier.has_precision} << 34 |
+                   uint64_t{static_cast<uint32_t>(specifier.letter)} << 35;
+        }
+
+        core::format_specifier_t unpack_specifier(uint64_t packed)
+        {
+            return {.zero_pad = ((packed >> 32) & 1) != 0,
+                    .has_width = ((packed >> 33) & 1) != 0,
+                    .has_precision = ((packed >> 34) & 1) != 0,
+                    .letter = static_cast<core::specifier_letter_t>((packed >> 35) & 3),
+                    .width = static_cast<uint32_t>(packed & 0xFFFF),
+                    .precision = static_cast<uint32_t>((packed >> 16) & 0xFFFF),
+                    .padding_end = 0,
+                    .precision_end = 0};
         }
 
         // Whether `to` holds every value of the integer type `from`: the same signedness and at least its width, or
@@ -227,6 +251,32 @@ namespace pyco_script
             function->_constants = {.allocator = allocator, .seed = map_seed};
         }
 
+        bool copy_function(function_t *to, const function_t *from, const allocator_t *allocator)
+        {
+            *to = *from;
+            _empty_body(to, allocator, 0);
+            bool kept = core::resize(&to->values, from->values.count) && core::resize(&to->blocks, from->blocks.count) && core::resize(&to->instructions, from->instructions.count) &&
+                        core::resize(&to->operands, from->operands.count) && core::resize(&to->edges, from->edges.count) && core::resize(&to->arguments, from->arguments.count) &&
+                        core::resize(&to->regions, from->regions.count) && core::resize(&to->slots, from->slots.count) && core::resize(&to->accesses, from->accesses.count) &&
+                        core::resize(&to->path, from->path.count);
+            if (!kept)
+            {
+                _destroy_body(to);
+                return false;
+            }
+            memcpy(to->values.data, from->values.data, sizeof(value_row_t) * from->values.count);
+            memcpy(to->blocks.data, from->blocks.data, sizeof(block_t) * from->blocks.count);
+            memcpy(to->instructions.data, from->instructions.data, sizeof(instruction_t) * from->instructions.count);
+            memcpy(to->operands.data, from->operands.data, sizeof(value_t) * from->operands.count);
+            memcpy(to->edges.data, from->edges.data, sizeof(edge_t) * from->edges.count);
+            memcpy(to->arguments.data, from->arguments.data, sizeof(value_t) * from->arguments.count);
+            memcpy(to->regions.data, from->regions.data, sizeof(region_t) * from->regions.count);
+            memcpy(to->slots.data, from->slots.data, sizeof(slot_t) * from->slots.count);
+            memcpy(to->accesses.data, from->accesses.data, sizeof(access_t) * from->accesses.count);
+            memcpy(to->path.data, from->path.data, sizeof(uint32_t) * from->path.count);
+            return true;
+        }
+
         void _destroy_body(function_t *function)
         {
             core::destroy(&function->values);
@@ -263,6 +313,28 @@ namespace pyco_script
             core::destroy(&program->_by_structure);
             core::destroy(&program->_by_constant);
             core::destroy(&program->_by_optional);
+            core::destroy(&program->text_types);
+            core::destroy(&program->text_children);
+            core::destroy(&program->text_names);
+            core::destroy(&program->_by_text);
+            core::destroy(&program->_formats);
+        }
+
+        const text_type_t &text_type(const program_t *program, uint32_t index)
+        {
+            return core::at(&program->text_types, index);
+        }
+
+        const text_child_t &text_child(const program_t *program, const text_type_t &type, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < type.child_count, "a child of the text type");
+            return core::at(&program->text_children, type.first_child + index);
+        }
+
+        core::string_view_t text_name(const program_t *program, uint32_t first, uint32_t length)
+        {
+            PYCO_SCRIPT_ASSERT(uint64_t{first} + length <= program->text_names.count, "a text name of the program");
+            return {.data = program->text_names.data + first, .length = length};
         }
 
         type_t type_in(const program_t *program, semantic::type_t type)

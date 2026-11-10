@@ -139,9 +139,10 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
         const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
         if (!info.evaluated)
         {
-            // Only a step, a call, `trap` and a string's rows raise a trap no evaluator computes: the limits',
-            // `assert`'s, and a string's `out_of_memory` and 10's two, each only theirs (005/05).
-            bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap;
+            // Only a step, a call, `trap` and `trap_message` and a string's rows raise a trap no evaluator computes:
+            // the limits', `assert`'s and `must`'s, and a string's `out_of_memory` and 10's two, each only theirs
+            // (005/05).
+            bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message;
             uint32_t strings = bytecode::TRAP_OUT_OF_MEMORY | bytecode::TRAP_INDEX_OUT_OF_BOUNDS | bytecode::TRAP_STRING_BOUNDARY;
             bool string = info.operands == bytecode::type_class_t::address && (info.traps & ~strings) == 0;
             PYCO_SCRIPT_CHECK(context, control || string || info.traps == 0);
@@ -268,7 +269,8 @@ void the_pages_hold_their_rows(test::context_t *context)
         held = held && (info.page == bytecode::page_t::primary || info.format == format_t::ab || info.format == format_t::abc || info.format == format_t::abc_count || info.format == format_t::memory_copy ||
                         info.format == format_t::memory_constant || info.format == format_t::memory_zero || info.format == format_t::memory_compare || info.format == format_t::memory_field ||
                         info.format == format_t::memory_case || info.format == format_t::string_pair || info.format == format_t::string_join || info.format == format_t::string_compare ||
-                        info.format == format_t::string_measure || info.format == format_t::string_at || info.format == format_t::string_slice);
+                        info.format == format_t::string_measure || info.format == format_t::string_at || info.format == format_t::string_slice ||
+                        info.format == format_t::string_call || info.format == format_t::trap_message);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));

@@ -259,7 +259,7 @@ namespace pyco_script
         // ---- values -------------------------------------------------------------------------------------------------
 
         // An untyped constant where nothing gives it a type takes its default, `int` or `float` (03).
-        static _operand_t _defaulted(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand)
+        _operand_t _defaulted(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand)
         {
             if (!is_untyped(&checker->model->types, operand.type))
             {

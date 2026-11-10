@@ -49,7 +49,7 @@ what the fix does, and which kind it is.
 | E0109 | A numeric literal that runs into letters or digits it can't hold, such as `12px` or `0b102`, or a `0x` or `0b` with no digit after it | | [Integer literals](01-lexical.md#integer-literals) |
 | E0110 | An upper-case `0X`, `0B` or exponent `E` | machine: lower case | [Integer literals](01-lexical.md#integer-literals) |
 | E0111 | A malformed float literal, such as `.5`, `5.` or `1e` | machine where the meaning is clear: `0.5`, `5.0` | [Float literals](01-lexical.md#float-literals) |
-| E0112 | A string literal with no closing quote on its line | | [String literals](01-lexical.md#string-literals) |
+| E0112 | A string literal with no closing quote on its line, or a raw string with no close before the file's end, at its `r` | | [String literals](01-lexical.md#string-literals) |
 | E0113 | An unknown escape sequence, such as `\d` | | [String literals](01-lexical.md#string-literals) |
 | E0114 | An escape of a value it can't have: `\x80` to `\xFF`, a surrogate, a value above `\u{10FFFF}`, a malformed `\u{}` | | [String literals](01-lexical.md#string-literals) |
 | E0115 | A `}` in a string that closes no interpolation | machine: `}}` | [Interpolation](01-lexical.md#interpolation) |
@@ -385,14 +385,15 @@ what the fix does, and which kind it is.
 | E9909 | A function that needs more than 255 registers at once. Each value live at once takes one, and so does a constant an instruction reads from a register, at that instruction; a call's arguments or results take consecutive registers above every register in use there. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9910 | A function with more than 255 parameters, a method's receiver counted among them, or more than 255 results with its `&mutable` parameters' write-backs, a result's success values counted as results ([08](08-optionals-and-results.md#results)). Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9912 | A function whose bytecode would pass 2^30 words, a branch's reach. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
-| E9913 | A program whose bytecode would pass 4 GiB. Reported at the entry's name, or at the first function's when there is no entry. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9913 | A program whose bytecode would pass 4 GiB, or hold more than 2^24 records, text forms or formats, the ones its interpolations need, counted on the program as written, so the optimizer never changes the verdict. Reported at the entry's name, or at the first function's when there is no entry. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9914 | A struct with more than 65,535 fields. Reported at the struct's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9915 | A struct, an enum with payloads or an optional whose size, as 06, 07 and 20 lay it out, would reach 2^31 bytes. Reported at the name of the first struct or enum, in containment order, that reaches it, the structs that hold it not reported again, or at a written optional type that reaches it where no struct or enum holds it: a local's, a parameter's, a result's or a type definition's. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9916 | A function whose places for its struct values, as E9917 counts them, would need 2^31 bytes or more of its frame's memory, each laid out at its alignment. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9917 | A function needing more than 32,763 places for its struct values: for each struct type, the most of its values live at once; then one for each struct parameter and result; and one for each struct a reference reaches through a field path. Two values of one struct type whose lives do not meet share a place, so a function's length alone never reaches it. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9918 | A type that nests more than 64 deep: a struct is 1 more than its deepest field, an enum with payloads or an optional 2 more than the deepest value it holds, its record and its case's or its value's payload, and a scalar, an enum without payloads among them, adds none; so a struct of scalar fields alone, or of none, is 1 deep, and `?int` 2. Reported at the name of the first struct or enum, in containment order, that reaches 65, the structs that hold it not reported again, or at a written optional type that reaches it where no struct or enum holds it: a local's, a parameter's, a result's or a type definition's. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9919 | An enum with more than 65,535 cases. Reported at the enum's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
-| E9920 | A constant string of 2^31 bytes or more, which only joining constants can make, since E9904 keeps every literal below it. Reported at the `+`. Reaching it takes a gigabyte of constants, so the library's tests hold its length test at the boundary instead. Shown by the library's tests, not by an example | [Strings](10-strings.md#strings) |
+| E9920 | A constant string of 2^31 bytes or more, which only joining constants can make, since E9904 keeps every literal below it. Reported at the `+`, or at the string of a constant interpolation whose pieces reach it. Reaching it takes a gigabyte of constants, so the library's tests hold its length test at the boundary instead. Shown by the library's tests, not by an example | [Strings](10-strings.md#strings) |
+| E9921 | A format specifier whose width or precision is more than 65,535. Reported at that part of the specifier: the width with its leading `0`, or the `.` and the precision. A specifier with both over is two errors | [Format specifiers](10-strings.md#format-specifiers) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
 2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source
@@ -430,6 +431,10 @@ causes E9909 (a struct lives in memory, D19).
 E9919 is an enum's limit ([07](07-enums-and-match.md#enum-definitions)), on its cases as E9914 is on a struct's fields:
 a case is named by its place in 16 bits, as a field is.
 
+E9921 bounds what one interpolation writes ([10](10-strings.md#format-specifiers)): with a width and a precision of at
+most 65,535, each piece is at most that many bytes past its own text, so a specifier alone can't ask for gigabytes
+before a string's length is checked. 65,535 holds every digit a `float64` has, 1,074 after the point.
+
 E9916 and E9917 are a function's limits on its structs: its frame's memory is addressed by 31 bits, as a struct's
 size is, and the compiled program names each struct value a function holds, and each it reaches by reference, in 16
 bits. A struct value lives from its first use to its last, over a whole loop when it is live into one, and two of one
@@ -452,6 +457,10 @@ the call stack ([README](README.md#normative-terms)). The position is where the 
 - **an `assert`'s**, its call;
 - **`budget_exhausted` at a loop's iteration**, the loop's keyword, `while` or `for`, after its label when it has one;
   at a call, as **`stack_overflow`** and a call's **`out_of_memory`** are, the call.
+
+Three traps carry a message too, which the report gives after the trap's name: `assertion_failed` the `assert`'s, when
+it has one, `none_unwrapped` the `must`'s, and `failure_unwrapped` the `must`'s with the error's text form after it
+([08](08-optionals-and-results.md#getting-the-value-out)).
 
 | Trap | Raised by | Defined in |
 |---|---|---|

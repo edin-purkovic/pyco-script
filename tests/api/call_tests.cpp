@@ -243,6 +243,227 @@ void a_trap_reads_back_with_its_stack(test::context_t *context)
     }
 }
 
+static bool _holds(text_t text, const char *part)
+{
+    size_t length = strlen(part);
+    for (size_t at = 0; at + length <= text.length; at++)
+    {
+        if (memcmp(text.data + at, part, length) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void a_trap_carries_its_message(test::context_t *context)
+{
+    // 005/05 R28: `assert`'s and `must`'s messages, a failed result's with its error's text form after ": ", read back
+    // through trap_message and render_trap; freed at the context's next call, which carries none, and at its
+    // destruction, the case's allocator holding both to no leak. Then a copy refused: on an allocator refusing each
+    // allocation of a context in turn, the run ends either refused at a call (out_of_memory) or with the same trap,
+    // its message whole or lost, never another, and some refusal loses it.
+    static const char PROGRAM[] = "problem :: enum { empty, bad(at int) }\n\n"
+                                  "check :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.bad(n)\n    }\n    return n\n}\n\n"
+                                  "guard :: function(n int) int {\n    assert(n < 10, \"n is {n}\")\n    return n\n}\n\n"
+                                  "sure :: function(n int) int {\n    return must(check(n), \"checked {n}\")\n}\n\n"
+                                  "bare :: function(n int) int {\n    return must(check(n))\n}\n";
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    program_t *program = compile_printed(compiler, PROGRAM, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
+    PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
+    struct case_t
+    {
+        const char *name;
+        int32_t argument;
+        trap_kind_t trap;
+        const char *message;
+    };
+    const case_t CASES[] = {
+        {"guard", 12, trap_kind_t::assertion_failed, "n is 12"},
+        {"sure", -3, trap_kind_t::failure_unwrapped, "checked -3: problem.bad(-3)"},
+        {"bare", -4, trap_kind_t::failure_unwrapped, "problem.bad(-4)"},
+    };
+    for (const case_t &each : CASES)
+    {
+        const value_t argument[] = {_int32(each.argument)};
+        value_t result = {};
+        function_t function = find(program, text_of(each.name), _signature(ONE_INT32, 1, INT32));
+        PYCO_SCRIPT_CHECK(context, call(machine, function, argument, 1, &result, 1) == call_status_t::trapped);
+        bool read = trap(machine).kind == each.trap && same_text(trap_message(machine), each.message) && !trap_message_lost(machine);
+        if (!read)
+        {
+            text_t message = trap_message(machine);
+            printf("%s: trap %u, message \"%.*s\"\n", each.name, static_cast<uint32_t>(trap(machine).kind), static_cast<int>(message.length), message.data);
+        }
+        PYCO_SCRIPT_CHECK(context, read);
+        char line[128];
+        snprintf(line, sizeof(line), ": %s\n", each.message);
+        PYCO_SCRIPT_CHECK(context, _holds(render_trap(machine), line));
+        // The next call returns, and carries no message: the last one's storage freed.
+        const value_t fine[] = {_int32(3)};
+        PYCO_SCRIPT_CHECK(context, call(machine, function, fine, 1, &result, 1) == call_status_t::returned && trap_message(machine).length == 0);
+    }
+    // A trap's message held at the context's destruction is freed with it.
+    const value_t twelve[] = {_int32(12)};
+    value_t result = {};
+    PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("guard"), _signature(ONE_INT32, 1, INT32)), twelve, 1, &result, 1) == call_status_t::trapped);
+    destroy(machine);
+    // The refusals, a context on its own allocator each, refusing its allocation `refused` from its making on, until
+    // the run reaches no refusal.
+    bool lost = false;
+    bool sound = true;
+    for (uint64_t refused = 1; refused < 1000 && sound; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+        context_t *held = create_context({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
+        call_status_t status = call_status_t::none;
+        if (held)
+        {
+            status = call(held, find(program, text_of("guard"), _signature(ONE_INT32, 1, INT32)), twelve, 1, &result, 1);
+        }
+        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        if (held)
+        {
+            trap_t raised = trap(held);
+            bool whole = same_text(trap_message(held), "n is 12") && !trap_message_lost(held);
+            bool dropped = trap_message(held).length == 0 && trap_message_lost(held);
+            bool out = raised.kind == trap_kind_t::out_of_memory && reached;
+            sound = status == call_status_t::trapped && (out || (raised.kind == trap_kind_t::assertion_failed && (whole || (dropped && reached))));
+            lost = lost || dropped;
+            if (!sound)
+            {
+                printf("refusing allocation %llu of a context's: called %u, trap %u, lost %u\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(status), static_cast<uint32_t>(raised.kind), static_cast<uint32_t>(trap_message_lost(held)));
+            }
+            destroy(held);
+        }
+        sound = sound && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        core::destroy(&tracking);
+        if (!reached)
+        {
+            break;
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, sound && lost);
+    destroy(program);
+    destroy(compiler);
+}
+
+// The strings W6's cases build: `build` appends n pieces in a loop, `broken` traps with a message made at run time.
+static const char _STRINGS_PROGRAM[] = "build :: function(n int) int {\n    text := \"\"\n    for index in 0 ..< n {\n        text += \"{index},\"\n    }\n    return text.length()\n}\n\n"
+                                       "broken :: function(n int) int {\n    assert(n < 0, \"made {n}\")\n    return n\n}\n";
+
+void a_run_allocator_holds_the_runs_strings(test::context_t *context)
+{
+    // W6: a call's run allocator gives every string the run makes and gets each back by the time the call returns or
+    // traps; the context's allocator gives none of them, only a trap's message, copied into it.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    program_t *program = compile_printed(compiler, _STRINGS_PROGRAM, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    core::tracking_allocator_t held = {.parent = context->allocator};
+    core::tracking_allocator_t run = {.parent = context->allocator};
+    context_t *machine = create_context({.allocator = core::allocator_of(&held), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
+    PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
+    function_t build = find(program, text_of("build"), _signature(ONE_INT32, 1, INT32));
+    function_t broken = find(program, text_of("broken"), _signature(ONE_INT32, 1, INT32));
+    const value_t fifty[] = {_int32(50)};
+    value_t result = {};
+    // A first call grows the frames' memory as it needs; the second, the same, needs none of the context's.
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, core::allocator_of(&run)) == call_status_t::returned && result.as.int32 == 140);
+    uint64_t context_made = core::allocation_count(&held);
+    uint64_t run_made = core::allocation_count(&run);
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, core::allocator_of(&run)) == call_status_t::returned && result.as.int32 == 140);
+    PYCO_SCRIPT_CHECK(context, core::allocation_count(&held) == context_made && core::allocation_count(&run) > run_made && core::live_count(&run) == 0);
+    // A trap gives every string back to the run's allocator, and its message is the context's: one allocation.
+    const value_t five[] = {_int32(5)};
+    PYCO_SCRIPT_CHECK(context, call(machine, broken, five, 1, &result, 1, core::allocator_of(&run)) == call_status_t::trapped && same_text(trap_message(machine), "made 5"));
+    PYCO_SCRIPT_CHECK(context, core::allocation_count(&held) == context_made + 1 && core::live_count(&run) == 0);
+    // Without one, the context's allocator is the run's.
+    run_made = core::allocation_count(&run);
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1) == call_status_t::returned && result.as.int32 == 140);
+    PYCO_SCRIPT_CHECK(context, core::allocation_count(&run) == run_made && core::allocation_count(&held) > context_made + 1);
+    destroy(machine);
+    PYCO_SCRIPT_CHECK(context, core::live_count(&held) == 0 && core::error_count(&held) == 0 && core::error_count(&run) == 0);
+    core::destroy(&held);
+    core::destroy(&run);
+    destroy(program);
+    destroy(compiler);
+}
+
+void an_arena_caps_a_runs_strings(test::context_t *context)
+{
+    // W6: the header's arena as a call's run allocator: a run within its buffer returns, one past it traps with
+    // out_of_memory, a reset lets the next call reuse the whole buffer, and a trap's message, copied into the
+    // context's allocator, stays whole when the arena is reset and its buffer overwritten.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    program_t *program = compile_printed(compiler, _STRINGS_PROGRAM, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
+    PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
+    function_t build = find(program, text_of("build"), _signature(ONE_INT32, 1, INT32));
+    function_t broken = find(program, text_of("broken"), _signature(ONE_INT32, 1, INT32));
+    static uint64_t buffer[512]; // 4 KB
+    arena_t arena = {};
+    initialize(&arena, buffer, sizeof(buffer));
+    value_t result = {};
+    const value_t fifty[] = {_int32(50)};
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, allocator_of(&arena)) == call_status_t::returned && result.as.int32 == 140 && arena.used > 0 && arena.used <= sizeof(buffer));
+    // 5,000 pieces take some 24 KB, past the cap.
+    const value_t many[] = {_int32(5000)};
+    reset(&arena);
+    PYCO_SCRIPT_CHECK(context, arena.used == 0);
+    PYCO_SCRIPT_CHECK(context, call(machine, build, many, 1, &result, 1, allocator_of(&arena)) == call_status_t::trapped && trap(machine).kind == trap_kind_t::out_of_memory);
+    reset(&arena);
+    const value_t seven[] = {_int32(7)};
+    PYCO_SCRIPT_CHECK(context, call(machine, broken, seven, 1, &result, 1, allocator_of(&arena)) == call_status_t::trapped && trap(machine).kind == trap_kind_t::assertion_failed);
+    reset(&arena);
+    memset(buffer, 0xAB, sizeof(buffer));
+    PYCO_SCRIPT_CHECK(context, same_text(trap_message(machine), "made 7"));
+    PYCO_SCRIPT_CHECK(context, call(machine, build, fifty, 1, &result, 1, allocator_of(&arena)) == call_status_t::returned && result.as.int32 == 140);
+    destroy(machine);
+    destroy(program);
+    destroy(compiler);
+}
+
+void an_arena_keeps_the_allocator_contract(test::context_t *context)
+{
+    // The arena alone: each block aligned as asked and within the buffer, refused past it with nothing taken, the last
+    // block grown and shrunk in place, another moved with its bytes, a free giving nothing back, a reset everything,
+    // and an arena of no buffer refusing all.
+    alignas(16) static uint8_t buffer[256];
+    arena_t arena = {};
+    initialize(&arena, buffer, sizeof(buffer));
+    const allocator_t *allocator = allocator_of(&arena);
+    uint8_t *first = static_cast<uint8_t *>(allocator->allocate(allocator->user_data, 3, 1));
+    uint8_t *second = static_cast<uint8_t *>(allocator->allocate(allocator->user_data, 8, 8));
+    uint8_t *third = static_cast<uint8_t *>(allocator->allocate(allocator->user_data, 4, 16));
+    PYCO_SCRIPT_CHECK(context, first == buffer && second == buffer + 8 && third == buffer + 16 && arena.used == 20);
+    memcpy(third, "abcd", 4);
+    uint8_t *grown = static_cast<uint8_t *>(allocator->reallocate(allocator->user_data, third, 4, 100, 16));
+    PYCO_SCRIPT_CHECK(context, grown == third && arena.used == 116 && memcmp(grown, "abcd", 4) == 0);
+    uint8_t *shrunk = static_cast<uint8_t *>(allocator->reallocate(allocator->user_data, grown, 100, 10, 16));
+    PYCO_SCRIPT_CHECK(context, shrunk == third && arena.used == 26);
+    memcpy(second, "12345678", 8);
+    uint8_t *moved = static_cast<uint8_t *>(allocator->reallocate(allocator->user_data, second, 8, 16, 8));
+    PYCO_SCRIPT_CHECK(context, moved == buffer + 32 && memcmp(moved, "12345678", 8) == 0 && arena.used == 48);
+    allocator->free(allocator->user_data, moved, 16, 8);
+    PYCO_SCRIPT_CHECK(context, arena.used == 48);
+    PYCO_SCRIPT_CHECK(context, allocator->allocate(allocator->user_data, 209, 1) == nullptr && arena.used == 48);
+    PYCO_SCRIPT_CHECK(context, allocator->reallocate(allocator->user_data, moved, 16, 225, 8) == nullptr && arena.used == 48);
+    PYCO_SCRIPT_CHECK(context, allocator->allocate(allocator->user_data, 208, 1) == buffer + 48 && arena.used == 256);
+    PYCO_SCRIPT_CHECK(context, allocator->allocate(allocator->user_data, 1, 1) == nullptr);
+    reset(&arena);
+    PYCO_SCRIPT_CHECK(context, arena.used == 0 && allocator->allocate(allocator->user_data, 256, 8) == buffer);
+    arena_t none = {};
+    initialize(&none, nullptr, 64);
+    PYCO_SCRIPT_CHECK(context, allocator_of(&none)->allocate(allocator_of(&none)->user_data, 1, 1) == nullptr);
+}
+
 void a_trap_after_multibyte_characters_renders_the_diagnostics_column(test::context_t *context)
 {
     // R15: a trap on a line with two characters of two bytes before it has the column a diagnostic at its range shows,

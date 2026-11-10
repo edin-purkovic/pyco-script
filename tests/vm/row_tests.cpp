@@ -394,6 +394,8 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::string_measure:
         case format_t::string_at:
         case format_t::string_slice:
+        case format_t::string_call:
+        case format_t::trap_message:
             break;
         }
     }

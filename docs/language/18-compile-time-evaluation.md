@@ -203,9 +203,9 @@ main :: function() ([]int, []int) {
 
 ## Traps and limits
 
-- **A trap is an error.** A compile-time call or slice that traps is an error at the constant (E1802). It names the
-  trap, and a call's labels each call on the stack where it happened, so the author sees where in the function it went
-  wrong.
+- **A trap is an error.** A compile-time call or slice that traps is an error (E1802) at the call or the slice. It
+  names the trap, and a call's labels each call on the stack where it happened, so the author sees where in the
+  function it went wrong.
 
 ```pyco
 NAME :: "héllo"

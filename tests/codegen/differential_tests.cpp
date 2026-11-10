@@ -730,6 +730,13 @@ void results_run_alike_on_bytecode(test::context_t *context)
         {"must on a failed result traps", "parse_error :: enum { bad_digit(at int), empty }\n\nparse :: function(text int) int or parse_error {\n    if text < 0 {\n        fail parse_error.bad_digit(text)\n    }\n"
          "    if text == 0 {\n        fail parse_error.empty\n    }\n    return text * 2\n}\n\n"
          "split :: function(n int) (int, int) or parse_error {\n    if n < 0 {\n        fail parse_error.empty\n    }\n    return n / 10, n % 10\n}\n\n" "main :: function() int {\n    return must(parse(4)) + must(parse(0))\n}\n"},
+        // A `must`'s message (005/05 R28) made on its failing path inside a call's arguments, an `is` and a ternary,
+        // the error an enum with a payload: its text form after the message.
+        {"must's message inside a call's arguments", "e :: enum { low, high(at int32) }\n\nf :: function(a int32, b int32) int32 or e {\n    if a < b {\n        fail e.low\n    }\n    v := checked_sub(a, b) else {\n        fail e.high(a)\n    }\n    return v\n}\n\n"
+         "main :: function() (int, int) {\n    n := if f(int(0), must(f(int32(6), int32(0)), \"six\")) is .ok(_) then 1 else 2\n    return n, must(f(int32(1), int32(5)), \"one {n}\")\n}\n"},
+        {"must's message in a function of struct results", "s :: struct { a int }\ne :: enum { low, high(at int32) }\n\nf :: function(a int32, b int32) int32 or e {\n    if a < b {\n        fail e.low\n    }\n    return a - b\n}\n\n"
+         "g :: function(v uint32) (s, int16, s) {\n    return s { .a = 1 }, int16(0), (if f(int32(0), must(f(int32(6), int32(0)))) is .ok(_) then s { .a = 2 } else s { .a = int(v) })\n}\n\n"
+         "main :: function() int {\n    x, y, z := g(uint32(3))\n    return x.a + z.a + int(y)\n}\n"},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {

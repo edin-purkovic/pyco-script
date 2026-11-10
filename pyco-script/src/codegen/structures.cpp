@@ -332,6 +332,15 @@ namespace pyco_script
                         continue;
                     }
                 }
+                // An empty optional's value is all zero (plans/005-data 04 R5), which the verifier holds: its leaves,
+                // zero in the IR, are left out, its presence after them read first. A string's zero leaf is the IR's
+                // first string, not the empty one, so written it named a string where the bytes must be zero (AQ152:
+                // `??string`'s `some(none)` a constant, rejected by the verifier as codegen's fault).
+                if (structure.kind == ir::structure_kind_t::optional && ordinal == 0 && ir->leaves.data[leaf + ir::leaf_count(ir, field_type)] == 0)
+                {
+                    leaf += ir::leaf_count(ir, field_type);
+                    continue;
+                }
                 if (ir::is_structure(field_type))
                 {
                     if (!core::push(&state->record_stack, _structure_index(field_type)) || !core::push(&state->record_stack, static_cast<uint32_t>(at)) || !core::push(&state->record_stack, 0u))

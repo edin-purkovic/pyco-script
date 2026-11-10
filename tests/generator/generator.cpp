@@ -123,7 +123,8 @@ namespace pyco_script
                                                        "optional values", "nested optionals", "fallbacks", "optional steps", "mutable optional steps", "musts", "optional comparisons",
                                                        "if bindings", "guards", "optional locals", "try functions", "try calls", "result functions", "result values",
                                                        "result bindings", "string locals", "string joins", "string appends", "string slices", "string reads",
-                                                       "string comparisons", "string loops", "string matches", "string interpolations", "string methods"};
+                                                       "string comparisons", "string loops", "string matches", "string interpolations", "string methods",
+                                                       "counted constants"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -264,6 +265,7 @@ namespace pyco_script
             uint32_t conditional;     // a twin's: the branches and second operands of logic enclosing what is written
             bool twin_planted;        // a twin's: its one planted trap is written
             uint32_t try_number;      // the root's function returning `?T` by `try`, with FEATURE_OPTIONALS, or 0
+            uint32_t counted_number;  // the root's function over constants holding an empty `?string` (AQ152), or 0
             type_t try_type;          // its `T`, an integer type, and its two parameters'
             uint32_t result_number;   // the root's function returning `T or E`, with FEATURE_RESULTS, or 0
             uint32_t pair_number;     // its function returning `(T, T) or E` by `try` on it
@@ -2035,6 +2037,17 @@ namespace pyco_script
                 _count(state, construct_t::optional_value);
                 _count(state, construct_t::fallback);
                 _count(state, construct_t::enum_conversion);
+            }
+            else if (pick == 6 && state->counted_number != 0 && state->module == 0 && ir::same(type, ir::TYPE_INT32) && _below(state, 2) == 0)
+            {
+                // AQ152's constants, read through their function's int.
+                _write(state, "f_");
+                _write_unsigned(state, state->counted_number);
+                _write(state, "(");
+                PYCO_SCRIPT_UNUSED(_expression(state, type, depth - 1));
+                _write(state, ")");
+                varying = true;
+                _count(state, construct_t::counted_constant);
             }
             else if (pick == 6 && state->try_number != 0 && state->module == 0 && ir::same(type, state->try_type))
             {
@@ -4315,6 +4328,49 @@ namespace pyco_script
             _write(state, "\n");
         }
 
+        // The root's constants holding an empty optional of a counted type (AQ152), each as built and optimized: a
+        // struct with a `?string` field, as a module constant and a local, empty one time in two; `some(none)` of a
+        // `??string` returned; and, with FEATURE_ENUMS, an enum's payload of a `?string`. A function folds them into
+        // an `int` of their lengths and counts, so each is read where a run can tell: `f_N(v)`.
+        static void _write_counted_function(_state_t *state)
+        {
+            uint32_t number = _name(state);
+            state->counted_number = number;
+            bool enums = _has(state, FEATURE_ENUMS);
+            const char *name = _below(state, 2) == 0 ? "?string{}" : "\"ab\"";
+            char line[256];
+            snprintf(line, sizeof(line), "w_%u :: struct { name ?string, count int }\nW_%u :: w_%u { .name = %s, .count = 3 }\n", number, number, number, name);
+            _write(state, line);
+            snprintf(line, sizeof(line), "g_%u :: function() ??string {\n    return ?string{}\n}\n", number);
+            _write(state, line);
+            if (enums)
+            {
+                snprintf(line, sizeof(line), "u_%u :: enum { empty, named(name ?string) }\n", number);
+                _write(state, line);
+            }
+            snprintf(line, sizeof(line), "\nf_%u :: function(v_%u int) int {\n    v_%ua := W_%u\n    v_%ub := w_%u { .name = ?string{}, .count = 4 }\n", number, number, number, number, number, number);
+            _write(state, line);
+            snprintf(line, sizeof(line), "    v_%uc := (g_%u() ?? ?string{}) ?? \"pq\"\n", number, number);
+            _write(state, line);
+            if (enums)
+            {
+                snprintf(line, sizeof(line), "    v_%ud := if v_%u > 0 then u_%u.named(?string{}) else u_%u.empty\n", number, number, number, number);
+                _write(state, line);
+                snprintf(line, sizeof(line), "    v_%ue := match v_%ud {\n        .named(n) => (n ?? \"abcd\").length()\n        .empty => 1\n    }\n", number, number);
+                _write(state, line);
+            }
+            snprintf(line, sizeof(line), "    return v_%ua.count + v_%ub.count + (v_%ua.name ?? \"xyz\").length() + (v_%ub.name ?? \"x\").length() + v_%uc.length()", number, number, number, number, number);
+            _write(state, line);
+            if (enums)
+            {
+                snprintf(line, sizeof(line), " + v_%ue", number);
+                _write(state, line);
+            }
+            _write(state, "\n}\n\n");
+            _count(state, construct_t::counted_constant);
+            _count(state, construct_t::function);
+        }
+
         // The root's function returning `?T` by `try` (005/04 R10): `none` passed up from a `checked_*` that overflows,
         // through a deferred block one time in two, its result a `checked_*` too.
         static void _write_try_function(_state_t *state)
@@ -4481,6 +4537,10 @@ namespace pyco_script
             if (_has(state, FEATURE_OPTIONALS))
             {
                 _write_try_function(state);
+            }
+            if (_has(state, FEATURE_OPTIONALS) && _has(state, FEATURE_STRINGS) && _has(state, FEATURE_STRUCTS))
+            {
+                _write_counted_function(state);
             }
             if (_has(state, FEATURE_RESULTS))
             {
@@ -4805,6 +4865,7 @@ namespace pyco_script
                               .conditional = 0,
                               .twin_planted = false,
                               .try_number = 0,
+                              .counted_number = 0,
                               .try_type = {},
                               .result_number = 0,
                               .pair_number = 0,

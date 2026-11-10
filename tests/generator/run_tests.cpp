@@ -26,6 +26,7 @@ static const test::case_t CASES[] = {
     {"a_twins_entry_replays_as_a_side_pair", a_twins_entry_replays_as_a_side_pair},
     {"a_corpus_file_holds_every_file_of_its_program", a_corpus_file_holds_every_file_of_its_program},
     {"the_oracle_reports_each_fault", the_oracle_reports_each_fault},
+    {"a_refused_message_copy_ends_as_its_trap", a_refused_message_copy_ends_as_its_trap},
 };
 
 int main(int argument_count, char **arguments)

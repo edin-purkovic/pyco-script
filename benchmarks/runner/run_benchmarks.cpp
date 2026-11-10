@@ -652,6 +652,8 @@ void mandelbrot_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[7]);
 }
 
+void against_compares_every_benchmark_it_measured(test::context_t *context);
+
 static const test::case_t CASES[] = {
     {"fib_is_benchmarked", fib_is_benchmarked, false},
     {"fib_iterative_is_benchmarked", fib_iterative_is_benchmarked, false},
@@ -663,10 +665,11 @@ static const test::case_t CASES[] = {
     {"mandelbrot_is_benchmarked", mandelbrot_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},
+    {"against_compares_every_benchmark_it_measured", against_compares_every_benchmark_it_measured, false},
 };
 // Counted by sizeof: PYCO_SCRIPT_COUNT_OF is the library's, from an internal header, which this host does not include.
 constexpr uint32_t CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]);
-static_assert(CASE_COUNT == sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 2, "a case for each benchmark, the boundary's and the self-test");
+static_assert(CASE_COUNT == sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0]) + 3, "a case for each benchmark, the boundary's and the two self-tests");
 
 // R4: the machine's load waited on before timing, as the reversion table's second pass waits, 5 minutes at most:
 // under 3 for a minute, on a machine of 14 cores where this run holds one. Printed either way.
@@ -708,36 +711,40 @@ static const char *const _COMPILER = "gcc " __VERSION__;
 // How much Pyco Script's time may grow against the recorded table before `--against` warns (AQ137).
 constexpr double _AGAINST_WARNING = 0.10;
 
-// R8: this run's table beside a recorded one, `--against=<file>` (benchmarks/m3-baseline.txt, the runner's own
+// What `--against` found: the benchmarks compared, of those measured, the warnings, and whether the recorded file's
+// machine and compiler are this run's, without which the figures don't compare.
+struct _comparison_t
+{
+    uint32_t compared;
+    uint32_t warnings;
+    bool comparable;
+};
+
+// R8: this run's table beside a recorded one, `--against=<file>` (benchmarks/005-05-baseline.txt, the runner's own
 // output): each benchmark's Pyco Script optimized and C++ times then and now, the least and the median, since a least
 // alone can mislead where a run spreads (fib_iterative on computed goto, plan 11's audit; AQ47). The recorded header's
-// machine and compiler are compared first, and a difference said, since the figures then don't compare.
-static void _compare_against(const char *path)
+// machine and compiler are compared first, and a difference said, since the figures then don't compare. A benchmark
+// measured now whose line the file lacks, or holds unreadably, is a warning of its own (AQ151): a guard that compares
+// nothing must not read as one that passed.
+static _comparison_t _compare_file(FILE *file, const char *path, const _measured_t *measured, uint32_t measured_count, const char *machine, const char *compiler)
 {
-    FILE *file = fopen(path, "rb");
-    if (!file)
-    {
-        printf("pyco-script-benchmark-tests: --against: %s can't be opened\n", path);
-        return;
-    }
-    char machine[256];
-    _machine_of(machine, sizeof(machine));
     char line[4096];
+    _comparison_t comparison = {.compared = 0, .warnings = 0, .comparable = false};
     bool same_machine = false;
     bool same_compiler = false;
-    uint32_t warnings = 0;
+    bool found[sizeof(_measured) / sizeof(_measured[0])] = {};
     while (fgets(line, sizeof(line), file))
     {
         if (strstr(line, "pyco-script-benchmark-tests: --benchmark on "))
         {
             same_machine = strstr(line, machine) != nullptr;
-            same_compiler = strstr(line, _COMPILER) != nullptr;
+            same_compiler = strstr(line, compiler) != nullptr;
             continue;
         }
-        for (uint32_t index = 0; index < _measured_count; index++)
+        for (uint32_t index = 0; index < measured_count; index++)
         {
             char start[64];
-            snprintf(start, sizeof(start), "pyco-script-benchmark-tests: %s(", _measured[index].name);
+            snprintf(start, sizeof(start), "pyco-script-benchmark-tests: %s(", measured[index].name);
             const char *plain = strstr(line, " C++ ");
             const char *pyco = strstr(line, " Pyco Script optimized ");
             if (strncmp(line, start, strlen(start)) != 0 || !plain || !pyco)
@@ -750,29 +757,106 @@ static void _compare_against(const char *path)
             double plain_median_then = after && *after == '/' ? strtod(after + 1, nullptr) * 1e6 : 0;
             double pyco_then = strtod(pyco + strlen(" Pyco Script optimized "), &after) * 1e6;
             double pyco_median_then = after && *after == '/' ? strtod(after + 1, nullptr) * 1e6 : 0;
-            const _measured_t &now = _measured[index];
+            if (!(pyco_then > 0) || found[index])
+            {
+                continue;
+            }
+            found[index] = true;
+            comparison.compared++;
+            const _measured_t &now = measured[index];
             printf("pyco-script-benchmark-tests: against %s: %s Pyco Script optimized least %.2f ms then, %.2f now (%+.1f%%), median %.2f then, %.2f now (%+.1f%%); C++ least %.2f then, %.2f now, median %.2f then, %.2f now\n", path, now.name, pyco_then / 1e6,
                    now.pyco / 1e6, (now.pyco / pyco_then - 1) * 100, pyco_median_then / 1e6, now.pyco_median / 1e6, pyco_median_then > 0 ? (now.pyco_median / pyco_median_then - 1) * 100 : 0.0, plain_then / 1e6, now.plain / 1e6, plain_median_then / 1e6,
                    now.plain_median / 1e6);
             // AQ137's guard: Pyco Script's least time, now against then, on the same machine and compiler; printed,
             // never failing on a time (D3, V10). Not over C++'s, whose own spread (5-7% between quiet runs, 10:34 on
             // 2026-11-10) would add to Pyco Script's.
-            double grown = pyco_then > 0 ? now.pyco / pyco_then : 0;
+            double grown = now.pyco / pyco_then;
             if (same_machine && same_compiler && grown > 1 + _AGAINST_WARNING)
             {
-                warnings++;
+                comparison.warnings++;
                 printf("pyco-script-benchmark-tests: against %s: WARNING: %s's Pyco Script optimized time grew %.1f%%, past %.0f%%\n", path, now.name, (grown - 1) * 100, _AGAINST_WARNING * 100);
             }
         }
     }
-    fclose(file);
-    if (!same_machine || !same_compiler)
+    for (uint32_t index = 0; index < measured_count; index++)
+    {
+        if (!found[index])
+        {
+            comparison.warnings++;
+            printf("pyco-script-benchmark-tests: against %s: WARNING: %s was measured, and the recorded file holds no line of it to compare\n", path, measured[index].name);
+        }
+    }
+    comparison.comparable = same_machine && same_compiler;
+    if (!comparison.comparable)
     {
         printf("pyco-script-benchmark-tests: against %s: the recorded %s differs from this one's, so the figures don't compare\n", path, !same_machine ? "machine" : "compiler");
     }
-    else
+    printf("pyco-script-benchmark-tests: against %s: %u of %u benchmarks compared, %u warnings\n", path, comparison.compared, measured_count, comparison.warnings);
+    return comparison;
+}
+
+static void _compare_against(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
     {
-        printf("pyco-script-benchmark-tests: against %s: %u warnings\n", path, warnings);
+        printf("pyco-script-benchmark-tests: --against: %s can't be opened\n", path);
+        return;
+    }
+    char machine[256];
+    _machine_of(machine, sizeof(machine));
+    _compare_file(file, path, _measured, _measured_count, machine, _COMPILER);
+    fclose(file);
+}
+
+// AQ151: `--against` on a recorded file, written here, beside a measured table given, so it needs no clock. A benchmark
+// the file lacks, or holds without a readable time, is a warning and is not compared; a time grown past the bound is a
+// warning; a machine not this one's compares nothing as comparable.
+void against_compares_every_benchmark_it_measured(test::context_t *context)
+{
+    const _measured_t measured[3] = {
+        {.name = "fib", .plain = 1e7, .pyco = 1.5e8, .plain_median = 1e7, .pyco_median = 1.5e8, .timed = true},
+        {.name = "tak", .plain = 1e7, .pyco = 3.5e8, .plain_median = 1e7, .pyco_median = 3.5e8, .timed = true},
+        {.name = "loops", .plain = 1e7, .pyco = 9e7, .plain_median = 1e7, .pyco_median = 9e7, .timed = true},
+    };
+    const char *header = "pyco-script-benchmark-tests: --benchmark on the machine, clang 1; the Release build\n";
+    const char *fib = "pyco-script-benchmark-tests: fib(35): C++ 10.00/10.00 ms (processor 10.00) Pyco Script optimized 150.00/150.00 ms (processor 150.00); result 1\n";
+    const char *tak = "pyco-script-benchmark-tests: tak(18, 12, 6): C++ 10.00/10.00 ms (processor 10.00) Pyco Script optimized 300.00/300.00 ms (processor 300.00); result 1\n";
+    const char *unreadable = "pyco-script-benchmark-tests: loops(1): C++ 10.00/10.00 ms Pyco Script optimized ?/? ms; result 1\n";
+    struct trial_t
+    {
+        const char *lines[4];
+        const char *machine;
+        uint32_t compared;
+        uint32_t warnings;
+        bool comparable;
+    };
+    // tak grew 300 to 350 ms, past 10%; loops is missing, then unreadable.
+    const trial_t trials[] = {
+        {{header, fib, tak, nullptr}, "the machine", 2, 2, true},
+        {{header, fib, tak, unreadable}, "the machine", 2, 2, true},
+        {{header, fib, nullptr, nullptr}, "the machine", 1, 2, true},
+        {{header, nullptr, nullptr, nullptr}, "the machine", 0, 3, true},
+        {{header, fib, tak, nullptr}, "another machine", 2, 1, false},
+    };
+    for (uint32_t index = 0; index < sizeof(trials) / sizeof(trials[0]); index++)
+    {
+        FILE *file = tmpfile();
+        PYCO_SCRIPT_CHECK(context, file != nullptr);
+        if (file == nullptr)
+        {
+            return;
+        }
+        for (uint32_t line = 0; line < 4 && trials[index].lines[line] != nullptr; line++)
+        {
+            fputs(trials[index].lines[line], file);
+        }
+        rewind(file);
+        _comparison_t comparison = _compare_file(file, "the recorded file", measured, 3, trials[index].machine, "clang 1");
+        fclose(file);
+        PYCO_SCRIPT_CHECK_EQUAL(context, comparison.compared, trials[index].compared);
+        PYCO_SCRIPT_CHECK_EQUAL(context, comparison.warnings, trials[index].warnings);
+        PYCO_SCRIPT_CHECK(context, comparison.comparable == trials[index].comparable);
     }
 }
 

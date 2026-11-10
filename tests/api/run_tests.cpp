@@ -36,6 +36,7 @@ static const test::case_t CASES[] = {
     {"limits_change_between_entries", limits_change_between_entries},
     {"a_refusal_anywhere_in_the_api_ends_clean", a_refusal_anywhere_in_the_api_ends_clean},
     {"a_refusal_anywhere_in_a_failing_compile_ends_clean", a_refusal_anywhere_in_a_failing_compile_ends_clean},
+    {"a_refusal_anywhere_in_the_checker_ends_clean", a_refusal_anywhere_in_the_checker_ends_clean},
     {"a_refused_listing_ends_the_compile_refused_whatever_the_host_answers", a_refused_listing_ends_the_compile_refused_whatever_the_host_answers},
     {"api_operations_fuzzed", api_operations_fuzzed},
     {"a_call_into_a_mutant_is_judged_as_it_runs", a_call_into_a_mutant_is_judged_as_it_runs},

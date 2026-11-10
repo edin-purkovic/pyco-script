@@ -7,6 +7,8 @@
 
 #include <pyco-script/pyco_script.h>
 
+#include <string.h>
+
 namespace
 {
     // The input's files as a host's source: each listed in the directory its path names.
@@ -52,6 +54,11 @@ namespace
         bool context;
         pyco_script::call_status_t status;
         pyco_script::trap_kind_t trap;
+        uint32_t trap_offset;  // the trap's place, its innermost frame's offset in its function's code
+        uint32_t trap_function_length; // and its function's name, compared by its bytes
+        char trap_function[64];
+        uint32_t message_length; // the trap's message, kept when it had one, and whether its copy was refused (R28)
+        bool message_lost;
         uint64_t compiled_at; // the allocations made when the compile returned, and when the context was made
         uint64_t context_at;
         pyco_script::value_t results[pyco_script::differential::HOSTED_RESULTS_MOST];
@@ -88,6 +95,18 @@ namespace
             pyco_script::function_t main = pyco_script::find(compiled, {.data = "main", .length = 4}, {.parameters = nullptr, .parameter_count = 0, .results = results, .result_count = input->result_count});
             hosted.status = pyco_script::call(context, main, nullptr, 0, hosted.results, input->result_count);
             hosted.trap = hosted.status == pyco_script::call_status_t::trapped ? pyco_script::trap(context).kind : pyco_script::trap_kind_t{};
+            if (hosted.status == pyco_script::call_status_t::trapped)
+            {
+                pyco_script::trap_t trap = pyco_script::trap(context);
+                hosted.trap_offset = trap.offset;
+                hosted.trap_function_length = trap.function.length < sizeof(hosted.trap_function) ? static_cast<uint32_t>(trap.function.length) : static_cast<uint32_t>(sizeof(hosted.trap_function));
+                if (hosted.trap_function_length > 0)
+                {
+                    memcpy(hosted.trap_function, trap.function.data, hosted.trap_function_length);
+                }
+                hosted.message_length = static_cast<uint32_t>(pyco_script::trap_message(context).length);
+                hosted.message_lost = pyco_script::trap_message_lost(context);
+            }
         }
         pyco_script::destroy(context);
         pyco_script::destroy(compiled);
@@ -131,10 +150,18 @@ bool pyco_script::differential::refuses_cleanly(const allocator_t *allocator, co
     // A refusal ends one way: no compiler, the compile `refused`, no context, or the call trapped with out_of_memory;
     // nothing else, so a refusal ignored where it did not matter to this input is still found.
     bool ran_out = refused.status == pyco_script::call_status_t::trapped && refused.trap == pyco_script::trap_kind_t::out_of_memory;
+    // Or the unrefused run's own trap, at its own place, its message lost (R28, AQ156): the refusal fell on the copy of
+    // the message into the context's allocator, which the trap survives. Only where the unrefused run's trap carried
+    // a message, so a lost flag anywhere else, or a lost message with another trap, is still found.
+    bool same_trap = whole.status == pyco_script::call_status_t::trapped && refused.status == pyco_script::call_status_t::trapped && refused.trap == whole.trap &&
+                     refused.trap_offset == whole.trap_offset && refused.trap_function_length == whole.trap_function_length &&
+                     memcmp(refused.trap_function, whole.trap_function, whole.trap_function_length) == 0;
+    bool message_lost = same_trap && whole.message_length > 0 && !whole.message_lost && refused.message_length == 0 && refused.message_lost;
     report->ended = !refused.compiler                                      ? "no compiler"
                     : refused.compiled == pyco_script::compiled_t::refused ? "the compile refused"
                     : refused.program && !refused.context && input->calls  ? "no context"
                     : ran_out                                              ? "out_of_memory"
+                    : message_lost                                         ? "the trap's message lost"
                                                                            : nullptr;
     if (!clean)
     {

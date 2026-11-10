@@ -888,6 +888,13 @@ namespace pyco_script
                 }
                 if (row.kind == bytecode::record_kind_t::optional)
                 {
+                    // An empty optional's value is zero and holds no string; its zero word, translated, would be the
+                    // program's first string (AQ152).
+                    if (bytes[base + _presence_of(machine, held)] == 0)
+                    {
+                        machine->walk_count -= 2;
+                        continue;
+                    }
                     top = uint64_t(row.fields.data[0] - bytecode::RECORD_BASE) << 32;
                     continue;
                 }

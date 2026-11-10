@@ -1605,6 +1605,12 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             type_t type = is_optional(types, result.type) ? result.type : _optional_type(checker, result.type);
+            // A refused interning makes no optional, which a fold below would read as one (AQ154: `none`'s value made
+            // of an error type asserted, the generator's refused pass on a constant's `?.`). The refusal is reported.
+            if (same(type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
             value_t folded = {0};
             if (known && !present)
             {

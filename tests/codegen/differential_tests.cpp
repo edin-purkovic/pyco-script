@@ -658,6 +658,13 @@ void optionals_run_alike_on_bytecode(test::context_t *context)
          "main :: function() (?shape, ?shape, int, int, int, holder, ?later, later) {\n    n := 5\n    p := ?shape{}\n    p = shape.a(n)\n"
          "    return none, NOTHING, take(p), take(none), take(shape.b), holder{}, ?later{}, later{}\n}\n"},
         {"must on an empty optional traps", "main :: function() int {\n    full := ?int{}\n    full = 4\n    empty := ?int{}\n    return must(full) + must(empty)\n}\n"},
+        // AQ152: an empty optional of a string inside a constant, its value all zero, never the program's first
+        // string's word: `some(none)` of `??string` as built (the checker's long fuzz, seed 3257899700, 10's example
+        // mutated), a struct's empty `?string` field, and an empty `?string` in a present optional of a struct.
+        {"an empty optional string inside a constant",
+         "named :: struct { name ?string }\npair :: struct { first ?string, second int }\n\n"
+         "main :: function() (?string, ??string, named, named, ?pair, string) {\n    found := ?string{}\n    found = \"hello\"\n"
+         "    return found, ?string{}, named { .name = \"ana\" }, named { .name = ?string{} }, pair { .first = ?string{}, .second = 2 }, found ?? \"\"\n}\n"},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {

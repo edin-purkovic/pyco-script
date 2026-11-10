@@ -748,3 +748,72 @@ void a_refusal_anywhere_in_a_failing_compile_ends_clean(test::context_t *context
     }
     printf("the API's refusal sweep of failing compiles: %llu allocations refused in turn\n", static_cast<unsigned long long>(swept));
 }
+
+// Each allocation of `text`'s compile refused in turn: each refusal ends `refused` (or with no compiler), and past the
+// last the compile is whole; nothing leaked. The count of allocations refused is added to `swept`.
+static bool _compile_refused_in_turn(test::context_t *context, const char *text, uint64_t *swept)
+{
+    bool clean = true;
+    for (uint64_t refused = 1; refused < 1000000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+        compiler_t *compiler = create_compiler({.allocator = core::allocator_of(&tracking)});
+        program_t *program = nullptr;
+        compiled_t compiled = compiler ? compile_text(compiler, text_of(text), {}, &program) : compiled_t::none;
+        bool reached = refused <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        clean = reached ? !compiler || compiled == compiled_t::refused : compiled == compiled_t::compiled;
+        if (!clean)
+        {
+            printf("refusing allocation %llu of this compile: compiled %u\n%s\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(compiled), text);
+        }
+        destroy(program);
+        destroy(compiler);
+        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        core::destroy(&tracking);
+        *swept += 1;
+        if (!reached)
+        {
+            break;
+        }
+    }
+    return clean;
+}
+
+void a_refusal_anywhere_in_the_checker_ends_clean(test::context_t *context)
+{
+    // AQ154, found by the generator's refused pass: `?.` on a constant known empty folds to `none` of the optional it
+    // interns, and a refused interning was folded as if it were one (an assert on sanitize). The IR suite's sweep
+    // refuses only below a checked model, and the fuzzes draw one refusal an input, so 05-2's checker paths are swept
+    // here whole, each allocation of the compile refused in turn: a constant's `?.` known empty and known full, on a
+    // string's methods and a struct's field, chained, beside an interpolation, the methods and the messages. Each
+    // refusal ends `refused` (or with no compiler), and past the last the compile is whole; nothing leaked.
+    //
+    // The type table grows by doubling, so interning allocates only where it grows: a refusal reaches an interning
+    // only when the table's growth falls on it. The `?.` program is swept again after 0 to 15 struct declarations, so
+    // the growth point moves across each of its internings (05's Verification: each half's paths after 0 to 15
+    // selections), every allocation of every one refused in turn.
+    static const char PATHS[] = "point :: struct { x int, name ?string }\nNOTHING :: ?string{}\nWORD :: ?string{} ?? \"ab c\"\nNONE :: ?point{}\n\n"
+                                "main :: function() int {\n    total := (NOTHING?.length() ?? 7) + (NOTHING?.find(\"a\") ?? 3) + (NOTHING?.trim()?.length() ?? 2)\n"
+                                "    total += (NONE?.x ?? 1) + (NONE?.name?.length() ?? 5)\n    full := ?string{}\n    full = WORD\n"
+                                "    total += (full?.find(\"c\") ?? 0) + (if NOTHING?.contains(\"a\") ?? false then 1 else 0)\n    return total\n}\n";
+    static const char MESSAGES[] = "problem :: enum { negative }\n\ncheck :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.negative\n    }\n    return n\n}\n\n"
+                                   "main :: function() int {\n    word := \" ab c \"\n    text := \"{word}:{2.5:.2}:{check(2)}\"\n    assert(text.length() > 0, \"made {text.length()} bytes\")\n"
+                                   "    total := must(check(1), \"checked\") + (text.find(\"ab\") ?? -1)\n    return total + word.trim().length()\n}\n";
+    uint64_t swept = 0;
+    bool clean = _compile_refused_in_turn(context, MESSAGES, &swept);
+    char text[sizeof(PATHS) + 16 * 32] = {};
+    for (uint32_t fillers = 0; fillers < 16 && clean; fillers++)
+    {
+        uint32_t length = 0;
+        for (uint32_t filler = 0; filler < fillers; filler++)
+        {
+            length += static_cast<uint32_t>(snprintf(text + length, sizeof(text) - length, "f%u :: struct { x int }\n", filler));
+        }
+        snprintf(text + length, sizeof(text) - length, "%s", PATHS);
+        clean = _compile_refused_in_turn(context, text, &swept);
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, swept > 1000);
+    printf("the API's refusal sweep of the checker's paths: %llu allocations refused in turn\n", static_cast<unsigned long long>(swept));
+}

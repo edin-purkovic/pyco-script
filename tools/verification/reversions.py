@@ -803,10 +803,24 @@ def prepare(tree, debug=True):
     run(["cmake", "--preset", "debug"])
     return build()
 
-def base(growth):
-    shown = " | ".join(suite(name, growth=growth) for name in ("runner", "core", "source", "diagnostics", "syntax", "semantic", "ir", "bytecode", "codegen", "spec", "vm", "api", "generator", "benchmark", "fuzzer"))
-    # ctest's entries too, so a ctest row's catch is its edit's.
-    return shown + " | " + ctest(".")
+SUITES = ("runner", "core", "source", "diagnostics", "syntax", "semantic", "ir", "bytecode", "codegen", "spec", "vm", "api", "generator", "benchmark", "fuzzer")
+
+# The base: every suite, or those named (pass 2's, its rows' alone, AQ149), and ctest's entries unless left out, so a
+# ctest row's catch is its edit's.
+def base(growth, names=SUITES, with_ctest=True):
+    shown = " | ".join(suite(name, growth=growth) for name in SUITES if name in names)
+    return shown + (" | " + ctest(".") if with_ctest else "")
+
+# Whether a suite has a growth case, by its own listing: `--list` and `--list --without-growth` differ only by its
+# growth cases (AQ149). A listing that fails counts as having one, so pass 2 runs the row: it errs toward a run.
+def has_growth(name, preset="debug"):
+    binary = os.path.join(work, f"build/{preset}/bin/pyco-script-{name}-tests")
+    def listed(*extra):
+        command = ["perl", "-e", "alarm shift; exec @ARGV", "60", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 4", "-k", "quit", "--", binary, "--list", *extra]
+        output = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env=carry.ENVIRONMENT).stdout
+        return [line for line in output.split("\n") if re.match(r"^[a-z][a-z0-9_]*$", line)]
+    full = listed()
+    return not full or len(full) != len(listed("--without-growth"))
 
 ROWS_FILE = os.path.join(HERE, "rows", "rows_005_05_2.py")
 FUZZ_ITERATIONS = 50000
@@ -1182,6 +1196,9 @@ def main():
     # Each phase's claims start empty (a resumed table keeps pass 1's, whose workers do not run again).
     for phase in ("fuzz", "generator") if resume else ("pass1", "fuzz", "generator"):
         shutil.rmtree(_claims(phase), ignore_errors=True)
+    # Pass 1's size, which verify.sh reads to decide whether a second worker is worth its base build (AQ148 (b)).
+    if not resume:
+        say(f"pass 1 begins: {len(_row_keys(lambda entry: entry['preset'] == 'debug' and in_passes(entry)))} rows")
     workers = []
     for k in range(0 if resume else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"worker:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
@@ -1293,15 +1310,26 @@ def main():
     snapshot("debug")
     define_rows()
     second = []
+    # AQ149: a row pass 1 ran and missed reruns in pass 2 only when its suite has a growth case; otherwise pass 2 would
+    # run the same cases on the same code, seed and arguments, and pass 1's result carries by the code rule.
+    growing = {}
     for entry in (entry for entry in ROWS if entry["preset"] == "debug" and in_passes(entry)):
         result = first.get(entry["key"])
         shown_first = result is not None and not result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "NOT RUN"))
-        if entry["key"] in COST or (shown_first and not caught(result)):
+        if entry["key"] in COST:
             second.append(entry)
+        elif shown_first and not caught(result):
+            if entry["suite"] not in growing and not failed:
+                growing[entry["suite"]] = has_growth(entry["suite"])
+            if growing.get(entry["suite"], True):
+                second.append(entry)
+            else:
+                say(f"ROW {entry['name']} (pass 2): carried from pass 1, since the {entry['suite']} suite has no growth case (AQ149)")
     if second and not failed:
         loaded = load_shown()
-        shown = base(growth=True)
-        say(f"pass 2 base build: passed; base suites: {shown}{loaded}")
+        names = sorted({entry["suite"] for entry in second})
+        shown = base(growth=True, names=names, with_ctest=any(entry.get("ctest") for entry in second))
+        say(f"pass 2 base build: passed; base suites, its rows' alone ({', '.join(names)}): {shown}{loaded}")
     else:
         shown = ""
         say(f"pass 2 base build: {failed or 'passed'}; " + ("base suites not run: pass 2 has no row" if not second else "base suites not run"))

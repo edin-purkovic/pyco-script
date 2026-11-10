@@ -192,7 +192,7 @@ struct _census_t
     uint64_t trapped[generator::TRAP_KINDS]; // by the O0 run's trap, none its returns
     uint32_t pressure_limited;
     uint32_t pressure_values[3]; // the pressure functions keeping 1 to 128 values live, 129 to 254, and more (AQ25)
-    uint32_t refusals[4];        // R7: no compiler, the compile refused, no context, out_of_memory
+    uint32_t refusals[5];        // R7: no compiler, the compile refused, no context, out_of_memory, a trap's message lost (AQ156)
     uint32_t most_live;
     uint32_t frame_most;
     double bound_most[3]; // the most of codegen's bound a frame, a code and a block took (005/05 AQ136)
@@ -295,7 +295,7 @@ static void _print_census(const char *program_name, const _census_t *census)
            static_cast<unsigned long long>(census->runs), static_cast<unsigned long long>(census->slowest), static_cast<unsigned long long>(census->steps_most), census->most_live, census->frame_most, census->pressure_limited);
     printf("%s: the generator's census, the pressure functions by the values they keep live: 1 to 128 %u, 129 to 254 %u, past 254 %u\n", program_name, census->pressure_values[0], census->pressure_values[1], census->pressure_values[2]);
     printf("%s: the generator's census, the most of codegen's bounds taken (AQ136): registers %.3f, words %.3f, bytes %.3f\n", program_name, census->bound_most[0], census->bound_most[1], census->bound_most[2]);
-    printf("%s: the generator's census, the refusals (one each, R7): no compiler %u, the compile refused %u, no context %u, out_of_memory %u\n", program_name, census->refusals[0], census->refusals[1], census->refusals[2], census->refusals[3]);
+    printf("%s: the generator's census, the refusals (one each, R7): no compiler %u, the compile refused %u, no context %u, out_of_memory %u, a trap's message lost %u\n", program_name, census->refusals[0], census->refusals[1], census->refusals[2], census->refusals[3], census->refusals[4]);
     printf("%s: the generator's census, the O0 runs:", program_name);
     for (uint32_t index = 0; index < generator::TRAP_KINDS; index++)
     {
@@ -451,7 +451,7 @@ void generated_programs_run_alike(test::context_t *context)
             test::fail_at(context, __FILE__, __LINE__, "a refused run that ends as a refusal, nothing leaked");
             sound = false;
         }
-        static const char *const ENDINGS[] = {"no compiler", "the compile refused", "no context", "out_of_memory"};
+        static const char *const ENDINGS[] = {"no compiler", "the compile refused", "no context", "out_of_memory", "the trap's message lost"};
         for (uint32_t ending = 0; ending < PYCO_SCRIPT_COUNT_OF(ENDINGS) && refusal.ended != nullptr; ending++)
         {
             census.refusals[ending] += strcmp(refusal.ended, ENDINGS[ending]) == 0 ? 1 : 0;
@@ -1144,4 +1144,31 @@ void the_oracle_reports_each_fault(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("pair[T] :: struct {\n    first T\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
     PYCO_SCRIPT_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
     generator::destroy(&beyond);
+}
+
+// AQ156: a run whose allocation is refused ends as a refusal, or, where the refused allocation was the copy of a trap's
+// message into the context's allocator (R28), as the unrefused run's own trap with its message lost; nothing leaked
+// either way. Every allocation of the call is refused in turn, on a call that traps with a message.
+void a_refused_message_copy_ends_as_its_trap(test::context_t *context)
+{
+    static const char TEXT[] = "main :: function() int {\n    health := 5\n    health -= 10\n    assert(health > 0, \"health must stay positive, is {health}\")\n    return health\n}\n";
+    const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = {.data = TEXT, .length = sizeof(TEXT) - 1}};
+    differential::hosted_input_t hosted = {.files = {.data = &file, .count = 1}, .calls = true, .results = {ir::TYPE_INT32}, .result_count = 1};
+    bool clean = true;
+    uint32_t lost = 0;
+    uint32_t ran_out = 0;
+    // Draws of 2 mod 3 refuse an allocation of the call, the k-th of its allocations for a draw of 2 + 3k.
+    for (uint64_t k = 0; k < 64 && clean; k++)
+    {
+        differential::refusal_report_t refusal = {};
+        clean = differential::refuses_cleanly(context->allocator, &hosted, 2 + 3 * k, &refusal);
+        if (!clean)
+        {
+            printf("allocation %llu of %llu refused: %s (compiled %u, called %u)\n", static_cast<unsigned long long>(refusal.refused_at), static_cast<unsigned long long>(refusal.allocations), refusal.ended, refusal.compiled, refusal.status);
+        }
+        lost += clean && strcmp(refusal.ended, "the trap's message lost") == 0 ? 1 : 0;
+        ran_out += clean && strcmp(refusal.ended, "out_of_memory") == 0 ? 1 : 0;
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, lost > 0 && ran_out > 0);
 }

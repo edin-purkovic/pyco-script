@@ -653,7 +653,7 @@ namespace pyco_script
         };
 
         // Each string a record at `base` holds, counted as `counting` says (R4): its counted fields walked as `==`
-        // walks a record, an optional's value whether present or not, since an empty one's is zero, and an enum's
+        // walks a record, an optional's value only when present, since an empty one's is zero, and an enum's
         // case's payload by its tag, on a walk stack of its own, one entry a nesting level, which RECORD_DEPTH_MAXIMUM
         // bounds (R21), so never allocated.
         static void _count_record(const context_t *context, uint32_t record, uint8_t *base, _counting_t counting)
@@ -692,6 +692,13 @@ namespace pyco_script
                 }
                 if (row.kind == bytecode::record_kind_t::optional)
                 {
+                    // An empty optional's value is zero and holds no string (04 R5); its word would translate to the
+                    // program's first string, not to the empty one (AQ152).
+                    if (base[top.offset + bytecode::presence_offset(verified, top.record)] == 0)
+                    {
+                        depth--;
+                        continue;
+                    }
                     top = {.record = row.fields.data[0] - bytecode::RECORD_BASE, .field = 0, .offset = top.offset};
                     continue;
                 }

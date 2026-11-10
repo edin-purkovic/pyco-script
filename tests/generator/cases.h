@@ -46,3 +46,4 @@ void the_corpus_still_holds(pyco_script::test::context_t *context);
 void a_twins_entry_replays_as_a_side_pair(pyco_script::test::context_t *context);
 void a_corpus_file_holds_every_file_of_its_program(pyco_script::test::context_t *context);
 void the_oracle_reports_each_fault(pyco_script::test::context_t *context);
+void a_refused_message_copy_ends_as_its_trap(pyco_script::test::context_t *context);

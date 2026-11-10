@@ -34,12 +34,16 @@ gets.
   runner's, each recorded at 11-2. `--benchmark --against=benchmarks/m3-baseline.txt` sets
   each benchmark's Pyco Script optimized and C++ least times beside the recorded ones. It says when the machine or the
   compiler differs, since the figures then don't compare. Otherwise it warns of each benchmark whose Pyco Script time
-  grew past 10% against the recorded one's, and counts the warnings (AQ137), never failing on a time.
+  grew past 10% against the recorded one's (AQ137), and of each measured benchmark the recorded file holds no readable
+  line of (AQ151). It ends with how many were compared of how many were measured, and the warnings, never failing on
+  a time.
 - **The newest baseline** is what each stage's last half runs `--benchmark --against` on, alone (the auditor's ruling
   on AQ137, 2026-11-10). A warning is a finding to explain or fix before that stage's commit. A stage whose figures
   moved past their spread, either way, records its own baseline, a `--benchmark` run's own output on its frozen bytes
   on `release`, and keeps the earlier ones as their stages' records: `m3-baseline.txt` (M3, 11-2) and
-  `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's).
+  `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's). It is taken by
+  `tools/verification/baseline.sh`, which writes the file as git stores it, with no carriage return (AQ150), and its
+  one-file manifest.
 - **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS
   ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
   C++ reference's. Nothing is installed, and nothing is linked into Pyco Script.

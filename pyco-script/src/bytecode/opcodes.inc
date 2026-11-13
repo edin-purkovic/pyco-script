@@ -418,6 +418,28 @@ PYCO_SCRIPT_OPCODE(address_field, memory_field, extended, address, address, 0, n
 // appending the text form of b to a's string by the format its upper 24 bits name, b a reference to its form's record
 // or a register of its scalar type, and 10's methods on two strings' references, c the second word's second byte.
 PYCO_SCRIPT_OPCODE(string_call, string_call, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, "the built-in in the second word: `text` appends b's text form to a's string by a format; `contains`, `starts_with` and `ends_with` make a = whether b's string holds c's so; `find` makes a's ?int32 c's offset in b's; `trim` makes a's string b's without its blanks")
+// Dynamic arrays (plans/005-data 06 R1, R4, R5, R7, R16). Each array reference is an array slot's, a record of kind
+// `array`: a word that points at a header (count, length, capacity, its elements, its owner) or is 0 for the empty
+// array. An index is a register of any integer type, its canonical bits read as a uint64 against the length, so every
+// integer type is compared in full and a negative one is outside. A row that writes an array first decides its own
+// traps (an index's bounds, an empty pop), then makes the array its own: written in place only when its count is 1 and
+// it has no owner, else its elements copied into a block of its own (a counted element retained), the old released;
+// growth doubles, from 4, its length within 2^31 - 1 and its bytes within 32 bits, else `out_of_memory`, as is the
+// allocator's refusal. A scalar row names its element's type, a record row its element's record; no row puts an
+// element's address in a register (R4). A slice shares its source's elements and retains the block that holds them,
+// never another slice (owners never chain); an empty one is the zero word. `==` is `equal_records`', which walks an
+// array's elements.
+PYCO_SCRIPT_OPCODE(array_length, array_measure, primary, int32, address, 0, none, none, none, "a = b's array's length")
+PYCO_SCRIPT_OPCODE(array_load, array_at, primary, scalar, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "a = the element at index c of b's array, of the type in the second word, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_store, array_put, primary, none, scalar, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, "the element at index c of b's array, of the type in the second word, = a, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_push, array_push, primary, none, scalar, TRAP_OUT_OF_MEMORY, none, none, none, "a's array gains b, of the type in c, as its last element")
+PYCO_SCRIPT_OPCODE(array_pop, array_pop, primary, scalar, address, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none, none, none, "a = b's array's last element, of the type in c, removed, trapping when it is empty")
+PYCO_SCRIPT_OPCODE(array_slice, array_slice, primary, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, "a's array = b's elements between the indexes, sharing them, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_load_record, array_record_at, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "a's slot = a copy of the element at index c of b's array, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_store_record, array_record_put, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, "the element at index c of b's array = a copy of a's slot, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_push_record, array_record_push, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, "a's array gains a copy of b's slot as its last element")
+PYCO_SCRIPT_OPCODE(array_pop_record, array_record_pop, extended, none, address, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none, none, none, "a's slot = b's array's last element, removed, trapping when it is empty")
+PYCO_SCRIPT_OPCODE(array_split, array_split, extended, none, address, TRAP_EMPTY_SEPARATOR | TRAP_OUT_OF_MEMORY, none, none, none, "a's []string = b's string's pieces between the occurrences of c's, trapping when c's is empty")
 // A trap carrying a message (R28): `assert`'s and `must`'s, `a` the trap and `b` the string its failing path made.
 PYCO_SCRIPT_OPCODE(trap_message, trap_message, extended, none, address, TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none, none, none, "raise the trap in a, b's string its message")
 

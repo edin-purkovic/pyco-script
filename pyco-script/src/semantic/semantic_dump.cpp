@@ -271,6 +271,14 @@ namespace pyco_script
                 return core::text("string_ends_with");
             case resolution_t::string_trim:
                 return core::text("string_trim");
+            case resolution_t::string_split:
+                return core::text("string_split");
+            case resolution_t::array_length:
+                return core::text("array_length");
+            case resolution_t::array_push:
+                return core::text("array_push");
+            case resolution_t::array_pop:
+                return core::text("array_pop");
             }
             return {};
         }

@@ -57,12 +57,13 @@
 #   (`generated_programs_run_alike`, its 500 programs) on `sanitize`, 3 workers, as the fuzz column runs.
 # The table runs its own workers as `worker:<k>/<n>`, `fuzz:<k>/<n>` and `generator:<k>/<n>`, passing them its
 # `rows:`, `suites:` and `select:`.
-import builtins, json, os, random, re, shutil, signal, subprocess, sys, time
+import atexit, builtins, json, os, random, re, shutil, signal, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_skip  # noqa: E402
 import carry  # noqa: E402
+import gate  # noqa: E402
 import processes  # noqa: E402
 
 # The options the table passes on to every worker it starts: the carry's, and `held:` and `alone`, which a worker reads
@@ -86,11 +87,6 @@ def held_of(arguments):
 # Whether worker k waits for its join file: one from `held` on, until `join_<k>` is in the scratch directory (AQ84).
 def held_waits(k, held, scratch_directory):
     return k >= held and not os.path.exists(os.path.join(scratch_directory, f"join_{k}"))
-
-# How many of a phase's workers are heavy runs now (AQ96): those alive and not held, a held one counted once its
-# join file is made, whether or not it has taken a row yet.
-def running_now(processes, held, scratch_directory):
-    return sum(1 for k, process in enumerate(processes) if process.poll() is None and not held_waits(k, held, scratch_directory))
 
 # Of a table's log lines, the rows the framework rule carried, by kind and suite, and those of them whose kind and suite
 # had no sample caught as the rule asks, to rerun (AQ97).
@@ -139,20 +135,6 @@ def worker_self_test():
             failures.append("join_1 must let worker 1 join, and worker 2 alone keep waiting")
         if any(held_waits(k, held_of(["worker:2/3"] + passed_on(["workers:3"])), directory) for k in range(3)):
             failures.append("a table given no held: must hold no worker")
-        # AQ96: workers:3 held:1, three alive with no join file, is one heavy run; join_1 makes it two; an ended
-        # worker counts none.
-        class _process:
-            def __init__(self, alive):
-                self.alive = alive
-            def poll(self):
-                return None if self.alive else 0
-        os.remove(os.path.join(directory, "join_1"))
-        alive = [_process(True), _process(True), _process(True)]
-        if running_now(alive, 1, directory) != 1:
-            failures.append(f"workers:3 held:1 without join files must be 1 heavy run, not {running_now(alive, 1, directory)}")
-        open(os.path.join(directory, "join_1"), "w").close()
-        if running_now(alive, 1, directory) != 2 or running_now([_process(False), _process(True), _process(True)], 1, directory) != 1:
-            failures.append("join_1 must count worker 1, and an ended worker must count none")
     finally:
         shutil.rmtree(directory)
     # AQ97: a suite whose sample was caught as the rule asks keeps its carried rows; one caught otherwise, or with no
@@ -306,26 +288,35 @@ def say(line):
     print(line, flush=True)
     os.write(log_fd, (line + "\n").encode())
 
-# The main's count of its heavy runs, in `slots.txt` in the scratch directory, which verify.sh reads to start the presets
-# once one of pyco-script's slots is free (AQ96): its workers' count while a phase's run, one otherwise (pass 2, the
-# bases, the rows on other presets). Written whole by a rename, so a reader never sees half of it.
-def write_slots(count):
-    path = os.path.join(scratch, "slots.txt")
-    with open(path + ".new", "w") as out:
-        out.write(f"{count}\n")
-    os.replace(path + ".new", path)
+# Every process of the table that builds or runs takes its slot through pyco-script's gate (gate.py, AQ159), group
+# `table` within the table's workers: the main for its own work (the preflight's, pass 2, the bases, the rows on other
+# presets, the build rows), giving it back before a phase's workers start and taking it again when they end, and each
+# worker when it joins, its slot given back when it ends. So the table, the presets beside it, the long fuzzes and
+# development work are counted in one place (2026-11-10: three of our heavy runs went at once, which no one count saw).
+CLAIM = [None]
 
-# A phase's workers waited for, their count written every 10 s as they end and the held ones join.
+def take_slot(what, stop=None):
+    CLAIM[0] = gate.acquire(what, "table", WORKERS, os.getpid(), say, stop=stop)
+    return CLAIM[0] is not None
+
+def give_slot():
+    if CLAIM[0] is not None:
+        gate.release(CLAIM[0])
+        CLAIM[0] = None
+
+atexit.register(give_slot)
+
+# A phase's workers waited for, the main's slot given back while they run and taken again after.
 def wait_for(processes):
     while any(process.poll() is None for process in processes):
-        write_slots(max(running_now(processes, HELD, scratch), 1))
         time.sleep(10)
-    write_slots(1)
+    take_slot("the table's main")
 
 # Up to WORKERS workers share a pass or a column while the machine's memory pressure is normal (design §10; CLAUDE.md,
-# the second amendment of 2026-11-03). Worker 0 always runs. Another joins once the level is 1 and swap has not grown
-# across two readings a minute apart, and before each row waits while the level is not 1, each wait said. The rows are
-# claimed one at a time, so a worker that waits leaves its rows to the others, and stops waiting once none is left.
+# the second amendment of 2026-11-03). Each joins through the gate, which holds it until pyco-script has a slot, the
+# level is 1 and swap has not grown since a reading a minute old; a worker past 0 gives up once no row is left. Before
+# each row a worker past 0 waits while the level is not 1, each wait said. The rows are claimed one at a time, so a
+# worker that waits leaves its rows to the others, and stops waiting once none is left.
 def _pressure():
     level = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
     used = re.search(r"used = ([0-9.]+)M", subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout)
@@ -346,10 +337,8 @@ def _left(phase, keys):
     return any(not os.path.exists(os.path.join(_claims(phase), key)) for key in keys)
 
 def joined(k, phase, keys):
-    # Whether worker k may take rows now: at once for worker 0; for another, once the machine allows it, or never when
-    # the others have claimed every row. A held worker (AQ84) waits first for its join file, said once.
-    if k == 0:
-        return True
+    # Whether worker k may take rows now: once the gate gives it a slot, or never, for a worker past 0, when the others
+    # have claimed every row. A held worker (AQ84) waits first for its join file, said once.
     if k >= HELD:
         said = False
         while _left(phase, keys) and held_waits(k, HELD, scratch):
@@ -360,19 +349,7 @@ def joined(k, phase, keys):
         if not _left(phase, keys):
             return False
         say(f"join_{k} is made")
-    level, before = _pressure()
-    waited = 0
-    while _left(phase, keys):
-        time.sleep(60)
-        waited += 1
-        level, now = _pressure()
-        if level == "1" and now <= before:
-            say(f"joins: pressure level {level}, swap {before:.0f} then {now:.0f} MB")
-            return True
-        if waited % 5 == 1:
-            say(f"waits to join: pressure level {level}, swap {before:.0f} then {now:.0f} MB")
-        before = now
-    return False
+    return take_slot(f"table worker {k} ({phase})", stop=None if k == 0 else lambda: not _left(phase, keys))
 
 def steady(k, phase, keys):
     # Before a row: every worker waits while the pause file is there (AQ109); then worker 0 goes on, and another waits
@@ -822,7 +799,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_05_2.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_06_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1164,7 +1141,7 @@ def main():
         say("RUN ENDED")
         sys.exit(0)
     open_times()
-    write_slots(1)
+    take_slot("the table's main")
     say(f"RUN BEGINS: the reversion table ({os.path.relpath(ROWS_FILE, HERE)}{', the selection ' + selection_path if SELECTION else ''}), and the generator's column, two passes and the fuzz column, {WORKERS} workers in pass 1 and the column, every suite with --seed={SEED}; this log" + (" (a trial: pass 1 alone)" if trial else "") + (" (resumed after pass 1, whose main process stopped)" if resume else "") + (" (the fuzz column carried)" if nofuzz else "") + (f" ({only[5:].count(',') + 1} rows named)" if only else "") + (f" (the passes on {','.join(suites)} alone)" if suites else ""))
     say(f"the preflight: {' '.join(preflight)}")
     say(f"crash reports before: {reports()}")
@@ -1200,6 +1177,7 @@ def main():
     if not resume:
         say(f"pass 1 begins: {len(_row_keys(lambda entry: entry['preset'] == 'debug' and in_passes(entry)))} rows")
     workers = []
+    give_slot()
     for k in range(0 if resume else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"worker:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         workers.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"worker{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
@@ -1256,6 +1234,7 @@ def main():
         return
     # The fuzz column (R23), on 3 workers.
     columns = []
+    give_slot()
     for k in range(0 if nofuzz else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"fuzz:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         columns.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"fuzz{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
@@ -1280,6 +1259,7 @@ def main():
         unrun("the fuzz column", _row_keys(verifier_row), column)
     # The generator's column (10 R11), on 3 workers.
     generators = []
+    give_slot()
     for k in range(0 if nogenerator else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"generator:{k}/{WORKERS}"] + ([only] if only else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         generators.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"generator{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
@@ -1592,6 +1572,7 @@ def _kind_arguments(kind):
 def recorder(k, n):
     # This worker's share of the rows, each built once per preset and suite its kinds need, each kind's entry made.
     global work
+    take_slot(f"table recorder {k}")
     failed = prepare(carry.fixed_root(scratch, f"tree{k}"))
     if failed:
         say(f"recorder base build: {failed}")
@@ -1631,15 +1612,18 @@ def recorder(k, n):
     return 0
 
 def record_main():
+    take_slot("the table's main")
     say(f"RUN BEGINS: the carry's store recorded from the table in {record_from}, built from {BUILT_FROM}, {WORKERS} workers, no suite run; this log")
     os.chdir(source)
     define_rows()
     results = table_results(record_from)
     say(f"that table's results: {len(results)} runs of {len({key for key, _ in results})} rows")
     ROWS.clear()
+    give_slot()
     workers = [subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"recorder:{k}/{WORKERS}"] + PASSED_ON, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"recorder{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True) for k in range(WORKERS)]
     for process in workers:
         process.wait()
+    take_slot("the table's main")
     for k, process in enumerate(workers):
         if process.returncode != 0:
             say(f"recorder {k} ended with status {process.returncode}")

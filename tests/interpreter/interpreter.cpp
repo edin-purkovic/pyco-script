@@ -10,6 +10,11 @@
 // 0 for "". A copy retains its source before it releases its destination, and a frame's own slots release theirs as
 // it returns, and every frame's and the host's as the run ends, so a trap leaks nothing (R3, R11). A program's strings
 // are made as the run starts, with a count no copy changes.
+//
+// An array's leaf (005/06 R1) points at an array of the run's: its count, length and capacity, its element's type and
+// leaves a element, a slice's owner and first element, then its elements' leaves, or is 0 for the empty array. It is
+// counted as a string is; at its last count a slice lets go of its owner and an array of its elements; a write first
+// makes it its own (R5). A program's arrays are made as the run starts, their counts no copy changes.
 
 #include "interpreter.h"
 
@@ -36,6 +41,21 @@ namespace pyco_script
         };
 
         constexpr uint32_t _PROGRAMS = UINT32_MAX;
+
+        // An array of the run's (005/06): its own elements' leaves after it, `capacity` elements of `stride` leaves,
+        // or a slice's `owner` and its first element there.
+        struct _array_t
+        {
+            uint32_t count;
+            uint32_t length;
+            uint32_t capacity;
+            uint32_t stride; // its element's leaves
+            ir::type_t element;
+            uint32_t first;  // a slice's first element in its owner
+            _array_t *owner; // a slice's, which never is another slice
+        };
+
+        constexpr uint64_t _ARRAY_LIMIT = (uint64_t{1} << 31) - 1; // R1: a length past it traps with out_of_memory
         constexpr uint64_t _STRING_LIMIT = uint64_t{1} << 31; // R1: a string reaching it traps with out_of_memory
 
         struct _machine_t
@@ -43,9 +63,10 @@ namespace pyco_script
             const ir::program_t *program;
             const allocator_t *allocator;
             core::array_t<uint64_t> pool;          // each program string's leaf
+            core::array_t<uint64_t> array_pool;    // each program array's leaf (005/06)
             core::array_t<uint32_t> string_first;  // each struct's string leaves' first, from here on in `string_leaves`
             core::array_t<uint32_t> string_count;  // and how many
-            core::array_t<uint32_t> string_leaves; // the leaf of each string in a struct, from its first leaf
+            core::array_t<uint32_t> string_leaves; // each counted leaf of a struct, from its first: twice its leaf, + 1 an array's
             core::array_t<_frame_t> frames;
             core::array_t<uint64_t> values;
             core::array_t<uint64_t> moved; // an edge's arguments, read before any parameter is written
@@ -126,22 +147,169 @@ namespace pyco_script
             return {.data = machine->string_leaves.data + machine->string_first.data[index], .count = machine->string_count.data[index]};
         }
 
+        // ---- arrays (005/06) ----------------------------------------------------------------------------------------
+
+        static _array_t *_array(uint64_t leaf)
+        {
+            return reinterpret_cast<_array_t *>(static_cast<uintptr_t>(leaf));
+        }
+
+        static uint32_t _array_length(uint64_t leaf)
+        {
+            return leaf == 0 ? 0 : _array(leaf)->length;
+        }
+
+        // An array's first element's leaves: its own after it, or its owner's from its first.
+        static uint64_t *_elements(_array_t *array)
+        {
+            return array->owner != nullptr ? reinterpret_cast<uint64_t *>(array->owner + 1) + uint64_t{array->first} * array->stride : reinterpret_cast<uint64_t *>(array + 1);
+        }
+
+        static uint64_t _array_bytes(const _array_t *array)
+        {
+            return sizeof(_array_t) + (array->owner != nullptr ? 0 : sizeof(uint64_t) * uint64_t{array->capacity} * array->stride);
+        }
+
+        // An array of the run's of `length` elements of `element`, room for `capacity`, every leaf zero, counted once;
+        // 0 when the allocator refused.
+        static uint64_t _new_array(const _machine_t *machine, ir::type_t element, uint32_t length, uint32_t capacity)
+        {
+            uint32_t stride = ir::is_structure(element) ? ir::leaf_count(machine->program, element) : 1;
+            uint64_t bytes = sizeof(_array_t) + sizeof(uint64_t) * uint64_t{capacity} * stride;
+            _array_t *made = static_cast<_array_t *>(core::allocate(machine->allocator, static_cast<size_t>(bytes), alignof(_array_t)));
+            if (made == nullptr)
+            {
+                return 0;
+            }
+            *made = {.count = 1, .length = length, .capacity = capacity, .stride = stride, .element = element, .first = 0, .owner = nullptr};
+            memset(made + 1, 0, static_cast<size_t>(bytes - sizeof(_array_t)));
+            return reinterpret_cast<uintptr_t>(made);
+        }
+
+        static void _retain_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves);
+        static void _release_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves);
+
+        static void _retain_array(uint64_t leaf)
+        {
+            if (leaf != 0 && _array(leaf)->count != _PROGRAMS)
+            {
+                _array(leaf)->count++;
+            }
+        }
+
+        // An array's count down; at 0 a slice frees its header and lets go of its owner, and an array releases its
+        // elements and frees itself. Recursive, a level an array's nesting, which E9918 bounds.
+        static void _release_array(const _machine_t *machine, uint64_t leaf)
+        {
+            if (leaf == 0 || _array(leaf)->count == _PROGRAMS || --_array(leaf)->count != 0)
+            {
+                return;
+            }
+            _array_t *array = _array(leaf);
+            if (array->owner != nullptr)
+            {
+                _array_t *owner = array->owner;
+                core::free(machine->allocator, array, static_cast<size_t>(_array_bytes(array)), alignof(_array_t));
+                _release_array(machine, reinterpret_cast<uintptr_t>(owner));
+                return;
+            }
+            if (ir::is_structure(array->element))
+            {
+                for (uint32_t index = 0; index < array->length; index++)
+                {
+                    _release_all(machine, array->element, _elements(array) + uint64_t{index} * array->stride);
+                }
+            }
+            core::free(machine->allocator, array, static_cast<size_t>(_array_bytes(array)), alignof(_array_t));
+        }
+
         static void _retain_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
         {
-            core::view_t<const uint32_t> strings = _strings_of(machine, type);
-            for (uint32_t index = 0; index < strings.count; index++)
+            core::view_t<const uint32_t> counted = _strings_of(machine, type);
+            for (uint32_t index = 0; index < counted.count; index++)
             {
-                _retain(leaves[strings.data[index]]);
+                uint64_t leaf = leaves[counted.data[index] >> 1];
+                if ((counted.data[index] & 1) != 0)
+                {
+                    _retain_array(leaf);
+                }
+                else
+                {
+                    _retain(leaf);
+                }
             }
         }
 
         static void _release_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
         {
-            core::view_t<const uint32_t> strings = _strings_of(machine, type);
-            for (uint32_t index = 0; index < strings.count; index++)
+            core::view_t<const uint32_t> counted = _strings_of(machine, type);
+            for (uint32_t index = 0; index < counted.count; index++)
             {
-                _release(machine, leaves[strings.data[index]]);
+                uint64_t leaf = leaves[counted.data[index] >> 1];
+                if ((counted.data[index] & 1) != 0)
+                {
+                    _release_array(machine, leaf);
+                }
+                else
+                {
+                    _release(machine, leaf);
+                }
             }
+        }
+
+        // A constant's counted leaves, indexes among the program's strings and arrays, made their leaves.
+        static void _translate_all(const _machine_t *machine, ir::type_t type, uint64_t *leaves)
+        {
+            core::view_t<const uint32_t> counted = _strings_of(machine, type);
+            for (uint32_t index = 0; index < counted.count; index++)
+            {
+                uint64_t *leaf = &leaves[counted.data[index] >> 1];
+                const core::array_t<uint64_t> &pool = (counted.data[index] & 1) != 0 ? machine->array_pool : machine->pool;
+                *leaf = *leaf < pool.count ? pool.data[*leaf] : 0;
+            }
+        }
+
+        // The array at `*slot` made its own with room for `room` elements, as the VM's `_unique` makes it (R5):
+        // itself when its count is 1, it has no owner and its room holds; grown by doubling from 4 when it is its own;
+        // else a new array of its elements, a counted one retained, the old released. Null past R1's length limit
+        // (`*limited`) or when the allocator refused.
+        static _array_t *_own_array(const _machine_t *machine, uint64_t *slot, ir::type_t element, uint64_t room, bool *limited)
+        {
+            *limited = false;
+            _array_t *array = *slot == 0 ? nullptr : _array(*slot);
+            if (array != nullptr && array->count == 1 && array->owner == nullptr && array->capacity >= room)
+            {
+                return array;
+            }
+            uint32_t length = array == nullptr ? 0 : array->length;
+            uint64_t capacity = array != nullptr && array->count == 1 && array->owner == nullptr && array->capacity >= 4 ? array->capacity : 4;
+            uint64_t wanted = room > length ? room : length;
+            while (capacity < wanted)
+            {
+                capacity *= 2;
+            }
+            if (room > _ARRAY_LIMIT || capacity > _ARRAY_LIMIT)
+            {
+                *limited = true;
+                return nullptr;
+            }
+            uint64_t made = _new_array(machine, element, length, static_cast<uint32_t>(capacity));
+            if (made == 0)
+            {
+                return nullptr;
+            }
+            if (length > 0)
+            {
+                uint32_t stride = _array(made)->stride;
+                memcpy(_elements(_array(made)), _elements(array), sizeof(uint64_t) * uint64_t{length} * stride);
+                for (uint32_t index = 0; index < length && ir::is_structure(element); index++)
+                {
+                    _retain_all(machine, element, _elements(_array(made)) + uint64_t{index} * stride);
+                }
+            }
+            _release_array(machine, *slot);
+            *slot = made;
+            return _array(made);
         }
 
         // Each struct's string leaves, walked on a stack of the fields open, and each program string made.
@@ -163,9 +331,9 @@ namespace pyco_script
                 {
                     open_t top = open.data[--open.count];
                     const ir::structure_t &row = ir::structure(program, top.type);
-                    if (row.kind == ir::structure_kind_t::string)
+                    if (row.kind == ir::structure_kind_t::string || row.kind == ir::structure_kind_t::array)
                     {
-                        kept = core::push(&machine->string_leaves, top.leaf);
+                        kept = core::push(&machine->string_leaves, 2 * top.leaf + (row.kind == ir::structure_kind_t::array ? 1 : 0));
                         continue;
                     }
                     // Its fields pushed last first, so they are listed in leaf order.
@@ -191,6 +359,28 @@ namespace pyco_script
                 else if (leaf != 0)
                 {
                     _release(machine, leaf);
+                }
+            }
+            // The program's arrays (005/06 R1), each of the program's count, its counted leaves translated, an earlier
+            // array's leaf among them.
+            for (uint32_t index = 0; index < program->arrays.count && kept; index++)
+            {
+                const ir::array_constant_t &constant = program->arrays.data[index];
+                uint64_t leaf = constant.length == 0 ? 0 : _new_array(machine, constant.element, constant.length, constant.length);
+                kept = (constant.length == 0 || leaf != 0) && core::push(&machine->array_pool, leaf);
+                if (!kept && leaf != 0)
+                {
+                    core::free(machine->allocator, _array(leaf), static_cast<size_t>(_array_bytes(_array(leaf))), alignof(_array_t));
+                }
+                if (kept && leaf != 0)
+                {
+                    _array_t *array = _array(leaf);
+                    array->count = _PROGRAMS;
+                    memcpy(_elements(array), program->leaves.data + constant.first_leaf, sizeof(uint64_t) * uint64_t{constant.length} * array->stride);
+                    for (uint32_t element = 0; element < constant.length && ir::is_structure(constant.element); element++)
+                    {
+                        _translate_all(machine, constant.element, _elements(array) + uint64_t{element} * array->stride);
+                    }
                 }
             }
             return kept;
@@ -238,6 +428,30 @@ namespace pyco_script
                 {
                     *equal = _order(left[top.leaf], right[top.leaf]) == 0;
                     open.count--;
+                    continue;
+                }
+                if (row.kind == ir::structure_kind_t::array)
+                {
+                    // Element by element, never by their leaves alone, since an element may be a NaN (005/06 R10).
+                    open.count--;
+                    uint64_t first = left[top.leaf];
+                    uint64_t second = right[top.leaf];
+                    *equal = _array_length(first) == _array_length(second);
+                    ir::type_t element = program->fields.data[row.first_field];
+                    for (uint32_t index = 0; index < _array_length(first) && *equal && kept; index++)
+                    {
+                        const uint64_t *one = _elements(_array(first)) + uint64_t{index} * _array(first)->stride;
+                        const uint64_t *other = _elements(_array(second)) + uint64_t{index} * _array(second)->stride;
+                        if (ir::is_structure(element))
+                        {
+                            kept = _equal_records(program, element, one, other, allocator, equal);
+                            continue;
+                        }
+                        uint64_t bits[2] = {*one, *other};
+                        uint64_t result = 0;
+                        PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, ir::scalar_kind(element), ir::scalar_kind(element), {.data = bits, .count = 2}, &result));
+                        *equal = result != 0;
+                    }
                     continue;
                 }
                 if (top.next == 0 && row.kind == ir::structure_kind_t::optional)
@@ -532,6 +746,186 @@ namespace pyco_script
 
         // `trim()` (005/05-2): the source's bytes between core's trim range, a new string, the destination's released
         // after, since the source may be it. False when the allocator refused.
+        // An array's operation (005/06): its trap decided first, an index's bounds or an empty pop (R16), then its
+        // array made its own where it writes it (R5), then its work, a record's element copied whole with its counts.
+        // False when the allocator refused.
+        static bool _array_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame->function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            ir::form_t form = ir::operation_info(row.opcode).form;
+            uint32_t array_access = form == ir::form_t::array_record_load || form == ir::form_t::array_record_pop ? 1 : 0;
+            uint32_t at = _leaf(machine, *frame, row, array_access);
+            ir::type_t element = ir::array_element(program, _access_type(machine, *frame, row, array_access));
+            uint32_t length = _array_length(machine->leaves.data[at]);
+            bool indexed = form == ir::form_t::array_load || form == ir::form_t::array_store || form == ir::form_t::array_record_load || form == ir::form_t::array_record_store;
+            // An index's canonical bits as a uint64, so a negative one of a signed type is past every length.
+            uint64_t index = indexed ? _read(machine, *frame, operands[0]) : 0;
+            if (indexed && index >= length)
+            {
+                _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                return true;
+            }
+            if ((form == ir::form_t::array_pop || form == ir::form_t::array_record_pop) && length == 0)
+            {
+                _trapped(outcome, ir::trap_t::array_empty, row.range, frame->function);
+                return true;
+            }
+            uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+            switch (form)
+            {
+            case ir::form_t::array_measure:
+                machine->values.data[frame->base + row.first_result] = length;
+                return true;
+            case ir::form_t::array_load:
+                machine->values.data[frame->base + row.first_result] = _elements(_array(machine->leaves.data[at]))[index];
+                return true;
+            case ir::form_t::array_record_load:
+            {
+                uint64_t *from = _elements(_array(machine->leaves.data[at])) + index * stride;
+                uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                _retain_all(machine, element, from);
+                _release_all(machine, element, to);
+                memmove(to, from, sizeof(uint64_t) * stride);
+                return true;
+            }
+            case ir::form_t::array_slice:
+            {
+                uint64_t source = machine->leaves.data[_leaf(machine, *frame, row, 1)];
+                int64_t first = static_cast<int32_t>(_read(machine, *frame, operands[0]));
+                int64_t last = static_cast<int32_t>(_read(machine, *frame, operands[1]));
+                int64_t whole = _array_length(source);
+                bool inside = first >= 0 && (row.immediate == 1 ? last >= -1 && last < whole : last >= 0 && last <= whole);
+                int64_t end = row.immediate == 1 ? last + 1 : last;
+                if (!inside || end < first)
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
+                uint64_t made = 0;
+                if (end > first)
+                {
+                    _array_t *from = _array(source);
+                    _array_t *owner = from->owner != nullptr ? from->owner : from;
+                    _array_t *slice = static_cast<_array_t *>(core::allocate(machine->allocator, sizeof(_array_t), alignof(_array_t)));
+                    if (slice == nullptr)
+                    {
+                        return false;
+                    }
+                    *slice = {.count = 1, .length = static_cast<uint32_t>(end - first), .capacity = static_cast<uint32_t>(end - first), .stride = from->stride, .element = from->element,
+                              .first = (from->owner != nullptr ? from->first : 0) + static_cast<uint32_t>(first), .owner = owner};
+                    _retain_array(reinterpret_cast<uintptr_t>(owner));
+                    made = reinterpret_cast<uintptr_t>(slice);
+                }
+                uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                _release_array(machine, *to);
+                *to = made;
+                return true;
+            }
+            case ir::form_t::array_split:
+            {
+                core::string_view_t whole = _view(machine->leaves.data[_leaf(machine, *frame, row, 1)]);
+                core::string_view_t needle = _view(machine->leaves.data[_leaf(machine, *frame, row, 2)]);
+                if (needle.length == 0)
+                {
+                    _trapped(outcome, ir::trap_t::empty_separator, row.range, frame->function);
+                    return true;
+                }
+                uint32_t pieces = 1;
+                for (uint32_t start = 0, found = 0; core::find_bytes({.data = whole.data + start, .length = whole.length - start}, needle, &found); start += found + needle.length)
+                {
+                    pieces++;
+                }
+                uint64_t made = _new_array(machine, element, pieces, pieces);
+                if (made == 0)
+                {
+                    return false;
+                }
+                uint32_t start = 0;
+                for (uint32_t piece = 0; piece < pieces; piece++)
+                {
+                    uint32_t found = whole.length - start;
+                    if (piece + 1 < pieces)
+                    {
+                        core::find_bytes({.data = whole.data + start, .length = whole.length - start}, needle, &found);
+                    }
+                    uint64_t text = found == 0 ? 0 : _new_string(machine, found, found);
+                    if (found > 0 && text == 0)
+                    {
+                        _array(made)->length = piece;
+                        _release_array(machine, made);
+                        return false;
+                    }
+                    if (found > 0)
+                    {
+                        memcpy(_bytes(text), whole.data + start, found);
+                    }
+                    _elements(_array(made))[piece] = text;
+                    start += found + needle.length;
+                }
+                uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                _release_array(machine, *to);
+                *to = made;
+                return true;
+            }
+            default:
+                break;
+            }
+            // The writes: the array made its own first, with room for one more for a push.
+            bool pushing = form == ir::form_t::array_push || form == ir::form_t::array_record_push;
+            bool limited = false;
+            _array_t *own = _own_array(machine, &machine->leaves.data[at], element, pushing ? uint64_t{length} + 1 : length, &limited);
+            if (own == nullptr)
+            {
+                if (limited)
+                {
+                    _trapped(outcome, ir::trap_t::out_of_memory, row.range, frame->function);
+                    return true;
+                }
+                return false;
+            }
+            uint64_t *elements = _elements(own);
+            switch (form)
+            {
+            case ir::form_t::array_store:
+                elements[index] = _read(machine, *frame, operands[1]);
+                return true;
+            case ir::form_t::array_push:
+                elements[length] = _read(machine, *frame, operands[0]);
+                own->length = length + 1;
+                return true;
+            case ir::form_t::array_pop:
+                own->length = length - 1;
+                machine->values.data[frame->base + row.first_result] = elements[length - 1];
+                return true;
+            case ir::form_t::array_record_store:
+            {
+                uint64_t *from = machine->leaves.data + _leaf(machine, *frame, row, 1);
+                _retain_all(machine, element, from);
+                _release_all(machine, element, elements + index * stride);
+                memmove(elements + index * stride, from, sizeof(uint64_t) * stride);
+                return true;
+            }
+            case ir::form_t::array_record_push:
+            {
+                uint64_t *from = machine->leaves.data + _leaf(machine, *frame, row, 1);
+                _retain_all(machine, element, from);
+                memcpy(elements + uint64_t{length} * stride, from, sizeof(uint64_t) * stride);
+                own->length = length + 1;
+                return true;
+            }
+            default: // array_record_pop: moved out, its counts with it
+            {
+                own->length = length - 1;
+                uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                _release_all(machine, element, to);
+                memcpy(to, elements + uint64_t{length - 1} * stride, sizeof(uint64_t) * stride);
+                return true;
+            }
+            }
+        }
+
         static bool _trim(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
         {
             PYCO_SCRIPT_UNUSED(outcome); // a string no longer than its source is below R1's bound
@@ -720,6 +1114,29 @@ namespace pyco_script
                 written = (!nested || _text_write(writer, core::text("some("))) && _text_value(writer, child, value, 0, false, false, nullptr) && (!nested || _text_write(writer, core::text(")")));
                 break;
             }
+            case ir::text_kind_t::array:
+            {
+                // `[a, b]` by its element's text type, each element read from the array's own leaves; the empty array
+                // with its type, `[]int{}` (005/06 R12).
+                uint64_t leaf = writer->leaves[at];
+                if (_array_length(leaf) == 0)
+                {
+                    written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text("{}"));
+                    break;
+                }
+                uint32_t child = ir::text_child(program, *type, 0).text_type;
+                _array_t *array = _array(leaf);
+                const uint64_t *saved = writer->leaves;
+                written = _text_write(writer, core::text("["));
+                for (uint32_t element = 0; element < array->length && written; element++)
+                {
+                    writer->leaves = _elements(array);
+                    written = (element == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child, element * array->stride, 0, false, false, nullptr);
+                }
+                writer->leaves = saved;
+                written = written && _text_write(writer, core::text("]"));
+                break;
+            }
             case ir::text_kind_t::payload:
             case ir::text_kind_t::distinct:
                 PYCO_SCRIPT_ASSERT(false, "a value's text type");
@@ -799,6 +1216,69 @@ namespace pyco_script
             return kept;
         }
 
+        // A value's leaves as an outcome holds them, appended to `out`: a scalar's bits; a string's bytes into the
+        // outcome's text, its leaf their first offset there above its length (005/05); an array's elements' leaves into
+        // the outcome's elements, together, after each element's own arrays, its leaf their first there above its
+        // length (005/06), so once for each level of its type's nesting.
+        static bool _outcome_leaves(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, outcome_t *outcome, core::array_t<uint64_t> *out)
+        {
+            core::view_t<const uint32_t> counted = ir::is_structure(type) ? _strings_of(machine, type) : core::view_t<const uint32_t>{.data = nullptr, .count = 0};
+            uint32_t next = 0;
+            uint32_t count = ir::is_structure(type) ? ir::leaf_count(machine->program, type) : 1;
+            for (uint32_t leaf = 0; leaf < count; leaf++)
+            {
+                uint64_t bits = leaves[leaf];
+                bool string = next < counted.count && (counted.data[next] >> 1) == leaf && (counted.data[next] & 1) == 0;
+                bool array = next < counted.count && (counted.data[next] >> 1) == leaf && (counted.data[next] & 1) != 0;
+                next += string || array ? 1 : 0;
+                if (string)
+                {
+                    uint32_t length = _length(bits);
+                    uint32_t offset = outcome->text.count;
+                    if (!core::resize(&outcome->text, offset + length) || !core::push(out, (uint64_t{offset} << 32) | length))
+                    {
+                        return false;
+                    }
+                    if (length > 0)
+                    {
+                        memcpy(outcome->text.data + offset, _bytes(bits), length);
+                    }
+                    continue;
+                }
+                if (!array)
+                {
+                    if (!core::push(out, bits))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                // Each element's leaves gathered, its own arrays going to the elements as they are met, then the
+                // gathered leaves after them, its leaf their first there (post-order, as the evaluator writes it).
+                uint32_t length = _array_length(bits);
+                _array_t *held = length > 0 ? _array(bits) : nullptr;
+                uint32_t place = out->count;
+                core::array_t<uint64_t> gathered = {.allocator = outcome->allocator};
+                bool kept = core::push(out, uint64_t{0});
+                for (uint32_t which = 0; which < length && kept; which++)
+                {
+                    kept = _outcome_leaves(machine, held->element, _elements(held) + uint64_t{which} * held->stride, outcome, &gathered);
+                }
+                uint32_t first = outcome->elements.count;
+                for (uint32_t at = 0; at < gathered.count && kept; at++)
+                {
+                    kept = core::push(&outcome->elements, gathered.data[at]);
+                }
+                core::destroy(&gathered);
+                if (!kept)
+                {
+                    return false;
+                }
+                out->data[place] = (uint64_t{first} << 32) | length;
+            }
+            return true;
+        }
+
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome)
         {
             const allocator_t *allocator = outcome->allocator;
@@ -808,6 +1288,7 @@ namespace pyco_script
             outcome->results = {.allocator = allocator};
             outcome->types = {.allocator = allocator};
             outcome->text = {.allocator = allocator};
+            outcome->elements = {.allocator = allocator};
             outcome->message = {.bytes = {.allocator = allocator}};
             outcome->has_message = false;
             outcome->steps = 0;
@@ -815,6 +1296,7 @@ namespace pyco_script
             _machine_t machine = {.program = program,
                                   .allocator = allocator,
                                   .pool = {.allocator = allocator},
+                                  .array_pool = {.allocator = allocator},
                                   .string_first = {.allocator = allocator},
                                   .string_count = {.allocator = allocator},
                                   .string_leaves = {.allocator = allocator},
@@ -964,25 +1446,7 @@ namespace pyco_script
                             if (ir::is_structure(type) && index < entry.signature.result_count - entry.signature.write_back_count)
                             {
                                 uint32_t first = places.data[structure_parameters + structure++];
-                                uint32_t written = outcome->results.count;
-                                for (uint32_t leaf = 0; leaf < ir::leaf_count(program, type) && kept; leaf++)
-                                {
-                                    kept = core::push(&outcome->results, machine.leaves.data[first + leaf]);
-                                }
-                                // Each string's bytes into the outcome's text, its leaf their place there.
-                                core::view_t<const uint32_t> strings = _strings_of(&machine, type);
-                                for (uint32_t string = 0; string < strings.count && kept; string++)
-                                {
-                                    uint64_t *leaf = &outcome->results.data[written + strings.data[string]];
-                                    uint32_t length = _length(*leaf);
-                                    uint32_t offset = outcome->text.count;
-                                    kept = core::resize(&outcome->text, offset + length);
-                                    if (kept && length > 0)
-                                    {
-                                        memcpy(outcome->text.data + offset, _bytes(*leaf), length);
-                                    }
-                                    *leaf = (uint64_t{offset} << 32) | length;
-                                }
+                                kept = kept && _outcome_leaves(&machine, type, machine.leaves.data + first, outcome, &outcome->results);
                             }
                             else
                             {
@@ -1056,12 +1520,7 @@ namespace pyco_script
                     uint32_t count = ir::leaf_count(program, constant.type);
                     _release_all(&machine, constant.type, machine.leaves.data + to);
                     memmove(machine.leaves.data + to, program->leaves.data + constant.first_leaf, sizeof(uint64_t) * count);
-                    core::view_t<const uint32_t> strings = _strings_of(&machine, constant.type);
-                    for (uint32_t index = 0; index < strings.count; index++)
-                    {
-                        uint64_t *leaf = &machine.leaves.data[to + strings.data[index]];
-                        *leaf = *leaf < machine.pool.count ? machine.pool.data[*leaf] : 0;
-                    }
+                    _translate_all(&machine, constant.type, machine.leaves.data + to);
                     break;
                 }
                 case ir::form_t::zero:
@@ -1177,6 +1636,19 @@ namespace pyco_script
                 case ir::form_t::trim:
                     ran = _trim(&machine, frame, row, outcome) ? ran : ran_t::refused;
                     break;
+                case ir::form_t::array_measure:
+                case ir::form_t::array_load:
+                case ir::form_t::array_store:
+                case ir::form_t::array_push:
+                case ir::form_t::array_pop:
+                case ir::form_t::array_slice:
+                case ir::form_t::array_record_load:
+                case ir::form_t::array_record_store:
+                case ir::form_t::array_record_push:
+                case ir::form_t::array_record_pop:
+                case ir::form_t::array_split:
+                    ran = _array_operation(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
                 case ir::form_t::measure:
                     machine.values.data[frame->base + row.first_result] = _length(machine.leaves.data[_leaf(&machine, *frame, row, 0)]);
                     break;
@@ -1251,6 +1723,14 @@ namespace pyco_script
                     _release_all(&machine, signature_types[index], machine.leaves.data + places.data[place++]);
                 }
             }
+            for (uint32_t index = 0; index < machine.array_pool.count; index++)
+            {
+                if (machine.array_pool.data[index] != 0)
+                {
+                    core::free(allocator, _array(machine.array_pool.data[index]), static_cast<size_t>(_array_bytes(_array(machine.array_pool.data[index]))), alignof(_array_t));
+                }
+            }
+            core::destroy(&machine.array_pool);
             for (uint32_t index = 0; index < machine.pool.count; index++)
             {
                 if (machine.pool.data[index] != 0)
@@ -1276,6 +1756,7 @@ namespace pyco_script
             core::destroy(&outcome->results);
             core::destroy(&outcome->types);
             core::destroy(&outcome->text);
+            core::destroy(&outcome->elements);
             core::destroy(&outcome->message);
         }
 
@@ -1338,6 +1819,12 @@ namespace pyco_script
             if (first->text.count != second->text.count || (first->text.count > 0 && memcmp(first->text.data, second->text.data, first->text.count) != 0))
             {
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text("a string result's bytes differ")));
+                return false;
+            }
+            // The arrays' elements, each at its place, which the bits above held alike (005/06).
+            if (first->elements.count != second->elements.count || (first->elements.count > 0 && memcmp(first->elements.data, second->elements.data, sizeof(uint64_t) * first->elements.count) != 0))
+            {
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("an array result's elements differ")));
                 return false;
             }
             if (first->steps != second->steps)

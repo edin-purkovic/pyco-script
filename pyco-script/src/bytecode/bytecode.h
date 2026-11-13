@@ -110,11 +110,13 @@ namespace pyco_script
             out_of_memory, // a call whose frame the host's allocator gives no room for (09 R2)
             none_unwrapped,    // `must` of an empty optional (08, plans/005-data 04 R11)
             failure_unwrapped, // `must` of a failed result (08)
-            index_out_of_bounds, // a string's `byte(i)` or slice outside it (10, plans/005-data 05)
+            index_out_of_bounds, // a string's `byte(i)` or slice outside it (10, plans/005-data 05), an array's (09, 06)
             string_boundary,     // a string's slice whose end falls inside a character's bytes (10)
+            array_empty,         // `pop()` of an empty array (09, plans/005-data 06 R16)
+            empty_separator,     // `split("")` (10, plans/005-data 06 R16)
         };
 
-        constexpr uint32_t TRAP_COUNT = 13;
+        constexpr uint32_t TRAP_COUNT = 15;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -133,6 +135,8 @@ namespace pyco_script
         constexpr uint32_t TRAP_FAILURE_UNWRAPPED = trap_bit(trap_t::failure_unwrapped);
         constexpr uint32_t TRAP_INDEX_OUT_OF_BOUNDS = trap_bit(trap_t::index_out_of_bounds);
         constexpr uint32_t TRAP_STRING_BOUNDARY = trap_bit(trap_t::string_boundary);
+        constexpr uint32_t TRAP_ARRAY_EMPTY = trap_bit(trap_t::array_empty);
+        constexpr uint32_t TRAP_EMPTY_SEPARATOR = trap_bit(trap_t::empty_separator);
 
         core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
         // The trap core's evaluator reports, as bytecode names it.
@@ -193,6 +197,27 @@ namespace pyco_script
             // A trap with a message (plans/005-data 05 R28): `a` the trap_t raised, `b` a reference to the string slot
             // its failing path made, read.
             trap_message, // extended: a the trap, b a reference read
+            // Dynamic arrays (plans/005-data 06 R1, R4, R5, R7): each array reference an array slot's, a record of kind
+            // `array`, which the verifier holds; an index a register of any integer type, its canonical bits compared
+            // in full against the length; no element's address in any register (R4). A scalar row names its element's
+            // type, a record row its element's record above the second word's low byte.
+            array_measure,      // a written, an int32; b a reference read
+            array_at,           // a written, of the element's type; b a reference read; c an index; the second word the type
+            array_put,          // a read, of the element's type; b a mutable reference read; c an index; the second word the type
+            array_push,         // a a mutable reference read; b read, of the element's type; c the type
+            array_pop,          // a written, of the element's type; b a mutable reference read; c the type
+            array_slice,        // a a mutable reference, b a reference, read; the second word the first index's register,
+                                // the last's above it, then 1 above that for `..=`, each an int32
+            array_record_at,    // extended: a a mutable reference, the element's slot; b a reference read; the second
+                                // word's low byte `c`, the index; the element's record above it
+            array_record_put,   // extended: a a reference read, the element's slot; b a mutable reference read; `c` and
+                                // the record as array_record_at's
+            array_record_push,  // extended: a a mutable reference read; b a reference read, the element's slot; the record
+                                // above the second word's low byte
+            array_record_pop,   // extended: a a mutable reference, the element's slot; b a mutable reference read; the
+                                // record as array_record_push's
+            array_split,        // extended: a a mutable reference, a []string's slot; b and c references read, strings, c
+                                // the second word's low byte; the string's record above it
         };
 
         enum class page_t : uint8_t
@@ -285,6 +310,13 @@ namespace pyco_script
         constexpr uint32_t record_of(const instruction_t &instruction)
         {
             return instruction.word >> 8;
+        }
+
+        // A scalar array row's element type (plans/005-data 06 R7): `array_load`'s and `array_store`'s the second
+        // word's low byte, `array_push`'s and `array_pop`'s `c`.
+        constexpr uint8_t element_type_of(const instruction_t &instruction)
+        {
+            return instruction.opcode == opcode_t::array_push || instruction.opcode == opcode_t::array_pop ? instruction.c : static_cast<uint8_t>(instruction.word);
         }
 
         // A string comparison's condition (plans/005-data 05 R6): the second word above its low byte. `==` and `!=`
@@ -473,6 +505,24 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::trap_message:
                 return {.a = true, .b = true, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::array_measure:
+                return {.a = true, .b = true, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::array_at:
+            case format_t::array_put:
+                return {.a = true, .b = true, .c = true, .words = 2, .second = 0xFF, .second_is_c = false, .second_is_d = false};
+            case format_t::array_push:
+            case format_t::array_pop:
+                return {.a = true, .b = true, .c = true, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
+            case format_t::array_slice:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0x1FFFF, .second_is_c = false, .second_is_d = false};
+            case format_t::array_record_at:
+            case format_t::array_record_put:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
+            case format_t::array_record_push:
+            case format_t::array_record_pop:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
+            case format_t::array_split:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
             }
             return {};
         }
@@ -560,9 +610,12 @@ namespace pyco_script
         // its `some` payload, RECORD_BASE plus an earlier struct record, its value and no other record's payload, at
         // offset 0, laid out by `lay_out_optional`, its presence byte after it. `make_case` names that payload, its
         // case OPTIONAL_SOME. A string's record (plans/005-data 05 R1, R4) has no fields: it is one word, aligned to 8,
-        // that points at a string's count, length and capacity, then its bytes, or is 0 for "". A record that holds a
-        // string anywhere in it is counted: every whole write of it retains what it writes before it releases what it
-        // overwrites, and no scalar load or store reaches a string's word.
+        // that points at a string's count, length and capacity, then its bytes, or is 0 for "". A dynamic array's
+        // record (plans/005-data 06 R1 (c)) has one field, its element's type, a scalar or RECORD_BASE plus an earlier
+        // record: it is one word, aligned to 8, that points at an array's header (array_header_t), or is 0 for an empty
+        // array, one level deeper than its element. A record that holds a string or an array anywhere in it is
+        // counted: every whole write of it retains what it writes before it releases what it overwrites, and no scalar
+        // load or store reaches a string's or an array's word.
         constexpr uint32_t RECORD_BASE = 16;
         // A record's index fits the extended rows' 24 bits (R17), and a record's size and a frame's memory are below
         // 2^31 bytes (R12: E9915 and E9916).
@@ -578,9 +631,10 @@ namespace pyco_script
             enumeration,
             optional,
             string,
+            array,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 4;
+        constexpr uint32_t RECORD_KIND_COUNT = 5;
 
         // A string's header (plans/005-data 05 R1), where its word points: then its bytes, valid UTF-8. A count of
         // STRING_PROGRAMS is the program's, in its block, which no copy changes; any other is the run's, from the
@@ -595,6 +649,31 @@ namespace pyco_script
 
         constexpr uint32_t STRING_PROGRAMS = UINT32_MAX;
         constexpr uint64_t STRING_BYTES_MAXIMUM = (1ull << 31) - 1;
+
+        // A dynamic array's header (plans/005-data 06 R1 (c)), where its word points: its count, its length and its
+        // capacity in elements, its element's type, its elements' first byte, and its owner, so any array's word is
+        // released by its header alone, its elements walked by their type. An array's own storage has its elements
+        // after its header and no owner; a slice's elements are inside its owner's, the block that holds them, never
+        // another slice (owners never chain), and its capacity is its length. A count of ARRAY_PROGRAMS is the
+        // program's, made by `verify` in the verified program's own memory (its elements' words translated to
+        // addresses), which no copy changes; any other is the run's, from the context's run allocator, freed when the
+        // count reaches 0. It is written in place only when it is its own: its count 1 and no owner. A length is at
+        // most ARRAY_LENGTH_MAXIMUM and an array's bytes fit 32 bits, both computed in 64 before the check; past
+        // either is `out_of_memory`.
+        struct array_header_t
+        {
+            uint32_t count;
+            uint32_t length;
+            uint32_t capacity;
+            uint32_t element; // its element's type, a scalar or RECORD_BASE plus a record (R1 (c)'s fourth word)
+            uint8_t *elements;
+            array_header_t *owner;
+        };
+
+        static_assert(sizeof(array_header_t) == 32, "an array's header is 32 bytes (R1 (c))");
+        constexpr uint32_t ARRAY_PROGRAMS = UINT32_MAX;
+        constexpr uint64_t ARRAY_LENGTH_MAXIMUM = (1ull << 31) - 1;
+        constexpr uint64_t ARRAY_BYTES_MAXIMUM = UINT32_MAX;
         // The case `make_case` makes an optional's of its payload: its value, present.
         constexpr uint32_t OPTIONAL_SOME = 1;
 
@@ -630,6 +709,17 @@ namespace pyco_script
             core::view_t<const uint8_t> bytes;
         };
 
+        // An array of the program's (plans/005-data 06 R1): its element's type, a scalar or RECORD_BASE plus a record,
+        // its length, and its elements' bytes, each laid out by its type one after another, a string's word there a
+        // string's index and an array's word an earlier array's index, as a struct constant's are; each once in the
+        // program. An array constant's word, in a struct constant or another array, names one by its index.
+        struct array_constant_t
+        {
+            uint32_t element;
+            uint32_t length;
+            core::view_t<const uint8_t> bytes;
+        };
+
         // ---- text forms (plans/005-data 05 R25, R27) ----------------------------------------------------------------
 
         // A text form says how to write a value of one type as text (10 "The text form of a value"): what its record
@@ -647,6 +737,7 @@ namespace pyco_script
         //   optional     an optional's record                    no name     one: its value's form
         //   result       a result's record, `ok` then `failed`   no name     two: each a `payload` form, no name
         //   distinct     its base's form                         its name    none
+        //   array        an array's record                        its type's  one: its element's form (06 R12)
         //
         // A name is the one 10 writes, a type of a module other than the root module's with its module's path. Every
         // word a kind does not use is zero.
@@ -661,9 +752,10 @@ namespace pyco_script
             optional,
             result,
             distinct,
+            array,
         };
 
-        constexpr uint32_t TEXT_KIND_COUNT = 9;
+        constexpr uint32_t TEXT_KIND_COUNT = 10;
 
         struct text_form_t
         {
@@ -716,9 +808,9 @@ namespace pyco_script
         // constant pools, the code, the jump tables' directory and the tables, the names, the callable functions by
         // name, the debug entries, the parameters' modes (plans/003 09 R14), the debug info's paths (R15), then the
         // records and their fields, the functions' slots, and the struct constants' directory and bytes (plans/005-data
-        // 01 R17), the strings' directory and headers (plans/005-data 05 R1), and the text forms, their children, their
-        // formats and their names (05 R25, R27).
-        constexpr uint32_t SECTION_COUNT = 22;
+        // 01 R17), the strings' directory and headers (plans/005-data 05 R1), the text forms, their children, their
+        // formats and their names (05 R25, R27), and the arrays' directory and bytes (plans/005-data 06 R1).
+        constexpr uint32_t SECTION_COUNT = 24;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -820,6 +912,10 @@ namespace pyco_script
         // into this header's address.
         uint32_t string_count(const program_t *program);
         const string_header_t *string(const program_t *program, uint32_t index);
+        // The program's arrays (plans/005-data 06 R1), read in place: an array constant's words are indexes, which the
+        // verified program's own copy of each (`array_header`) holds as addresses.
+        uint32_t array_count(const program_t *program);
+        array_constant_t array_constant(const program_t *program, uint32_t index);
         // The program's text forms, their children and names, and its formats (plans/005-data 05 R25, R27), read in
         // place.
         uint32_t text_form_count(const program_t *program);
@@ -921,6 +1017,8 @@ namespace pyco_script
             core::array_t<uint8_t> memory_bytes;
             core::array_t<uint32_t> string_directory; // each string's header's offset in `strings`
             core::array_t<uint8_t> strings;           // each string's header and bytes, at a multiple of 8
+            core::array_t<uint32_t> array_directory;  // each array's element type, first byte, length and size
+            core::array_t<uint8_t> array_bytes;       // each array's elements, at a multiple of 8
             core::array_t<text_form_t> text_forms;     // in containment order (R25)
             core::array_t<text_child_t> text_children; // each form's, a run, in the forms' order
             core::array_t<text_format_t> text_formats;
@@ -928,6 +1026,7 @@ namespace pyco_script
             core::hash_map_t<uint64_t, uint32_t> _pool;        // the open function's constants, by bits, to their index
             core::hash_map_t<uint64_t, uint32_t> _memory_pool; // the struct constants, by their bytes' and record's hash
             core::hash_map_t<uint64_t, uint32_t> _string_pool; // the strings, by their bytes' hash
+            core::hash_map_t<uint64_t, uint32_t> _array_pool;  // the arrays, by their element type's and bytes' hash
             core::hash_map_t<uint64_t, uint32_t> _format_pool; // the formats, by their words
             bool _open;
             bool _made; // by make_builder alone, so a builder made by hand, whose containers may take the heap, is
@@ -965,6 +1064,10 @@ namespace pyco_script
         // A string of the program's, valid UTF-8 within STRING_BYTES_MAXIMUM bytes, and its index, interned by its
         // bytes.
         [[nodiscard]] bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index);
+        // An array of the program's (plans/005-data 06 R1): `length` elements of type `element`, their bytes laid out
+        // one after another, a string's word a string's index and an array's an earlier array's; its index, interned by
+        // its element type and bytes.
+        [[nodiscard]] bool add_array(builder_t *builder, uint32_t element, uint32_t length, core::view_t<const uint8_t> bytes, uint32_t *index);
         // A text form's child, as add_text_form takes it: a field's or a case's name, its form, and a payload-less
         // enum's case's value bits.
         struct text_child_input_t
@@ -1092,6 +1195,16 @@ namespace pyco_script
             uint32_t counted_count;
         };
 
+        // How a whole write of a record counts (plans/005-data 05 R4, 06 R3, R26): not at all; a string's word or an
+        // array's word, a leaf the VM counts where it stands; or a record holding one or more, its fields walked.
+        enum class counting_t : uint8_t
+        {
+            none,
+            string,
+            array,
+            walked,
+        };
+
         struct verified_program_t
         {
             program_t _program;
@@ -1108,10 +1221,18 @@ namespace pyco_script
             // for a record no enum lists.
             uint32_t *_payload_enumerations;
             uint32_t *_payload_cases;
-            // Each record's: whether it is a string or holds one anywhere (plans/005-data 05 R4), so a whole write of
-            // it counts. A bit a record, not a list of its strings' places, which nesting could make exponential in its
-            // fields: the VM walks a counted record's fields, as `==` does, in time its size bounds.
-            bool *_counted;
+            // Each record's counting: whether it is a string or an array or holds one anywhere (plans/005-data 05 R4,
+            // 06 R3), so a whole write of it counts, and whether it is such a leaf itself, counted with no walk (R26).
+            // A byte a record, not a list of its strings' places, which nesting could make exponential in its fields:
+            // the VM walks a counted record's fields, as `==` does, in time its size bounds.
+            counting_t *_counting;
+            // The program's arrays as the run reads them (plans/005-data 06 R1): each one's header, count
+            // ARRAY_PROGRAMS, and its elements, its strings' and arrays' words addresses, in one allocation of
+            // `_array_bytes` bytes; `_array_headers` each array's, or null for an empty one, whose word is 0.
+            uint8_t *_arrays;
+            array_header_t **_array_headers;
+            uint64_t _array_bytes;
+            uint32_t _array_count;
             const allocator_t *_allocator;
             uint32_t _record_count;
             uint32_t _field_count;
@@ -1140,8 +1261,21 @@ namespace pyco_script
         uint32_t payload_case(const verified_program_t *verified, uint32_t record);
         // An optional record's presence byte's offset: its payload's size, just past it.
         uint32_t presence_offset(const verified_program_t *verified, uint32_t record);
-        // Whether a record is a string or holds one (plans/005-data 05 R4).
-        bool record_counted(const verified_program_t *verified, uint32_t record);
+        // How a record counts, and whether it is a string or an array or holds one (plans/005-data 05 R4, 06 R3):
+        // inline, since every whole write of a record asks (R26).
+        inline counting_t record_counting(const verified_program_t *verified, uint32_t record)
+        {
+            PYCO_SCRIPT_ASSERT(record < verified->_record_count, "a record of the program");
+            return verified->_counting[record];
+        }
+
+        inline bool record_counted(const verified_program_t *verified, uint32_t record)
+        {
+            return record_counting(verified, record) != counting_t::none;
+        }
+        // The word of the program's array at `index` (plans/005-data 06 R1): its header in the verified program's own
+        // memory, or 0 when it is empty.
+        uint64_t array_word(const verified_program_t *verified, uint32_t index);
         void destroy(verified_program_t *verified);
 
         // The most scratch `verify` takes from its allocator (R19), every array of it sized exactly: for a program

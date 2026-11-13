@@ -376,7 +376,8 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::trap:
         case format_t::extended:
             break;
-        // The memory rows need a frame's slots, which their own case builds (plans/005-data 01-2).
+        // The memory rows need a frame's slots, which their own case builds (plans/005-data 01-2), an array's rows
+        // (06) the array program's.
         case format_t::frame_load:
         case format_t::frame_store:
         case format_t::through_load:
@@ -396,6 +397,17 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::string_slice:
         case format_t::string_call:
         case format_t::trap_message:
+        case format_t::array_measure:
+        case format_t::array_at:
+        case format_t::array_put:
+        case format_t::array_push:
+        case format_t::array_pop:
+        case format_t::array_slice:
+        case format_t::array_record_at:
+        case format_t::array_record_put:
+        case format_t::array_record_push:
+        case format_t::array_record_pop:
+        case format_t::array_split:
             break;
         }
     }

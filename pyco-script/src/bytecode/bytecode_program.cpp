@@ -104,6 +104,18 @@ namespace pyco_script
             return reinterpret_cast<const string_header_t *>(_section<uint8_t>(program, _section_t::strings) + offset);
         }
 
+        uint32_t array_count(const program_t *program)
+        {
+            return _words(program, _section_t::array_directory) / 4;
+        }
+
+        array_constant_t array_constant(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < array_count(program), "an array of the program");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::array_directory) + 4 * index;
+            return {.element = entry[0], .length = entry[2], .bytes = {.data = _section<uint8_t>(program, _section_t::array_bytes) + entry[1], .count = entry[3]}};
+        }
+
         template <typename T>
         static uint32_t _elements(const program_t *program, _section_t section)
         {
@@ -489,7 +501,8 @@ namespace pyco_script
             uint32_t count = builder->records.count / 3;
             for (uint32_t field = 0; field < fields.count; field++)
             {
-                PYCO_SCRIPT_ASSERT((fields.data[field] < TYPE_COUNT && kind == record_kind_t::structure) || (fields.data[field] >= RECORD_BASE && fields.data[field] - RECORD_BASE < count), "a field's type a scalar or an earlier record's");
+                PYCO_SCRIPT_ASSERT((fields.data[field] < TYPE_COUNT && (kind == record_kind_t::structure || kind == record_kind_t::array)) || (fields.data[field] >= RECORD_BASE && fields.data[field] - RECORD_BASE < count),
+                                   "a field's type a scalar, a struct's or an array's element, or an earlier record's");
             }
             if (count >= RECORDS_MAXIMUM)
             {
@@ -603,6 +616,8 @@ namespace pyco_script
                     .memory_bytes = {.allocator = allocator},
                     .string_directory = {.allocator = allocator},
                     .strings = {.allocator = allocator},
+                    .array_directory = {.allocator = allocator},
+                    .array_bytes = {.allocator = allocator},
                     .text_forms = {.allocator = allocator},
                     .text_children = {.allocator = allocator},
                     .text_formats = {.allocator = allocator},
@@ -610,9 +625,51 @@ namespace pyco_script
                     ._pool = {.allocator = allocator, .seed = map_seed},
                     ._memory_pool = {.allocator = allocator, .seed = map_seed},
                     ._string_pool = {.allocator = allocator, .seed = map_seed},
+                    ._array_pool = {.allocator = allocator, .seed = map_seed},
                     ._format_pool = {.allocator = allocator, .seed = map_seed},
                     ._open = false,
                     ._made = true};
+        }
+
+        bool add_array(builder_t *builder, uint32_t element, uint32_t length, core::view_t<const uint8_t> bytes, uint32_t *index)
+        {
+            PYCO_SCRIPT_ASSERT((element < TYPE_COUNT || element - RECORD_BASE < builder->records.count / 3) && length <= ARRAY_LENGTH_MAXIMUM && (length == 0) == (bytes.count == 0), "an array's element is a type of the program's");
+            uint64_t key = _memory_key(element, bytes);
+            uint32_t count = builder->array_directory.count / 4;
+            if (const uint32_t *found = core::find(&builder->_array_pool, key))
+            {
+                // The same hash: the same array when its element type, length and bytes are, else an array of its own.
+                const uint32_t *entry = builder->array_directory.data + 4 * *found;
+                if (entry[0] == element && entry[2] == length && entry[3] == bytes.count && (bytes.count == 0 || memcmp(builder->array_bytes.data + entry[1], bytes.data, bytes.count) == 0))
+                {
+                    *index = *found;
+                    return true;
+                }
+            }
+            uint32_t bytes_before = builder->array_bytes.count;
+            uint32_t first = (bytes_before + 7) & ~7u;
+            bool kept = true;
+            while (builder->array_bytes.count < first && kept)
+            {
+                kept = core::push(&builder->array_bytes, uint8_t{0});
+            }
+            for (uint32_t byte = 0; byte < bytes.count && kept; byte++)
+            {
+                kept = core::push(&builder->array_bytes, bytes.data[byte]);
+            }
+            kept = kept && core::push(&builder->array_directory, element) && core::push(&builder->array_directory, first) && core::push(&builder->array_directory, length) && core::push(&builder->array_directory, bytes.count);
+            if (kept && !core::find(&builder->_array_pool, key))
+            {
+                kept = core::insert(&builder->_array_pool, key, count);
+            }
+            if (!kept)
+            {
+                builder->array_bytes.count = bytes_before;
+                builder->array_directory.count = 4 * count;
+                return false;
+            }
+            *index = count;
+            return true;
         }
 
         bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index)
@@ -916,6 +973,10 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->text_children.count) * sizeof(text_child_t),
                 static_cast<uint64_t>(builder->text_formats.count) * sizeof(text_format_t),
                 builder->text_names.count,
+                static_cast<uint64_t>(builder->array_directory.count) * sizeof(uint32_t),
+                // The arrays' bytes to the multiple of 8 past the last one's, so each array's range ends where the
+                // next one's begins or at the section's end, and the verifier holds the ranges to that (canonical).
+                (static_cast<uint64_t>(builder->array_bytes.count) + 7) & ~uint64_t{7},
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
@@ -970,6 +1031,8 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::text_children)], builder->text_children.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::text_formats)], builder->text_formats.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::text_names)], builder->text_names.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::array_directory)], builder->array_directory.data);
+                _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::array_bytes)].offset, .size = builder->array_bytes.count}, builder->array_bytes.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -1003,6 +1066,9 @@ namespace pyco_script
             core::destroy(&builder->text_formats);
             core::destroy(&builder->text_names);
             core::destroy(&builder->_string_pool);
+            core::destroy(&builder->array_directory);
+            core::destroy(&builder->array_bytes);
+            core::destroy(&builder->_array_pool);
             core::destroy(&builder->_format_pool);
             builder->_open = false;
         }

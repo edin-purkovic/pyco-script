@@ -141,9 +141,35 @@ static bool _scalar(core::string_builder_t *out, uint64_t bits, ir::type_t type)
 }
 
 // A struct's scalars from `*leaf` on, as `point { 1, 2 }`, a field of a struct in braces of its own (the suite's own
-// form, by position; the runner writes 10's), and a string its bytes in quotes, on a stack of the struct and its next
-// field.
-static bool _structure(const built_program_t *built, core::string_builder_t *out, ir::type_t type, const interpreter::outcome_t *outcome, uint32_t *leaf)
+// form, by position; the runner writes 10's), a string its bytes in quotes and an array its elements in brackets, on a
+// stack of the struct and its next field.
+static bool _structure(const built_program_t *built, core::string_builder_t *out, ir::type_t type, const interpreter::outcome_t *outcome, core::view_t<const uint64_t> leaves, uint32_t *leaf);
+
+// An array as `[1, 2]`, or `[]int{}` (005/06): its leaf its elements' first in the outcome's elements above their
+// count, each element's leaves there, its element's leaf count apart.
+static bool _array(const built_program_t *built, core::string_builder_t *out, const ir::structure_t &row, uint64_t bits, const interpreter::outcome_t *outcome)
+{
+    uint32_t first = static_cast<uint32_t>(bits >> 32);
+    uint32_t length = static_cast<uint32_t>(bits);
+    ir::type_t element = built->ir.fields.data[row.first_field];
+    uint32_t stride = ir::is_structure(element) ? ir::leaf_count(&built->ir, element) : 1;
+    core::view_t<const uint64_t> elements = core::view(&outcome->elements);
+    if (length == 0)
+    {
+        // The empty array with its type, as 10 writes it, `[]int{}` (AQ169).
+        return semantic::append_written_type(out, &built->model, &built->program, row.checker_type) && core::append(out, core::text("{}"));
+    }
+    bool written = uint64_t{first} + uint64_t{length} * stride <= elements.count && core::append_byte(out, '[');
+    for (uint32_t index = 0; index < length && written; index++)
+    {
+        uint32_t at = first + index * stride;
+        written = (index == 0 || core::append(out, core::text(", "))) &&
+                  (ir::is_structure(element) ? _structure(built, out, element, outcome, elements, &at) : _scalar(out, elements.data[at], element));
+    }
+    return written && core::append_byte(out, ']');
+}
+
+static bool _structure(const built_program_t *built, core::string_builder_t *out, ir::type_t type, const interpreter::outcome_t *outcome, core::view_t<const uint64_t> leaves, uint32_t *leaf)
 {
     struct open_t
     {
@@ -156,10 +182,17 @@ static bool _structure(const built_program_t *built, core::string_builder_t *out
     {
         open_t &top = open.data[open.count - 1];
         const ir::structure_t &row = ir::structure(&built->ir, top.type);
+        if (row.kind == ir::structure_kind_t::array)
+        {
+            uint64_t bits = *leaf < leaves.count ? leaves.data[(*leaf)++] : UINT64_MAX;
+            written = _array(built, out, row, bits, outcome);
+            open.count--;
+            continue;
+        }
         if (row.kind == ir::structure_kind_t::string)
         {
             // A string as its bytes in quotes, its leaf their place in the outcome's text (005/05).
-            uint64_t bits = *leaf < outcome->results.count ? outcome->results.data[(*leaf)++] : 0;
+            uint64_t bits = *leaf < leaves.count ? leaves.data[(*leaf)++] : 0;
             uint32_t first = static_cast<uint32_t>(bits >> 32);
             uint32_t length = static_cast<uint32_t>(bits);
             written = core::append_byte(out, '"') && first + uint64_t{length} <= outcome->text.count &&
@@ -192,7 +225,7 @@ static bool _structure(const built_program_t *built, core::string_builder_t *out
         ir::type_t field = built->ir.fields.data[row.first_field + top.next];
         written = written && (some || core::append(out, top.next == 0 ? core::text(" ") : core::text(", ")));
         top.next++;
-        written = written && (ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0}) : (*leaf < outcome->results.count && _scalar(out, outcome->results.data[(*leaf)++], field)));
+        written = written && (ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0}) : (*leaf < leaves.count && _scalar(out, leaves.data[(*leaf)++], field)));
     }
     core::destroy(&open);
     return written;
@@ -210,7 +243,7 @@ static bool _describe(const built_program_t *built, interpreter::ran_t ran, cons
         {
             ir::type_t type = outcome->types.data[index];
             written = core::append(out, core::text(index == 0 ? " " : ", "));
-            written = written && (ir::is_structure(type) ? _structure(built, out, type, outcome, &leaf) : (leaf < outcome->results.count && _scalar(out, outcome->results.data[leaf++], type)));
+            written = written && (ir::is_structure(type) ? _structure(built, out, type, outcome, core::view(&outcome->results), &leaf) : (leaf < outcome->results.count && _scalar(out, outcome->results.data[leaf++], type)));
         }
     }
     else if (written)
@@ -322,6 +355,8 @@ bool runs_as(test::context_t *context, const char *text, const interpreter::limi
     {
         core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
         PYCO_SCRIPT_UNUSED(listing(&built, &shown));
+        // IR the verifier refused, dumped as built, where it shows what the builder made.
+        PYCO_SCRIPT_UNUSED(!built.compiled || built.built || (core::append(&shown, core::text("the IR as built:\n")) && ir_dump(&built, &shown)));
         printf("%s: %.*s%s%.*s\n%.*s", name, static_cast<int>(out.bytes.count), out.bytes.data, same ? "; optimized: " : "", static_cast<int>(difference.bytes.count), difference.bytes.data,
                static_cast<int>(shown.bytes.count), shown.bytes.data);
         core::destroy(&shown.bytes);

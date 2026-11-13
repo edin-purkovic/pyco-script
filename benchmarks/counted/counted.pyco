@@ -1,0 +1,165 @@
+# Counted values (plans/005-data 06 R26): stage 05's R19 kernels on the shipped VM, which R15's design probe had
+# figured: a string grown by appending, passed down four calls, and a call of a function holding K string locals,
+# K = 0, 1, 4 and 16, each a counted slot of its frame, read only on a path no input takes. Each entry returns what
+# its sizes tell apart. The C++ references are in counted.cpp.
+
+export appended :: function(n int) int {
+    text := ""
+    for _ in 0 ..< n {
+        text += "x"
+    }
+    return text.length()
+}
+
+f3 :: function(text string) int {
+    return text.length()
+}
+
+f2 :: function(text string) int {
+    return f3(text)
+}
+
+f1 :: function(text string) int {
+    return f2(text)
+}
+
+f0 :: function(text string) int {
+    return f1(text)
+}
+
+export passed :: function(n int) int {
+    text := "ab"
+    text += "c"
+    total := 0
+    for _ in 0 ..< n {
+        total += f0(text)
+    }
+    return total
+}
+
+slots_0 :: function(x int) int {
+    if x < 0 {
+        total := 0
+        return total
+    }
+    return 0
+}
+
+export calls_0 :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        total += slots_0(index)
+    }
+    return total + n
+}
+
+slots_1 :: function(x int) int {
+    s0 := ""
+    if x < 0 {
+        s0 += "y"
+        total := 0
+        total += s0.length()
+        return total
+    }
+    return 0
+}
+
+export calls_1 :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        total += slots_1(index)
+    }
+    return total + n
+}
+
+slots_4 :: function(x int) int {
+    s0 := ""
+    s1 := ""
+    s2 := ""
+    s3 := ""
+    if x < 0 {
+        s0 += "y"
+        s1 += "y"
+        s2 += "y"
+        s3 += "y"
+        total := 0
+        total += s0.length()
+        total += s1.length()
+        total += s2.length()
+        total += s3.length()
+        return total
+    }
+    return 0
+}
+
+export calls_4 :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        total += slots_4(index)
+    }
+    return total + n
+}
+
+slots_16 :: function(x int) int {
+    s0 := ""
+    s1 := ""
+    s2 := ""
+    s3 := ""
+    s4 := ""
+    s5 := ""
+    s6 := ""
+    s7 := ""
+    s8 := ""
+    s9 := ""
+    s10 := ""
+    s11 := ""
+    s12 := ""
+    s13 := ""
+    s14 := ""
+    s15 := ""
+    if x < 0 {
+        s0 += "y"
+        s1 += "y"
+        s2 += "y"
+        s3 += "y"
+        s4 += "y"
+        s5 += "y"
+        s6 += "y"
+        s7 += "y"
+        s8 += "y"
+        s9 += "y"
+        s10 += "y"
+        s11 += "y"
+        s12 += "y"
+        s13 += "y"
+        s14 += "y"
+        s15 += "y"
+        total := 0
+        total += s0.length()
+        total += s1.length()
+        total += s2.length()
+        total += s3.length()
+        total += s4.length()
+        total += s5.length()
+        total += s6.length()
+        total += s7.length()
+        total += s8.length()
+        total += s9.length()
+        total += s10.length()
+        total += s11.length()
+        total += s12.length()
+        total += s13.length()
+        total += s14.length()
+        total += s15.length()
+        return total
+    }
+    return 0
+}
+
+export calls_16 :: function(n int) int {
+    total := 0
+    for index in 0 ..< n {
+        total += slots_16(index)
+    }
+    return total + n
+}

@@ -134,6 +134,23 @@ PYCO_SCRIPT_OPERATION(string_next, "string_next", decode, none, TRAP_INDEX_OUT_O
 // A value's text form appended to a string (R25, R27): the text type the immediate names walks the value, scalars
 // written by core's formatter by the instruction's specifier. Past R1's bound, or refused, `out_of_memory`.
 PYCO_SCRIPT_OPERATION(string_text, "string_text", text, none, TRAP_OUT_OF_MEMORY, none)
+// A dynamic array's slot (005/06 R1, R4, R5, R16): one counted leaf, read and written by these, by `copy`,
+// `copy_constant`, `zero` and `move` (whole, or as a record's field), and compared element by element by
+// `equal_structures`. An index is an operand of any integer type, compared in full, so a negative one is outside. Each
+// operation decides its own trap first, an index's bounds or an empty pop, then makes its array its own (a shared one
+// copied); a length past 2^31 - 1, bytes past 2^32 - 1, or the allocator's refusal traps with `out_of_memory`. A
+// slice's bounds are in range when 0 <= first <= end <= length.
+PYCO_SCRIPT_OPERATION(array_length, "array_length", array_measure, none, 0, none)
+PYCO_SCRIPT_OPERATION(array_load, "array_load", array_load, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(array_store, "array_store", array_store, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_push, "array_push", array_push, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_pop, "array_pop", array_pop, none, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_slice, "array_slice", array_slice, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_load_record, "array_load_record", array_record_load, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(array_store_record, "array_store_record", array_record_store, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_push_record, "array_push_record", array_record_push, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_pop_record, "array_pop_record", array_record_pop, none, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_split, "array_split", array_split, none, TRAP_EMPTY_SEPARATOR | TRAP_OUT_OF_MEMORY, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

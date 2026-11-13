@@ -54,15 +54,17 @@ uint32_t function_named(const bytecode::verified_program_t *program, const char 
 
 bool vm_runs_alike(test::context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const char *name)
 {
+    core::tracking_allocator_t evaluated = {.parent = context->allocator, .limit_bytes = differential::RUN_BYTES_MOST};
     evaluator::outcome_t outcome = {.allocator = context->allocator};
     core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
-    evaluator::ran_t ran = evaluator::run(bytecode::program(program), function, arguments, limits, &outcome, evaluator::mode_t::trusting);
-    differential::compared_t compared = ran == evaluator::ran_t::ran ? differential::vm_alike(context->allocator, program, function, arguments, limits, &outcome, &difference) : differential::compared_t::different;
+    evaluator::ran_t ran = differential::run_evaluator(&evaluated, bytecode::program(program), function, arguments, limits, &outcome, evaluator::mode_t::trusting);
+    differential::compared_t compared = ran == evaluator::ran_t::ran ? differential::vm_alike(context->allocator, program, function, arguments, limits, &outcome, core::peak_bytes(&evaluated), &difference) : differential::compared_t::different;
     if (compared != differential::compared_t::alike)
     {
         printf("%s: the evaluator ran %u, compared %u: %.*s\n", name, static_cast<uint32_t>(ran), static_cast<uint32_t>(compared), static_cast<int>(difference.bytes.count), difference.bytes.data);
     }
     evaluator::destroy(&outcome);
+    core::destroy(&evaluated);
     core::destroy(&difference.bytes);
     return compared == differential::compared_t::alike;
 }

@@ -382,14 +382,16 @@ void a_branch_with_both_edges_to_one_block_runs_alike(test::context_t *context)
         {
             const uint64_t arguments[3] = {truth, 3, 30};
             interpreter::outcome_t expected = {.allocator = context->allocator};
+            core::tracking_allocator_t evaluated = {.parent = context->allocator, .limit_bytes = differential::RUN_BYTES_MOST};
             evaluator::outcome_t outcome = {.allocator = context->allocator};
             alike = interpreter::run(&built.ir, index, {.data = arguments, .count = 3}, limits, &expected) == interpreter::ran_t::ran &&
-                    evaluator::run(bytecode::program(&program), index, {.data = arguments, .count = 3}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome) == evaluator::ran_t::ran &&
+                    differential::run_evaluator(&evaluated, bytecode::program(&program), index, {.data = arguments, .count = 3}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::checking) == evaluator::ran_t::ran &&
                     differential::same(&expected, &outcome, &message) && expected.results.count == 1 && static_cast<int32_t>(expected.results.data[0]) == shared.results[truth] &&
-                    differential::vm_alike(context->allocator, &program, index, {.data = arguments, .count = 3}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, &message) ==
+                    differential::vm_alike(context->allocator, &program, index, {.data = arguments, .count = 3}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), &message) ==
                         differential::compared_t::alike;
             interpreter::destroy(&expected);
             evaluator::destroy(&outcome);
+            core::destroy(&evaluated);
         }
         if (!alike)
         {
@@ -665,6 +667,84 @@ void optionals_run_alike_on_bytecode(test::context_t *context)
          "named :: struct { name ?string }\npair :: struct { first ?string, second int }\n\n"
          "main :: function() (?string, ??string, named, named, ?pair, string) {\n    found := ?string{}\n    found = \"hello\"\n"
          "    return found, ?string{}, named { .name = \"ana\" }, named { .name = ?string{} }, pair { .first = ?string{}, .second = 2 }, found ?? \"\"\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
+void arrays_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 06-1 on bytecode three ways at O0 and optimized, the IR suite's array programs
+    // (ir/array_tests.cpp): an array's header word, the program's arrays made at verify, every row of 06-1 and its
+    // traps, and every count released.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"a literal, its length and an element",
+         "main :: function() ([]int, int, int) {\n    items := [10, 20, 30]\n    return items, items.length(), items[1]\n}\n"},
+        {"the empty array",
+         "main :: function() ([]int, int) {\n    items := []int{}\n    return items, items.length()\n}\n"},
+        {"09's index past the end",
+         "main :: function() int {\n    numbers := [1, 2, 3]\n    position := 3\n    return numbers[position]\n}\n"},
+        {"09's pop of the empty array",
+         "main :: function() int {\n    stack := []int{}\n    return stack.pop()\n}\n"},
+        {"push and pop",
+         "main :: function() ([]int, int) {\n    items := [1, 2]\n    items.push(3)\n    items.push(4)\n    last := items.pop()\n    return items, last\n}\n"},
+        {"slices",
+         "main :: function() ([]int, []int, []int) {\n    numbers := [10, 20, 30, 40]\n    return numbers[1 ..= 2], numbers[0 ..< 0], numbers[3 ..< 4]\n}\n"},
+        {"09's push in a by-value loop",
+         "main :: function() []int {\n    list := [1, 2]\n    for item in list {\n        list.push(item * 10)\n    }\n    return list\n}\n"},
+        {"11's value semantics",
+         "point :: struct { x int, y int }\n\nmain :: function() (int, int, int, int) {\n    first := point { .x = 1 }\n    second := first\n    second.x = 5\n    numbers := [1, 2, 3]\n    alias := numbers\n    alias[0] = 9\n"
+         "    return first.x, second.x, numbers[0], alias[0]\n}\n"},
+        {"an element's compound store",
+         "main :: function() []int {\n    items := [1, 2, 3]\n    items[1] += 5\n    items[2]++\n    return items\n}\n"},
+        {"18's constant array of structs",
+         "point :: struct { x int, y int }\n\nCORNERS :: [point { .x = 1, .y = 2 }, point { .x = 4, .y = 2 }]\n\nmain :: function() (int, []point) {\n    return CORNERS[1].x, CORNERS\n}\n"},
+        {"18's constant copied out and changed",
+         "DIGITS :: [1, 2, 3]\n\nmain :: function() ([]int, []int) {\n    changed := DIGITS\n    changed.push(4)\n    return DIGITS, changed\n}\n"},
+        {"equality",
+         "main :: function() (bool, bool, bool) {\n    a := [1, 2]\n    b := [1]\n    b.push(2)\n    return a == b, a != b, a == [1, 2, 3]\n}\n"},
+        {"arrays of arrays and of strings",
+         "main :: function() ([][]int, []string, int) {\n    grid := [[1], [2, 3]]\n    grid[0] = [1, 5]\n    grid.push([8, 9])\n    row := grid[2]\n    row.push(10)\n    words := [\"a\", \"bc\"]\n    words[1] += \"d\"\n"
+         "    return grid, words, row.length()\n}\n"},
+        {"10's split",
+         "main :: function() ([]string, []string) {\n    return \"a,b,c\".split(\",\"), \",a,,b\".split(\",\")\n}\n"},
+        {"10's split by an empty separator",
+         "main :: function() []string {\n    separator := \"\"\n    return \"a,b\".split(separator)\n}\n"},
+        {"a by-value loop with positions",
+         "main :: function() int {\n    total := 0\n    for index, value in [10, 20, 30] {\n        total += index * value\n    }\n    return total\n}\n"},
+        {"a by-value loop over strings and over structs",
+         "point :: struct { x int }\n\nmain :: function() int {\n    total := 0\n    for index, name in [\"a\", \"bc\"] {\n        total += index + name.length()\n    }\n    for spot in [point { .x = 5 }, point { .x = 7 }] {\n        total += spot.x\n    }\n"
+         "    return total\n}\n"},
+        {"a by-value loop over floats", "main :: function() float {\n    sum := 0.0\n    for value in [1.5, 2.5] {\n        sum += value\n    }\n    return sum\n}\n"},
+        // ST25's aimed case: records and arrays holding strings of equal bytes in storage of their own, so a comparison
+        // of their words (the row of 005/05-1) differs from the evaluator's, which compares bytes.
+        {"equal strings in different storage compared",
+         "named :: struct { name string, count int }\n\nmain :: function() (bool, bool, bool, bool) {\n    a := \"x\"\n    a += \"y\"\n    b := \"xy\"\n"
+         "    p := named { .name = a, .count = 1 }\n    q := named { .name = b, .count = 1 }\n    return p == q, p != q, [a] == [b], ?string{} == ?string{}\n}\n"},
+        {"none and a literal converted to distinct types over records",
+         "maybe :: distinct ?float\nagain :: distinct maybe\nids :: distinct []int\nopt :: ?float\nlist :: []int\n\n"
+         "main :: function() (float, float, int) {\n    a := maybe(none)\n    b := again(none)\n    i := ids([4, 5, 6])\n    return opt(a) ?? -2.0, opt(maybe(b)) ?? -3.0, list(i).length()\n}\n"},
+        // AQ163: distinct types over records converted both ways (ir/structure_tests.cpp's row).
+        {"distinct types over records",
+         "point :: struct { x int }\nproblem :: enum { low }\nmaybe :: distinct ?float\nagain :: distinct maybe\nlevel :: distinct ?int\noutcome :: distinct int or problem\n"
+         "tag :: distinct string\nids :: distinct []int\nspot :: distinct point\nopt :: ?float\niopt :: ?int\nlist :: []int\nwhole :: int or problem\n\n"
+         "main :: function() (float, float, int, int, int, int, int, float) {\n    a := maybe(1.5)\n    held := ?float{}\n    b := maybe(held)\n    c := again(2.5)\n    d := level(7)\n"
+         "    e := outcome(4)\n    t := tag(\"abc\")\n    i := ids([1, 2])\n    s := spot(point { .x = 9 })\n"
+         "    return opt(a) ?? 0.0, opt(b) ?? -1.0, (iopt(d) ?? 0) + string(t).length(), list(i).length(), point(s).x, whole(e) ?? 0, if opt(maybe(c)) == opt(maybe(c)) then 1 else 0, opt(maybe(c)) ?? 0.0\n}\n"},
+        // The API suite's refusal sweep's program (api/call_tests.cpp), every form of 06-1 at once.
+        {"every form at once",
+         "PRIMES :: [2, 3, 5, 7]\nTHIRD :: PRIMES[2]\nMIDDLE :: PRIMES[1 ..< 3]\npoint :: struct { x int }\n\n"
+         "main :: function() int {\n    items := [1, 2, 3]\n    names := [\"a\", \"b\"]\n    points := [point { .x = 1 }]\n    empty := []float{}\n"
+         "    items[0] = 4\n    items.push(5)\n    last := items.pop()\n    total := items[1] + items[0 ..< 2].length() + last + THIRD + MIDDLE.length()\n"
+         "    for index, name in names {\n        total += index + name.length()\n    }\n    parts := \"a,b\".split(\",\")\n"
+         "    return total + (if items == [4, 2] then 1 else 0) + points.length() + empty.length() + parts.length()\n}\n"},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {

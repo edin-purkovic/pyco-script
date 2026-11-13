@@ -169,6 +169,12 @@ namespace pyco_script
             return _intern(table, type_kind_t::result, {.data = operands, .count = 2}, result);
         }
 
+        bool intern_array(type_table_t *table, type_t element, type_t *array)
+        {
+            const uint32_t operands[] = {element._value};
+            return _intern(table, type_kind_t::array, {.data = operands, .count = 1}, array);
+        }
+
         type_kind_t kind_of(const type_table_t *table, type_t type)
         {
             return core::at(&table->rows, type._value).kind;
@@ -250,6 +256,17 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(is_optional(table, optional), "an optional");
             return {_operand(table, optional, 0)};
+        }
+
+        bool is_array(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::array;
+        }
+
+        type_t array_element(const type_table_t *table, type_t array)
+        {
+            PYCO_SCRIPT_ASSERT(is_array(table, array), "an array");
+            return {_operand(table, array, 0)};
         }
 
         bool is_result(const type_table_t *table, type_t type)
@@ -395,6 +412,7 @@ namespace pyco_script
             case type_kind_t::enumeration:
             case type_kind_t::optional:
             case type_kind_t::result:
+            case type_kind_t::array:
                 return 0;
             }
             return 0;
@@ -444,6 +462,7 @@ namespace pyco_script
             case type_kind_t::enumeration:
             case type_kind_t::optional:
             case type_kind_t::result:
+            case type_kind_t::array:
                 return {};
             }
             return {};
@@ -490,6 +509,10 @@ namespace pyco_script
             if (kind == type_kind_t::optional)
             {
                 return core::append(out, core::text("?")) && append_type_name(out, table, optional_value(table, type));
+            }
+            if (kind == type_kind_t::array)
+            {
+                return core::append(out, core::text("[]")) && append_type_name(out, table, array_element(table, type));
             }
             if (kind == type_kind_t::result)
             {

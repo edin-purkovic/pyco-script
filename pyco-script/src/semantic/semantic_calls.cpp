@@ -58,6 +58,25 @@ namespace pyco_script
         // A distinct type's conversion (16, 005/02 R4): to and from its base alone, at no cost, its value its
         // representation's; an untyped constant converted to the base first. Any other pairing is E0310, its note
         // writing the conversion through the base.
+        // The type a distinct type is defined over at the end of its chain of distinct types (16).
+        static type_t _distinct_root(const type_table_t *types, type_t type)
+        {
+            while (is_distinct(types, type))
+            {
+                type = distinct_base(types, type);
+            }
+            return type;
+        }
+
+        // Whether a distinct type's root is a record below the checker, which no scalar conversion makes: an optional,
+        // a result, a string, an array, a struct or an enum with payloads (AQ163: an untyped constant converted to a
+        // distinct `?float` was folded as a scalar of no width).
+        static bool _record_rooted(const type_table_t *types, type_t type)
+        {
+            type_t root = _distinct_root(types, type);
+            return is_optional(types, root) || is_result(types, root) || is_string(types, root) || is_array(types, root) || is_structure(types, root) || (is_enumeration(types, root) && has_payloads(types, root));
+        }
+
         static _operand_t _convert_distinct(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call, bool *trapped)
         {
             const type_table_t *types = &checker->model->types;
@@ -70,7 +89,7 @@ namespace pyco_script
             {
                 return {.type = target, .value = operand.value};
             }
-            if (to_distinct && is_untyped(types, operand.type))
+            if (to_distinct && is_untyped(types, operand.type) && !_record_rooted(types, target))
             {
                 _operand_t based = _convert(checker, distinct_base(types, target), operand, argument, call, trapped);
                 return same(based.type, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = target, .value = based.value};
@@ -160,15 +179,17 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
+            // A distinct type at either end first: to or from its base, an optional's or a result's whole value among
+            // them (16, AQ163).
+            if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
+            {
+                return _convert_distinct(checker, target, operand, argument, call, trapped);
+            }
             if (is_optional(&checker->model->types, operand.type) || is_result(&checker->model->types, operand.type))
             {
                 // An optional's or a result's value is taken out first (08): E0802 at the argument.
                 diagnostics::report(checker->diagnostics, code_t::e0802, argument);
                 return ERROR_OPERAND;
-            }
-            if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
-            {
-                return _convert_distinct(checker, target, operand, argument, call, trapped);
             }
             if (is_enumeration(&checker->model->types, target) || is_enumeration(&checker->model->types, operand.type))
             {
@@ -285,12 +306,35 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             uint32_t argument = syntax::child(context.tree, arguments, 0);
-            _operand_t operand = _argument(checker, context, argument, target);
-            _operand_t result = _convert(checker, target, operand, _range(context, argument), call);
-            if (is_structure(&checker->model->types, representation(&checker->model->types, result.type)))
+            const type_table_t *types = &checker->model->types;
+            // R22: an argument with no type of its own takes the base's, a distinct type over a record's root giving
+            // it: `none` (08) and an array literal, which take theirs from where they go (09).
+            syntax::node_kind_t form = _kind(context, argument);
+            bool given = is_distinct(types, target) && _record_rooted(types, target) && (form == syntax::node_kind_t::none || form == syntax::node_kind_t::array_literal);
+            _operand_t operand = _argument(checker, context, argument, given ? _distinct_root(types, target) : target);
+            if (given && same(operand.type, _distinct_root(types, target)))
             {
-                // A struct's conversion (a distinct struct's) is no node of its own before a selector: its type is
-                // recorded at its arguments, which the IR reads (005/02 R4).
+                operand.type = distinct_base(types, target);
+            }
+            if (is_distinct(types, target) && is_untyped(types, operand.type) && _record_rooted(types, target))
+            {
+                // An untyped constant converted to a distinct type over a record takes the root's type as an
+                // assignment's value would, an optional's by its wrapping (08), then the distinct type (16, AQ163).
+                // One that does not take it is E0310 with its note, as `_convert_distinct` writes it.
+                type_t root = _distinct_root(types, target);
+                _operand_t constant = operand;
+                _adapted_t adapted = _adapt(checker, context, argument, _range(context, argument), &operand, root);
+                if (adapted == _adapted_t::failed)
+                {
+                    return ERROR_OPERAND;
+                }
+                operand = adapted == _adapted_t::adapted && same(operand.type, root) ? _operand_t{.type = distinct_base(types, target), .value = operand.value} : constant;
+            }
+            _operand_t result = _convert(checker, target, operand, _range(context, argument), call);
+            if (_record_rooted(types, result.type))
+            {
+                // A record's conversion (a distinct struct's, optional's, string's or array's) is no node of its own
+                // before a selector: its type is recorded at its arguments, which the IR reads (005/02 R4, AQ163).
                 _record(context, arguments, result.type, result.value);
             }
             return result;
@@ -818,6 +862,23 @@ namespace pyco_script
             return true;
         }
 
+        // Whether a reference argument names an element: a postfix with an index among its suffixes (005/06 R4).
+        static bool _element_argument(const _context_t &context, uint32_t node)
+        {
+            if (_kind(context, node) != syntax::node_kind_t::postfix)
+            {
+                return false;
+            }
+            for (uint32_t index = 1; index < syntax::child_count(context.tree, node); index++)
+            {
+                if (_kind(context, syntax::child(context.tree, node, index)) == syntax::node_kind_t::bracket)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // The variable a path starts at (11 "Exclusivity"): a name, or a name and the field selectors after it,
         // `player.position.x`; 0 for any other argument, which is a value of its own and overlaps nothing.
         static symbol_t _path_variable(_checker_t *checker, const _context_t &context, uint32_t node)
@@ -859,6 +920,20 @@ namespace pyco_script
             symbol_t symbol = _base_variable(checker, context, syntax::child(context.tree, node, 0));
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
             return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding ? symbol : symbol_t{0};
+        }
+
+        // Whether a receiver, the suffixes of `node` before `suffixes`, passes through an element, `grid[0].push(5)`: a
+        // receiver written through an element is an element by reference, 06-3's (005/06 R4).
+        static bool _element_prefix(const _context_t &context, uint32_t node, uint32_t suffixes)
+        {
+            for (uint32_t index = 1; index < suffixes; index++)
+            {
+                if (_kind(context, syntax::child(context.tree, node, index)) == syntax::node_kind_t::bracket)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // Whether a path's variable can be written through it: a local, or a `&mutable` parameter of the caller.
@@ -984,6 +1059,13 @@ namespace pyco_script
                 return false;
             }
             symbol_t variable = _path_variable(checker, context, inner);
+            if (variable._value == 0 && _element_argument(context, inner))
+            {
+                // An element by reference, `&mutable totals[0]`: 06-3's (005/06 R4), its parts checked.
+                _unsupported(checker, feature_t::element_references, context.file, _range(context, inner));
+                _expression(checker, context, inner, TYPE_NONE);
+                return false;
+            }
             if (variable._value == 0 || !_writable(checker, variable))
             {
                 _operand_t operand = _expression(checker, context, inner, TYPE_NONE);
@@ -1489,6 +1571,12 @@ namespace pyco_script
             _use(checker, method);
             bool mutable_method = _row(checker, method).flags & SYMBOL_MUTABLE;
             symbol_t variable = _prefix_variable(checker, context, node, index);
+            if (mutable_method && variable._value == 0 && _element_prefix(context, node, index))
+            {
+                _unsupported(checker, feature_t::element_references, context.file, _through(context, node, index - 1));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
             if (mutable_method && (variable._value == 0 || !_writable(checker, variable)))
             {
                 source::range_t receiver = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
@@ -1538,6 +1626,8 @@ namespace pyco_script
         }
 
         static _operand_t _string_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value);
+        static _operand_t _array_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value);
+        static _operand_t _array_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed);
 
         // `maybe?.field` and `maybe?.method()` (08): on an optional alone, E0804 at the `?.` otherwise; its own step,
         // its value's field read or method called, the result an optional of its type, kept at one level, so a method
@@ -1626,6 +1716,219 @@ namespace pyco_script
                 _record(context, suffix, type, folded);
             }
             return {.type = type, .value = folded};
+        }
+
+        // An array's methods (09, 005/06-1): `length()` an `int`, folded on a constant; `push(value)`, the value
+        // taking the element's type, and `pop()`, the element. A changing method's receiver is a `&mutable` argument
+        // (R14): assignable (E0609), written there and not used, and held while its argument is checked, so
+        // `items.push(take(&mutable items))` is E0511. `len()`, `size()`, `count()` and `length` without parentheses
+        // are E0911, the machine fix `length()`. 09's other methods are 06-2's (`unsupported` meanwhile), `sort_by` a
+        // function value's and `race` a coroutine's.
+        PYCO_SCRIPT_NOINLINE static _operand_t _array_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t suffix = syntax::child(context.tree, node, index);
+            uint32_t token = _node(context, suffix).last_token;
+            core::string_view_t text = core::text_of(checker->interner, name);
+            bool spelled = core::equal(text, core::text("len")) || core::equal(text, core::text("size")) || core::equal(text, core::text("count"));
+            if (spelled || (!called && core::equal(text, core::text("length"))))
+            {
+                source::range_t written = called ? _span(_token_range(context, token), _range(context, syntax::child(context.tree, node, index + 1))) : _token_range(context, token);
+                diagnostics::report(checker->diagnostics, code_t::e0911, _token_range(context, token));
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write `length()`"));
+                diagnostics::edit(checker->diagnostics, written, core::text("length()"));
+                _suffix_parts(checker, context, node, index + (called ? 2 : 1));
+                return ERROR_OPERAND;
+            }
+            resolution_t resolution = core::equal(text, core::text("length")) ? resolution_t::array_length
+                                      : core::equal(text, core::text("push"))  ? resolution_t::array_push
+                                      : core::equal(text, core::text("pop"))   ? resolution_t::array_pop
+                                                                               : resolution_t::none;
+            static const char *const LATER[] = {"last", "insert", "remove", "clear", "reserve", "contains", "index_of", "sort", "reversed", "swap"};
+            bool later = false;
+            for (const char *other : LATER)
+            {
+                later = later || core::equal(text, core::text(other));
+            }
+            bool function_value = core::equal(text, core::text("sort_by"));
+            bool coroutine = core::equal(text, core::text("race"));
+            if (resolution == resolution_t::none && !later && !function_value && !coroutine)
+            {
+                _no_member(checker, context.file, value.type, text, _token_range(context, token));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            if (!called || later || function_value || coroutine)
+            {
+                feature_t feature = !called || function_value ? feature_t::function_values : coroutine ? feature_t::coroutines : feature_t::arrays;
+                _unsupported(checker, feature, context.file, _range(context, suffix));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            uint32_t arguments = syntax::child(context.tree, node, index + 1);
+            source::range_t call = _through(context, node, index + 1);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            _record_resolution(context, arguments, resolution);
+            // The receiver's array type at the method's selector, which the IR builder reads (005/06-1).
+            _record(context, syntax::child(context.tree, node, index), value.type, {0});
+            uint32_t wanted = resolution == resolution_t::array_push ? 1 : 0;
+            if (count != wanted)
+            {
+                for (uint32_t at = 0; at < count; at++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, at), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            type_t element = array_element(types, value.type);
+            if (resolution == resolution_t::array_length)
+            {
+                value_t folded = value.value._value != 0 ? _typed_value(checker, TYPE_INT32, array_length(checker->model, value.value)) : value_t{0};
+                return {.type = TYPE_INT32, .value = folded};
+            }
+            // `push` and `pop` change their receiver: a `&mutable` argument, assignable and written; `push` does not
+            // use it, as `op=` does not (02's W0202), while `pop` reads it for the element it gives.
+            symbol_t variable = _prefix_variable(checker, context, node, index);
+            if (variable._value == 0 && _element_prefix(context, node, index))
+            {
+                _unsupported(checker, feature_t::element_references, context.file, _through(context, node, index - 1));
+                _suffix_parts(checker, context, node, index + 2);
+                return ERROR_OPERAND;
+            }
+            if (variable._value == 0 || !_writable(checker, variable))
+            {
+                source::range_t receiver = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
+                diagnostics::report(checker->diagnostics, code_t::e0609, receiver);
+                _suffix_parts(checker, context, node, index + 2);
+                return ERROR_OPERAND;
+            }
+            symbol_row_t &row = _row(checker, variable);
+            row.uses -= row.uses > 0 && resolution == resolution_t::array_push ? 1 : 0;
+            row.writes++;
+            uint32_t serial = ++checker->calls;
+            uint32_t first_held = checker->held.count;
+            uint32_t first_field = checker->held_fields.count;
+            bool failed = !_exclusive(checker, context, serial, _held_receiver(checker, context, node, index, variable, serial, true));
+            if (resolution == resolution_t::array_push)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, 0);
+                _operand_t pushed = _argument(checker, context, argument, element);
+                if (!same(pushed.type, TYPE_ERROR))
+                {
+                    _adapted_t adapted = _adapt(checker, context, argument, _range(context, argument), &pushed, element);
+                    if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(pushed.type, element)))
+                    {
+                        diagnostics::report(checker->diagnostics, _mismatch_code(checker, pushed.type, element, code_t::e0316), _range(context, argument));
+                        failed = true;
+                    }
+                    failed = failed || adapted == _adapted_t::failed;
+                }
+                failed = failed || same(pushed.type, TYPE_ERROR);
+            }
+            _release(checker, first_held, first_field);
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            return {.type = resolution == resolution_t::array_push ? _no_results(checker) : element, .value = {0}};
+        }
+
+        // An array's element, `items[i]`, or slice, `items[first ..< last]` and `..=` (09, 005/06 R8). An index is of
+        // any integer type (E0910 otherwise), compared in full at run time; a slice's bounds are `int`s (E0316), by
+        // 05's R20, a new `[]T` of the same type. Where a constant is required a constant's element or slice folds,
+        // one out of range E1802 at it naming `index_out_of_bounds` (R8, R11); anywhere else it runs, trapping as 09
+        // says.
+        PYCO_SCRIPT_NOINLINE static _operand_t _array_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t element = array_element(types, value.type);
+            if (_kind(context, suffix) == syntax::node_kind_t::bracket)
+            {
+                uint32_t count = syntax::child_count(context.tree, suffix);
+                if (count != 1)
+                {
+                    for (uint32_t at = 0; at < count; at++)
+                    {
+                        _expression(checker, context, syntax::child(context.tree, suffix, at), TYPE_NONE);
+                    }
+                    diagnostics::report(checker->diagnostics, code_t::e0910, _range(context, suffix));
+                    return ERROR_OPERAND;
+                }
+                uint32_t position = syntax::child(context.tree, suffix, 0);
+                _operand_t at = _defaulted(checker, context, position, _expression(checker, context, position, TYPE_NONE));
+                if (same(at.type, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
+                if (!is_integer(types, operand_representation(types, at.type)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0910, _range(context, position));
+                    return ERROR_OPERAND;
+                }
+                if (!context.requires_constant || value.value._value == 0 || at.value._value == 0)
+                {
+                    return {.type = element, .value = {0}};
+                }
+                const constant_t &bits = _constant(checker, at.value);
+                bool negative = is_signed(types, operand_representation(types, at.type)) && static_cast<int64_t>(bits.bits) < 0;
+                uint64_t length = array_length(checker->model, value.value);
+                if (negative || bits.bits >= length)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("index_out_of_bounds"));
+                    return ERROR_OPERAND;
+                }
+                return {.type = element, .value = member(checker->model, value.value, static_cast<uint32_t>(bits.bits))};
+            }
+            bool failed = false;
+            value_t bounds[2] = {};
+            for (uint32_t at = 0; at < 2; at++)
+            {
+                uint32_t bound = syntax::child(context.tree, suffix, at);
+                _operand_t offset = _expression(checker, context, bound, TYPE_INT32);
+                if (same(offset.type, TYPE_ERROR))
+                {
+                    failed = true;
+                    continue;
+                }
+                _adapted_t adapted = _adapt(checker, context, bound, _range(context, bound), &offset, TYPE_INT32);
+                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(offset.type, TYPE_INT32)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, bound));
+                }
+                failed = failed || adapted != _adapted_t::adapted || !same(offset.type, TYPE_INT32);
+                bounds[at] = offset.value;
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            if (!context.requires_constant || value.value._value == 0 || bounds[0]._value == 0 || bounds[1]._value == 0)
+            {
+                return {.type = value.type, .value = {0}};
+            }
+            uint64_t length = array_length(checker->model, value.value);
+            int64_t first = static_cast<int32_t>(_constant(checker, bounds[0]).bits);
+            // The end in 64 bits before `..=`'s one is added (AQ146).
+            int64_t end = int64_t{static_cast<int32_t>(_constant(checker, bounds[1]).bits)} + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
+            if (first < 0 || first > end || end > static_cast<int64_t>(length))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("index_out_of_bounds"));
+                return ERROR_OPERAND;
+            }
+            core::array_t<value_t> kept = {.allocator = checker->allocator};
+            bool held = true;
+            for (int64_t at = first; at < end && held; at++)
+            {
+                held = core::push(&kept, member(checker->model, value.value, static_cast<uint32_t>(at)));
+            }
+            value_t folded = held ? _array_value(checker, value.type, {.data = kept.data, .count = kept.count}) : value_t{0};
+            if (!held)
+            {
+                _refused(checker);
+            }
+            core::destroy(&kept);
+            return folded._value != 0 ? _operand_t{.type = value.type, .value = folded} : ERROR_OPERAND;
         }
 
         // Whether `offset`, at most the text's length, falls inside a character: on a continuation byte (R20).
@@ -1726,22 +2029,22 @@ namespace pyco_script
                 {"starts_with", resolution_t::string_starts_with, 1},
                 {"ends_with", resolution_t::string_ends_with, 1},
                 {"trim", resolution_t::string_trim, 0},
+                {"split", resolution_t::string_split, 1},
             };
             const method_t *method = nullptr;
             for (const method_t &candidate : METHODS)
             {
                 method = method == nullptr && core::equal(text, core::text(candidate.name)) ? &candidate : method;
             }
-            bool split = core::equal(text, core::text("split"));
-            if (method == nullptr && !split)
+            if (method == nullptr)
             {
                 _no_member(checker, context.file, value.type, text, _token_range(context, token));
                 _suffix_parts(checker, context, node, index + 1);
                 return ERROR_OPERAND;
             }
-            if (split || !called)
+            if (!called)
             {
-                _unsupported(checker, split ? feature_t::arrays : feature_t::function_values, context.file, _range(context, suffix));
+                _unsupported(checker, feature_t::function_values, context.file, _range(context, suffix));
                 _suffix_parts(checker, context, node, index + 1);
                 return ERROR_OPERAND;
             }
@@ -1792,6 +2095,23 @@ namespace pyco_script
             }
             switch (method->resolution)
             {
+            case resolution_t::string_split:
+            {
+                // A constant empty separator is E1005 at it; one empty when the program runs traps with
+                // `empty_separator` (10, 005/05 R8).
+                if (at.value._value != 0 && string_constant(checker->model, at.value).length == 0)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1005, _range(context, argument));
+                    return ERROR_OPERAND;
+                }
+                type_t parts = _array_type(checker, TYPE_STRING);
+                if (same(parts, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
+                _record(context, arguments, parts, {0}); // the pieces' array type, which the IR builder reads (005/06-1)
+                return {.type = parts, .value = {0}};
+            }
             case resolution_t::string_byte:
                 return {.type = TYPE_UINT8, .value = {0}};
             case resolution_t::string_find:
@@ -1840,6 +2160,12 @@ namespace pyco_script
                         index += called ? 1 : 0; // its arguments
                         break;
                     }
+                    if (is_array(&checker->model->types, value.type))
+                    {
+                        value = _array_method(checker, context, node, index, called, name, value);
+                        index += called ? 1 : 0; // its arguments
+                        break;
+                    }
                     symbol_t member = _type_member(checker, value.type, name);
                     if (member._value != 0 && _row(checker, member).kind == symbol_kind_t::method)
                     {
@@ -1873,6 +2199,13 @@ namespace pyco_script
                     if (is_string(&checker->model->types, value.type))
                     {
                         value = _string_slice(checker, context, suffix, value, _through(context, node, index));
+                        break;
+                    }
+                    if (is_array(&checker->model->types, value.type))
+                    {
+                        // The array's type at its suffix, which the IR builder reads (005/06-1).
+                        _record(context, suffix, value.type, {0});
+                        value = _array_access(checker, context, suffix, value, _through(context, node, index));
                         break;
                     }
                     // An element or a slice (09): M4's arrays.

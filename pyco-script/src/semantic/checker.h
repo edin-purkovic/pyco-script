@@ -360,6 +360,7 @@ namespace pyco_script
         type_t _enumeration_type(_checker_t *checker, symbol_t enumeration);
         // `?T` of `value`, interned (005/04 R1); the error type for an error's optional.
         type_t _optional_type(_checker_t *checker, type_t value);
+        type_t _array_type(_checker_t *checker, type_t element); // `[]element` interned, or TYPE_ERROR (refused, or an error element)
         // A written optional or result type held to E9918 and E9915 once containment has laid the records out (005/04
         // R17), reported at `range`: TYPE_ERROR then, else the type itself. Before containment, a field's is the
         // struct's.
@@ -607,6 +608,9 @@ namespace pyco_script
         value_t _typed_value(_checker_t *checker, type_t type, uint64_t bits);
         // A struct's value, its fields' values in declaration order, each typed already (06, 005/01 R2).
         value_t _structure_value(_checker_t *checker, type_t type, core::view_t<const value_t> fields);
+        // An array constant (005/06): its elements in the model's members, its first in its bits' low 32 bits, so
+        // `member` reads it as a struct's, its length in their high 32.
+        value_t _array_value(_checker_t *checker, type_t type, core::view_t<const value_t> elements);
         // A string constant of `text`'s bytes (005/05 R1), below 2^31 of them.
         value_t _string_value(_checker_t *checker, core::string_view_t text);
         value_t _integer_value(_checker_t *checker, const core::exact_integer_t &integer);

@@ -14,12 +14,23 @@ storage until one side changes it. Any type can be an element, and any hashable 
 
 - **An array literal** `[1, 2, 3]` is a `[]T` of its elements' type, or a `[N]T` where a fixed array of exactly that
   length is expected; a literal of another length there is an error (E0902). Its elements have one type (untyped
-  constants adapt); elements of different types are an error (E0903). An empty `[]` has no element to give it a type
-  and is an error (E0912) whose fix writes `[]T{}`, with `T` from the context where there is one.
+  constants adapt, and untyped constants alone take one type as an operator's operands do, so `[1, 2.5]` and
+  `[2.5, 1]` are each a `[]float`); elements of different types are an error (E0903). An empty `[]` has no element to
+  give it a type and is an error (E0912) whose fix writes `[]T{}`, with `T` from the context where there is one.
 - **A map literal** `["ana": 3, "bo": 5]` lists keys and values. A constant key written twice is an error (E0906).
 - **The empty containers** are default values ([06](06-structs-and-methods.md#default-values)): `[]int{}`,
   `[4]float{}` (four zeros), `[string: int]{}`.
 - Literals of constants are constant expressions: `PRIMES :: [2, 3, 5, 7]`.
+
+```pyco
+main :: function() ([]int, [][]string, int) {
+    empty := []int{}
+    groups := [][]string{}
+    groups.push([]string{})
+    return empty, groups, groups[0].length()
+}
+# expect: []int{}, [[]string{}], 0
+```
 
 ```pyco
 squares :: function() [3]int {

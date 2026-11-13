@@ -45,11 +45,11 @@ namespace pyco_script
         }
 
         // Whether a type is one no host passes or takes until M5: an enum (005/03 R10), an optional or a result
-        // (005/04 R9), a distinct one's included.
+        // (005/04 R9), an array (005/06), a distinct one's included.
         static bool _off_the_host(const semantic::type_table_t *types, semantic::type_t type)
         {
             type = semantic::representation(types, type);
-            return semantic::is_enumeration(types, type) || semantic::is_optional(types, type) || semantic::is_result(types, type);
+            return semantic::is_enumeration(types, type) || semantic::is_optional(types, type) || semantic::is_result(types, type) || semantic::is_array(types, type);
         }
 
         // Whether a signature holds such a type.
@@ -81,16 +81,20 @@ namespace pyco_script
         // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, then each
         // optional (005/04 U5), its fields' types, and its scalars, each struct's after those of the structs it holds:
         // a walk on an explicit stack (K3), which ends since no struct holds itself (E0603) in a program that compiled.
+        static bool _holds_string(const semantic::type_table_t *types, semantic::type_t type)
+        {
+            return type._value != 0 && semantic::is_string(types, type);
+        }
+
         // Whether the program uses a string anywhere (005/05 R1): a symbol of one, a type of the checker's table that
-        // holds one, a result's, whose `must` makes one (R28), or a constant of one; so a program with none declares no
-        // string structure, and its records are as they were.
+        // holds one (an optional's, an array's element, a signature's), a result's, whose `must` makes one (R28), or a
+        // constant of one; so a program with none declares no string structure, and its records are as they were.
         static bool _uses_strings(const semantic::model_t *model)
         {
             const semantic::type_table_t *types = &model->types;
-            auto holds = [&](semantic::type_t type) { return type._value != 0 && semantic::is_string(types, type); };
             for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
             {
-                if (holds(semantic::symbol(model, {symbol}).type))
+                if (_holds_string(types, semantic::symbol(model, {symbol}).type))
                 {
                     return true;
                 }
@@ -100,7 +104,14 @@ namespace pyco_script
                 switch (semantic::kind_of(types, {type}))
                 {
                 case semantic::type_kind_t::optional:
-                    if (holds(semantic::optional_value(types, {type})))
+                    if (_holds_string(types, semantic::optional_value(types, {type})))
+                    {
+                        return true;
+                    }
+                    break;
+                case semantic::type_kind_t::array:
+                    // `[]string`, which no literal need name (005/06-1: the generator's `v := []string{}`).
+                    if (_holds_string(types, semantic::array_element(types, {type})))
                     {
                         return true;
                     }
@@ -111,7 +122,7 @@ namespace pyco_script
                 case semantic::type_kind_t::results:
                     for (uint32_t index = 0; index < semantic::result_count(types, {type}); index++)
                     {
-                        if (holds(semantic::result_at(types, {type}, index)))
+                        if (_holds_string(types, semantic::result_at(types, {type}, index)))
                         {
                             return true;
                         }
@@ -120,12 +131,12 @@ namespace pyco_script
                 case semantic::type_kind_t::signature:
                     for (uint32_t index = 0; index < semantic::parameter_count(types, {type}); index++)
                     {
-                        if (holds(semantic::parameter_type(types, {type}, index)))
+                        if (_holds_string(types, semantic::parameter_type(types, {type}, index)))
                         {
                             return true;
                         }
                     }
-                    if (holds(semantic::result_type(types, {type})))
+                    if (_holds_string(types, semantic::result_type(types, {type})))
                     {
                         return true;
                     }
@@ -136,7 +147,7 @@ namespace pyco_script
             }
             for (uint32_t constant = 1; constant < model->constants.count; constant++)
             {
-                if (holds(model->constants.data[constant].type))
+                if (_holds_string(types, model->constants.data[constant].type))
                 {
                     return true;
                 }
@@ -186,6 +197,17 @@ namespace pyco_script
             const semantic::type_table_t *types = &model->types;
             for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
             {
+                // A dynamic array (005/06 R1): one field, its element, interned before it, and one counted leaf.
+                if (semantic::kind_of(types, {type}) == semantic::type_kind_t::array)
+                {
+                    if (!same(_lowered(model, ir, semantic::array_element(types, {type})), TYPE_NONE))
+                    {
+                        uint32_t index = ir->structures.count;
+                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 1, .kind = structure_kind_t::array, .checker_type = {type}}) &&
+                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                    }
+                    continue;
+                }
                 if (semantic::kind_of(types, {type}) == semantic::type_kind_t::result)
                 {
                     semantic::type_t success = semantic::result_success(types, {type});
@@ -252,6 +274,9 @@ namespace pyco_script
                         break;
                     case structure_kind_t::string:
                         break; // no fields
+                    case structure_kind_t::array:
+                        type = _lowered(model, ir, semantic::array_element(types, row.checker_type)); // its element
+                        break;
                     }
                     kept = core::push(&ir->fields, type) && core::push(&ir->field_leaves, 0u);
                 }
@@ -268,7 +293,8 @@ namespace pyco_script
                     structure_t &row = ir->structures.data[current];
                     uint32_t leaves = 0;
                     uint32_t waiting = UINT32_MAX;
-                    bool strings = row.kind == structure_kind_t::string;
+                    bool strings = row.kind == structure_kind_t::string || row.kind == structure_kind_t::array;
+                    bool arrays = row.kind == structure_kind_t::array;
                     for (uint32_t field = 0; field < row.field_count && waiting == UINT32_MAX; field++)
                     {
                         type_t type = ir->fields.data[row.first_field + field];
@@ -277,14 +303,16 @@ namespace pyco_script
                         ir->field_leaves.data[row.first_field + field] = leaves;
                         leaves += held == UINT32_MAX ? 1 : ir->structures.data[held].leaves;
                         strings = strings || (held != UINT32_MAX && ir->structures.data[held].strings);
+                        arrays = arrays || (row.kind != structure_kind_t::array && held != UINT32_MAX && ir->structures.data[held].arrays);
                     }
                     if (waiting != UINT32_MAX)
                     {
                         kept = core::push(&pending, waiting);
                         continue;
                     }
-                    row.leaves = row.kind == structure_kind_t::string ? 1 : leaves; // a string's one word
+                    row.leaves = row.kind == structure_kind_t::string || row.kind == structure_kind_t::array ? 1 : leaves; // a string's and an array's one word
                     row.strings = strings;
+                    row.arrays = arrays;
                     counted.data[current] = true;
                     pending.count--;
                 }
@@ -309,6 +337,8 @@ namespace pyco_script
             ir->string_bytes.allocator = ir->allocator;
             ir->_by_structure = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->_by_constant = {.allocator = ir->allocator, .seed = options.map_seed};
+            ir->_by_array = {.allocator = ir->allocator, .seed = options.map_seed};
+            ir->arrays.allocator = ir->allocator;
             ir->_by_optional = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->text_types.allocator = ir->allocator;
             ir->text_children.allocator = ir->allocator;
@@ -1099,10 +1129,25 @@ namespace pyco_script
                     _walk_expression(builder, range, depth);
                 }
                 _walk_open(builder, node, false, depth);
-                // The variables are the body's, new for each iteration: a string's offset and character, `int`s.
+                // The variables are the body's, new for each iteration: a string's offset and character, `int`s; an
+                // array's index, an `int`, and its element, a variable of a scalar's type or a slot for a record's
+                // (005/06 R6).
+                type_t iterated = text ? _type(builder, range) : TYPE_NONE;
+                bool array = is_array(builder->ir, iterated);
                 for (uint32_t name = 0; name < _count(builder, bindings); name++)
                 {
-                    _declare_variable(builder, _symbol(builder, _child(builder, bindings, name)), text ? TYPE_INT32 : _type(builder, range), depth + 1);
+                    uint32_t binding = _child(builder, bindings, name);
+                    bool value = name + 1 == _count(builder, bindings);
+                    type_t type = !text ? _type(builder, range) : array && value ? array_element(builder->ir, iterated) : TYPE_INT32;
+                    if (is_structure(type))
+                    {
+                        if (_kind(builder, binding) == node_kind_t::name)
+                        {
+                            _declare_structure(builder, _symbol(builder, binding), type, slot_kind_t::local, 0);
+                        }
+                        continue;
+                    }
+                    _declare_variable(builder, _symbol(builder, binding), type, depth + 1);
                 }
                 _push(builder, &builder->walk_loops, node);
                 _walk_block(builder, _child(builder, node, count - 1), depth + 1);
@@ -1789,6 +1834,7 @@ namespace pyco_script
         static _values_t _postfix_until(_builder_t *builder, uint32_t node, uint32_t end);
         static value_t _result_value(const _values_t &values, uint32_t index);
         static _place_t _place(_builder_t *builder, uint32_t node);
+        static void _place_into(_builder_t *builder, uint32_t node, _place_t destination);
         static _place_t _match_into(_builder_t *builder, uint32_t node, _place_t result);
         static void _branch(_builder_t *builder, value_t condition, uint32_t otherwise, bool otherwise_on_true, value_t extra, source::range_t range);
         static _place_t _result_place(const _builder_t *builder, const _values_t &values, uint32_t index);
@@ -1814,7 +1860,7 @@ namespace pyco_script
         {
             semantic::type_t type = semantic::representation(&model->types, semantic::constant(model, value).type);
             return semantic::is_structure(&model->types, type) || semantic::is_optional(&model->types, type) || semantic::is_result(&model->types, type) ||
-                   semantic::is_string(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
+                   semantic::is_string(&model->types, type) || semantic::is_array(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
         }
 
         // A record value's members in the model: a struct's fields, an optional's value and then its presence, as the
@@ -1830,9 +1876,9 @@ namespace pyco_script
             {
                 return 2;
             }
-            if (semantic::is_string(&model->types, type))
+            if (semantic::is_string(&model->types, type) || semantic::is_array(&model->types, type))
             {
-                return 0; // a string's one leaf is its bytes' index among the program's strings (005/05 R1)
+                return 0; // its one leaf is its index among the program's strings or arrays (005/05 R1, 005/06 R1)
             }
             uint64_t tag = semantic::constant(model, semantic::member(model, value, 0)).bits;
             if (semantic::is_result(&model->types, type))
@@ -1865,20 +1911,17 @@ namespace pyco_script
             return ir->strings.count - 1;
         }
 
-        // A model's struct value as the program's constant, once for each value: its scalars in field order, on a
-        // stack of the value and its next field (K3), whatever the nesting's depth. An enum's with payloads is its tag,
-        // then every case's payload leaves in case order, its own case's from its members and every other's zero, as
-        // the IR holds it (005/03 R9).
-        static uint32_t _structure_constant(_builder_t *builder, semantic::value_t value)
+        static uint32_t _array_leaf(_builder_t *builder, semantic::value_t value);
+
+        // A model's record value's scalars in field order, appended to `out`, on a stack of the value and its next
+        // field (K3), whatever the nesting's depth. An enum's with payloads is its tag, then every case's payload
+        // leaves in case order, its own case's from its members and every other's zero, as the IR holds it (005/03 R9).
+        // A string's leaf is its index among the program's strings (005/05 R1), an array's among the program's arrays,
+        // each made first, so its own leaves lie together (005/06 R1).
+        static void _value_leaves(_builder_t *builder, semantic::value_t value, core::array_t<uint64_t> *out)
         {
             program_t *ir = builder->ir;
-            if (const uint32_t *found = core::find(&ir->_by_constant, value._value))
-            {
-                return *found;
-            }
             const semantic::model_t *model = builder->model;
-            uint32_t index = ir->constants.count;
-            _push(builder, &ir->constants, structure_constant_t{.type = _lowered(model, ir, semantic::constant(model, value).type), .first_leaf = ir->leaves.count});
             struct open_t
             {
                 semantic::value_t value;
@@ -1893,8 +1936,15 @@ namespace pyco_script
                 semantic::type_t held = semantic::representation(&model->types, semantic::constant(model, top.value).type);
                 if (semantic::is_string(&model->types, held))
                 {
-                    _push(builder, &ir->leaves, uint64_t{_string_leaf(builder, top.value)}); // its index (005/05 R1)
+                    _push(builder, out, uint64_t{_string_leaf(builder, top.value)}); // its index (005/05 R1)
                     open.count--;
+                    continue;
+                }
+                if (semantic::is_array(&model->types, held))
+                {
+                    semantic::value_t array = top.value;
+                    open.count--;
+                    _push(builder, out, uint64_t{_array_leaf(builder, array)}); // its index (005/06 R1)
                     continue;
                 }
                 bool enumeration = semantic::is_enumeration(&model->types, held) || semantic::is_result(&model->types, held);
@@ -1903,13 +1953,13 @@ namespace pyco_script
                     // The tag, and the cases before its own as zeros; its own case's members follow.
                     const structure_t &cases = structure(ir, _lowered(model, ir, held));
                     uint64_t tag = semantic::constant(model, semantic::member(model, top.value, 0)).bits;
-                    _push(builder, &ir->leaves, tag);
+                    _push(builder, out, tag);
                     for (uint32_t which = 0; which + 1 < cases.field_count && !_stopped(builder); which++)
                     {
                         uint32_t leaves = leaf_count(ir, ir->fields.data[cases.first_field + 1 + which]);
                         for (uint32_t leaf = 0; leaf < leaves && which < tag; leaf++)
                         {
-                            _push(builder, &ir->leaves, uint64_t{0});
+                            _push(builder, out, uint64_t{0});
                         }
                         top.trailing += which > tag ? leaves : 0;
                     }
@@ -1919,7 +1969,7 @@ namespace pyco_script
                 {
                     for (uint32_t leaf = 0; leaf < top.trailing && !_stopped(builder); leaf++)
                     {
-                        _push(builder, &ir->leaves, uint64_t{0});
+                        _push(builder, out, uint64_t{0});
                     }
                     open.count--;
                     continue;
@@ -1931,11 +1981,80 @@ namespace pyco_script
                 }
                 else
                 {
-                    _push(builder, &ir->leaves, semantic::constant(model, field).bits);
+                    _push(builder, out, semantic::constant(model, field).bits);
                 }
             }
             core::destroy(&open);
+        }
+
+        // The leaves gathered for one constant appended to the program's, together.
+        static void _append_leaves(_builder_t *builder, const core::array_t<uint64_t> &leaves)
+        {
+            program_t *ir = builder->ir;
+            if (_stopped(builder) || !core::reserve_grown(&ir->leaves, uint64_t{ir->leaves.count} + leaves.count))
+            {
+                _refused(builder);
+                return;
+            }
+            for (uint32_t leaf = 0; leaf < leaves.count; leaf++)
+            {
+                ir->leaves.data[ir->leaves.count++] = leaves.data[leaf];
+            }
+        }
+
+        // A model's struct value as the program's constant, once for each value.
+        static uint32_t _structure_constant(_builder_t *builder, semantic::value_t value)
+        {
+            program_t *ir = builder->ir;
+            if (const uint32_t *found = core::find(&ir->_by_constant, value._value))
+            {
+                return *found;
+            }
+            const semantic::model_t *model = builder->model;
+            core::array_t<uint64_t> leaves = {.allocator = builder->allocator};
+            _value_leaves(builder, value, &leaves);
+            uint32_t index = ir->constants.count;
+            _push(builder, &ir->constants, structure_constant_t{.type = _lowered(model, ir, semantic::constant(model, value).type), .first_leaf = ir->leaves.count});
+            _append_leaves(builder, leaves);
+            core::destroy(&leaves);
             if (!_stopped(builder) && !core::insert(&ir->_by_constant, value._value, index))
+            {
+                _refused(builder);
+            }
+            return index;
+        }
+
+        // A model's array value as one of the program's arrays (005/06 R1), once for each value: its element's type,
+        // its length, and each element's leaves, an array element's an earlier array's index, made first.
+        static uint32_t _array_leaf(_builder_t *builder, semantic::value_t value)
+        {
+            program_t *ir = builder->ir;
+            if (const uint32_t *found = core::find(&ir->_by_array, value._value))
+            {
+                return *found;
+            }
+            const semantic::model_t *model = builder->model;
+            semantic::type_t type = semantic::representation(&model->types, semantic::constant(model, value).type);
+            type_t element = _lowered(model, ir, semantic::array_element(&model->types, type));
+            uint32_t length = semantic::array_length(model, value);
+            core::array_t<uint64_t> leaves = {.allocator = builder->allocator};
+            for (uint32_t which = 0; which < length && !_stopped(builder); which++)
+            {
+                semantic::value_t member = semantic::member(model, value, which);
+                if (_record_value(model, member))
+                {
+                    _value_leaves(builder, member, &leaves);
+                }
+                else
+                {
+                    _push(builder, &leaves, semantic::constant(model, member).bits);
+                }
+            }
+            uint32_t index = ir->arrays.count;
+            _push(builder, &ir->arrays, array_constant_t{.element = element, .length = length, .first_leaf = ir->leaves.count});
+            _append_leaves(builder, leaves);
+            core::destroy(&leaves);
+            if (!_stopped(builder) && !core::insert(&ir->_by_array, value._value, index))
             {
                 _refused(builder);
             }
@@ -1971,9 +2090,14 @@ namespace pyco_script
             {
                 open_t &top = open.data[open.count - 1];
                 uint32_t fields = _value_members(model, top.value); // an enum's inactive payloads are zero (005/03 R9)
-                if (top.next == 0 && semantic::is_string(&model->types, semantic::constant(model, top.value).type))
+                semantic::type_t held = semantic::representation(&model->types, semantic::constant(model, top.value).type);
+                if (top.next == 0 && semantic::is_string(&model->types, held))
                 {
                     top.zero = semantic::string_constant(model, top.value).length == 0; // "" is all zero bits (20)
+                }
+                if (top.next == 0 && semantic::is_array(&model->types, held))
+                {
+                    top.zero = semantic::array_length(model, top.value) == 0; // so is the empty array (005/06 R1)
                 }
                 if (!top.zero || top.next == fields)
                 {
@@ -2310,6 +2434,7 @@ namespace pyco_script
             {
             case semantic::type_kind_t::distinct:
             case semantic::type_kind_t::optional:
+            case semantic::type_kind_t::array:
                 return 1;
             case semantic::type_kind_t::result:
                 return 2;
@@ -2348,6 +2473,8 @@ namespace pyco_script
                 return {.kind = _text_item_kind_t::type, .of = semantic::distinct_base(types, type)._value, .expanded = false};
             case semantic::type_kind_t::optional:
                 return {.kind = _text_item_kind_t::type, .of = semantic::optional_value(types, type)._value, .expanded = false};
+            case semantic::type_kind_t::array:
+                return {.kind = _text_item_kind_t::type, .of = semantic::array_element(types, type)._value, .expanded = false};
             case semantic::type_kind_t::result:
                 return {.kind = at == 0 ? _text_item_kind_t::ok_payload : _text_item_kind_t::failed_payload, .of = type._value, .expanded = false};
             case semantic::type_kind_t::structure:
@@ -2444,6 +2571,25 @@ namespace pyco_script
                 case semantic::type_kind_t::result:
                     made.kind = text_kind_t::result;
                     break;
+                case semantic::type_kind_t::array:
+                {
+                    // Named by its type, which its empty form writes, `[]int{}` (10, 005/06 R12).
+                    made.kind = text_kind_t::array;
+                    core::string_builder_t written = {.bytes = {.allocator = builder->allocator}};
+                    bool appended = semantic::append_written_type(&written, model, builder->program, type);
+                    made.name_first = ir->text_names.count;
+                    for (uint32_t at = 0; appended && at < written.bytes.count; at++)
+                    {
+                        _push(builder, &ir->text_names, written.bytes.data[at]);
+                    }
+                    made.name_length = ir->text_names.count - made.name_first;
+                    if (!appended)
+                    {
+                        _refused(builder);
+                    }
+                    core::destroy(&written.bytes);
+                    break;
+                }
                 default:
                     made.kind = text_kind_t::scalar;
                     break;
@@ -2677,6 +2823,14 @@ namespace pyco_script
                 return {.slot = _structure_slot(builder, _symbol(builder, node)), .first = builder->path.count, .count = 0};
             case node_kind_t::struct_literal:
                 return _literal(builder, node, type);
+            case node_kind_t::array_literal:
+            {
+                // `[a, b]` of values where a value goes, an operand or an argument (005/06-1): built in a temporary of
+                // its own, so its elements read nothing it writes (the generator's first array programs).
+                _place_t place = _temporary(builder, type);
+                _place_into(builder, node, place);
+                return place;
+            }
             case node_kind_t::sum:
                 return _joined_into(builder, node, _temporary(builder, type));
             case node_kind_t::interpolated_string:
@@ -2743,6 +2897,26 @@ namespace pyco_script
             case node_kind_t::struct_literal:
                 _literal_into(builder, node, type, destination);
                 return;
+            case node_kind_t::array_literal:
+            {
+                // `[a, b]` of values (09, 005/06-1): the destination zeroed, its whole write, then each element pushed
+                // in the order written, a record's from its place. A literal of constants is folded, a program array.
+                type_t element = is_array(builder->ir, type) ? array_element(builder->ir, type) : TYPE_NONE;
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &destination, 1);
+                for (uint32_t index = 0; index < _count(builder, node) && !_stopped(builder) && builder->current != NO_BLOCK; index++)
+                {
+                    uint32_t member = _child(builder, node, index);
+                    if (is_structure(element))
+                    {
+                        _place_t places[2] = {destination, _place(builder, member)};
+                        _emit_places(builder, opcode_t::array_push_record, nullptr, 0, nullptr, 0, 0, _range(builder, member), places, 2);
+                        continue;
+                    }
+                    value_t pushed = _value(builder, member);
+                    _emit_places(builder, opcode_t::array_push, &pushed, 1, nullptr, 0, 0, _range(builder, member), &destination, 1);
+                }
+                return;
+            }
             case node_kind_t::sum:
                 _joined_into(builder, node, destination);
                 return;
@@ -4891,6 +5065,126 @@ namespace pyco_script
             return places[0].slot;
         }
 
+        // ---- arrays (005/06) --------------------------------------------------------------------------------------
+
+        // An array's `length()`, `push(value)` and `pop()` (09, 005/06-1): its receiver the postfix before the
+        // selector, in place, which the checker typed at the selector; `push` and `pop` write it there (R14). A record
+        // element is pushed from a place and popped into a temporary, or the declaration's slot it is built in.
+        PYCO_SCRIPT_NOINLINE static _values_t _array_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution)
+        {
+            uint32_t selector = _child(builder, node, end - 2);
+            uint32_t arguments = _child(builder, node, end - 1);
+            type_t array = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, selector));
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, arguments).end;
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
+            if (_stopped(builder) || !is_array(builder->ir, array))
+            {
+                return {{0}, 0, 0, nullptr};
+            }
+            type_t element = array_element(builder->ir, array);
+            _place_t place = _prefix_place(builder, node, end - 2, array);
+            if (resolution == semantic::resolution_t::array_length)
+            {
+                type_t result = TYPE_INT32;
+                uint32_t instruction = _emit_places(builder, opcode_t::array_length, nullptr, 0, &result, 1, 0, range, &place, 1);
+                return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
+            }
+            if (resolution == semantic::resolution_t::array_push)
+            {
+                uint32_t argument = _argument_node(builder, _child(builder, arguments, 0));
+                if (is_structure(element))
+                {
+                    _place_t places[2] = {place, _place(builder, argument)};
+                    _emit_places(builder, opcode_t::array_push_record, nullptr, 0, nullptr, 0, 0, range, places, 2);
+                }
+                else
+                {
+                    value_t pushed = _value(builder, argument);
+                    _emit_places(builder, opcode_t::array_push, &pushed, 1, nullptr, 0, 0, range, &place, 1);
+                }
+                return {{0}, 0, 0, nullptr};
+            }
+            if (is_structure(element))
+            {
+                _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, element), place};
+                _emit_places(builder, opcode_t::array_pop_record, nullptr, 0, nullptr, 0, 0, range, places, 2);
+                return {{0}, 1, places[0].slot, nullptr};
+            }
+            uint32_t instruction = _emit_places(builder, opcode_t::array_pop, nullptr, 0, &element, 1, 0, range, &place, 1);
+            return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
+        }
+
+        // `items[i]` (09, 005/06-1): the array kept from its index's evaluation, then its element, a scalar's value, or
+        // a record's copied out into a temporary, or the declaration's slot it is built in (R4: no element's address).
+        PYCO_SCRIPT_NOINLINE static _values_t _array_index(_builder_t *builder, uint32_t node, uint32_t end)
+        {
+            uint32_t suffix = _child(builder, node, end - 1);
+            type_t array = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, suffix)); // the checker's, there
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, suffix).end;
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
+            if (_stopped(builder) || !is_array(builder->ir, array))
+            {
+                return {{0}, 0, 0, nullptr};
+            }
+            type_t element = array_element(builder->ir, array);
+            uint32_t index_node = _child(builder, suffix, 0);
+            _place_t place = _kept_from(builder, _prefix_place(builder, node, end - 1, array), array, index_node, range);
+            value_t index = _value(builder, index_node);
+            if (is_structure(element))
+            {
+                _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, element), place};
+                _emit_places(builder, opcode_t::array_load_record, &index, 1, nullptr, 0, 0, range, places, 2);
+                return {{0}, 1, places[0].slot, nullptr};
+            }
+            uint32_t instruction = _emit_places(builder, opcode_t::array_load, &index, 1, &element, 1, 0, range, &place, 1);
+            return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
+        }
+
+        // `items[first ..< last]` and `..=` (09, R8): the array kept from its bounds' evaluation, then a slice of it
+        // sharing its elements in a temporary, or the declaration's slot it is built in; the slot.
+        PYCO_SCRIPT_NOINLINE static uint32_t _array_slice(_builder_t *builder, uint32_t node, uint32_t end, type_t array)
+        {
+            uint32_t suffix = _child(builder, node, end - 1);
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, suffix).end;
+            uint32_t first = _child(builder, suffix, 0);
+            uint32_t last = _child(builder, suffix, 1);
+            _place_t source = _prefix_place(builder, node, end - 1, array);
+            source = _changes_nothing(builder, first) && _changes_nothing(builder, last) ? source : _kept(builder, source, array, range);
+            value_t bounds[2] = {_value(builder, first), {0}};
+            bounds[1] = _value(builder, last);
+            _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, array), source};
+            uint32_t inclusive = (_node(builder, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0;
+            _emit_places(builder, opcode_t::array_slice, bounds, 2, nullptr, 0, inclusive, range, places, 2);
+            return places[0].slot;
+        }
+
+        // `text.split(separator)` (10, 005/06-1): the string kept from its argument's evaluation, then its pieces as a
+        // `[]string` in a temporary, or the declaration's slot it is built in.
+        PYCO_SCRIPT_NOINLINE static _values_t _string_split(_builder_t *builder, uint32_t node, uint32_t end, _place_t receiver)
+        {
+            uint32_t arguments = _child(builder, node, end - 1);
+            type_t type = builder->ir->string_type;
+            type_t pieces = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, arguments));
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, arguments).end;
+            _place_t text = receiver.slot != 0 ? receiver : _prefix_place(builder, node, end - 2, type);
+            uint32_t argument = _argument_node(builder, _child(builder, arguments, 0));
+            text = _kept_from(builder, text, type, argument, range);
+            _place_t separator = _place(builder, argument);
+            _place_t places[3] = {destination.slot != 0 ? destination : _temporary(builder, pieces), text, separator};
+            _emit_places(builder, opcode_t::array_split, nullptr, 0, nullptr, 0, 0, range, places, 3);
+            return {{0}, 1, places[0].slot, nullptr};
+        }
+
         PYCO_SCRIPT_NOINLINE static _values_t _postfix_until(_builder_t *builder, uint32_t node, uint32_t end)
         {
             uint32_t callee = _child(builder, node, 0);
@@ -4927,9 +5221,23 @@ namespace pyco_script
             {
                 return _string_search(builder, node, end, resolution, _no_place(builder));
             }
+            if (end > 2 && (resolution == semantic::resolution_t::array_length || resolution == semantic::resolution_t::array_push || resolution == semantic::resolution_t::array_pop))
+            {
+                return _array_method(builder, node, end, resolution);
+            }
+            if (end > 2 && resolution == semantic::resolution_t::string_split)
+            {
+                return _string_split(builder, node, end, _no_place(builder));
+            }
             if (end > 1 && _kind(builder, last) == node_kind_t::slice)
             {
-                return {{0}, 1, _string_slice(builder, node, end), nullptr};
+                // A string's or an array's, by the type the slice has, its prefix's (09, 10).
+                type_t sliced = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, last));
+                return {{0}, 1, is_array(builder->ir, sliced) ? _array_slice(builder, node, end, sliced) : _string_slice(builder, node, end), nullptr};
+            }
+            if (end > 1 && _kind(builder, last) == node_kind_t::bracket)
+            {
+                return _array_index(builder, node, end);
             }
             if (end > 2 && semantic::resolution_of(builder->model, builder->file, last) == semantic::resolution_t::method_call)
             {
@@ -5161,11 +5469,67 @@ namespace pyco_script
 
         // ---- statements ---------------------------------------------------------------------------------------------
 
+        // An array's element as a target, `items[i]` (09, 005/06-1): its array's place, its index evaluated once, its
+        // element's type; false for any other target. The array before the index is a variable's or a field's: a
+        // write through an element path is 06-3's (R4), which the checker holds.
+        struct _element_target_t
+        {
+            _place_t array;
+            value_t index;
+            type_t element;
+        };
+
+        static bool _element_target(_builder_t *builder, uint32_t target, _element_target_t *found)
+        {
+            uint32_t end = _kind(builder, target) == node_kind_t::postfix ? _count(builder, target) : 0;
+            if (end < 2 || _kind(builder, _child(builder, target, end - 1)) != node_kind_t::bracket)
+            {
+                return false;
+            }
+            uint32_t suffix = _child(builder, target, end - 1);
+            type_t array = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, suffix)); // the checker's, there
+            if (!is_array(builder->ir, array))
+            {
+                return false;
+            }
+            found->element = array_element(builder->ir, array);
+            found->array = _prefix_place(builder, target, end - 1, array);
+            found->index = _value(builder, _child(builder, suffix, 0));
+            return true;
+        }
+
+        // A value stored into an array's element: a scalar's by array_store, a record's copied in from its place.
+        static void _store_element(_builder_t *builder, const _element_target_t &target, value_t value, _place_t place, source::range_t range)
+        {
+            if (is_structure(target.element))
+            {
+                _place_t places[2] = {target.array, place};
+                _emit_places(builder, opcode_t::array_store_record, &target.index, 1, nullptr, 0, 0, range, places, 2);
+                return;
+            }
+            value_t operands[2] = {target.index, value};
+            _emit_places(builder, opcode_t::array_store, operands, 2, nullptr, 0, 0, range, &target.array, 1);
+        }
+
+        static value_t _load_element(_builder_t *builder, const _element_target_t &target, source::range_t range)
+        {
+            type_t element = target.element;
+            uint32_t instruction = _emit_places(builder, opcode_t::array_load, &target.index, 1, &element, 1, 0, range, &target.array, 1);
+            return instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+        }
+
         // A target's write of a value: a scalar variable's, a struct's slot copied into, a field of one stored or
-        // copied into (06), or `_`, which drops it. A struct's value is a place; a scalar's a value.
+        // copied into (06), an array's element (005/06-1), or `_`, which drops it. A struct's value is a place; a
+        // scalar's a value.
         static void _assign(_builder_t *builder, uint32_t target, value_t value, _place_t place)
         {
             source::range_t range = _range(builder, target);
+            _element_target_t element = {};
+            if (_element_target(builder, target, &element))
+            {
+                _store_element(builder, element, value, place, range);
+                return;
+            }
             switch (_kind(builder, target))
             {
             case node_kind_t::name:
@@ -5277,6 +5641,27 @@ namespace pyco_script
         {
             uint32_t target = _child(builder, node, 0);
             uint32_t written = syntax::operator_token(builder->tree, node, 1);
+            _element_target_t element = {};
+            if (_element_target(builder, target, &element))
+            {
+                // `items[i] op= value` (09, 005/06-1): the index once, the element read, then stored back; a string's
+                // copied out, appended to and copied in.
+                type_t type = element.element;
+                if (is_string(builder->ir, type))
+                {
+                    _place_t text = _temporary(builder, type);
+                    _place_t loaded[2] = {text, element.array};
+                    _emit_places(builder, opcode_t::array_load_record, &element.index, 1, nullptr, 0, 0, _range(builder, target), loaded, 2);
+                    _place_t appended[2] = {text, _place(builder, _child(builder, node, 1))};
+                    _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), appended, 2);
+                    _store_element(builder, element, value_t{0}, text, _range(builder, target));
+                    return;
+                }
+                value_t left = _load_element(builder, element, _range(builder, target));
+                value_t right = _value(builder, _child(builder, node, 1));
+                _store_element(builder, element, _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), left, right, type, _token_range(builder, written)), _no_place(builder), _range(builder, target));
+                return;
+            }
             if (is_string(builder->ir, _type(builder, target)))
             {
                 // `text += piece` (10, 005/05 R5): appended in place where `text` holds the only count.
@@ -5310,6 +5695,17 @@ namespace pyco_script
         {
             uint32_t target = _child(builder, node, 0);
             uint32_t written = _node(builder, node).last_token;
+            _element_target_t element = {};
+            if (_element_target(builder, target, &element))
+            {
+                // `items[i]++` (005/06-1): the index once, the element loaded, then stored.
+                type_t type = element.element;
+                uint64_t one = same(type, TYPE_FLOAT32) ? core::bits_of(1.0f) : (same(type, TYPE_FLOAT64) ? core::bits_of(1.0) : 1);
+                value_t value = _load_element(builder, element, _range(builder, target));
+                value_t next = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), value, _constant(builder, type, one), type, _token_range(builder, written));
+                _store_element(builder, element, next, _no_place(builder), _range(builder, target));
+                return;
+            }
             bool field = _kind(builder, target) == node_kind_t::postfix;
             uint32_t variable = field ? _NO_VARIABLE : _variable(builder, _symbol(builder, target));
             if (!field && variable == _NO_VARIABLE)
@@ -5514,6 +5910,7 @@ namespace pyco_script
         // `wrapping_add` where `i < last` holds, so no value past the end is computed (R4): `..<` loops while the next
         // is below `last`, and `..=` leaves when `i` is `last`.
         PYCO_SCRIPT_NOINLINE static void _for_string(_builder_t *builder, uint32_t node, uint32_t bindings, uint32_t subject);
+        PYCO_SCRIPT_NOINLINE static void _for_array(_builder_t *builder, uint32_t node, uint32_t bindings, uint32_t subject);
 
         PYCO_SCRIPT_NOINLINE static void _for(_builder_t *builder, uint32_t node)
         {
@@ -5523,6 +5920,11 @@ namespace pyco_script
             uint32_t range = _child(builder, node, index + 1);
             if (_kind(builder, range) != node_kind_t::range)
             {
+                if (is_array(builder->ir, _type(builder, range)))
+                {
+                    _for_array(builder, node, bindings, range);
+                    return;
+                }
                 _for_string(builder, node, bindings, range);
                 return;
             }
@@ -5658,6 +6060,100 @@ namespace pyco_script
             if (_start_join(builder, advance))
             {
                 core::at(&builder->function->regions, loop).continue_target = builder->current;
+                value_t tested = _binary_operation(builder, opcode_t::less, next, length, TYPE_BOOL, keyword);
+                uint32_t back = _terminate(builder, opcode_t::branch, &tested, 1, 2, 0, keyword);
+                if (back != UINT32_MAX)
+                {
+                    _edge_to_header(builder, back, header, next, variables);
+                    _edge_to_join(builder, back + 1, merge, value_t{0});
+                }
+            }
+            _close_region(builder, loop, NO_BLOCK);
+            if (_start_join(builder, merge))
+            {
+                core::at(&builder->function->regions, loop).merge = builder->current;
+            }
+        }
+
+        // `[label:] for value in items { }` and `for index, value in items` (09 "Iteration", 005/06 R6): the array as
+        // the loop began, kept in a counted temporary of its own (a by-value loop walks a snapshot), its length once, a
+        // guard, then the body's entry, the loop's header, with the index and every variable the body writes, where the
+        // element there is the value: a scalar's loaded, a record's copied into its variable's slot, so each step's
+        // value is a copy, its counts released at the next step's copy and the frame's end. The continue target goes on
+        // to the next index while it is below the length.
+        PYCO_SCRIPT_NOINLINE static void _for_array(_builder_t *builder, uint32_t node, uint32_t bindings, uint32_t subject)
+        {
+            uint32_t count = _count(builder, node);
+            type_t type = _type(builder, subject);
+            type_t element = array_element(builder->ir, type);
+            source::range_t keyword = _keyword(builder, node);
+            source::range_t range = _range(builder, subject);
+            _place_t items = _place(builder, subject);
+            if (items.slot == 0 || items.count != 0 || core::at(&builder->function->slots, items.slot).kind != slot_kind_t::temporary)
+            {
+                _place_t copy = _temporary(builder, type);
+                _copy(builder, copy, items, range);
+                items = copy;
+            }
+            uint32_t instruction = _emit_places(builder, opcode_t::array_length, nullptr, 0, &TYPE_INT32, 1, 0, range, &items, 1);
+            value_t length = instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+            value_t zero = _constant(builder, TYPE_INT32, 0);
+            value_t guard = _binary_operation(builder, opcode_t::less, zero, length, TYPE_BOOL, range);
+            _range_t variables = _written(builder, node);
+            bool indexes = _count(builder, bindings) == 2;
+            uint32_t index_variable = indexes ? _variable(builder, _symbol(builder, _child(builder, bindings, 0))) : _NO_VARIABLE;
+            uint32_t value_binding = _child(builder, bindings, indexes ? 1 : 0);
+            bool named = _kind(builder, value_binding) == node_kind_t::name;
+            uint32_t value_variable = named && !is_structure(element) ? _variable(builder, _symbol(builder, value_binding)) : _NO_VARIABLE;
+            uint32_t value_slot = named && is_structure(element) ? _structure_slot(builder, _symbol(builder, value_binding)) : 0;
+            uint32_t merge = _join(builder, builder->region, variables, 0, TYPE_NONE, 0);
+            uint32_t loop = _open_region(builder, region_kind_t::loop, NO_BLOCK);
+            uint32_t header = _new_block(builder, loop, 0);
+            uint32_t branch = _terminate(builder, opcode_t::branch, &guard, 1, 2, 0, range);
+            if (branch != UINT32_MAX)
+            {
+                _edge_to_header(builder, branch, header, zero, variables);
+                _edge_to_join(builder, branch + 1, merge, value_t{0});
+            }
+            _start(builder, header);
+            value_t current = _stopped(builder) ? value_t{0} : _parameter(builder, header, TYPE_INT32); // a refused header is not read
+            for (uint32_t variable = 0; variable < variables.count && !_stopped(builder); variable++)
+            {
+                uint32_t written = core::at(&builder->written_variables, variables.first + variable);
+                core::at(&builder->values, written) = _parameter(builder, header, core::at(&builder->variable_types, written));
+            }
+            if (!_stopped(builder))
+            {
+                region_t &row = core::at(&builder->function->regions, loop);
+                row.header = header;
+                row.body = header;
+            }
+            _emit(builder, opcode_t::step, nullptr, 0, nullptr, 0, 0, keyword);
+            if (value_slot != 0)
+            {
+                _place_t places[2] = {{.slot = value_slot, .first = builder->path.count, .count = 0}, items};
+                _emit_places(builder, opcode_t::array_load_record, &current, 1, nullptr, 0, 0, keyword, places, 2);
+            }
+            else if (value_variable != _NO_VARIABLE)
+            {
+                instruction = _emit_places(builder, opcode_t::array_load, &current, 1, &element, 1, 0, keyword, &items, 1);
+                core::at(&builder->values, value_variable) = instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+            }
+            if (index_variable != _NO_VARIABLE)
+            {
+                core::at(&builder->values, index_variable) = current;
+            }
+            uint32_t advance = _join(builder, loop, variables, 0, TYPE_NONE, 0);
+            uint32_t loops = builder->loops.count;
+            _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = advance, .header = NO_BLOCK, .header_variables = variables});
+            _block(builder, _child(builder, node, count - 1));
+            uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, keyword);
+            _edge_to_join(builder, edge, advance, value_t{0});
+            builder->loops.count = loops; // its own, which a refused push never added
+            if (_start_join(builder, advance))
+            {
+                core::at(&builder->function->regions, loop).continue_target = builder->current;
+                value_t next = _binary_operation(builder, opcode_t::wrapping_add, current, _constant(builder, TYPE_INT32, 1), TYPE_INT32, keyword);
                 value_t tested = _binary_operation(builder, opcode_t::less, next, length, TYPE_BOOL, keyword);
                 uint32_t back = _terminate(builder, opcode_t::branch, &tested, 1, 2, 0, keyword);
                 if (back != UINT32_MAX)

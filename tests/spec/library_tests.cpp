@@ -185,10 +185,12 @@ static bool _sound(test::context_t *context, const _parsed_t *parsed)
 }
 
 // `original` mutated as a parser's interesting input is, nearly valid (plans/003 02 K7): a byte flipped to one the
-// grammar turns on, a token deleted or doubled, or the text cut short. False when `mutated` can't grow.
+// grammar turns on, a token deleted or doubled, or the text cut short. False when `mutated` can't grow. The flips
+// include `?`, `|` and `&` since optionals, alternatives and references (005/04): without `?` no flip made AQ163's
+// `distinct? float`, which the source target's byte mutations found.
 static bool _mutate(const allocator_t *allocator, test::random_t *random, core::string_view_t original, core::array_t<char> *mutated)
 {
-    static const char FLIPS[] = {'{', '}', '(', ')', '[', ']', '\n', ':', '=', ' ', '.', ',', ';', '@', '-', '+', '!', '"', '\'', '#', 'x', '1'};
+    static const char FLIPS[] = {'{', '}', '(', ')', '[', ']', '\n', ':', '=', ' ', '.', ',', ';', '@', '-', '+', '!', '"', '\'', '#', 'x', '1', '?', '|', '&'};
     _parsed_t parsed = {};
     _parse(allocator, original, &parsed);
     uint32_t tokens = parsed.parsed ? parsed.tree.tokens.tokens.count - 1 : 0; // without the end
@@ -668,7 +670,7 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
 // The checker's fuzz's step (K7, plans/003 10 R18), which the source target shares (fuzz_source): the program `source`
 // gives from `root` resolved and checked whole, `main` required, as the suite compiles every example. It must end in a
 // model that dumps (`*sound`), with no crash, no hang and no assert, and whose errors are accounted for
-// (spec::errors_accounted_for, `*accounted`). One that compiles (`*compiled`) is carried through the IR and bytecode
+// (errors_accounted_for, `*accounted`). One that compiles (`*compiled`) is carried through the IR and bytecode
 // (_built_and_run). `*what` says why it failed.
 static void _check_one(test::context_t *context, semantic::resolver_source_t source, core::string_view_t root, bool *sound, bool *accounted, bool *compiled, const char **what)
 {
@@ -683,7 +685,7 @@ static void _check_one(test::context_t *context, semantic::resolver_source_t sou
     *compiled = *sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
     *sound = *sound && (!*compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
     *what = !*sound ? "failed" : "left an error unreported";
-    *accounted = !*sound || spec::errors_accounted_for(&model);
+    *accounted = !*sound || errors_accounted_for(&model);
     *sound = *sound && (!*compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, what));
     ir::destroy(&built_ir);
     core::destroy(&out);
@@ -699,7 +701,7 @@ void checker_survives_mutated_examples(test::context_t *context)
     // K7: an example of docs/language, or a generated program (plans/003 10 R1), with one of its files mutated
     // (_mutate), resolved and checked whole, `main` required, as the suite compiles every example. Each must end in a
     // model that dumps, with no crash, no hang and no assert, and whose errors are accounted for
-    // (spec::errors_accounted_for). One that compiles is carried through the IR (R11): built, verified, dumped, run,
+    // (errors_accounted_for). One that compiles is carried through the IR (R11): built, verified, dumped, run,
     // optimized with the verifier after each pass, and run again alike, and, as built and as optimized, generated into
     // bytecode and run there alike (07 R11, _built_and_run). Its long run goes on `sanitize`.
     spec::specification_t specification = {};

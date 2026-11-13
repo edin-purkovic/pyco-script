@@ -91,6 +91,7 @@ static void _tamper(interpreter::outcome_t *outcome)
 static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, uint32_t entry, const bytecode::verified_program_t *program, const interpreter::limits_t &limits, oracle_report_t *report, oracle_fault_t fault)
 {
     interpreter::outcome_t expected = {.allocator = allocator};
+    core::tracking_allocator_t evaluated = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
     evaluator::outcome_t outcome = {.allocator = allocator};
     core::string_builder_t difference = {.bytes = {.allocator = allocator}};
     bool alike = interpreter::run(ir, entry, {.data = nullptr, .count = 0}, limits, &expected) == interpreter::ran_t::ran;
@@ -101,9 +102,10 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
     // The entry's bytecode parameters each a zero, a struct parameter's or result's an address its caller gives (R10).
     core::array_t<uint64_t> arguments = {.allocator = allocator};
     alike = alike && differential::entry_arguments(bytecode::program(program), entry, &arguments);
-    alike = alike && evaluator::run(bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
+    alike = alike && differential::run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
     alike = alike && differential::same(&expected, &outcome, &difference);
-    alike = alike && differential::vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, &difference) == differential::compared_t::alike;
+    alike = alike && differential::vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), &difference) ==
+                         differential::compared_t::alike;
     core::destroy(&arguments);
     report->runs += 4;
     if (!alike)
@@ -114,6 +116,7 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
         _fail(report, oracle_check_t::ladder, core::view(&difference));
     }
     evaluator::destroy(&outcome);
+    core::destroy(&evaluated);
     interpreter::destroy(&expected);
     core::destroy(&difference.bytes);
     return alike;
@@ -199,6 +202,11 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
     else if (compared == differential::compared_t::refused)
     {
         _fail(report, oracle_check_t::refused, core::text(level));
+    }
+    else if (compared == differential::compared_t::capped)
+    {
+        // A run the cap ended (N16, AQ161), passed over as a refusal is.
+        _fail(report, oracle_check_t::refused, core::text("a run past the run's cap"));
     }
     else if (compared == differential::compared_t::different)
     {

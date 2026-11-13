@@ -64,7 +64,7 @@ void strings_give_their_bytes_and_characters(test::context_t *context)
         _one("10's methods", "main :: function() (?int, bool, bool, bool, string) {\n    text := \"abc\"\n    return text.find(\"b\"), text.contains(\"b\"), text.starts_with(\"a\"), text.ends_with(\"c\"), text.trim()\n}\n", ""),
         _one("a method's argument no string", "main :: function() bool {\n    return \"abc\".contains(1)\n}\n", "E0316 main.pyco:2 `1`\n"),
         _one("a method's arguments miscounted", "main :: function() (string, bool) {\n    return \"abc\".trim(\"a\"), \"abc\".ends_with()\n}\n", "E0505 main.pyco:2 `\"abc\".trim(\"a\")`\nE0505 main.pyco:2 `\"abc\".ends_with()`\n"),
-        _one("split", "main :: function() int {\n    parts := \"a,b\".split(\",\")\n    return 0\n}\n", ""),
+        _one("split", "main :: function() int {\n    parts := \"a,b\".split(\",\")\n    return parts.length()\n}\n", ""),
         _one("no such method", "main :: function() int {\n    return \"abc\".size()\n}\n", "E0604 main.pyco:2 `size`\n"),
         _one("methods through `?.` (AQ142)", "main :: function() (?int, ?uint8, ?int, ?bool, ?string) {\n    maybe := ?string{}\n    return maybe?.length(), maybe?.byte(0), maybe?.find(\"a\"), maybe?.ends_with(\"a\"), maybe?.trim()\n}\n", ""),
         _one("no such method through `?.`", "main :: function() ?int {\n    maybe := ?string{}\n    return maybe?.size()\n}\n", "E0604 main.pyco:3 `size`\n"),
@@ -157,7 +157,8 @@ void interpolations_fold_to_text_forms(test::context_t *context)
 {
     // R9: an interpolation of constants folds, by the checker's writer of 10's text forms (R25): scalars by core's
     // formatter and the specifier, a string as its text directly and quoted inside a value, a struct, an enum's case
-    // and its payload, an optional, a distinct type, another module's type with its path.
+    // and its payload, an optional, a distinct type, another module's type with its path, and an array, the empty one
+    // with its type, another module's with its path (005/06 R12, AQ169).
     const program_file_t files[] = {
         {"main.pyco", "import geometry\n\npoint :: struct { x int, y int }\nmarker :: struct {}\nlabelled :: struct { name string, at point }\npriority :: enum { low, high = 5 }\nshape :: enum { circle(radius float), dot }\nmeters :: distinct float64\naltitude :: distinct meters\nspot :: distinct point\nnamed :: distinct string\n"
                       "QUOTE :: \"a\\\"b\\\\c\\n\"\n"
@@ -167,7 +168,8 @@ void interpolations_fold_to_text_forms(test::context_t *context)
                       "OPTIONS :: \"{checked_add(int8(1), int8(2))} {checked_add(int8(127), int8(1))}\"\n"
                       "DISTINCT :: \"{meters(2.5)} {named(QUOTE)} {altitude(meters(2.5))} {spot(point { .x = 1, .y = 2 })}\"\n"
                       "PATHS :: \"{geometry.spot { .x = 1 }} {geometry.side.left}\"\n"
-                      "\nmain :: function() int {\n    return SCALARS.length() + TEXTS.length() + CASES.length() + OPTIONS.length() + DISTINCT.length() + PATHS.length()\n}\n"},
+                      "ARRAYS :: \"{[geometry.spot { .x = 1 }]} {[]geometry.spot{}} {[]?geometry.spot{}} {[][]int{}} {[[1], []int{}]}\"\n"
+                      "\nmain :: function() int {\n    return SCALARS.length() + TEXTS.length() + CASES.length() + OPTIONS.length() + DISTINCT.length() + PATHS.length() + ARRAYS.length()\n}\n"},
         {"geometry.pyco", "export spot :: struct { x int }\nexport side :: enum { left, right }\n"},
     };
     compiled_program_t compiled = {};
@@ -179,6 +181,7 @@ void interpolations_fold_to_text_forms(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "OPTIONS", "\"3 none\""));
     PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "DISTINCT", "\"meters(2.5) named(\\\"a\\\\\\\"b\\\\\\\\c\\\\n\\\") altitude(meters(2.5)) spot(point { .x = 1, .y = 2 })\""));
     PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "PATHS", "\"geometry.spot { .x = 1 } geometry.side.left\""));
+    PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "ARRAYS", "\"[geometry.spot { .x = 1 }] []geometry.spot{} []?geometry.spot{} [][]int{} [[1], []int{}]\""));
     destroy_program(&compiled);
 }
 

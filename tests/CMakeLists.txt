@@ -103,9 +103,9 @@ pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.c
 pyco_script_add_suite(source)
 pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
-pyco_script_add_suite(semantic checker_tests.cpp programs.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp)
+pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp)
 pyco_script_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp layout_tests.cpp LIBRARIES pyco-script-evaluator)
-pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp optional_tests.cpp string_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
+pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
 pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
@@ -148,7 +148,7 @@ add_test(NAME pyco-script-generator-hang-is-bounded
         "-DEXPECTED_OUTPUT_1=input 3 \\(--seed=[0-9]+ --input=3\\): [0-9]+ ms of processor time, past the bound of 10000 ms \\(a hang, V3\\)"
         "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
-pyco_script_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp coverage_runs.cpp ../bytecode/programs.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator pyco-script-fuzzer)
+pyco_script_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp coverage_runs.cpp ../bytecode/programs.cpp ../semantic/accounting.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator pyco-script-fuzzer)
 # The spec suite is the one reader of docs/language (plans/003 03 R6): it holds every example to its tags, and the
 # library's code table and JSON to the normative text, not a copy of it. It reads the files at run time, so a docs edit
 # needs no rebuild (R1). The directory's .md files, globbed again at each build, are checked against the README's

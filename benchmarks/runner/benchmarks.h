@@ -19,8 +19,12 @@
 
 #if defined(_MSC_VER)
 #define BENCHMARK_NOINLINE __declspec(noinline)
+#include <intrin.h>
+// A barrier the compiler moves no memory access across, so a loop's round can't be taken out of the loop.
+#define BENCHMARK_BARRIER() _ReadWriteBarrier()
 #else
 #define BENCHMARK_NOINLINE __attribute__((noinline))
+#define BENCHMARK_BARRIER() __asm__ __volatile__("" ::: "memory")
 #endif
 
 namespace benchmarks
@@ -161,6 +165,22 @@ namespace benchmarks
     bool hash_checked(const int32_t *arguments, uint64_t *result);
     uint64_t mandelbrot(const int32_t *arguments);
     bool mandelbrot_checked(const int32_t *arguments, uint64_t *result);
+    // Counted values (counted/counted.cpp, plans/005-data 06 R26): the four `calls_K` share `calls`, since a C++ call
+    // holds no counted slot.
+    uint64_t appended(const int32_t *arguments);
+    bool appended_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t passed(const int32_t *arguments);
+    bool passed_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t calls(const int32_t *arguments);
+    bool calls_checked(const int32_t *arguments, uint64_t *result);
+    // Dynamic arrays (arrays/arrays.cpp, 06 R7, R26): `sum_index` and `sum_for` share `sum_index`, since C++ walks an
+    // array one way.
+    uint64_t sum_index(const int32_t *arguments);
+    bool sum_index_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t pushed(const int32_t *arguments);
+    bool pushed_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t sieve(const int32_t *arguments);
+    bool sieve_checked(const int32_t *arguments, uint64_t *result);
 
     // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
     uint64_t identity(const int32_t *arguments);

@@ -45,7 +45,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 127u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 133u); // 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
@@ -387,7 +387,7 @@ void errors_are_accounted_for(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return missing   # expect error E0202 at \"missing\"\n}\n```\n"
                                   "\n"
-                                  "```pyco\nmain :: function() int {\n    items := []int\n    return 0\n}\n```\n";
+                                  "```pyco\nmain :: function() int {\n    items := [4]int\n    return 0\n}\n```\n";
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
     PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
@@ -395,7 +395,7 @@ void errors_are_accounted_for(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
     semantic::model_t *model = &compiled.model;
     PYCO_SCRIPT_REQUIRE(context, model->status == semantic::status_t::compiled && compiled.reported.count == 0);
-    PYCO_SCRIPT_CHECK(context, spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, errors_accounted_for(model));
     // A node's type.
     core::array_t<semantic::type_t> *types = &model->files.data[0].types;
     uint32_t typed = 0;
@@ -406,44 +406,44 @@ void errors_are_accounted_for(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, typed != 0);
     semantic::type_t kept = types->data[typed];
     types->data[typed] = semantic::TYPE_ERROR;
-    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, !errors_accounted_for(model));
     types->data[typed] = kept;
     // A declared symbol's type, and its flag.
     semantic::symbol_row_t *row = &model->symbols.data[model->first_declared];
     kept = row->type;
     row->type = semantic::TYPE_ERROR;
-    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, !errors_accounted_for(model));
     row->type = kept;
     row->flags |= semantic::SYMBOL_ERRONEOUS;
-    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, !errors_accounted_for(model));
     row->flags &= ~semantic::SYMBOL_ERRONEOUS;
-    PYCO_SCRIPT_CHECK(context, spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, errors_accounted_for(model));
     // A part of a type the table interned: a parameter's type, a result, and a `results` type's type.
     const semantic::type_t parts[] = {semantic::TYPE_INT32, semantic::TYPE_ERROR};
     const semantic::parameter_mode_t modes[] = {semantic::parameter_mode_t::value, semantic::parameter_mode_t::value};
     semantic::type_t made = {0};
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&model->types, {.data = parts, .count = 2}, {.data = modes, .count = 2}, semantic::TYPE_INT32, &made));
-    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(model));
+    PYCO_SCRIPT_CHECK(context, !errors_accounted_for(model));
     spec::destroy(&compiled);
     compiled = {.allocator = context->allocator};
     PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&compiled.model.types, {.data = parts, .count = 1}, {.data = modes, .count = 1}, semantic::TYPE_ERROR, &made));
-    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(&compiled.model));
+    PYCO_SCRIPT_CHECK(context, !errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
     compiled = {.allocator = context->allocator};
     PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
-    PYCO_SCRIPT_CHECK(context, !spec::errors_accounted_for(&compiled.model));
+    PYCO_SCRIPT_CHECK(context, !errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
-    // An error reported, and `unsupported` (an array type as a value, M4b's arrays), each with the error type in the
-    // model.
+    // An error reported, and `unsupported` (a fixed array's type as a value, 005/06-2's fixed arrays), each with the
+    // error type in the model.
     for (uint32_t example = 1; example < 3; example++)
     {
         compiled = {.allocator = context->allocator};
         PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, example, &compiled));
         semantic::status_t status = example == 1 ? semantic::status_t::failed : semantic::status_t::unsupported;
         PYCO_SCRIPT_CHECK(context, compiled.model.status == status && _types_hold_error(&compiled.model));
-        PYCO_SCRIPT_CHECK(context, spec::errors_accounted_for(&compiled.model));
+        PYCO_SCRIPT_CHECK(context, errors_accounted_for(&compiled.model));
         spec::destroy(&compiled);
     }
     spec::destroy(&specification);

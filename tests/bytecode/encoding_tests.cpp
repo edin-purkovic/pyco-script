@@ -140,6 +140,43 @@ static instruction_t _sample(opcode_t opcode)
         instruction.a = 5;
         instruction.b = 254;
         break;
+    // An array's rows (plans/005-data 06): an element type, a third register, a record, a slice's bounds.
+    case format_t::array_measure:
+        instruction.a = 254;
+        instruction.b = 3;
+        break;
+    case format_t::array_at:
+    case format_t::array_put:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 254;
+        instruction.word = 0x07; // an element's type
+        break;
+    case format_t::array_push:
+    case format_t::array_pop:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 7; // an element's type
+        break;
+    case format_t::array_slice:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.word = 0x0001FE07; // the first bound's r7, the last's r254, `..=`
+        break;
+    case format_t::array_record_at:
+    case format_t::array_record_put:
+    case format_t::array_split:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 254;
+        instruction.word = 0xABCDEF00; // a record above c's byte
+        break;
+    case format_t::array_record_push:
+    case format_t::array_record_pop:
+        instruction.a = 3;
+        instruction.b = 254;
+        instruction.word = 0xABCDEF00;
+        break;
     }
     return instruction;
 }
@@ -261,6 +298,25 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, false, 2, UINT32_MAX}; // the built-in, then what it reads (R27)
     case format_t::trap_message:
         return {true, true, false, 1, 0}; // a trap, then its message's reference (R28)
+    // An array's rows (plans/005-data 06): a scalar row's element type in its second word or in `c`; a record row's
+    // index register in the second word's low byte, its record above it.
+    case format_t::array_measure:
+        return {true, true, false, 1, 0};
+    case format_t::array_at:
+    case format_t::array_put:
+        return {true, true, true, 2, 0xFF}; // the element's type
+    case format_t::array_push:
+    case format_t::array_pop:
+        return {true, true, true, 1, 0}; // `c` the element's type
+    case format_t::array_slice:
+        return {true, true, false, 2, 0x1FFFF}; // two registers, then the `..=` bit
+    case format_t::array_record_at:
+    case format_t::array_record_put:
+    case format_t::array_split:
+        return {true, true, false, 2, UINT32_MAX}; // c the low byte, the record above it
+    case format_t::array_record_push:
+    case format_t::array_record_pop:
+        return {true, true, false, 2, 0xFFFFFF00};
     }
     return {};
 }
@@ -401,9 +457,22 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 7u << 8}, "12", "", -1},
         // A trap's message (R28): its trap no register, its message's reference read.
         {{.opcode = opcode_t::trap_message, .a = 5, .b = 2, .c = 0, .d = 0, .word = 0}, "2", "", -1},
+        // An array's rows (plans/005-data 06): an element's type and a record are no register; every reference is
+        // read, the slot written through it or not, and an index and a slice's bounds are read.
+        {{.opcode = opcode_t::array_length, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0}, "2", "1", -1},
+        {{.opcode = opcode_t::array_load, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4}, "23", "1", -1},
+        {{.opcode = opcode_t::array_store, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4}, "123", "", -1},
+        {{.opcode = opcode_t::array_push, .a = 1, .b = 2, .c = 4, .d = 0, .word = 0}, "12", "", -1},
+        {{.opcode = opcode_t::array_pop, .a = 1, .b = 2, .c = 4, .d = 0, .word = 0}, "2", "1", -1},
+        {{.opcode = opcode_t::array_slice, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 5u << 8}, "1245", "", -1},
+        {{.opcode = opcode_t::array_load_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::array_store_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::array_push_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::array_pop_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::array_split, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
     };
-    // A slot for each format, the last a trap's message.
-    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::trap_message) + 1;
+    // A slot for each format, the last an array's split.
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::array_split) + 1;
     bytecode::registers_t registers = {};
     uint32_t reads[FORMATS] = {};
     uint32_t writes[FORMATS] = {};

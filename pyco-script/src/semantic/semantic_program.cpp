@@ -163,6 +163,11 @@ namespace pyco_script
             return core::at(&model->members, static_cast<uint32_t>(constant(model, value).bits) + index);
         }
 
+        uint32_t array_length(const model_t *model, value_t value)
+        {
+            return static_cast<uint32_t>(constant(model, value).bits >> 32);
+        }
+
         uint32_t field_index(const model_t *model, symbol_t field)
         {
             const symbol_row_t &row = symbol(model, field);

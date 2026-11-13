@@ -27,6 +27,7 @@ namespace pyco_script
                        // codegen's fault
             limited,   // codegen met a limit (R9, R14), a diagnostic; `difference` says so
             refused,   // an allocator refused
+            capped,    // a run's tracker refused an allocation past RUN_BYTES_MOST (N16, AQ161), which a fuzz tallies
         };
 
         // ---- refusals, as a host meets them (refusals.cpp, plans/003 10 R7) ---------------------------------------
@@ -95,30 +96,44 @@ namespace pyco_script
         // each its field's canonical bits, as the IR's interpreter holds them: an enum's tag and then every case's
         // payload, all but its tag's case zero (005/03 R9); the records' walk on a stack of RECORD_DEPTH_MAXIMUM levels
         // (R21, K3). A string's bytes go into `text`, its leaf their first offset there above its length, as the IR's
-        // interpreter gives one (005/05). False when the allocator refused.
-        [[nodiscard]] bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text);
+        // interpreter gives one (005/05); an array's elements' leaves go into `elements`, together, after each
+        // element's own arrays, its leaf their first there above its length (005/06). False when the allocator refused.
+        [[nodiscard]] bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements);
         // The entry's arguments as a host gives them when it passes none: a zero for each of its bytecode parameters,
         // a struct parameter's or result's address among them, which the runs replace with an area of their own (01-3,
         // R10). False when the allocator refused.
         [[nodiscard]] bool entry_arguments(const bytecode::program_t *program, uint32_t entry, core::array_t<uint64_t> *arguments);
 
-        // N16 (plans/005-data README): each run the fuzzes make takes its strings from a run allocator of its own, a
-        // tracker whose live bytes are capped here, so no input holds more; a run past it traps with out_of_memory, a
-        // refusal, and a block of it still live once the run's result areas are released is a leak, a difference.
+        // N16 (plans/005-data README): each run the fuzzes make, the evaluator's and the VM's, takes its strings and
+        // arrays from a run allocator of its own, a tracker whose live bytes are capped here, so no input holds more,
+        // and a block of the VM's still live once the run's result areas are released is a leak, a difference. A run
+        // the cap ends, its tracker having refused an allocation, is `capped`: a fuzz tallies it and passes it over
+        // (AQ161: a string doubled to the cap within 2000 steps). One its tracker's parent refused, as a refusal sweep
+        // makes, is `refused`; an out_of_memory trap with nothing refused at all is R1's length bound, the language's
+        // own, compared as any trap. The VM capped while the evaluator's peak stayed
+        // below CAPPED_PEAK_LEAST is a difference: a doubling at most doubles the live bytes, so the two runs' peaks
+        // stand within a factor of 4 of each other unless one allocates past what it holds.
         constexpr size_t RUN_BYTES_MOST = size_t{64} << 20;
+        constexpr size_t CAPPED_PEAK_LEAST = RUN_BYTES_MOST / 4;
+
+        // The evaluator's run of `entry` in `mode`, its allocations from `run`, a tracker the caller makes over its own
+        // allocator with `.limit_bytes = RUN_BYTES_MOST` and destroys after `outcome`, whose allocator this sets to it.
+        evaluator::ran_t run_evaluator(core::tracking_allocator_t *run, const bytecode::program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, evaluator::outcome_t *outcome,
+                                       evaluator::mode_t mode);
 
         // `entry` of `program` run by the VM with `arguments`, under `limits`, each at least 1, which the VM reads as
         // the evaluator does, and held to `expected`, the evaluator's run of it: once as a host would run it, and once
         // with both stacks moved at every call (09 R2's test mode), so a pointer one kept past a call is a use after
         // free on `sanitize`. That run starts from one register, so its calls grow the stacks too (plans/003 09 AQ16).
-        // Each run's strings come from a run allocator capped at RUN_BYTES_MOST, which a run leaves holding nothing. A
-        // VM context refused, or a run trapped with out_of_memory, is `refused`.
+        // Each run's strings and arrays come from a run allocator capped at RUN_BYTES_MOST, which a run leaves holding
+        // nothing; a run the cap ends is `capped`, unless `expected_peak`, the evaluator's run's peak live bytes,
+        // stayed below CAPPED_PEAK_LEAST, a difference. A VM context refused is `refused`.
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
-                            core::string_builder_t *difference);
+                            size_t expected_peak, core::string_builder_t *difference);
 
         // generates_alike(), into `program`, then `entry` run on the program by the evaluator, trusting it since it is
-        // verified, and held to `expected`, the IR interpreter's run on the same IR under the same limits, and by the
-        // VM, held to the evaluator's (vm_alike).
+        // verified, under the cap (run_evaluator), and held to `expected`, the IR interpreter's run on the same IR
+        // under the same limits, and by the VM, held to the evaluator's (vm_alike). The evaluator capped is `capped`.
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
                              bytecode::verified_program_t *program, core::string_builder_t *difference);
 

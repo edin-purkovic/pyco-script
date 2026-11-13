@@ -33,10 +33,16 @@
 // guard too, through a deferred block at a rate, and one of two success values by `try` on it; its expressions take
 // their values out by `??`, `must` of a call sure to succeed, or planted on one that fails, and `match`, and test them
 // by `is` and `==`; its statements by `if :=`, the guard and `must` of two values (04 R10). With FEATURE_STRINGS its
-// statements declare string locals, append literals to them, assign them joins and slices, and walk their characters
-// by `for`, with offsets at a rate; its `int` and `bool` expressions read strings' lengths, a byte guarded by the
-// length or planted past it, a slice planted inside a character, and their orderings and equality (005/05). No string
-// is ever joined with another local or appended to itself, so every string grows by a literal at a time.
+// statements declare string locals, append literals to them, assign them joins and slices, and walk their characters by
+// `for`, with offsets at a rate; its `int` and `bool` expressions read strings' lengths, a byte guarded by the length
+// or planted past it, a slice planted inside a character, and their orderings and equality (005/05). No string is ever
+// joined with another local or appended to itself, so every string grows by a literal at a time. With FEATURE_ARRAYS
+// its statements declare locals of `[]int`, and with the features they need of `[]string`, `[][]int` and `[]s_N`, from
+// literals, `[]T{}`, copies, slices and `split`; push onto them, in loops too; store into an element guarded by the
+// length, compound and `++`, or planted past it; walk them by value with their positions at a rate, pushing onto the
+// walked array itself; and pop an empty one where traps are planted. Its `int` and `bool` expressions read their
+// lengths, an element guarded by the length or planted past it, a `pop` guarded likewise, and their equality
+// (005/06-1).
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -79,7 +85,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_OPTIONALS = 1u << 25;      // optionals, their forms, `checked_*` and `try` (04 R10)
         constexpr uint32_t FEATURE_RESULTS = 1u << 26;        // results, `fail`, `try` on one and their forms (04 R10)
         constexpr uint32_t FEATURE_STRINGS = 1u << 27;        // string locals, `+`, `+=`, slices, `length`, `byte` and `for` (005/05)
-        constexpr uint32_t FEATURE_ALL = (1u << 28) - 1;
+        constexpr uint32_t FEATURE_ARRAYS = 1u << 28;         // dynamic arrays by value, their rows and their `for` (005/06-1)
+        constexpr uint32_t FEATURE_ALL = (1u << 29) - 1;
 
         struct options_t
         {
@@ -268,11 +275,26 @@ namespace pyco_script
             string_interpolation, // an interpolated string of values made at run time or constant, with specifiers (R7, R25)
             string_method,        // 10's methods: a search's bool, `find`'s offset or -1, and `trim()` (05-2)
             counted_constant,     // constants holding an empty `?string` in a struct, a `??string` and a payload (AQ152)
+            array_local,          // an array local declared, of `[]int`, `[]string`, `[][]int` or `[]s_N` (005/06-1)
+            array_literal,        // `[a, b]` or `[]T{}`
+            array_push,           // `v.push(x)`
+            array_store,          // `v[i] = x`, `+=` or `++`, guarded by the length or planted past it
+            array_read,           // `length()`, or an element guarded by the length or planted past it
+            array_pop,            // `pop()` guarded by the length, or of an empty array where traps are planted
+            array_slice,          // `v[a ..< b]` within its length
+            array_loop,           // `for x in v`, or `for i, x in v`
+            array_comparison,     // `==` or `!=` of two arrays
+            array_split,          // `text.split(separator)`, or planted with an empty separator made at run time
+            holder_local,         // a local of the holder, `h_N`, whose fields are arrays (005/06-1b)
+            holder_literal,       // `h_N { .a_I = [x], ... }` of values made at run time, declared, assigned or pushed (AQ167)
+            field_array_method,   // `h.a_I.push(x)`, `pop()` or `length()` on a struct field's array (AQ166)
+            field_array_store,    // `h.a_I[i] = x`, `+=` or `++`, or `h.a_G[i] = [x]`, guarded by the length (AQ166)
+            optional_array,       // an array where `?[]int` is wanted, wrapped, or a `?[]int` read through `??` (AQ168)
             count,
         };
 
         constexpr uint32_t CONSTRUCT_COUNT = static_cast<uint32_t>(construct_t::count);
-        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::string_boundary) + 1;
+        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::empty_separator) + 1;
         // The IR's operations, `trap` its table's last row.
         constexpr uint32_t OPCODE_SLOTS = static_cast<uint32_t>(ir::opcode_t::trap) + 1;
 

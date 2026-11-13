@@ -175,18 +175,27 @@ namespace pyco_script
             return true;
         }
 
+        // A refusal: counted as `limit_bytes`'s when _past_limit counted it during the call, else as one made
+        // otherwise, so a caller tells its cap's end from its parent's refusal (005/06-1, AQ161).
+        static void *_refusal(tracking_allocator_t *tracking, uint64_t limited)
+        {
+            tracking->_refused += tracking->_past_limit == limited ? 1 : 0;
+            return nullptr;
+        }
+
         static void *_tracking_allocate(void *user_data, size_t size, size_t alignment)
         {
             tracking_allocator_t *tracking = static_cast<tracking_allocator_t *>(user_data);
+            uint64_t limited = tracking->_past_limit;
             uint64_t sequence = 0;
             if (!_take_number(tracking, &sequence) || size > SIZE_MAX - TRACKING_GUARD_SIZE || _past_limit(tracking, size) || !_make_room(tracking))
             {
-                return nullptr;
+                return _refusal(tracking, limited);
             }
             void *block = core::allocate(tracking->parent, size + TRACKING_GUARD_SIZE, alignment);
             if (!block)
             {
-                return nullptr;
+                return _refusal(tracking, limited);
             }
             memset(static_cast<uint8_t *>(block) + size, _GUARD_FILL, TRACKING_GUARD_SIZE);
             _place(tracking, {._pointer = block, ._size = size, ._alignment = alignment, ._sequence = sequence});
@@ -229,20 +238,21 @@ namespace pyco_script
         static void *_tracking_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
         {
             tracking_allocator_t *tracking = static_cast<tracking_allocator_t *>(user_data);
+            uint64_t limited = tracking->_past_limit;
             uint64_t sequence = 0;
             if (!_take_number(tracking, &sequence))
             {
-                return nullptr;
+                return _refusal(tracking, limited);
             }
             tracking_record_t *record = _checked(tracking, pointer, old_size, alignment, tracking_error_kind_t::unknown_reallocate);
             if (!record || new_size > SIZE_MAX - TRACKING_GUARD_SIZE || _past_limit(tracking, new_size > old_size ? new_size - old_size : 0))
             {
-                return nullptr;
+                return _refusal(tracking, limited);
             }
             void *moved = core::reallocate(tracking->parent, pointer, old_size + TRACKING_GUARD_SIZE, new_size + TRACKING_GUARD_SIZE, alignment);
             if (!moved)
             {
-                return nullptr;
+                return _refusal(tracking, limited);
             }
             memset(static_cast<uint8_t *>(moved) + new_size, _GUARD_FILL, TRACKING_GUARD_SIZE);
             // The block keeps the number of the allocation that made it, which is what break_at finds it by.
@@ -301,6 +311,11 @@ namespace pyco_script
         uint64_t past_limit(const tracking_allocator_t *tracking)
         {
             return tracking->_past_limit;
+        }
+
+        uint64_t refused_count(const tracking_allocator_t *tracking)
+        {
+            return tracking->_refused;
         }
 
         uint64_t allocation_count(const tracking_allocator_t *tracking)

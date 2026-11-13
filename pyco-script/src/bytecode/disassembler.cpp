@@ -59,7 +59,7 @@ namespace pyco_script
 
         static void _specifier(_disassembly_t *disassembly, const text_format_t &format);
 
-        static const char *const _TEXT_KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct"};
+        static const char *const _TEXT_KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct", "array"};
 
         // A text name, or its place as numbers when it passes the names (an unverified program's).
         static void _text_name(_disassembly_t *disassembly, uint32_t first, uint32_t length)
@@ -195,6 +195,37 @@ namespace pyco_script
         {
             _text(disassembly, core::text(", record "));
             _unsigned(disassembly, record_of(instruction));
+        }
+
+        // A type word as a record's field holds it: a scalar's name, `record 2`, or `type 13` for neither.
+        static void _type_word(_disassembly_t *disassembly, uint32_t type)
+        {
+            if (type < TYPE_COUNT)
+            {
+                _text(disassembly, type_name(static_cast<type_t>(type)));
+            }
+            else if (type >= RECORD_BASE)
+            {
+                _text(disassembly, core::text("record "));
+                _unsigned(disassembly, type - RECORD_BASE);
+            }
+            else
+            {
+                _text(disassembly, core::text("type "));
+                _unsigned(disassembly, type);
+            }
+        }
+
+        // An array row's array and index (plans/005-data 06): ` r1, r2[r3]`.
+        static void _element_place(_disassembly_t *disassembly, uint8_t value, uint8_t array, uint8_t index)
+        {
+            _text(disassembly, core::text(" "));
+            _register(disassembly, value);
+            _text(disassembly, core::text(", "));
+            _register(disassembly, array);
+            _text(disassembly, core::text("["));
+            _register(disassembly, index);
+            _text(disassembly, core::text("]"));
         }
 
         static void _operands(_disassembly_t *disassembly, uint32_t function_index, const function_t &shown, const instruction_t &instruction, uint32_t at, uint32_t words)
@@ -463,6 +494,57 @@ namespace pyco_script
                 _text(disassembly, core::text(slice_inclusive(instruction) ? " ..= " : " ..< "));
                 _register(disassembly, slice_last(instruction));
                 return;
+            case format_t::array_measure:
+            case format_t::array_split:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                if (info.format == format_t::array_split)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, instruction.c);
+                    _record_of(disassembly, instruction);
+                }
+                return;
+            case format_t::array_at:
+            case format_t::array_put:
+                _element_place(disassembly, instruction.a, instruction.b, instruction.c);
+                _text(disassembly, core::text(", "));
+                _type_word(disassembly, element_type_of(instruction));
+                return;
+            case format_t::array_push:
+            case format_t::array_pop:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                _type_word(disassembly, element_type_of(instruction));
+                return;
+            case format_t::array_record_at:
+            case format_t::array_record_put:
+                _element_place(disassembly, instruction.a, instruction.b, instruction.c);
+                _record_of(disassembly, instruction);
+                return;
+            case format_t::array_record_push:
+            case format_t::array_record_pop:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _record_of(disassembly, instruction);
+                return;
+            case format_t::array_slice:
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, slice_first(instruction));
+                _text(disassembly, core::text(slice_inclusive(instruction) ? " ..= " : " ..< "));
+                _register(disassembly, slice_last(instruction));
+                return;
             case format_t::trap_message:
                 _text(disassembly, core::text(" "));
                 _text(disassembly, instruction.a < TRAP_COUNT ? trap_name(static_cast<trap_t>(instruction.a)) : core::text("?"));
@@ -684,6 +766,10 @@ namespace pyco_script
                 {
                     _text(disassembly, core::text(" string"));
                 }
+                else if (row.kind == record_kind_t::array)
+                {
+                    _text(disassembly, core::text(" array of"));
+                }
                 else if (row.kind != record_kind_t::structure)
                 {
                     _text(disassembly, core::text(" kind "));
@@ -752,6 +838,24 @@ namespace pyco_script
                     }
                 }
                 _text(disassembly, core::text("\"\n"));
+            }
+            // The arrays (plans/005-data 06 R1): `array 0: int32 x3, 01 00 00 00 ...`, its bytes as the block has them.
+            for (uint32_t index = 0; index < array_count(disassembly->program); index++)
+            {
+                array_constant_t held = array_constant(disassembly->program, index);
+                _text(disassembly, core::text("array "));
+                _unsigned(disassembly, index);
+                _text(disassembly, core::text(": "));
+                _type_word(disassembly, held.element);
+                _text(disassembly, core::text(" x"));
+                _unsigned(disassembly, held.length);
+                _text(disassembly, core::text(held.bytes.count > 0 ? "," : ""));
+                for (uint32_t byte = 0; byte < held.bytes.count; byte++)
+                {
+                    _text(disassembly, core::text(" "));
+                    disassembly->kept = disassembly->kept && core::append_unsigned(disassembly->out, held.bytes.data[byte], {.base = 16, .width = 2, .zero_pad = true});
+                }
+                _text(disassembly, core::text("\n"));
             }
             // The text forms and the formats (plans/005-data 05 R25, R27): `text form 2: struct point, record 1: x form
             // 0, name form 1`, an enumeration's cases by their values, `level, int32: low 0, high 5`, a distinct type's

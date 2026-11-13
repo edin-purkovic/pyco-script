@@ -1197,6 +1197,149 @@ static void _move_from_a_read_only_string(bytecode::program_t *program)
     _set_byte(&_code(program, 1)[2], 3, bytecode::code_of(opcode_t::move_record));
 }
 
+// ---- the array base's patches (plans/005-data 06 R1) ----------------------------------------------------------------
+//
+// The bytecode suite's array program (programs.cpp): arrays 0 [1, 2, 3] of int32 at 0 of the arrays' bytes, 1 two
+// strings' words at 16, 2 empty at 32, 3 two arrays' words at 32, 4 two bools at 48, the section 56 bytes; records 1
+// []int32 and 5 holder { []int32, int32 }; constant 0 holder { array 0, 3 }. `main`'s words: the push of r9 onto s1 at
+// 22, s1's length at 23, its load at 26 and store of r9 at 28, the slice s0 = s1[r14 ..< r15] at 35, the zeroing of
+// s4 at 47, the holder's push onto s4 at 49 and its load from it at 51, and the split into s2 at 62.
+
+static uint32_t *_array_entry(bytecode::program_t *program, uint32_t index)
+{
+    return _section<uint32_t>(program, bytecode::_section_t::array_directory) + 4 * index;
+}
+
+static uint8_t *_array_bytes(bytecode::program_t *program)
+{
+    return _section<uint8_t>(program, bytecode::_section_t::array_bytes);
+}
+
+static void _array_too_long(bytecode::program_t *program)
+{
+    _array_entry(program, 0)[2] = 0x80000000u;
+}
+
+static void _array_size_not_its_length(bytecode::program_t *program)
+{
+    _array_entry(program, 0)[3] = 8;
+}
+
+static void _array_after_a_gap(bytecode::program_t *program)
+{
+    _array_entry(program, 1)[1] = 24;
+}
+
+static void _array_of_no_type(bytecode::program_t *program)
+{
+    _array_entry(program, 0)[0] = bytecode::RECORD_BASE - 1;
+}
+
+static void _array_padding_set(bytecode::program_t *program)
+{
+    _array_bytes(program)[13] = 1;
+}
+
+static void _array_bool_of_two(bytecode::program_t *program)
+{
+    _array_bytes(program)[48] = 2;
+}
+
+static void _array_string_past_the_strings(bytecode::program_t *program)
+{
+    _array_bytes(program)[16] = 4; // past the four strings
+}
+
+static void _array_naming_a_later_array(bytecode::program_t *program)
+{
+    _array_bytes(program)[32] = 4;
+}
+
+static void _array_naming_another_element_type(bytecode::program_t *program)
+{
+    _array_bytes(program)[32] = 1;
+}
+
+static void _array_bytes_after_the_last_set(bytecode::program_t *program)
+{
+    _array_bytes(program)[52] = 1;
+}
+
+static void _constant_array_of_another_element_type(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[0] = 1;
+}
+
+static void _array_record_of_two_fields(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::records)[3 * 5 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::array);
+}
+
+// s1's length made s3's, a holder's.
+static void _array_length_of_a_struct(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[23], 2, 3);
+}
+
+// The load named an int64's, s1 an []int32.
+static void _array_load_of_another_type(bytecode::program_t *program)
+{
+    _code(program, 0)[27] = static_cast<uint32_t>(type_t::int64);
+}
+
+// The store of r11, an int64, into the []int32.
+static void _array_store_of_another_type(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[28], 1, 11);
+}
+
+// The slice's first bound r0, a reference, not an int32.
+static void _array_slice_by_a_reference(bytecode::program_t *program)
+{
+    _code(program, 0)[36] = 0u | 15u << 8;
+}
+
+// The zeroing made s1's, so s4 is unwritten at the holder's push.
+static void _array_pushed_unwritten(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[47], 1, 1);
+    _code(program, 0)[48] = 1u << 8;
+}
+
+// The holder's load named record 6, the []holder, not its element's.
+static void _array_record_of_another_element(bytecode::program_t *program)
+{
+    _code(program, 0)[52] = 16u | 6u << 8;
+}
+
+// The split into s0, an []int32.
+static void _array_split_into_ints(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[62], 1, 0);
+}
+
+static const _rule_case_t ARRAY_CASES[] = {
+    {"an array's length of a struct", bytecode::rule_t::reference_record, 0, 23, false, _array_length_of_a_struct},
+    {"an array's load of another type", bytecode::rule_t::reference_record, 0, 26, false, _array_load_of_another_type},
+    {"an array's store of another type", bytecode::rule_t::operand_type, 0, 28, false, _array_store_of_another_type},
+    {"an array's slice by a reference", bytecode::rule_t::reference_read, 0, 35, false, _array_slice_by_a_reference},
+    {"a push onto an unwritten array", bytecode::rule_t::slot_unwritten, 0, 49, false, _array_pushed_unwritten},
+    {"a record element's load of another record", bytecode::rule_t::reference_record, 0, 51, false, _array_record_of_another_element},
+    {"a split into an []int32", bytecode::rule_t::reference_record, 0, 62, false, _array_split_into_ints},
+    {"an array's length past 2^31 - 1", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_too_long},
+    {"an array's size not its length times its element's", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_size_not_its_length},
+    {"an array after a gap", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_after_a_gap},
+    {"an array of no type", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_of_no_type},
+    {"a byte between arrays set", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_padding_set},
+    {"an array's bool of 2", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_bool_of_two},
+    {"an array's string past the strings", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_string_past_the_strings},
+    {"an array naming a later array", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_naming_a_later_array},
+    {"an array naming one of another element type", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_naming_another_element_type},
+    {"a byte after the last array set", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_bytes_after_the_last_set},
+    {"a constant's array of another element type", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _constant_array_of_another_element_type},
+    {"an array's record of two fields", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_record_of_two_fields},
+};
+
 static const _rule_case_t STRING_CASES[] = {
     {"a string's count not the program's", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_counted_once},
     {"a string's bytes not UTF-8", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_not_utf8},
@@ -1216,10 +1359,10 @@ static const _rule_case_t STRING_CASES[] = {
 
 // ---- the text program's rules (plans/005-data 05 R25, R27) ----------------------------------------------------------
 
-// Form 0, int32's scalar, of kind 9, past every kind.
+// Form 0, int32's scalar, of kind TEXT_KIND_COUNT, past every kind.
 static void _form_of_no_kind(bytecode::program_t *program)
 {
-    _section<bytecode::text_form_t>(program, bytecode::_section_t::text_forms)[0].kind = static_cast<bytecode::text_kind_t>(9);
+    _section<bytecode::text_form_t>(program, bytecode::_section_t::text_forms)[0].kind = static_cast<bytecode::text_kind_t>(bytecode::TEXT_KIND_COUNT);
 }
 
 // `point`'s first byte made 0xFF, which is no UTF-8.
@@ -1553,6 +1696,25 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
+    // The array base's, each breaking one rule of the program's arrays alone (plans/005-data 06 R1).
+    for (const _rule_case_t &rule_case : ARRAY_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, ARRAY_FUNCTIONS, 1, rule_case.debug, &program, &ARRAY_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
     // The text base's, each breaking one rule of a text form, a format or a text write alone (plans/005-data 05 R25,
     // R27).
     for (const _rule_case_t &rule_case : TEXT_CASES)
@@ -1660,6 +1822,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
+        for (const _rule_case_t &rule_case : ARRAY_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
         for (const _rule_case_t &rule_case : TEXT_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
@@ -1705,6 +1871,82 @@ void a_refusal_anywhere_in_the_verifier_ends_clean(test::context_t *context)
     printf("pyco-script-bytecode-tests: the verifier's refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
     PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 10000);
     bytecode::destroy(&program);
+}
+
+void the_programs_arrays_are_made_at_verify(test::context_t *context)
+{
+    // The verified program's own copy of the program's arrays (plans/005-data 06 R1): each non-empty one a header of
+    // the program's count, its capacity its length and no owner, then its elements, a string's word its header in the
+    // block and an array's word the copy's header of that array, an empty one 0; and a refusal at each allocation of
+    // verify's, the copy's included, ends `refused` with nothing left, the block still the caller's.
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, ARRAY_FUNCTIONS, 1, false, &program, &ARRAY_MEMORY));
+    bytecode::rejection_t rejection = {};
+    bytecode::verified_program_t verified = {};
+    PYCO_SCRIPT_REQUIRE(context, bytecode::verify(context->allocator, &program, &rejection, &verified) == bytecode::verified_t::accepted);
+    const bytecode::program_t *held = bytecode::program(&verified);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::array_count(held), 5u);
+    const bytecode::array_header_t *numbers = reinterpret_cast<const bytecode::array_header_t *>(static_cast<uintptr_t>(bytecode::array_word(&verified, 0)));
+    PYCO_SCRIPT_REQUIRE(context, numbers != nullptr);
+    PYCO_SCRIPT_CHECK(context, numbers->count == bytecode::ARRAY_PROGRAMS && numbers->length == 3 && numbers->capacity == 3 && numbers->owner == nullptr);
+    int32_t values[3] = {};
+    memcpy(values, numbers->elements, sizeof(values));
+    PYCO_SCRIPT_CHECK(context, values[0] == 1 && values[1] == 2 && values[2] == 3);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::array_word(&verified, 2), uint64_t{0});
+    const bytecode::array_header_t *texts = reinterpret_cast<const bytecode::array_header_t *>(static_cast<uintptr_t>(bytecode::array_word(&verified, 1)));
+    PYCO_SCRIPT_REQUIRE(context, texts != nullptr);
+    uint64_t words[2] = {};
+    memcpy(words, texts->elements, sizeof(words));
+    PYCO_SCRIPT_CHECK(context, words[0] == reinterpret_cast<uintptr_t>(bytecode::string(held, 0)) && words[1] == reinterpret_cast<uintptr_t>(bytecode::string(held, 1)));
+    const bytecode::array_header_t *nested = reinterpret_cast<const bytecode::array_header_t *>(static_cast<uintptr_t>(bytecode::array_word(&verified, 3)));
+    PYCO_SCRIPT_REQUIRE(context, nested != nullptr);
+    memcpy(words, nested->elements, sizeof(words));
+    PYCO_SCRIPT_CHECK(context, words[0] == bytecode::array_word(&verified, 0) && words[1] == 0);
+    const bytecode::array_header_t *flags = reinterpret_cast<const bytecode::array_header_t *>(static_cast<uintptr_t>(bytecode::array_word(&verified, 4)));
+    PYCO_SCRIPT_REQUIRE(context, flags != nullptr);
+    PYCO_SCRIPT_CHECK(context, flags->length == 2 && flags->elements[0] == 1 && flags->elements[1] == 0);
+    // Each element's address a multiple of 8, as a header's.
+    PYCO_SCRIPT_CHECK(context, reinterpret_cast<uintptr_t>(numbers->elements) % 8 == 0 && reinterpret_cast<uintptr_t>(flags->elements) % 8 == 0);
+    bytecode::destroy(&verified);
+    bool clean = true;
+    uint64_t refused = 1;
+    for (; refused < 1000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = 0};
+        bytecode::program_t built = {};
+        if (!build_hand(core::allocator_of(&tracking), ARRAY_FUNCTIONS, 1, false, &built, &ARRAY_MEMORY))
+        {
+            clean = false;
+            core::destroy(&tracking);
+            break;
+        }
+        tracking.fail_at = core::allocation_count(&tracking) + refused;
+        bytecode::verified_program_t made = {};
+        bytecode::verified_t outcome = bytecode::verify(core::allocator_of(&tracking), &built, &rejection, &made);
+        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        bool kept = reached ? outcome == bytecode::verified_t::refused && built.block != nullptr : outcome == bytecode::verified_t::accepted;
+        if (outcome == bytecode::verified_t::accepted)
+        {
+            bytecode::destroy(&made);
+        }
+        else
+        {
+            bytecode::destroy(&built);
+        }
+        clean = kept && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        if (!clean)
+        {
+            printf("refusing allocation %llu of verify's with arrays: verified %u\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(outcome));
+        }
+        core::destroy(&tracking);
+        if (!reached)
+        {
+            break;
+        }
+    }
+    printf("pyco-script-bytecode-tests: verify's refusal sweep with the program's arrays: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
+    PYCO_SCRIPT_CHECK(context, clean && refused >= 2 && refused < 1000);
 }
 
 // ---- the verifier's scratch (R19) ---------------------------------------------------------------------------------

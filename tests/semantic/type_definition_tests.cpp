@@ -92,6 +92,22 @@ void distinct_types_are_their_own(test::context_t *context)
              "E0506 main.pyco:8 `meters(2.0)`\n  label main.pyco:3 `value` this parameter takes `float`\n"),
         _one("a method's receiver", "seconds :: distinct float\n\nseconds.milliseconds :: function() float {\n    return float(this) * 1000.0\n}\n\nseconds.add :: mutable function(amount seconds) {\n    this += amount\n}\n\nmain :: function() float {\n    s := seconds(0.25)\n    s.add(seconds(1.0))\n    return s.milliseconds() + seconds(2.0).milliseconds()\n}\n",
              ""),
+        // AQ163: a distinct type over a record, from a constant taking the root's type as an assignment's value would,
+        // an optional's by its wrapping; a value of another type, or a constant the root does not take, E0310 with its
+        // note; the source target's long run's input, two distinct types added, E0301.
+        _one("over records, from constants", "problem :: enum { low }\nmaybe :: distinct ?float\nagain :: distinct maybe\nlevel :: distinct ?int\noutcome :: distinct int or problem\n\nmain :: function() int {\n    a := maybe(1.0)\n    b := again(2.5)\n    c := level(1)\n    d := outcome(4)\n    return 0\n}\n",
+             "W0201 main.pyco:8 `a`\nW0201 main.pyco:9 `b`\nW0201 main.pyco:10 `c`\nW0201 main.pyco:11 `d`\n"),
+        _one("over an optional, from a float", "maybe :: distinct ?float\n\nmain :: function() int {\n    f := 2.5\n    value := maybe(f)\n    return 0\n}\n",
+             "E0310 main.pyco:5 `maybe(f)`\n  note `maybe` converts to and from `?float` alone: convert through it\n"),
+        _one("over a string, an array, a struct and an enum, from an integer", "point :: struct { x int }\nshape :: enum { dot, circle(r int) }\ntag :: distinct string\nids :: distinct []int\nspot :: distinct point\nform :: distinct shape\n\nmain :: function() int {\n    a := tag(1)\n    b := ids(2)\n    c := spot(3)\n    d := form(4)\n    return 0\n}\n",
+             "E0310 main.pyco:9 `tag(1)`\n  note `tag` converts to and from `string` alone: convert through it\nE0310 main.pyco:10 `ids(2)`\n  note `ids` converts to and from `[]int` alone: convert through it\n"
+             "E0310 main.pyco:11 `spot(3)`\n  note `spot` converts to and from `point` alone: convert through it\nE0310 main.pyco:12 `form(4)`\n  note `form` converts to and from `shape` alone: convert through it\n"),
+        _one("none, an array literal and the empty literal, R22", "maybe :: distinct ?float\nids :: distinct []int\n\nmain :: function() int {\n    a := maybe(none)\n    b := ids([1, 2])\n    c := ids([])\n    return 0\n}\n",
+             "E0912 main.pyco:7 `[]`\n"),
+        _one("a typed optional into a chain, R22", "maybe :: distinct ?float\nagain :: distinct maybe\n\nmain :: function() int {\n    held := ?float{}\n    value := again(held)\n    return 0\n}\n",
+             "E0310 main.pyco:6 `again(held)`\n  note `again` converts to and from `maybe` alone: convert through it\n"),
+        _one("the long run's input", "meters :: distinct float\nseconds :: distinct? float\n\nmain :: function() float {\n    total := meters(1.0) + seconds(1.0)\n    return 0.0\n}\n",
+             "E0301 main.pyco:5 `meters(1.0) + seconds(1.0)`\n  label main.pyco:5 `meters(1.0)` this is `meters`\n  label main.pyco:5 `seconds(1.0)` this is `seconds`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

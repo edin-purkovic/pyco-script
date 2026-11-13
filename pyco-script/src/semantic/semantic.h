@@ -79,6 +79,7 @@ namespace pyco_script
             enumeration,     // an enum (07): its definition's symbol, then its underlying integer type (005/03 R1)
             optional,        // `?T` (08): its one operand, its value's type, so two spellings are one type (005/04 R1)
             result,          // `T or E` (08): its success, a `results` type for several values, then its error (005/04 R1)
+            array,           // `[]T` (09): its one operand, its element's type, structural, as an optional is (005/06 R1)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -168,6 +169,10 @@ namespace pyco_script
         bool is_result(const type_table_t *table, type_t type);
         constexpr uint64_t RESULT_OK = 0;     // a result's cases' tags, as an enum's positions (005/04 R5): `ok`
         constexpr uint64_t RESULT_FAILED = 1; // and `failed`
+        // `[]T` of `element`, interned: one type however it is spelled (005/06 R1).
+        [[nodiscard]] bool intern_array(type_table_t *table, type_t element, type_t *array);
+        bool is_array(const type_table_t *table, type_t type);
+        type_t array_element(const type_table_t *table, type_t array);
         type_t result_success(const type_table_t *table, type_t result);
         type_t result_error(const type_table_t *table, type_t result);
         // The type a value is below the checker (005/02 R6, 005/03 R1): its representation, and an enum's
@@ -348,6 +353,10 @@ namespace pyco_script
             string_starts_with,
             string_ends_with,
             string_trim, // `trim()`, a string
+            string_split, // `split(separator)`, a `[]string` (10, 005/05 R8, 005/06-1)
+            array_length, // the arguments of an array's `length()`, an `int` (09, 005/06)
+            array_push,   // `push(value)`, its receiver a `&mutable` argument (R14), no value
+            array_pop,    // `pop()`, its receiver likewise, the element taken
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.
@@ -536,6 +545,8 @@ namespace pyco_script
         bool joined_string_fits(uint64_t first, uint64_t second);
         // A struct value's field at `index`, a value of its own.
         value_t member(const model_t *model, value_t value, uint32_t index);
+        // An array constant's length (005/06): its elements are its members 0 to the length.
+        uint32_t array_length(const model_t *model, value_t value);
         // Whether a type is a struct's, and a symbol's field index in its struct.
         bool is_structure(const type_table_t *table, type_t type);
         uint32_t field_index(const model_t *model, symbol_t field);
@@ -560,6 +571,12 @@ namespace pyco_script
         // `program`.
         text_form_t append_text_form(core::string_builder_t *out, const model_t *model, const program_t *program, const core::interner_t *interner, type_t type, value_t value,
                                      const core::format_specifier_t *specifier, uint64_t limit);
+
+        // A type as a text form writes it, the empty array's `[]gfx.point{}` among them (10, 005/06 R12): as
+        // append_type_name writes it, but a struct, an enum or a distinct type of a module other than the root module
+        // after that module's path, as the text form writes a value of one. Every writer of an empty array's type takes
+        // it: the checker's, the IR's text names, and the test suites' outcomes.
+        [[nodiscard]] bool append_written_type(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type);
 
         // ---- the dump (semantic_dump.cpp) ---------------------------------------------------------------------------
 

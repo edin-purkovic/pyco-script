@@ -193,6 +193,21 @@ void distinct_types_run_as_values(test::context_t *context)
         const char *expected;
     };
     const row_t ROWS[] = {
+        // AQ163: a distinct type over an optional, a result, a string, an array or a struct, converted both ways, from
+        // a constant taking the root's type as an assignment's value would and from a value of the base, through a
+        // chain of distinct types too.
+        // R22: `none` and an array literal take the base's type, through a chain too.
+        {"none and a literal converted to distinct types over records",
+         "maybe :: distinct ?float\nagain :: distinct maybe\nids :: distinct []int\nopt :: ?float\nlist :: []int\n\n"
+         "main :: function() (float, float, int) {\n    a := maybe(none)\n    b := again(none)\n    i := ids([4, 5, 6])\n    return opt(a) ?? -2.0, opt(maybe(b)) ?? -3.0, list(i).length()\n}\n",
+         "returned -2.0, -3.0, 3"},
+        {"distinct types over records",
+         "point :: struct { x int }\nproblem :: enum { low }\nmaybe :: distinct ?float\nagain :: distinct maybe\nlevel :: distinct ?int\noutcome :: distinct int or problem\n"
+         "tag :: distinct string\nids :: distinct []int\nspot :: distinct point\nopt :: ?float\niopt :: ?int\nlist :: []int\nwhole :: int or problem\n\n"
+         "main :: function() (float, float, int, int, int, int, int, float) {\n    a := maybe(1.5)\n    held := ?float{}\n    b := maybe(held)\n    c := again(2.5)\n    d := level(7)\n"
+         "    e := outcome(4)\n    t := tag(\"abc\")\n    i := ids([1, 2])\n    s := spot(point { .x = 9 })\n"
+         "    return opt(a) ?? 0.0, opt(b) ?? -1.0, (iopt(d) ?? 0) + string(t).length(), list(i).length(), point(s).x, whole(e) ?? 0, if opt(maybe(c)) == opt(maybe(c)) then 1 else 0, opt(maybe(c)) ?? 0.0\n}\n",
+         "returned 1.5, -1.0, 10, 2, 9, 4, 1, 2.5"},
         {"16's meters",
          "meters :: distinct float\nseconds :: distinct float\ntile_index :: int\n\nseconds.milliseconds :: function() float {\n    return float(this) * 1000.0\n}\n\n"
          "speed :: function(distance meters, time seconds) float {\n    return float(distance) / float(time)\n}\n\n"

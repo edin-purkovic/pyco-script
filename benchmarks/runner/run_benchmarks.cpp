@@ -78,6 +78,21 @@ namespace
         {"collatz", "collatz", {_ONE_INT, 1, _INT32_RESULT, 1}, {200000}, {25000}, {2000}, {1000}, 1161, 871, benchmarks::collatz, benchmarks::collatz_checked, nullptr},
         {"hash", "hash", {_ONE_INT, 1, _UINT32_RESULT, 1}, {20000000}, {2500000}, {10000}, {5000}, 268611349, 2368165789u, benchmarks::hash, benchmarks::hash_checked, nullptr},
         {"mandelbrot", "mandelbrot", {_ONE_INT, 1, _INT32_RESULT, 1}, {500}, {177}, {40}, {20}, 423, 110, benchmarks::mandelbrot, benchmarks::mandelbrot_checked, nullptr},
+        // A counted value's costs (plans/005-data 06 R26), sized from the shipped VM's figures
+        // (snapshots/005-05-measure/ run_vm.log, 06-1b at 17:57 on 2026-11-13): calls_16 at 9,000,000, where C++ takes
+        // about 6 ms, since 10 ms would take Pyco Script past 1 s.
+        {"appended", "appended", {_ONE_INT, 1, _INT32_RESULT, 1}, {40000000}, {5000000}, {1000}, {500}, 1000, 500, benchmarks::appended, benchmarks::appended_checked, nullptr, "counted/counted.pyco"},
+        {"passed", "passed", {_ONE_INT, 1, _INT32_RESULT, 1}, {9000000}, {1125000}, {1000}, {500}, 3000, 1500, benchmarks::passed, benchmarks::passed_checked, nullptr, "counted/counted.pyco"},
+        {"calls_0", "calls_0", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_1", "calls_1", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_4", "calls_4", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        {"calls_16", "calls_16", {_ONE_INT, 1, _INT32_RESULT, 1}, {9000000}, {1125000}, {1000}, {500}, 1000, 500, benchmarks::calls, benchmarks::calls_checked, nullptr, "counted/counted.pyco"},
+        // R7's array kernels (06 R7, R26), sized from R7's design figures (snapshots/005-06-measure/run.log) until the
+        // stage's run alone measures the shipped VM's.
+        {"sum_index", "sum_index", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
+        {"sum_for", "sum_for", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
+        {"pushed", "pushed", {_ONE_INT, 1, _INT32_RESULT, 1}, {20000}, {2500}, {20}, {10}, 20190, 10045, benchmarks::pushed, benchmarks::pushed_checked, nullptr, "arrays/arrays.pyco"},
+        {"sieve", "sieve", {_ONE_INT, 1, _INT32_RESULT, 1}, {6000000}, {750000}, {2000}, {1000}, 303, 168, benchmarks::sieve, benchmarks::sieve_checked, nullptr, "arrays/arrays.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -321,7 +336,7 @@ namespace
         bool timed;
     };
 
-    _measured_t _measured[16] = {};
+    _measured_t _measured[sizeof(_BENCHMARKS) / sizeof(_BENCHMARKS[0])] = {};
     uint32_t _measured_count = 0;
     const char *_against = nullptr; // --against=<file>: a table this run's is set beside
 
@@ -652,6 +667,56 @@ void mandelbrot_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[7]);
 }
 
+void appended_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[8]);
+}
+
+void passed_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[9]);
+}
+
+void calls_0_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[10]);
+}
+
+void calls_1_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[11]);
+}
+
+void calls_4_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[12]);
+}
+
+void calls_16_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[13]);
+}
+
+void sum_index_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[14]);
+}
+
+void sum_for_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[15]);
+}
+
+void pushed_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[16]);
+}
+
+void sieve_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[17]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -663,6 +728,16 @@ static const test::case_t CASES[] = {
     {"collatz_is_benchmarked", collatz_is_benchmarked, false},
     {"hash_is_benchmarked", hash_is_benchmarked, false},
     {"mandelbrot_is_benchmarked", mandelbrot_is_benchmarked, false},
+    {"appended_is_benchmarked", appended_is_benchmarked, false},
+    {"passed_is_benchmarked", passed_is_benchmarked, false},
+    {"calls_0_is_benchmarked", calls_0_is_benchmarked, false},
+    {"calls_1_is_benchmarked", calls_1_is_benchmarked, false},
+    {"calls_4_is_benchmarked", calls_4_is_benchmarked, false},
+    {"calls_16_is_benchmarked", calls_16_is_benchmarked, false},
+    {"sum_index_is_benchmarked", sum_index_is_benchmarked, false},
+    {"sum_for_is_benchmarked", sum_for_is_benchmarked, false},
+    {"pushed_is_benchmarked", pushed_is_benchmarked, false},
+    {"sieve_is_benchmarked", sieve_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},
     {"against_compares_every_benchmark_it_measured", against_compares_every_benchmark_it_measured, false},

@@ -82,9 +82,11 @@ namespace pyco_script
                 }
                 uint32_t added = 0;
                 bool string = row.kind == ir::structure_kind_t::string;
+                bool array = row.kind == ir::structure_kind_t::array;
                 bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration
                                                : optional  ? bytecode::record_kind_t::optional
                                                : string    ? bytecode::record_kind_t::string
+                                               : array     ? bytecode::record_kind_t::array
                                                            : bytecode::record_kind_t::structure;
                 bytecode::built_t built = bytecode::add_record(state->builder, kind, {.data = state->record_words.data, .count = state->record_words.count}, &added);
                 if (built != bytecode::built_t::kept)
@@ -109,6 +111,13 @@ namespace pyco_script
                 {
                     // One word, as the loader's lay_out_records places a string (005/05 R1).
                     state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = 1};
+                }
+                else if (array)
+                {
+                    // One word, a level deeper than its element, as lay_out_records places an array (005/06 R1); its
+                    // one field, its element, no place in it.
+                    state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = state->record_layouts.data[0].depth + 1};
+                    state->field_offsets.data[row.first_field] = 0;
                 }
                 else if (optional)
                 {
@@ -265,57 +274,47 @@ namespace pyco_script
             return true;
         }
 
-        bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index)
+        static bool _array_of(_function_state_t *state, uint32_t array, uint32_t *index);
+
+        // A record of IR type `type`'s bytes, its leaves from `leaf` on, written into `out` at `base` (its bytes zero
+        // there), each leaf at its field's offset, little-endian, its padding left zero: a stack of (struct, its
+        // offset, its next field), so nesting takes no recursion but an array's, made first, a level an array. An
+        // enum's tag, then its case's payload alone in its union: every other case's leaves are zero in the IR and
+        // left out (005/03 U4). A string's leaf, the IR's index among its strings, is the bytecode's string index,
+        // its word (005/05 W5); an array's, the IR's index among its arrays, the bytecode's array index (005/06 R1).
+        // `*next` is the leaf after the record's.
+        static bool _record_bytes(_function_state_t *state, ir::type_t type, uint32_t leaf, core::array_t<uint8_t> *out, uint64_t base, uint32_t *next)
         {
-            if (state->constant_indices.data[constant] != _NONE)
-            {
-                *index = state->constant_indices.data[constant];
-                return true;
-            }
             const ir::program_t *ir = state->ir;
-            const ir::structure_constant_t &row = ir->constants.data[constant];
-            uint32_t record = 0;
-            if (!_record_of(state, row.type, &record))
+            core::array_t<uint32_t> stack = {.allocator = state->allocator};
+            bool kept = core::push(&stack, _structure_index(type)) && core::push(&stack, static_cast<uint32_t>(base)) && core::push(&stack, 0u);
+            while (kept && stack.count > 0)
             {
-                return false;
-            }
-            bytecode::layout_t layout = _layout_of(state, row.type);
-            if (!_fill(&state->constant_bytes, static_cast<uint32_t>(layout.size), uint8_t{0}))
-            {
-                return false;
-            }
-            // The leaves in field order, each at its field's offset, little-endian, its padding left zero: a stack of
-            // (struct, its offset, its next field), so nesting takes no recursion. An enum's tag, then its case's
-            // payload alone in its union: every other case's leaves are zero in the IR and left out (005/03 U4). A
-            // string's leaf, the IR's index among its strings, is the bytecode's string index, its word (005/05 W5).
-            core::clear(&state->record_stack);
-            if (!core::push(&state->record_stack, _structure_index(row.type)) || !core::push(&state->record_stack, 0u) || !core::push(&state->record_stack, 0u))
-            {
-                return false;
-            }
-            uint32_t leaf = row.first_leaf;
-            while (state->record_stack.count > 0)
-            {
-                uint32_t *top = state->record_stack.data + state->record_stack.count - 3;
+                uint32_t *top = stack.data + stack.count - 3;
                 const ir::structure_t &structure = ir->structures.data[top[0]];
-                if (structure.kind == ir::structure_kind_t::string)
+                if (structure.kind == ir::structure_kind_t::string || structure.kind == ir::structure_kind_t::array)
                 {
-                    const ir::string_constant_t &text = ir->strings.data[ir->leaves.data[leaf++]];
-                    uint32_t string = 0;
-                    if (!bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + text.first, .length = text.length}, &string))
+                    uint32_t word = 0;
+                    uint32_t at = top[1];
+                    if (structure.kind == ir::structure_kind_t::string)
                     {
-                        return false;
+                        const ir::string_constant_t &text = ir->strings.data[ir->leaves.data[leaf++]];
+                        kept = bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + text.first, .length = text.length}, &word);
                     }
-                    for (uint64_t byte = 0; byte < sizeof(uint64_t); byte++)
+                    else
                     {
-                        state->constant_bytes.data[top[1] + byte] = static_cast<uint8_t>(uint64_t{string} >> (8 * byte));
+                        kept = _array_of(state, static_cast<uint32_t>(ir->leaves.data[leaf++]), &word);
                     }
-                    state->record_stack.count -= 3;
+                    for (uint64_t byte = 0; byte < sizeof(uint64_t) && kept; byte++)
+                    {
+                        out->data[at + byte] = static_cast<uint8_t>(uint64_t{word} >> (8 * byte));
+                    }
+                    stack.count -= 3;
                     continue;
                 }
                 if (top[2] >= structure.field_count)
                 {
-                    state->record_stack.count -= 3;
+                    stack.count -= 3;
                     continue;
                 }
                 uint32_t ordinal = top[2]++;
@@ -325,7 +324,7 @@ namespace pyco_script
                 if (structure.kind == ir::structure_kind_t::enumeration && ordinal > 0)
                 {
                     uint32_t tag = 0;
-                    memcpy(&tag, state->constant_bytes.data + top[1], sizeof(tag));
+                    memcpy(&tag, out->data + top[1], sizeof(tag));
                     if (ordinal - 1 != tag)
                     {
                         leaf += ir::leaf_count(ir, field_type);
@@ -343,20 +342,87 @@ namespace pyco_script
                 }
                 if (ir::is_structure(field_type))
                 {
-                    if (!core::push(&state->record_stack, _structure_index(field_type)) || !core::push(&state->record_stack, static_cast<uint32_t>(at)) || !core::push(&state->record_stack, 0u))
-                    {
-                        return false;
-                    }
+                    kept = core::push(&stack, _structure_index(field_type)) && core::push(&stack, static_cast<uint32_t>(at)) && core::push(&stack, 0u);
                     continue;
                 }
                 uint64_t bits = ir->leaves.data[leaf++];
                 uint64_t size = bytecode::scalar_layout(type_of(field_type)).size;
                 for (uint64_t byte = 0; byte < size; byte++)
                 {
-                    state->constant_bytes.data[at + byte] = static_cast<uint8_t>(bits >> (8 * byte));
+                    out->data[at + byte] = static_cast<uint8_t>(bits >> (8 * byte));
                 }
             }
-            if (!bytecode::add_memory_constant(state->builder, record, {.data = state->constant_bytes.data, .count = state->constant_bytes.count}, index))
+            core::destroy(&stack);
+            *next = leaf;
+            return kept;
+        }
+
+        // An IR array as one of the program's (005/06 R1), once: its element's record made first, then each element's
+        // bytes, a record's by `_record_bytes`, a nested array made before it, so its index is earlier.
+        static bool _array_of(_function_state_t *state, uint32_t array, uint32_t *index)
+        {
+            if (state->array_indices.data[array] != _NONE)
+            {
+                *index = state->array_indices.data[array];
+                return true;
+            }
+            const ir::program_t *ir = state->ir;
+            const ir::array_constant_t &row = ir->arrays.data[array];
+            uint32_t record = 0;
+            if (ir::is_structure(row.element) && !_record_of(state, row.element, &record))
+            {
+                return false;
+            }
+            uint64_t stride = _layout_of(state, row.element).size;
+            uint64_t size = stride * row.length;
+            core::array_t<uint8_t> bytes = {.allocator = state->allocator};
+            bool kept = size <= bytecode::ARRAY_BYTES_MAXIMUM && _fill(&bytes, static_cast<uint32_t>(size), uint8_t{0});
+            uint32_t leaf = row.first_leaf;
+            for (uint32_t element = 0; element < row.length && kept; element++)
+            {
+                if (ir::is_structure(row.element))
+                {
+                    kept = _record_bytes(state, row.element, leaf, &bytes, element * stride, &leaf);
+                    continue;
+                }
+                uint64_t bits = ir->leaves.data[leaf++];
+                for (uint64_t byte = 0; byte < stride; byte++)
+                {
+                    bytes.data[element * stride + byte] = static_cast<uint8_t>(bits >> (8 * byte));
+                }
+            }
+            uint32_t element_word = ir::is_structure(row.element) ? bytecode::RECORD_BASE + record : static_cast<uint32_t>(type_of(row.element));
+            kept = kept && bytecode::add_array(state->builder, element_word, row.length, {.data = bytes.data, .count = bytes.count}, index);
+            core::destroy(&bytes);
+            if (kept)
+            {
+                state->array_indices.data[array] = *index;
+            }
+            return kept;
+        }
+
+        bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index)
+        {
+            if (state->constant_indices.data[constant] != _NONE)
+            {
+                *index = state->constant_indices.data[constant];
+                return true;
+            }
+            const ir::program_t *ir = state->ir;
+            const ir::structure_constant_t &row = ir->constants.data[constant];
+            uint32_t record = 0;
+            if (!_record_of(state, row.type, &record))
+            {
+                return false;
+            }
+            bytecode::layout_t layout = _layout_of(state, row.type);
+            // Its own bytes, since an array it holds is made first with a walk of its own.
+            core::array_t<uint8_t> bytes = {.allocator = state->allocator};
+            uint32_t next = 0;
+            bool kept = _fill(&bytes, static_cast<uint32_t>(layout.size), uint8_t{0}) && _record_bytes(state, row.type, row.first_leaf, &bytes, 0, &next) &&
+                        bytecode::add_memory_constant(state->builder, record, {.data = bytes.data, .count = bytes.count}, index);
+            core::destroy(&bytes);
+            if (!kept)
             {
                 return false;
             }

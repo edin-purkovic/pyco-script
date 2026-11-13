@@ -109,6 +109,11 @@ void joined_strings_stay_below_their_limit(pyco_script::test::context_t *context
 void interpolations_check_their_parts(pyco_script::test::context_t *context);
 void interpolations_fold_to_text_forms(pyco_script::test::context_t *context);
 void text_forms_are_held_to_their_limit(pyco_script::test::context_t *context);
+// array_tests.cpp: dynamic arrays (plans/005-data 06, 06-1).
+void array_literals_take_one_element_type(pyco_script::test::context_t *context);
+void array_elements_and_slices_are_checked(pyco_script::test::context_t *context);
+void array_methods_and_loops_are_checked(pyco_script::test::context_t *context);
+void arrays_are_fields_of_structs(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);

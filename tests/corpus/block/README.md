@@ -23,4 +23,6 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   the two new sections, the strings' directory and bytes, are empty after `memory_bytes`, the block laid out again as
   `lay_out_block` lays it out. At version 6 (005/05-2: the text forms, their children, formats and names) the header
   gained the four new sections' extents, the four empty after `strings`, and every section moved by them, laid out
-  again as `lay_out_block` lays it out.
+  again as `lay_out_block` lays it out. At version 7 (005/06-1: the program's arrays) the header gained the two new
+  sections' extents, the arrays' directory and bytes, both empty after `text_names`, and every section moved by the
+  16 bytes, laid out again as `lay_out_block` lays it out, each section's bytes as they were.

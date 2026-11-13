@@ -1,0 +1,21 @@
+#!/bin/bash
+# tools/verification/gated.sh: one development run (a build, a suite, a probe) through pyco-script's gate (gate.py,
+# AQ159): it takes a slot before it starts and gives it back at its end, however it ends, so development work and the
+# drivers are counted in one place. Its start and end go to the log with the machine's state. A build should name its
+# directory by its absolute path (`cmake --build <tree>/build/debug -j 4`), so an ungated one is seen by path too.
+# Usage: bash tools/verification/gated.sh <log> <what> <group> <limit> <command...>, e.g.
+#   bash tools/verification/gated.sh $S/dev.log "build semantic" dev 1 cmake --build $PWD/build/debug -j 4 --target ...
+set -u
+LOG=$1
+WHAT=$2
+GROUP=$3
+LIMIT=$4
+shift 4
+GATE=$(dirname "$0")/gate.py
+claim=$(python3 -I "$GATE" acquire "$WHAT" "$GROUP" "$LIMIT" $$ "$LOG") || { echo "$(date '+%F %T') NOT STARTED: $WHAT: the gate failed" >> "$LOG"; exit 1; }
+trap 'python3 -I "$GATE" release "$claim"' EXIT
+echo "$(date '+%F %T') begins: $WHAT; level $(sysctl -n kern.memorystatus_vm_pressure_level), swap $(sysctl -n vm.swapusage | awk '{print $6}')" >> "$LOG"
+"$@"
+status=$?
+echo "$(date '+%F %T') ends: $WHAT (exit $status)" >> "$LOG"
+exit $status

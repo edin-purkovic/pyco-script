@@ -12,7 +12,8 @@ other type always holds a value. There are no exceptions either: a failure is a 
 Optionals may nest (`??int`), as generic code produces them.
 
 - **`none`** is the empty optional of whatever optional type the context expects: an assigned variable's type, a
-  parameter's, a result's, the other side of `==`. Where nothing gives it a type (`nothing := none`) it is an error
+  parameter's, a result's, the other side of `==`, a conversion to a distinct type over an optional
+  ([16](16-type-definitions.md#distinct-types)). Where nothing gives it a type (`nothing := none`) it is an error
   (E0801) whose fix writes `?int{}`. `?T{}` is `none`.
 - **A `T` converts to `?T` wherever a `?T` is expected**: `return index` in a function that returns `?int`,
   `maybe = 5`, an argument for a `?T` parameter. This and its twin for results ([below](#results)) are Pyco Script's

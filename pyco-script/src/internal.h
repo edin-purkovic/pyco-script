@@ -152,6 +152,7 @@ namespace pyco_script
             size_t _live_bytes;
             size_t _peak_bytes;
             uint64_t _past_limit;
+            uint64_t _refused; // the allocations refused otherwise: at fail_at, or by the parent
             tracking_error_t _errors[TRACKING_KEPT_ERRORS];
             uint32_t _error_count;
             allocator_t _view; // what allocator_of returns the address of
@@ -164,6 +165,7 @@ namespace pyco_script
         size_t peak_bytes(const tracking_allocator_t *tracking);
         uint64_t allocation_count(const tracking_allocator_t *tracking); // every allocate and reallocate made, failed ones included
         uint64_t past_limit(const tracking_allocator_t *tracking);       // those refused by `limit_bytes`
+        uint64_t refused_count(const tracking_allocator_t *tracking);    // those refused otherwise, at fail_at or by the parent
         // The live blocks, in allocation order, up to `capacity` of them; returns how many there are in all.
         uint32_t leaks(const tracking_allocator_t *tracking, tracking_leak_t *leaks, uint32_t capacity);
         uint32_t error_count(const tracking_allocator_t *tracking);                   // every error, kept or not

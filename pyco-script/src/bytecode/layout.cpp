@@ -134,7 +134,8 @@ namespace pyco_script
         {
             // Each field's layout from its type, a scalar's or an earlier record's (containment order), placed as
             // lay_out places it; an enum's payloads each at its union's offset (plans/005-data 03 R9), an optional's
-            // payload at 0 (plans/005-data 04 R5), and a string one word (plans/005-data 05 R1).
+            // payload at 0 (plans/005-data 04 R5), a string one word (plans/005-data 05 R1), and an array one word, its
+            // element's field at 0 (06 R1), which no access reaches.
             uint32_t count = record_count(program);
             uint32_t at = 0;
             for (uint32_t index = 0; index < count; index++)
@@ -143,6 +144,14 @@ namespace pyco_script
                 if (row.kind == record_kind_t::string)
                 {
                     layouts[index] = {.size = 8, .alignment = 8, .depth = 1};
+                    continue;
+                }
+                if (row.kind == record_kind_t::array)
+                {
+                    // A word that points at its header, a level deeper than its element (plans/005-data 06 R1, E9918).
+                    uint32_t element = row.fields.data[0];
+                    layouts[index] = {.size = 8, .alignment = 8, .depth = (element < TYPE_COUNT ? 0 : layouts[element - RECORD_BASE].depth) + 1};
+                    offsets[at++] = 0;
                     continue;
                 }
                 if (row.kind == record_kind_t::optional)

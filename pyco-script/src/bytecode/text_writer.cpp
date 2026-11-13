@@ -20,6 +20,7 @@ namespace pyco_script
             structure,
             payload,
             some,
+            elements, // an array's: `record` its element's size, `base` its first element (plans/005-data 06 R12)
         };
 
         struct _open_t
@@ -259,6 +260,27 @@ namespace pyco_script
                     const uint8_t *payload_base = base + field_offset(writer->verified, form.operand, tag);
                     return _push(writer, {.kind = _open_kind_t::payload, .form = child.form, .record = payload.operand, .base = payload_base, .next = 0, .count = payload.child_count, .closings = closings});
                 }
+                case text_kind_t::array:
+                {
+                    // `[a, b]`, each element by its form, a string quoted; the empty array with its type, `[]int{}`
+                    // (10, plans/005-data 06 R12).
+                    uint64_t word = 0;
+                    memcpy(&word, base, sizeof(word));
+                    const array_header_t *header = reinterpret_cast<const array_header_t *>(static_cast<uintptr_t>(word));
+                    if (header == nullptr || header->length == 0)
+                    {
+                        return _write_name(writer, form.name_first, form.name_length) && _write(writer, core::text("{}")) && _write_closings(writer, closings);
+                    }
+                    uint32_t element = record(program, form.operand).fields.data[0];
+                    uint64_t stride = element < TYPE_COUNT ? scalar_layout(static_cast<type_t>(element)).size : record_layout(writer->verified, element - RECORD_BASE).size;
+                    return _write(writer, core::text("[")) && _push(writer, {.kind = _open_kind_t::elements,
+                                                                            .form = text_child(program, form.first_child).form,
+                                                                            .record = static_cast<uint32_t>(stride),
+                                                                            .base = header->elements,
+                                                                            .next = 0,
+                                                                            .count = header->length,
+                                                                            .closings = closings});
+                }
                 case text_kind_t::optional:
                 {
                     if (base[presence_offset(writer->verified, form.operand)] == 0)
@@ -302,12 +324,20 @@ namespace pyco_script
                 if (top.next == top.count)
                 {
                     uint32_t closings = top.closings;
-                    written = _write(&writer, top.kind == _open_kind_t::structure ? core::text(" }") : core::text(")")) && _write_closings(&writer, closings);
+                    written = _write(&writer, top.kind == _open_kind_t::structure ? core::text(" }") : top.kind == _open_kind_t::elements ? core::text("]") : core::text(")")) && _write_closings(&writer, closings);
                     writer.depth--;
                     continue;
                 }
                 uint32_t index = top.next++;
                 written = index == 0 || _write(&writer, core::text(", "));
+                if (top.kind == _open_kind_t::elements)
+                {
+                    // `top` may be overwritten by a push: nothing reads it past here.
+                    uint32_t form = top.form;
+                    const uint8_t *at = top.base + uint64_t{index} * top.record;
+                    written = written && _write_value(&writer, form, at, 0, false, nullptr);
+                    continue;
+                }
                 if (top.kind == _open_kind_t::some)
                 {
                     // `top` may be overwritten by a push: nothing reads it past here.

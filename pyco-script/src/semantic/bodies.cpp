@@ -647,6 +647,36 @@ namespace pyco_script
             return true;
         }
 
+        // An array's element as a target, `items[i] = value` (09, 005/06 R4): the array's place, a variable or a field
+        // path of one, then one index, the last suffix. A store takes the array's place and the index, so 06-1 needs
+        // no element's address. Any other path through an element, `cells[i].height` or `grid[i][j]`, writes through
+        // the element: 06-3's (element_references).
+        static bool _element_path(const _context_t &context, uint32_t node, bool *through)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            syntax::node_kind_t base = _kind(context, syntax::child(context.tree, node, 0));
+            *through = false;
+            bool element = false;
+            for (uint32_t index = 1; index < count; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                syntax::node_kind_t kind = _kind(context, suffix);
+                bool dot = kind == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot;
+                if (kind == syntax::node_kind_t::bracket)
+                {
+                    *through = *through || element;
+                    element = true;
+                    continue;
+                }
+                if (!dot)
+                {
+                    return false;
+                }
+                *through = *through || element;
+            }
+            return element && (base == syntax::node_kind_t::name || base == syntax::node_kind_t::receiver);
+        }
+
         // A field of a variable, or of a field of one, to any depth (06 "Fields"): its type, read as an expression,
         // when its variable can be written, which is then written, never used (S4); the variable's own error
         // otherwise, as `_named_target` gives it: E0204 for a constant's, E0507 and E0512 for a parameter's.
@@ -723,6 +753,16 @@ namespace pyco_script
             }
             if (_kind(context, target) == syntax::node_kind_t::postfix && _field_path(context, target))
             {
+                return _field_target(checker, context, target);
+            }
+            bool through = false;
+            if (_kind(context, target) == syntax::node_kind_t::postfix && _element_path(context, target, &through))
+            {
+                if (through)
+                {
+                    _unsupported(checker, feature_t::element_references, context.file, _range(context, target));
+                }
+                // Written as a field is: the variable's own error if it can't be, else the element's type.
                 return _field_target(checker, context, target);
             }
             // A call, a parenthesized expression, an element (M4's), anything else: checked as an expression, then not
@@ -905,7 +945,8 @@ namespace pyco_script
             {
                 uint32_t last = syntax::child(context.tree, expression, syntax::child_count(context.tree, expression) - 1);
                 resolution_t resolution = core::at(&context.side->resolutions, last);
-                if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call))
+                bool array_method = resolution == resolution_t::array_length || resolution == resolution_t::array_push || resolution == resolution_t::array_pop || resolution == resolution_t::string_split;
+                if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call || array_method))
                 {
                     if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)
                     {
@@ -1379,13 +1420,15 @@ namespace pyco_script
             default:
             {
                 _operand_t operand = _results_or_value(checker, context, iterable, TYPE_NONE);
-                if (is_string(&checker->model->types, operand.type))
+                if (is_string(&checker->model->types, operand.type) || is_array(&checker->model->types, operand.type))
                 {
                     return operand.type;
                 }
+                // Nothing else is iterable (09: a map's and a span's types are their features', unsupported before
+                // here): E0907.
                 if (!same(operand.type, TYPE_ERROR))
                 {
-                    _unsupported(checker, feature_t::arrays, context.file, _range(context, iterable));
+                    diagnostics::report(checker->diagnostics, code_t::e0907, _range(context, iterable));
                 }
                 return TYPE_ERROR;
             }
@@ -1394,7 +1437,8 @@ namespace pyco_script
 
         // `[label:] for name in first ..< last { }` (04): its variable a read-only local of the bounds' type, new for
         // each iteration and visible in the body only; over a string, each code point an `int`, and with two names its
-        // byte offset first, an `int` too (10, 005/05). `&item`, and two names over anything else, are 09's.
+        // byte offset first, an `int` too (10, 005/05); over an array, each element, and with two names its position
+        // first (09, 005/06). A reference loop over an array is 06-3's; `&item` and two names over a range are 09's.
         PYCO_SCRIPT_NOINLINE static bool _for(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -1410,6 +1454,7 @@ namespace pyco_script
             uint32_t names = syntax::child_count(context.tree, bindings);
             type_t type = _iterable(checker, context, syntax::child(context.tree, node, index + 1));
             bool text = is_string(&checker->model->types, type);
+            bool array = is_array(&checker->model->types, type);
             bool reference = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0;
             if (text && reference)
             {
@@ -1428,7 +1473,12 @@ namespace pyco_script
                 diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("drop the `&`"));
                 diagnostics::edit(checker->diagnostics, {.start = at.start, .end = _token_range(context, after).start}, core::text(""));
             }
-            else if (reference || names > (text ? 2u : 1u))
+            else if (array && reference)
+            {
+                // A reference loop holds its array's elements themselves (09, 11): 06-3's (005/06 R4).
+                _unsupported(checker, feature_t::element_references, context.file, _range(context, bindings));
+            }
+            else if (reference || names > (text || array ? 2u : 1u))
             {
                 _unsupported(checker, feature_t::arrays, context.file, _range(context, bindings));
             }
@@ -1441,8 +1491,13 @@ namespace pyco_script
                     uint32_t name_node = syntax::child(context.tree, bindings, binding);
                     if (_kind(context, name_node) == syntax::node_kind_t::name)
                     {
-                        type_t own = text ? TYPE_INT32 : (names == 1 ? type : TYPE_ERROR);
-                        _declare(checker, context, name_node, _local_row(context, symbol_kind_t::loop_variable, node, name_node, {.type = own, .value = {0}}), 0);
+                        // Over an array (09, 005/06 R6): each element a copy of its type, and with two names its
+                        // position first, an `int`; both read-only.
+                        type_t own = text ? TYPE_INT32 : array ? (names == 2 && binding == 0 ? TYPE_INT32 : array_element(&checker->model->types, type)) : (names == 1 ? type : TYPE_ERROR);
+                        // A `&mutable` loop's element is the element itself, written through (09); its loop is 06-3's,
+                        // but its body is checked as one, so its writes are no E0408.
+                        bool written = array && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0 && binding + 1 == names;
+                        _declare(checker, context, name_node, _local_row(context, written ? symbol_kind_t::local : symbol_kind_t::loop_variable, node, name_node, {.type = own, .value = {0}}), 0);
                     }
                 }
                 _statements(checker, context, block);

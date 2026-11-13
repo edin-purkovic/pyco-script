@@ -7,6 +7,7 @@
 #include "test/test.h"
 
 #include "interpreter/interpreter.h"
+#include "semantic/accounting.h"
 
 #include <pyco-script/src/bytecode/bytecode.h>
 #include <pyco-script/src/semantic/semantic.h>
@@ -226,6 +227,7 @@ namespace pyco_script
             // bytecode target lacks is `internal`: bytecode declares every one since 005/03-2 (C7).
             core::array_t<uint64_t> vm_results;
             core::array_t<uint8_t> vm_text; // its strings' bytes, each string leaf of vm_results their place (005/05)
+            core::array_t<uint64_t> vm_elements; // its arrays' elements' leaves, each array leaf their place (005/06)
             bytecode::trap_t vm_trap;
             source::range_t vm_range;
             core::array_t<uint8_t> vm_message; // its trap's message's bytes (005/05 R28), when vm_has_message
@@ -244,16 +246,12 @@ namespace pyco_script
         // 05's) is held to: two writers by design, each the other's test (005/01 R9).
         bool append_results(core::string_builder_t *out, const compiled_t *compiled, const interpreter::outcome_t *outcome);
         // The same of a run's results' bits in their IR types, the VM's: a struct's scalars consecutive, in field
-        // order, a string's leaf its bytes' place in `text` (005/05).
-        bool append_results(core::string_builder_t *out, const compiled_t *compiled, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types, core::view_t<const uint8_t> text);
+        // order, a string's leaf its bytes' place in `text` (005/05), an array's its elements' place in
+        // `elements`, written `[1, 2]` (005/06).
+        bool append_results(core::string_builder_t *out, const compiled_t *compiled, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types, core::view_t<const uint8_t> text,
+                            core::view_t<const uint64_t> elements);
         void destroy(compiled_t *compiled);
 
-        // Whether what a model holds in error is accounted for (V3; 05, on 003-05-1's AK2): a compilation that ended
-        // `compiled`, so with no error reported, holds the error type nowhere, as no node's type, no declared symbol's
-        // and no part of a type its table interned, and has no erroneous symbol. Any other compilation is accounted
-        // for, by its errors or by what `unsupported` left unchecked. A model the checker could not finish is not
-        // judged.
-        bool errors_accounted_for(const semantic::model_t *model);
 
         enum class mismatch_kind_t : uint32_t
         {

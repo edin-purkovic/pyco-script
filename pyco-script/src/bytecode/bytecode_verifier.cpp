@@ -49,7 +49,7 @@ namespace pyco_script
         // (plans/005-data 01 R17); the strings' a directory's word and a byte (05 R1).
         static const uint32_t _ELEMENT_SIZES[SECTION_COUNT] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
                                                                 3 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 3 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
-                                                                sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char)};
+                                                                sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -116,6 +116,14 @@ namespace pyco_script
             uint32_t string_count;
             const uint8_t *strings;
             uint32_t strings_size;
+            // The program's arrays (plans/005-data 06 R1): four words an array, its element's type, its first byte, its
+            // length and its size; and while a constant's fields are walked, how many of them its array words may name,
+            // the arrays before it (an array's own walk) or every one (a struct constant's).
+            const uint32_t *array_directory;
+            uint32_t array_count;
+            const uint8_t *array_bytes;
+            uint32_t array_bytes_size;
+            uint32_t arrays_named;
             // The text forms and the formats (plans/005-data 05 R25, R27), and what each form's value is in a record's
             // field or a register: a scalar type, or RECORD_BASE plus a record (a distinct type's its base's).
             const text_form_t *text_forms;
@@ -278,6 +286,9 @@ namespace pyco_script
             verifier->memory_bytes = _view<uint8_t>(verifier, _section_t::memory_bytes, &verifier->memory_bytes_size);
             verifier->string_directory = _view<uint32_t>(verifier, _section_t::string_directory, &verifier->string_count);
             verifier->strings = _view<uint8_t>(verifier, _section_t::strings, &verifier->strings_size);
+            verifier->array_directory = _view<uint32_t>(verifier, _section_t::array_directory, &words);
+            verifier->array_count = words / 4;
+            verifier->array_bytes = _view<uint8_t>(verifier, _section_t::array_bytes, &verifier->array_bytes_size);
             verifier->text_forms = _view<text_form_t>(verifier, _section_t::text_forms, &verifier->text_form_count);
             verifier->text_children = _view<text_child_t>(verifier, _section_t::text_children, &verifier->text_child_count);
             verifier->text_formats = _view<text_format_t>(verifier, _section_t::text_formats, &verifier->text_format_count);
@@ -322,6 +333,11 @@ namespace pyco_script
             return verifier->record_words[3 * record + 2] == static_cast<uint32_t>(record_kind_t::string);
         }
 
+        static bool _is_array(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[3 * record + 2] == static_cast<uint32_t>(record_kind_t::array);
+        }
+
         // An optional's presence byte: just past its payload, whose alignment's 1 places it there (plans/005-data 04
         // R5, 20's layout).
         static uint64_t _presence_offset(const _verifier_t *verifier, uint32_t record)
@@ -345,8 +361,9 @@ namespace pyco_script
             for (;;)
             {
                 // A string's word is no scalar's: read as one, an owned address would be a register's bits (plans/
-                // 005-data 05 R2), and written as one, a count unkept.
-                if (_is_string(verifier, record))
+                // 005-data 05 R2), and written as one, a count unkept; nor an array's, whose one field is its element's
+                // type, no place in the slot (06 R1, R4).
+                if (_is_string(verifier, record) || _is_array(verifier, record))
                 {
                     return false;
                 }
@@ -447,12 +464,14 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, held);
-                if (_is_string(verifier, held))
+                if (_is_string(verifier, held) || _is_array(verifier, held))
                 {
-                    // A string's word is its string's index among the program's (plans/005-data 05 W5).
+                    // A string's word is its string's index among the program's (plans/005-data 05 W5); an array's, an
+                    // array's index among those this walk may name, whose element's type is the record's (06 R1).
                     uint64_t word = 0;
                     memcpy(&word, bytes + base, sizeof(word));
-                    if (!_zero_between(bytes, covered, base) || word >= verifier->string_count)
+                    bool named = _is_string(verifier, held) ? word < verifier->string_count : word < verifier->arrays_named && verifier->array_directory[4 * word] == fields.data[0];
+                    if (!_zero_between(bytes, covered, base) || !named)
                     {
                         return false;
                     }
@@ -571,6 +590,50 @@ namespace pyco_script
             return true;
         }
 
+        // The program's arrays (plans/005-data 06 R1), each where the directory says: its element's type a scalar or a
+        // record, its length at most ARRAY_LENGTH_MAXIMUM, its size its length times its element's size, both in 64
+        // bits before the check, empty exactly when its length is 0; its bytes at the next multiple of 8 after the
+        // previous array's end, zeros between, the last's end rounded up to 8 the section's end, so the ranges are
+        // disjoint, in order and cover the section, and the copy `verify` makes is bounded by the block (canonical,
+        // the auditor's addition at 06-1's design). Each element is canonical for its type, a record's as a struct
+        // constant's fields are, its array words naming earlier arrays alone, so none holds itself.
+        static bool _check_arrays(_verifier_t *verifier)
+        {
+            uint64_t end = 0;
+            for (uint32_t index = 0; index < verifier->array_count; index++)
+            {
+                const uint32_t *entry = verifier->array_directory + 4 * index;
+                uint32_t element = entry[0];
+                bool scalar = element < TYPE_COUNT;
+                bool typed = scalar || (element >= RECORD_BASE && element - RECORD_BASE < verifier->record_count);
+                uint64_t stride = !typed ? 0 : (scalar ? scalar_layout(static_cast<type_t>(element)).size : verifier->layouts.data[element - RECORD_BASE].size);
+                uint64_t first = (end + 7) & ~uint64_t{7};
+                bool held = typed && entry[2] <= ARRAY_LENGTH_MAXIMUM && uint64_t{entry[3]} == uint64_t{entry[2]} * stride && entry[1] == first && first + entry[3] <= verifier->array_bytes_size;
+                for (uint64_t at = end; at < first && held; at++)
+                {
+                    held = verifier->array_bytes[at] == 0;
+                }
+                verifier->arrays_named = index;
+                for (uint32_t at = 0; at < entry[2] && held; at++)
+                {
+                    const uint8_t *bytes = verifier->array_bytes + first + at * stride;
+                    held = scalar ? is_canonical(static_cast<type_t>(element), _field_bits(bytes, static_cast<type_t>(element))) : _canonical_fields(verifier, element - RECORD_BASE, bytes);
+                }
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::array_pool, NO_FUNCTION, NO_OFFSET);
+                }
+                end = first + entry[3];
+            }
+            uint64_t last = (end + 7) & ~uint64_t{7};
+            if (last != verifier->array_bytes_size || !_zero_between(verifier->array_bytes, end, last))
+            {
+                return _rejected(verifier, rule_t::array_pool, NO_FUNCTION, NO_OFFSET);
+            }
+            verifier->arrays_named = verifier->array_count;
+            return true;
+        }
+
         // The records, each where the previous ended, of a kind, each field a scalar or an earlier record, an enum's
         // each an earlier struct's, its cases' payloads, from 1 to CASES_MAXIMUM, none listed by another case or enum
         // (plans/005-data 03 C6), an optional's one such payload, its value, listed by no other (plans/005-data 04 R5);
@@ -599,11 +662,11 @@ namespace pyco_script
                 bool enumeration = _is_enumeration(verifier, record);
                 bool optional = _is_optional(verifier, record);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
-                if (_is_string(verifier, record) && fields.count != 0)
+                if ((_is_string(verifier, record) && fields.count != 0) || (_is_array(verifier, record) && fields.count != 1))
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                 }
-                verifier->counted.data[record] = _is_string(verifier, record);
+                verifier->counted.data[record] = _is_string(verifier, record) || _is_array(verifier, record);
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t type = fields.data[field];
@@ -624,7 +687,7 @@ namespace pyco_script
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t payload = fields.data[field] - RECORD_BASE;
-                    if (_is_enumeration(verifier, payload) || _is_optional(verifier, payload) || _is_string(verifier, payload) || verifier->payload_enumerations.data[payload] != NO_RECORD)
+                    if (_is_enumeration(verifier, payload) || _is_optional(verifier, payload) || _is_string(verifier, payload) || _is_array(verifier, payload) || verifier->payload_enumerations.data[payload] != NO_RECORD)
                     {
                         return _rejected(verifier, rule_t::record_case, NO_FUNCTION, NO_OFFSET);
                     }
@@ -654,7 +717,7 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::record_depth, NO_FUNCTION, NO_OFFSET);
                 }
             }
-            if (!_check_strings(verifier))
+            if (!_check_strings(verifier) || !_check_arrays(verifier))
             {
                 return false;
             }
@@ -685,7 +748,7 @@ namespace pyco_script
 
         static bool _named(text_kind_t kind)
         {
-            return kind == text_kind_t::structure || kind == text_kind_t::enumeration || kind == text_kind_t::cases || kind == text_kind_t::distinct;
+            return kind == text_kind_t::structure || kind == text_kind_t::enumeration || kind == text_kind_t::cases || kind == text_kind_t::distinct || kind == text_kind_t::array;
         }
 
         // The next name in the names, at `*end` when it has one, and then valid UTF-8; empty and at 0 when it has none.
@@ -730,6 +793,8 @@ namespace pyco_script
                 return _record_of_kind(verifier, form.operand, record_kind_t::optional);
             case text_kind_t::distinct:
                 return form.operand < index && verifier->text_forms[form.operand].kind != text_kind_t::payload;
+            case text_kind_t::array:
+                return _record_of_kind(verifier, form.operand, record_kind_t::array);
             }
             return false;
         }
@@ -750,6 +815,7 @@ namespace pyco_script
             case text_kind_t::cases:
                 return form.child_count == verifier->record_words[3 * form.operand + 1];
             case text_kind_t::optional:
+            case text_kind_t::array:
                 return form.child_count == 1;
             case text_kind_t::result:
                 return form.child_count == 2;
@@ -1891,6 +1957,9 @@ namespace pyco_script
             case format_t::string_compare:
             case format_t::string_measure:
             case format_t::string_at:
+            case format_t::array_measure:
+            case format_t::array_at:
+            case format_t::array_pop:
                 return true;
             default:
                 return false;
@@ -1918,7 +1987,7 @@ namespace pyco_script
                 return 1; // its reference's, whose target it reaches (R22a)
             }
             if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
-                info.format == format_t::address_of || _one_type(info.result, &type))
+                info.format == format_t::address_of || info.format == format_t::array_at || info.format == format_t::array_pop || _one_type(info.result, &type))
             {
                 return 0;
             }
@@ -1952,6 +2021,17 @@ namespace pyco_script
             if (info.format == format_t::address_of)
             {
                 return false; // a reference, which is no set: the dataflow gives its state
+            }
+            if (info.format == format_t::array_at || info.format == format_t::array_pop)
+            {
+                // An element's type, which the row names and the memory rules hold to its array's (plans/005-data 06).
+                uint8_t named = element_type_of(instruction);
+                if (named >= TYPE_COUNT)
+                {
+                    return false;
+                }
+                *result = type_set(static_cast<type_t>(named));
+                return true;
             }
             if (info.format == format_t::string_call)
             {
@@ -2063,7 +2143,8 @@ namespace pyco_script
             *within = false;
             for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM; level++)
             {
-                if (_is_enumeration(verifier, record))
+                // No field reference into an enum, nor into an array, whose word is no struct's (plans/005-data 06 R4).
+                if (_is_enumeration(verifier, record) || _is_array(verifier, record))
                 {
                     return UINT32_MAX;
                 }
@@ -2620,11 +2701,40 @@ namespace pyco_script
             return verifier->text_types.data[verifier->text_formats[text_format_of(instruction)].form];
         }
 
+        static bool _is_array_row(format_t format)
+        {
+            return format == format_t::array_measure || format == format_t::array_at || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop || format == format_t::array_slice ||
+                   format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop || format == format_t::array_split;
+        }
+
+        // Whether `record` is an array's whose element's type word is `element` (plans/005-data 06 R1).
+        static bool _is_array_of(const _verifier_t *verifier, uint32_t record, uint32_t element)
+        {
+            return _is_array(verifier, record) && _fields_of(verifier, record).data[0] == element;
+        }
+
         static bool _is_memory_row(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || _is_string_row(format);
+                   format == format_t::memory_case || _is_string_row(format) || _is_array_row(format);
+        }
+
+        // An index's value type in a memory row's list: any integer type, one of them, as a class reads it
+        // (plans/005-data 06 R8: an index is compared in full in its own type).
+        constexpr uint8_t _ANY_INTEGER = 0xFF;
+
+        static bool _within_an_integer(type_set_t set)
+        {
+            static const type_t INTEGERS[] = {type_t::int8, type_t::int16, type_t::int32, type_t::int64, type_t::uint8, type_t::uint16, type_t::uint32, type_t::uint64};
+            for (type_t type : INTEGERS)
+            {
+                if (set_within(set, type))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // A memory row's reads (plans/005-data 01 R17), in this order: each reference a reference, and each value a
@@ -2639,9 +2749,10 @@ namespace pyco_script
             // string row's offsets, each with its type.
             uint8_t references[3] = {};
             uint32_t reference_count = 0;
-            uint8_t values[2] = {};
-            uint8_t value_types[2] = {};
+            uint8_t values[3] = {};
+            uint8_t value_types[3] = {};
             uint32_t value_count = 0;
+            int32_t index_register = -1; // an array row's index, of any integer type (plans/005-data 06 R8)
             switch (format)
             {
             case format_t::frame_store:
@@ -2724,8 +2835,68 @@ namespace pyco_script
                 }
                 break;
             }
+            // Arrays (plans/005-data 06): the array's reference first, the one a write goes through, then an
+            // element's slot; an element's value of the type the row names, an index of any integer type, a slice's
+            // bounds int32s.
+            case format_t::array_measure:
+                references[reference_count++] = instruction.b;
+                break;
+            case format_t::array_at:
+                references[reference_count++] = instruction.b;
+                index_register = instruction.c;
+                break;
+            case format_t::array_put:
+                references[reference_count++] = instruction.b;
+                values[value_count] = instruction.a;
+                value_types[value_count++] = element_type_of(instruction);
+                index_register = instruction.c;
+                break;
+            case format_t::array_push:
+                references[reference_count++] = instruction.a;
+                values[value_count] = instruction.b;
+                value_types[value_count++] = element_type_of(instruction);
+                break;
+            case format_t::array_pop:
+                references[reference_count++] = instruction.b;
+                break;
+            case format_t::array_slice:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
+                values[value_count] = slice_first(instruction);
+                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                values[value_count] = slice_last(instruction);
+                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                break;
+            case format_t::array_record_at:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
+                index_register = instruction.c;
+                break;
+            case format_t::array_record_put:
+                references[reference_count++] = instruction.b;
+                references[reference_count++] = instruction.a;
+                index_register = instruction.c;
+                break;
+            case format_t::array_record_push:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
+                break;
+            case format_t::array_record_pop:
+                references[reference_count++] = instruction.b;
+                references[reference_count++] = instruction.a;
+                break;
+            case format_t::array_split:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
+                references[reference_count++] = instruction.c;
+                break;
             default:
                 break;
+            }
+            if (index_register >= 0)
+            {
+                values[value_count] = static_cast<uint8_t>(index_register);
+                value_types[value_count++] = _ANY_INTEGER;
             }
             for (uint32_t reference = 0; reference < reference_count; reference++)
             {
@@ -2790,6 +2961,35 @@ namespace pyco_script
                 case format_t::through_store:
                     fits = _field_at(verifier, held, instruction.word, instruction.c, format == format_t::through_store);
                     break;
+                // An array row's array of its element's type; a record row's element slot of its record; split's
+                // []string and its two strings.
+                case format_t::array_measure:
+                    fits = _is_array(verifier, held);
+                    break;
+                case format_t::array_at:
+                case format_t::array_put:
+                case format_t::array_push:
+                case format_t::array_pop:
+                    fits = element_type_of(instruction) < TYPE_COUNT && _is_array_of(verifier, held, element_type_of(instruction));
+                    break;
+                case format_t::array_slice:
+                    fits = _is_array(verifier, held) && held == _target_record(verifier, record, frame[references[0]]);
+                    break;
+                case format_t::array_record_at:
+                case format_t::array_record_put:
+                case format_t::array_record_push:
+                case format_t::array_record_pop:
+                {
+                    // The array is the second reference of at's list (its element's slot, written, first) and the
+                    // first of put's, push's and pop's; the other is the element's slot.
+                    bool array_here = format == format_t::array_record_at ? reference == 1 : reference == 0;
+                    fits = record_of(instruction) < verifier->record_count && (array_here ? _is_array_of(verifier, held, RECORD_BASE + record_of(instruction)) : held == record_of(instruction));
+                    break;
+                }
+                case format_t::array_split:
+                    // The pieces' string record the row names, a []string of it, split from two strings.
+                    fits = record_of(instruction) < verifier->record_count && _is_string(verifier, record_of(instruction)) && (reference == 0 ? _is_array_of(verifier, held, RECORD_BASE + record_of(instruction)) : _is_string(verifier, held));
+                    break;
                 case format_t::memory_constant:
                     fits = held == verifier->memory_constants[3 * instruction.word];
                     break;
@@ -2812,8 +3012,15 @@ namespace pyco_script
             }
             bool writes = format == format_t::through_store || format == format_t::memory_copy || format == format_t::memory_zero || format == format_t::memory_constant || format == format_t::memory_case ||
                           format == format_t::string_pair || format == format_t::string_join || format == format_t::string_slice ||
-                          (format == format_t::string_call && !built_in_writes(built_in_of(instruction)));
+                          (format == format_t::string_call && !built_in_writes(built_in_of(instruction))) || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop ||
+                          format == format_t::array_slice || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop ||
+                          format == format_t::array_split;
             if (writes && !_is_mutable(frame[references[0]]))
+            {
+                return _rejected(verifier, rule_t::reference_mutable, index, at);
+            }
+            // A pop writes its element's slot as well as its array (plans/005-data 06).
+            if (format == format_t::array_record_pop && !_is_mutable(frame[references[1]]))
             {
                 return _rejected(verifier, rule_t::reference_mutable, index, at);
             }
@@ -2824,7 +3031,8 @@ namespace pyco_script
             }
             for (uint32_t value = 0; value < value_count; value++)
             {
-                if (!set_within(_set_of(frame[values[value]]), static_cast<type_t>(value_types[value])))
+                bool within = value_types[value] == _ANY_INTEGER ? _within_an_integer(_set_of(frame[values[value]])) : value_types[value] < TYPE_COUNT && set_within(_set_of(frame[values[value]]), static_cast<type_t>(value_types[value]));
+                if (!within)
                 {
                     return _rejected(verifier, rule_t::operand_type, index, at);
                 }
@@ -2998,6 +3206,14 @@ namespace pyco_script
             }
         }
 
+        // `count` words carved from `*carve`, which moves past them.
+        static uint32_t *_take(uint32_t **carve, uint64_t count)
+        {
+            uint32_t *taken = *carve;
+            *carve += count;
+            return taken;
+        }
+
         static bool _check_written(_verifier_t *verifier, uint32_t index, uint32_t blocks)
         {
             const _function_record_t &record = verifier->records[index];
@@ -3016,25 +3232,20 @@ namespace pyco_script
                 return false;
             }
             uint32_t *carve = verifier->dominance.data;
-            auto take = [&carve](uint64_t count) {
-                uint32_t *taken = carve;
-                carve += count;
-                return taken;
-            };
             _dominance_t d = {};
-            d.first_predecessor = take(blocks + 1);
-            d.predecessors = take(edges);
-            d.preorder = take(blocks + 1);
-            d.vertex = take(blocks + 1);
-            d.parent = take(blocks + 1);
-            d.work = {.semi = take(blocks + 1), .immediate = take(blocks + 1), .ancestor = take(blocks + 1), .label = take(blocks + 1), .bucket = take(blocks + 1), .bucket_next = take(blocks + 1), .stack = take(blocks + 1)};
-            d.dominator = take(blocks);
-            d.first_child = take(blocks + 1);
-            d.children = take(blocks);
-            d.placed = take(blocks);
-            d.stack = take(3ull * blocks);
-            d.written = take(slots);
-            d.log = take(slots);
+            d.first_predecessor = _take(&carve, blocks + 1);
+            d.predecessors = _take(&carve, edges);
+            d.preorder = _take(&carve, blocks + 1);
+            d.vertex = _take(&carve, blocks + 1);
+            d.parent = _take(&carve, blocks + 1);
+            d.work = {.semi = _take(&carve, blocks + 1), .immediate = _take(&carve, blocks + 1), .ancestor = _take(&carve, blocks + 1), .label = _take(&carve, blocks + 1), .bucket = _take(&carve, blocks + 1), .bucket_next = _take(&carve, blocks + 1), .stack = _take(&carve, blocks + 1)};
+            d.dominator = _take(&carve, blocks);
+            d.first_child = _take(&carve, blocks + 1);
+            d.children = _take(&carve, blocks);
+            d.placed = _take(&carve, blocks);
+            d.stack = _take(&carve, 3ull * blocks);
+            d.written = _take(&carve, slots);
+            d.log = _take(&carve, slots);
             PYCO_SCRIPT_ASSERT(static_cast<uint64_t>(carve - verifier->dominance.data) <= size, "the dominance's arrays carved exactly");
             // Predecessors in CSR form.
             for (uint32_t block = 0; block < blocks; block++)
@@ -3221,6 +3432,40 @@ namespace pyco_script
                         case format_t::string_slice:
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             if (format == format_t::string_join)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                            }
+                            if (_is_field_target(record, frame[instruction.a]))
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            else
+                            {
+                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            break;
+                        // An array's rows (plans/005-data 06): each reads the array it reads or grows, which stays
+                        // written; a slice, a record's load or pop and a split write their slot whole, as a copy does.
+                        case format_t::array_measure:
+                        case format_t::array_at:
+                        case format_t::array_put:
+                        case format_t::array_pop:
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            break;
+                        case format_t::array_push:
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            break;
+                        case format_t::array_record_put:
+                        case format_t::array_record_push:
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            break;
+                        case format_t::array_slice:
+                        case format_t::array_record_at:
+                        case format_t::array_record_pop:
+                        case format_t::array_split:
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            if (format == format_t::array_split)
                             {
                                 reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
                             }
@@ -3542,6 +3787,131 @@ namespace pyco_script
             return held ? verified_t::accepted : verified_t::rejected;
         }
 
+        // Each string's and array's word a counted record at `bytes` holds, a program's index there, made the address
+        // the run reads (plans/005-data 05 W5, 06 R1): a string's its header in the block, an array's the verified
+        // program's own copy's, or 0 for an empty one. An optional's value is walked only when present, since an
+        // empty one's is zero (AQ152), and an enum's case's payload by its tag; on a walk of RECORD_DEPTH_MAXIMUM
+        // entries (R21), never allocated.
+        static void _translate_words(const verified_program_t *verified, uint32_t record, uint8_t *bytes)
+        {
+            const program_t *program = &verified->_program;
+            if (!record_counted(verified, record))
+            {
+                return;
+            }
+            struct entry_t
+            {
+                uint32_t record;
+                uint32_t field;
+                uint64_t offset;
+            };
+            entry_t walk[RECORD_DEPTH_MAXIMUM];
+            uint32_t depth = 0;
+            walk[depth++] = {.record = record, .field = 0, .offset = 0};
+            while (depth > 0)
+            {
+                entry_t &top = walk[depth - 1];
+                record_t row = bytecode::record(program, top.record);
+                if (row.kind == record_kind_t::string || row.kind == record_kind_t::array)
+                {
+                    uint64_t word = 0;
+                    memcpy(&word, bytes + top.offset, sizeof(word));
+                    word = row.kind == record_kind_t::string ? reinterpret_cast<uintptr_t>(string(program, static_cast<uint32_t>(word))) : array_word(verified, static_cast<uint32_t>(word));
+                    memcpy(bytes + top.offset, &word, sizeof(word));
+                    depth--;
+                    continue;
+                }
+                if (row.kind == record_kind_t::optional)
+                {
+                    if (bytes[top.offset + presence_offset(verified, top.record)] == 0)
+                    {
+                        depth--;
+                        continue;
+                    }
+                    top = {.record = row.fields.data[0] - RECORD_BASE, .field = 0, .offset = top.offset};
+                    continue;
+                }
+                if (row.kind == record_kind_t::enumeration)
+                {
+                    uint32_t tag = 0;
+                    memcpy(&tag, bytes + top.offset, sizeof(tag));
+                    top = {.record = row.fields.data[tag] - RECORD_BASE, .field = 0, .offset = top.offset + field_offset(verified, top.record, tag)};
+                    continue;
+                }
+                if (top.field == row.fields.count)
+                {
+                    depth--;
+                    continue;
+                }
+                uint32_t field = top.field++;
+                uint32_t type = row.fields.data[field];
+                if (type < TYPE_COUNT || !record_counted(verified, type - RECORD_BASE))
+                {
+                    continue;
+                }
+                PYCO_SCRIPT_ASSERT(depth < RECORD_DEPTH_MAXIMUM, "a record's nesting within RECORD_DEPTH_MAXIMUM (record_depth)");
+                walk[depth++] = {.record = type - RECORD_BASE, .field = 0, .offset = top.offset + field_offset(verified, top.record, field)};
+            }
+        }
+
+        // The program's arrays as the run reads them (plans/005-data 06 R1): in one allocation, each non-empty one's
+        // header, count ARRAY_PROGRAMS, capacity its length and no owner, then its elements, each at a multiple of 8,
+        // their words translated, in index order so an array's earlier arrays are made first. The directory is
+        // canonical (array_pool), so the copy is at most the block's arrays and 32 bytes an array more. False when the
+        // allocator refused, with nothing kept.
+        static bool _make_arrays(verified_program_t *verified)
+        {
+            const program_t *program = &verified->_program;
+            uint32_t count = array_count(program);
+            if (count == 0)
+            {
+                return true;
+            }
+            uint64_t total = 0;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                array_constant_t held = array_constant(program, index);
+                total += held.length == 0 ? 0 : sizeof(array_header_t) + ((uint64_t{held.bytes.count} + 7) & ~uint64_t{7});
+            }
+            array_header_t **headers = static_cast<array_header_t **>(core::allocate(verified->_allocator, sizeof(array_header_t *) * count, alignof(array_header_t *)));
+            uint8_t *arrays = total > 0 && headers ? static_cast<uint8_t *>(core::allocate(verified->_allocator, static_cast<size_t>(total), alignof(array_header_t))) : nullptr;
+            if (!headers || (total > 0 && !arrays))
+            {
+                core::free(verified->_allocator, headers, sizeof(array_header_t *) * count, alignof(array_header_t *));
+                return false;
+            }
+            verified->_array_headers = headers;
+            verified->_arrays = arrays;
+            verified->_array_bytes = total;
+            verified->_array_count = count;
+            uint64_t at = 0;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                array_constant_t held = array_constant(program, index);
+                if (held.length == 0)
+                {
+                    headers[index] = nullptr;
+                    continue;
+                }
+                array_header_t *header = reinterpret_cast<array_header_t *>(arrays + at);
+                uint8_t *elements = arrays + at + sizeof(array_header_t);
+                *header = {.count = ARRAY_PROGRAMS, .length = held.length, .capacity = held.length, .element = held.element, .elements = elements, .owner = nullptr};
+                memcpy(elements, held.bytes.data, held.bytes.count);
+                if (held.element >= RECORD_BASE)
+                {
+                    uint32_t element = held.element - RECORD_BASE;
+                    uint64_t stride = record_layout(verified, element).size;
+                    for (uint32_t which = 0; which < held.length; which++)
+                    {
+                        _translate_words(verified, element, elements + which * stride);
+                    }
+                }
+                headers[index] = header;
+                at += sizeof(array_header_t) + ((uint64_t{held.bytes.count} + 7) & ~uint64_t{7});
+            }
+            return true;
+        }
+
         verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified)
         {
             *verified = {};
@@ -3560,19 +3930,19 @@ namespace pyco_script
             }
             layout_t *layouts = records > 0 ? static_cast<layout_t *>(core::allocate(program->allocator, sizeof(layout_t) * records, alignof(layout_t))) : nullptr;
             bool *plain = records > 0 ? static_cast<bool *>(core::allocate(program->allocator, sizeof(bool) * records, alignof(bool))) : nullptr;
-            bool *counted = records > 0 ? static_cast<bool *>(core::allocate(program->allocator, sizeof(bool) * records, alignof(bool))) : nullptr;
+            counting_t *counting = records > 0 ? static_cast<counting_t *>(core::allocate(program->allocator, sizeof(counting_t) * records, alignof(counting_t))) : nullptr;
             uint32_t *enumerations = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
             uint32_t *cases = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
             uint64_t *wide = fields > 0 ? static_cast<uint64_t *>(core::allocate(allocator, sizeof(uint64_t) * fields, alignof(uint64_t))) : nullptr;
             uint32_t *offsets = fields > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * fields, alignof(uint32_t))) : nullptr;
             uint32_t functions = function_count(program);
             callee_t *callees = functions > 0 ? static_cast<callee_t *>(core::allocate(program->allocator, sizeof(callee_t) * functions, alignof(callee_t))) : nullptr;
-            if ((records > 0 && (!layouts || !plain || !counted || !enumerations || !cases)) || (fields > 0 && (!wide || !offsets)) || (functions > 0 && !callees))
+            if ((records > 0 && (!layouts || !plain || !counting || !enumerations || !cases)) || (fields > 0 && (!wide || !offsets)) || (functions > 0 && !callees))
             {
                 core::free(program->allocator, callees, sizeof(callee_t) * functions, alignof(callee_t));
                 core::free(program->allocator, layouts, sizeof(layout_t) * records, alignof(layout_t));
                 core::free(program->allocator, plain, sizeof(bool) * records, alignof(bool));
-                core::free(program->allocator, counted, sizeof(bool) * records, alignof(bool));
+                core::free(program->allocator, counting, sizeof(counting_t) * records, alignof(counting_t));
                 core::free(program->allocator, enumerations, sizeof(uint32_t) * records, alignof(uint32_t));
                 core::free(program->allocator, cases, sizeof(uint32_t) * records, alignof(uint32_t));
                 core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
@@ -3598,12 +3968,13 @@ namespace pyco_script
                 record_t row = record(program, index);
                 bool enumeration = row.kind == record_kind_t::enumeration;
                 bool optional = row.kind == record_kind_t::optional;
-                // Counted when it is a string or holds one (plans/005-data 05 R4), so never plain: its bytes are its
-                // strings' addresses, not their equality.
-                counted[index] = row.kind == record_kind_t::string;
-                for (uint32_t field = 0; field < row.fields.count; field++)
+                // Counted when it is a string or an array or holds one (plans/005-data 05 R4, 06 R3), so never plain:
+                // its bytes are its strings' and arrays' addresses, not their equality. A string or an array is a leaf,
+                // counted where it stands; a record holding one is walked (R26).
+                counting[index] = row.kind == record_kind_t::string ? counting_t::string : row.kind == record_kind_t::array ? counting_t::array : counting_t::none;
+                for (uint32_t field = 0; field < row.fields.count && counting[index] == counting_t::none; field++)
                 {
-                    counted[index] = counted[index] || (row.fields.data[field] >= RECORD_BASE && counted[row.fields.data[field] - RECORD_BASE]);
+                    counting[index] = row.fields.data[field] >= RECORD_BASE && counting[row.fields.data[field] - RECORD_BASE] != counting_t::none ? counting_t::walked : counting_t::none;
                 }
                 uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : (optional ? scalar_layout(type_t::uint8).size : 0);
                 uint64_t largest = 0;
@@ -3624,7 +3995,7 @@ namespace pyco_script
                     }
                 }
                 bool filled = enumeration ? row.fields.count > 0 && wide[at - 1] == total && total + largest == layouts[index].size : total == layouts[index].size;
-                plain[index] = kept && row.fields.count > 0 && filled;
+                plain[index] = kept && row.fields.count > 0 && filled && counting[index] == counting_t::none;
             }
             core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
             for (uint32_t index = 0; index < functions; index++)
@@ -3644,11 +4015,22 @@ namespace pyco_script
                          ._plain = plain,
                          ._payload_enumerations = enumerations,
                          ._payload_cases = cases,
-                         ._counted = counted,
+                         ._counting = counting,
+                         ._arrays = nullptr,
+                         ._array_headers = nullptr,
+                         ._array_bytes = 0,
+                         ._array_count = 0,
                          ._allocator = program->allocator,
                          ._record_count = records,
                          ._field_count = fields,
                          ._function_count = functions};
+            if (!_make_arrays(verified))
+            {
+                // Refused: everything made here is freed, the block stays the caller's and `verified` is empty.
+                verified->_program = {};
+                destroy(verified);
+                return verified_t::refused;
+            }
             *program = {};
             return outcome;
         }
@@ -3656,6 +4038,12 @@ namespace pyco_script
         const program_t *program(const verified_program_t *verified)
         {
             return &verified->_program;
+        }
+
+        uint64_t array_word(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_array_count, "an array of the program");
+            return reinterpret_cast<uintptr_t>(verified->_array_headers[index]);
         }
 
         layout_t record_layout(const verified_program_t *verified, uint32_t index)
@@ -3675,12 +4063,6 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(index < verified->_record_count, "a record of the program");
             return verified->_plain[index];
-        }
-
-        bool record_counted(const verified_program_t *verified, uint32_t index)
-        {
-            PYCO_SCRIPT_ASSERT(index < verified->_record_count, "a record of the program");
-            return verified->_counted[index];
         }
 
         uint32_t presence_offset(const verified_program_t *verified, uint32_t index)
@@ -3707,7 +4089,7 @@ namespace pyco_script
             if (verified->_plain)
             {
                 core::free(verified->_allocator, verified->_plain, sizeof(bool) * verified->_record_count, alignof(bool));
-                core::free(verified->_allocator, verified->_counted, sizeof(bool) * verified->_record_count, alignof(bool));
+                core::free(verified->_allocator, verified->_counting, sizeof(counting_t) * verified->_record_count, alignof(counting_t));
                 core::free(verified->_allocator, verified->_payload_enumerations, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
                 core::free(verified->_allocator, verified->_payload_cases, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
             }
@@ -3722,6 +4104,14 @@ namespace pyco_script
             if (verified->_callees)
             {
                 core::free(verified->_allocator, verified->_callees, sizeof(callee_t) * verified->_function_count, alignof(callee_t));
+            }
+            if (verified->_array_headers)
+            {
+                core::free(verified->_allocator, verified->_array_headers, sizeof(array_header_t *) * verified->_array_count, alignof(array_header_t *));
+            }
+            if (verified->_arrays)
+            {
+                core::free(verified->_allocator, verified->_arrays, static_cast<size_t>(verified->_array_bytes), alignof(array_header_t));
             }
             destroy(&verified->_program);
             *verified = {};

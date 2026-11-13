@@ -1035,6 +1035,17 @@ namespace pyco_script
                     equal = core::equal(string_constant(model, left), string_constant(model, right)); // by its bytes (005/05)
                     continue;
                 }
+                if (is_array(&model->types, constant.type))
+                {
+                    // By length, then element by element (11, 005/06).
+                    uint32_t length = array_length(model, left);
+                    equal = length == array_length(model, right);
+                    for (uint32_t index = 0; index < length && equal && kept; index++)
+                    {
+                        kept = core::push(&pending, member(model, left, index)) && core::push(&pending, member(model, right, index));
+                    }
+                    continue;
+                }
                 if (!is_structure(&model->types, constant.type))
                 {
                     equal = _fold_comparison(constant.type, _operator_t::equal, constant.bits, model->constants.data[right._value].bits);
@@ -1192,6 +1203,22 @@ namespace pyco_script
                     break;
                 }
                 return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, result ? 1 : 0)};
+            }
+            // An array by `==` and `!=` alone, by length and then element by element (11, 005/06), every element type
+            // having `==` so far; two constants folded so.
+            if (is_array(&checker->model->types, left.operand.type))
+            {
+                if (!equality)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                    return ERROR_OPERAND;
+                }
+                if (left.operand.value._value == 0 || right.operand.value._value == 0)
+                {
+                    return {.type = TYPE_BOOL, .value = {0}};
+                }
+                bool alike = _equal_values(checker, left.operand.value, right.operand.value);
+                return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, alike == (operation == _operator_t::equal) ? 1 : 0)};
             }
             // A distinct type compares as its representation, giving `bool` (16, 005/02 R4); an enum by `==` and `!=`
             // alone, by case (11, 005/03 R1), so as its integer, and one with payloads by case and then payload (R9).
@@ -1589,8 +1616,11 @@ namespace pyco_script
                 break;
             }
             case syntax::node_kind_t::array_type:
+                // `[]T` (09, 005/06 R1).
+                type = _array_type(checker, _resolve_type(checker, context, syntax::child(context.tree, node, 0)));
+                break;
             case syntax::node_kind_t::fixed_array_type:
-                _unsupported(checker, feature_t::arrays, context.file, range);
+                _unsupported(checker, feature_t::arrays, context.file, range); // 06-2
                 break;
             case syntax::node_kind_t::map_type:
                 _unsupported(checker, feature_t::maps, context.file, range);
@@ -1951,6 +1981,134 @@ namespace pyco_script
             return result;
         }
 
+        // `[]T{}`, the empty array (09's default value): a constant, the program's (005/06 R1). With values in its
+        // braces it is a type with no fields, as a scalar's literal is (E0604, E0606).
+        PYCO_SCRIPT_NOINLINE static _operand_t _array_default(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            if (syntax::child_count(context.tree, node) > 1)
+            {
+                return _struct_literal(checker, context, node);
+            }
+            type_t type = _resolve_type(checker, context, syntax::child(context.tree, node, 0));
+            if (same(type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            value_t value = _array_value(checker, type, {});
+            return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
+        }
+
+        // An array literal (09, 005/06): `[a, b, c]` is a `[]T` of the expected array's element where the context
+        // gives one, else of its first typed element's, else of its untyped elements' type as an operator's operands
+        // take one, `float` beside a float constant and `int` otherwise (R23); each element takes it, one that can't is
+        // E0903 at it. `[]` is E0912, its fix `[]T{}` where the context gives `T`.
+        // A literal of constants is a constant, the program's (18, W5).
+        PYCO_SCRIPT_NOINLINE static _operand_t _array_literal(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            const type_table_t *types = &checker->model->types;
+            source::range_t range = _range(context, node);
+            uint32_t count = syntax::child_count(context.tree, node);
+            type_t element = is_array(types, expected) ? array_element(types, expected) : TYPE_NONE;
+            if (count == 0)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0912, range);
+                if (!same(element, TYPE_NONE))
+                {
+                    core::string_builder_t *written = _scratch(checker);
+                    if (!core::append(written, core::text("[]")) || !append_type_name(written, types, element) || !core::append(written, core::text("{}")))
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("the empty array of its type"));
+                    diagnostics::edit(checker->diagnostics, range, core::view(written));
+                }
+                return ERROR_OPERAND;
+            }
+            core::array_t<_operand_t> operands = {.allocator = checker->allocator};
+            bool failed = false;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _operand_t operand = _expression(checker, context, syntax::child(context.tree, node, index), element);
+                failed = failed || same(operand.type, TYPE_ERROR);
+                if (!core::push(&operands, operand))
+                {
+                    _refused(checker);
+                    core::destroy(&operands);
+                    return ERROR_OPERAND;
+                }
+            }
+            // The element's type: the context's; else the first typed element's that every untyped element before it
+            // can take (an integer constant any numeric type, a float constant a float type), so `[1, x]` of an `int8`
+            // `x` is `[]int8`; else, with untyped constants alone, theirs as an operator's operands take one (03, R23),
+            // so `[1, 2.5]` and `[2.5, 1]` are `[]float`; else the first element's own, an untyped one's default, so
+            // `[1, "two"]` is `[]int`, its E0903 at `"two"` (09).
+            bool floating = false;
+            bool typed = false;
+            bool untyped = false;
+            for (uint32_t index = 0; index < count && same(element, TYPE_NONE); index++)
+            {
+                type_t type = core::at(&operands, index).type;
+                if (same(type, TYPE_ERROR))
+                {
+                    continue;
+                }
+                if (is_untyped(types, type))
+                {
+                    floating = floating || same(type, TYPE_UNTYPED_FLOAT);
+                    untyped = true;
+                    continue;
+                }
+                typed = true;
+                type_t held = operand_representation(types, type);
+                bool takes = floating ? is_float(types, held) : is_numeric(types, held);
+                bool earlier_untyped = index > 0;
+                element = !earlier_untyped || takes ? type : TYPE_ERROR;
+                if (same(element, TYPE_ERROR))
+                {
+                    element = TYPE_NONE;
+                    break;
+                }
+            }
+            if (same(element, TYPE_NONE) && !typed)
+            {
+                element = !untyped ? TYPE_ERROR : floating ? TYPE_FLOAT32 : TYPE_INT32;
+            }
+            if (same(element, TYPE_NONE))
+            {
+                type_t first = core::at(&operands, 0).type;
+                element = same(first, TYPE_ERROR) ? TYPE_ERROR : same(first, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : same(first, TYPE_UNTYPED_INTEGER) ? TYPE_INT32 : first;
+            }
+            core::array_t<value_t> values = {.allocator = checker->allocator};
+            bool constant = !failed;
+            for (uint32_t index = 0; index < count && !same(element, TYPE_ERROR); index++)
+            {
+                _operand_t &operand = core::at(&operands, index);
+                if (same(operand.type, TYPE_ERROR))
+                {
+                    continue;
+                }
+                uint32_t child = syntax::child(context.tree, node, index);
+                _adapted_t adapted = _adapt(checker, context, child, _range(context, child), &operand, element);
+                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, element)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0903, _range(context, child));
+                    failed = true;
+                }
+                failed = failed || adapted == _adapted_t::failed;
+                constant = constant && operand.value._value != 0;
+                if (constant && !core::push(&values, operand.value))
+                {
+                    _refused(checker);
+                    failed = true;
+                }
+            }
+            type_t array = failed || same(element, TYPE_ERROR) ? TYPE_ERROR : _array_type(checker, element);
+            value_t value = !same(array, TYPE_ERROR) && constant ? _array_value(checker, array, {.data = values.data, .count = values.count}) : value_t{0};
+            core::destroy(&operands);
+            core::destroy(&values);
+            return same(array, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = array, .value = value};
+        }
+
         // Every form that does not recurse: the leaves, `_`, and the constructs beyond M3's subset, each ended
         // `unsupported` with its feature (R5) and its parts checked.
         PYCO_SCRIPT_NOINLINE static _operand_t _other_expression(_checker_t *checker, const _context_t &context, uint32_t node)
@@ -1977,9 +2135,6 @@ namespace pyco_script
             }
             case syntax::node_kind_t::interpolated_string:
                 return _interpolated_string(checker, context, node);
-            case syntax::node_kind_t::array_literal:
-                _unsupported(checker, feature_t::arrays, context.file, range);
-                break;
             case syntax::node_kind_t::map_literal:
                 _unsupported(checker, feature_t::maps, context.file, range);
                 break;
@@ -1993,10 +2148,13 @@ namespace pyco_script
                     return value;
                 }
                 syntax::node_kind_t type = _kind(context, syntax::child(context.tree, node, 0));
-                bool array = type == syntax::node_kind_t::array_type || type == syntax::node_kind_t::fixed_array_type;
-                if (array || type == syntax::node_kind_t::map_type)
+                if (type == syntax::node_kind_t::array_type)
                 {
-                    _unsupported(checker, array ? feature_t::arrays : feature_t::maps, context.file, range);
+                    return _array_default(checker, context, node);
+                }
+                if (type == syntax::node_kind_t::fixed_array_type || type == syntax::node_kind_t::map_type)
+                {
+                    _unsupported(checker, type == syntax::node_kind_t::fixed_array_type ? feature_t::arrays : feature_t::maps, context.file, range);
                     break;
                 }
                 return _struct_literal(checker, context, node);
@@ -2014,9 +2172,11 @@ namespace pyco_script
                 _unsupported(checker, feature_t::events, context.file, range);
                 break;
             case syntax::node_kind_t::optional_type:
+            case syntax::node_kind_t::array_type:
                 // `?int` where a value goes, `?int(5)` among them: a type there is E0607, whose fix writes its default
                 // value `?int{}` (06, 08); a type in error is reported already (005/04-1: the spec's checker fuzz met
-                // `?int(5)` quiet, then the builder's unresolved suffix).
+                // `?int(5)` quiet, then the builder's unresolved suffix). `items := []int` likewise, its fix `[]int{}`,
+                // the empty array (06, 09; 005/06-1).
                 if (!same(_resolve_type(checker, context, node), TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0607, range);
@@ -2024,14 +2184,13 @@ namespace pyco_script
                     diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{}"));
                 }
                 return ERROR_OPERAND;
-            case syntax::node_kind_t::array_type:
             case syntax::node_kind_t::fixed_array_type:
             case syntax::node_kind_t::map_type:
             case syntax::node_kind_t::result_type:
             case syntax::node_kind_t::function_type:
             case syntax::node_kind_t::task_type:
-                // A type's form where a value goes, `items := []int`, is 06's E0607, M4's: unsupported by its form's
-                // feature, as where a type goes, so `[]int` is arrays'. A result type there, `values[ready or done]`,
+                // A type's form where a value goes, `[4]int`, is 06's E0607, M4's: unsupported by its form's feature,
+                // as where a type goes, so `[4]int` is fixed arrays'. A result type there, `values[ready or done]`,
                 // is E0313 when its operands are values (08), M4's too.
                 _resolve_type(checker, context, node);
                 return ERROR_OPERAND;
@@ -2253,6 +2412,9 @@ namespace pyco_script
             {
             case syntax::node_kind_t::parenthesized:
                 result = _expression(checker, context, syntax::child(context.tree, node, 0), expected);
+                break;
+            case syntax::node_kind_t::array_literal:
+                result = _array_literal(checker, context, node, expected);
                 break;
             case syntax::node_kind_t::unary:
                 result = _unary(checker, context, node, expected);

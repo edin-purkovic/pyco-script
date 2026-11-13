@@ -82,6 +82,8 @@ namespace pyco_script
             failure_unwrapped, // `must` of a failed result (08)
             index_out_of_bounds, // a string's `byte(i)` or slice outside it (10, plans/005-data 05)
             string_boundary,     // a string's slice whose end falls inside a character's bytes (10)
+            array_empty,         // `pop()` of an empty array (09, plans/005-data 06 R16)
+            empty_separator,     // `split("")` (10, plans/005-data 06 R16)
         };
 
         constexpr uint32_t trap_bit(trap_t trap)
@@ -101,6 +103,8 @@ namespace pyco_script
         constexpr uint32_t TRAP_FAILURE_UNWRAPPED = trap_bit(trap_t::failure_unwrapped);
         constexpr uint32_t TRAP_INDEX_OUT_OF_BOUNDS = trap_bit(trap_t::index_out_of_bounds);
         constexpr uint32_t TRAP_STRING_BOUNDARY = trap_bit(trap_t::string_boundary);
+        constexpr uint32_t TRAP_ARRAY_EMPTY = trap_bit(trap_t::array_empty);
+        constexpr uint32_t TRAP_EMPTY_SEPARATOR = trap_bit(trap_t::empty_separator);
 
         core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
         // The trap core's evaluator reports, as the IR names it.
@@ -161,6 +165,20 @@ namespace pyco_script
             text,          // an access to a string, appended to, then the value: an access to a struct's slot, or one
                            // operand of a scalar type, as its text type's `type` is; the immediate is that text type,
                            // and `specifier` its format specifier (005/05 R25, R27)
+            // Arrays (005/06): each array access an array slot's, an index an operand of any integer type, compared
+            // in full; no element's address anywhere (R4).
+            array_measure,      // one access to an array; its length, an int32
+            array_load,         // one access to an array, and an index; the element, of its scalar type
+            array_store,        // one access to an array, written in it, then an index and the element's value
+            array_push,         // one access to an array, grown, and the element's value
+            array_pop,          // one access to an array, shrunk; its last element, of its scalar type
+            array_slice,        // two accesses to arrays of one type: the destination, written whole, then the source;
+                                // two int32 bounds, its first and its last; the immediate is 1 when the last is in it
+            array_record_load,  // an access to the element's slot, written whole, then one to the array; an index
+            array_record_store, // an access to the array, written in it, then one to the element's slot; an index
+            array_record_push,  // an access to the array, grown, then one to the element's slot
+            array_record_pop,   // an access to the element's slot, written whole, then one to the array, shrunk
+            array_split,        // three accesses: a []string written whole, then the string split and the separator
         };
 
         // What an operation's value operands may be.
@@ -419,6 +437,7 @@ namespace pyco_script
             enumeration,
             optional,
             string, // a string (005/05 R1): no fields and one leaf, the word that points at its bytes, counted below
+            array,  // a dynamic array (005/06 R1): one field, its element's type, and one leaf, its word, counted below
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -437,7 +456,18 @@ namespace pyco_script
             // 0 for any other (005/04 U5).
             semantic::type_t checker_type;
             uint32_t which; // a result's payload's case: semantic::RESULT_OK or RESULT_FAILED
-            bool strings;   // it is a string or holds one in a field, so its writes count (005/05 R4)
+            bool strings;   // it is a string or an array or holds one in a field, so its writes count (005/05 R4, 06 R3)
+            bool arrays;    // it is an array or holds one in a field (005/06), CAPABILITY_ARRAYS's
+        };
+
+        // An array the program holds (005/06 R1): its element's type, its length, and its elements' leaves from
+        // `first_leaf` on in the program's `leaves`, each element's in field order, a string's leaf a string's index
+        // and an array's leaf an earlier array's index. An array's leaf in a struct constant is its index here.
+        struct array_constant_t
+        {
+            type_t element;
+            uint32_t length;
+            uint32_t first_leaf;
         };
 
         // A struct constant a `copy_constant` reads: its type, and its scalars in field order from `first_leaf` on in
@@ -471,6 +501,7 @@ namespace pyco_script
         //   optional     no name     one: its value's text type
         //   result       no name     two: `ok`'s payload and `failed`'s, each a `payload` text type
         //   distinct     its name    none; `base` its base's text type
+        //   array        its type's  one: its element's text type (005/06 R12)
         //
         // `type` is its value's IR type: a scalar, or a struct (a string's, an enum's, an optional's, a payload's). A
         // name is the one 10 writes, a type of another module than the root module's with its module's path.
@@ -485,6 +516,7 @@ namespace pyco_script
             optional,
             result,
             distinct,
+            array,
         };
 
         struct text_type_t
@@ -521,8 +553,10 @@ namespace pyco_script
             core::array_t<string_constant_t> strings;           // the program's strings, a string leaf their index
             core::array_t<uint8_t> string_bytes;                // their bytes, valid UTF-8 (005/05 R1)
             type_t string_type;                                 // the string's structure, TYPE_NONE when none is used
+            core::array_t<array_constant_t> arrays;             // the program's arrays, an array leaf their index (005/06)
             core::hash_map_t<uint32_t, uint32_t> _by_structure; // a checker's struct type to its type here
             core::hash_map_t<uint32_t, uint32_t> _by_constant;  // a checker's struct value to its constant here
+            core::hash_map_t<uint32_t, uint32_t> _by_array;     // a checker's array value to its array here (005/06)
             core::hash_map_t<uint32_t, uint32_t> _by_optional;  // a checker's type to the IR's type of its optional
             core::array_t<type_t> types;                        // the signatures'
             core::array_t<semantic::parameter_mode_t> modes;    // the signatures' parameters', one each
@@ -595,6 +629,9 @@ namespace pyco_script
         // so its writes count (R4).
         bool is_string(const program_t *program, type_t type);
         bool holds_strings(const program_t *program, type_t type);
+        // Whether a type is a dynamic array's structure, and its element's type (005/06 R1).
+        bool is_array(const program_t *program, type_t type);
+        type_t array_element(const program_t *program, type_t type);
         // Whether a type is a result, R9's enum record of `ok` and `failed` with its checker type (005/04 R5), and how
         // many success values its `ok` holds.
         bool is_result(const program_t *program, type_t type);
@@ -664,7 +701,8 @@ namespace pyco_script
         constexpr uint32_t CAPABILITY_STRUCTURES = 1u << 6;   // a struct: a slot, or a type of the signature (005/01 R3)
         constexpr uint32_t CAPABILITY_ENUMERATIONS = 1u << 7; // an enum with payloads: a slot of one or of a payload (005/03 R9)
         constexpr uint32_t CAPABILITY_STRINGS = 1u << 8;      // a string: a slot or a signature's type that holds one (005/05)
-        constexpr uint32_t CAPABILITY_COUNT = 9;
+        constexpr uint32_t CAPABILITY_ARRAYS = 1u << 9;       // an array: a slot or a signature's type that holds one (005/06)
+        constexpr uint32_t CAPABILITY_COUNT = 10;
         // Bytecode, the one target built, declares every capability, structs' since stage 01's compiler (005/01 R20's
         // 01-3): a struct's slots are frame memory and references (R17, R19, R22); an enum with payloads' since 03-2's
         // (005/03 R9), its record of its cases' payloads, made and unpacked by `make_case` and `unpack_case`; strings'

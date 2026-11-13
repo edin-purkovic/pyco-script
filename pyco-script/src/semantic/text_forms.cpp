@@ -24,6 +24,7 @@ namespace pyco_script
             payload,   // `shape.circle(` each payload field `)`
             wrapped,   // `some(`, `ok(` or `failed(` its one value `)`
             several,   // `ok(` each success value `)`
+            array,     // `[` each element `]` (10, 005/06 R12)
         };
 
         struct _open_value_t
@@ -72,6 +73,41 @@ namespace pyco_script
                 return false;
             }
             return _write_name(writer, row.name);
+        }
+
+        bool append_written_type(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type)
+        {
+            const type_table_t *table = &model->types;
+            bool written = true;
+            for (type_kind_t kind = kind_of(table, type); written && (kind == type_kind_t::optional || kind == type_kind_t::array); kind = kind_of(table, type))
+            {
+                written = core::append(out, core::text(kind == type_kind_t::optional ? "?" : "[]"));
+                type = kind == type_kind_t::optional ? optional_value(table, type) : array_element(table, type);
+            }
+            type_kind_t kind = kind_of(table, type);
+            if (written && (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration))
+            {
+                uint32_t definition = kind == type_kind_t::structure ? structure_symbol(table, type) : kind == type_kind_t::distinct ? distinct_symbol(table, type) : enumeration_symbol(table, type);
+                uint32_t module = symbol(model, {definition}).module;
+                written = module == 0 || (core::append(out, core::at(&program->modules, module).path) && core::append_byte(out, '.'));
+                return written && core::append(out, core::at(&table->names, type._value));
+            }
+            if (written && kind == type_kind_t::result)
+            {
+                // `(layout, gfx.point) or parse_error`: its success as a signature writes its results; a result's
+                // nesting is the parser's, which bounds the recursion.
+                type_t success = result_success(table, type);
+                bool several = kind_of(table, success) == type_kind_t::results;
+                uint32_t count = several ? result_count(table, success) : 1;
+                written = !several || core::append_byte(out, '(');
+                for (uint32_t index = 0; index < count && written; index++)
+                {
+                    written = (index == 0 || core::append(out, core::text(", "))) && append_written_type(out, model, program, several ? result_at(table, success, index) : success);
+                }
+                written = written && (!several || core::append_byte(out, ')'));
+                return written && core::append(out, core::text(" or ")) && append_written_type(out, model, program, result_error(table, type));
+            }
+            return written && append_type_name(out, table, type);
         }
 
         // A string inside another value: its quoted literal, a piece at a time.
@@ -219,6 +255,16 @@ namespace pyco_script
                     specifier = nullptr;
                     continue;
                 }
+                case type_kind_t::array:
+                {
+                    // `[1, 2, 3]`, its strings quoted; the empty one written with its type, `[]int{}` (10, R12).
+                    uint32_t length = array_length(model, value);
+                    if (length == 0)
+                    {
+                        return append_written_type(writer->out, model, writer->program, type) && _write(writer, core::text("{}"));
+                    }
+                    return _write(writer, core::text("[")) && _push(writer, {.form = _open_form_t::array, .type = type, .value = value, .next = 0, .count = length, .first = 0});
+                }
                 case type_kind_t::result:
                 {
                     if (constant(model, member(model, value, 0)).bits != RESULT_OK)
@@ -251,7 +297,7 @@ namespace pyco_script
                 _open_value_t &top = writer.open.data[writer.open.count - 1];
                 if (top.next == top.count)
                 {
-                    written = _write(&writer, top.form == _open_form_t::structure ? core::text(" }") : core::text(")"));
+                    written = _write(&writer, top.form == _open_form_t::structure ? core::text(" }") : top.form == _open_form_t::array ? core::text("]") : core::text(")"));
                     writer.open.count--;
                     continue;
                 }
@@ -284,6 +330,10 @@ namespace pyco_script
                 case _open_form_t::several:
                     child = result_at(&model->types, top.type, index);
                     held = member(model, top.value, 1 + index);
+                    break;
+                case _open_form_t::array:
+                    child = array_element(&model->types, top.type);
+                    held = member(model, top.value, index);
                     break;
                 }
                 // `top` may move as the stack grows: nothing reads it past here.

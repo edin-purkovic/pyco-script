@@ -1968,6 +1968,21 @@ namespace pyco_script
             return optional;
         }
 
+        type_t _array_type(_checker_t *checker, type_t element)
+        {
+            if (same(element, TYPE_ERROR))
+            {
+                return TYPE_ERROR;
+            }
+            type_t array = TYPE_ERROR;
+            if (!intern_array(&checker->model->types, element, &array))
+            {
+                _refused(checker);
+                return TYPE_ERROR;
+            }
+            return array;
+        }
+
         type_t _enumeration_type(_checker_t *checker, symbol_t enumeration)
         {
             _declared_t &declared = core::at(&checker->declared, enumeration._value);
@@ -2112,11 +2127,20 @@ namespace pyco_script
             return _row(checker, target).kind == symbol_kind_t::enum_case ? _row(checker, target).target : target;
         }
 
-        // An edge of containment by value: a record's field, and a record it holds.
+        // An edge of containment: a record's field, and a record it holds, by value or, through a dynamic array, held
+        // elsewhere (`elsewhere`).
         struct _containment_edge_t
         {
             symbol_t field;
             symbol_t held;
+            bool elsewhere;
+        };
+
+        // A type still to open for a field's held records, and whether a dynamic array is around it.
+        struct _held_type_t
+        {
+            type_t type;
+            bool elsewhere;
         };
 
         // Whether a symbol is a record, a struct or an enum with payloads (005/03 R1).
@@ -2127,10 +2151,11 @@ namespace pyco_script
             return row.kind == symbol_kind_t::structure || (row.kind == symbol_kind_t::enumeration && is_enumeration(types, row.type) && has_payloads(types, row.type));
         }
 
-        // The records a field holds by value, each an edge from it: a struct or an enum with payloads (06: `[]T` and
-        // `[K: V]` hold theirs elsewhere; `[N]T` joins in stage 06), through an optional's value and a result's success
-        // values and error (005/04 R1), by a stack of the types still to open (K3). False when it is refused.
-        static bool _held_records(_checker_t *checker, symbol_t field, core::array_t<type_t> *pending, core::array_t<_containment_edge_t> *edges)
+        // The records a field holds, each an edge from it: a struct or an enum with payloads, through an optional's
+        // value and a result's success values and error (005/04 R1) by value, and through a dynamic array's element
+        // elsewhere (06: `[K: V]` holds its own elsewhere too, once maps land; `[N]T` holds its element by value from
+        // 06-2), by a stack of the types still to open (K3). False when it is refused.
+        static bool _held_records(_checker_t *checker, symbol_t field, core::array_t<_held_type_t> *pending, core::array_t<_containment_edge_t> *edges)
         {
             const symbol_row_t &row = _row(checker, field);
             const type_table_t *types = &checker->model->types;
@@ -2139,35 +2164,40 @@ namespace pyco_script
                 return true;
             }
             core::clear(pending);
-            bool kept = core::push(pending, row.type);
+            bool kept = core::push(pending, _held_type_t{.type = row.type, .elsewhere = false});
             while (kept && pending->count > 0)
             {
-                type_t held = representation(types, pending->data[--pending->count]); // a distinct struct holds its base
+                _held_type_t next = pending->data[--pending->count];
+                type_t held = representation(types, next.type); // a distinct struct holds its base
                 if (is_optional(types, held))
                 {
-                    kept = core::push(pending, optional_value(types, held));
+                    kept = core::push(pending, _held_type_t{.type = optional_value(types, held), .elsewhere = next.elsewhere});
+                }
+                else if (is_array(types, held))
+                {
+                    kept = core::push(pending, _held_type_t{.type = array_element(types, held), .elsewhere = true});
                 }
                 else if (is_result(types, held))
                 {
                     type_t success = result_success(types, held);
-                    kept = core::push(pending, result_error(types, held));
+                    kept = core::push(pending, _held_type_t{.type = result_error(types, held), .elsewhere = next.elsewhere});
                     if (kind_of(types, success) != type_kind_t::results)
                     {
-                        kept = kept && core::push(pending, success);
+                        kept = kept && core::push(pending, _held_type_t{.type = success, .elsewhere = next.elsewhere});
                         continue;
                     }
                     for (uint32_t index = result_count(types, success); index > 0 && kept; index--)
                     {
-                        kept = core::push(pending, result_at(types, success, index - 1));
+                        kept = core::push(pending, _held_type_t{.type = result_at(types, success, index - 1), .elsewhere = next.elsewhere});
                     }
                 }
                 else if (is_structure(types, held))
                 {
-                    kept = core::push(edges, _containment_edge_t{.field = field, .held = _structure_of(checker, held)});
+                    kept = core::push(edges, _containment_edge_t{.field = field, .held = _structure_of(checker, held), .elsewhere = next.elsewhere});
                 }
                 else if (is_enumeration(types, held) && has_payloads(types, held))
                 {
-                    kept = core::push(edges, _containment_edge_t{.field = field, .held = {enumeration_symbol(types, held)}});
+                    kept = core::push(edges, _containment_edge_t{.field = field, .held = {enumeration_symbol(types, held)}, .elsewhere = next.elsewhere});
                 }
             }
             return kept;
@@ -2229,6 +2259,14 @@ namespace pyco_script
             {
                 return {.size = 8, .alignment = 8, .depth = 0}; // one word, its bytes elsewhere (20, 005/05 R1)
             }
+            if (is_array(types, held))
+            {
+                // One word, its elements elsewhere (005/06 R1), a level deeper than its element, as the block's array
+                // record is (R3, E9918); none while its element has none. (AQ166: a struct's array field fell to the
+                // scalar arm, whose fallback lays it out in no bytes.)
+                bytecode::layout_t element = _type_layout(checker, array_element(types, held), layouts);
+                return element.alignment == 0 ? element : bytecode::layout_t{.size = 8, .alignment = 8, .depth = element.depth + 1};
+            }
             return bytecode::scalar_layout(static_cast<bytecode::type_t>(held._value - TYPE_BOOL._value));
         }
 
@@ -2284,13 +2322,46 @@ namespace pyco_script
             const uint32_t *first; // a record's first edge, and the next record's after its last
         };
 
-        // A finished component of containment by value: E0603 once when it holds a cycle (R1), at its first field in
-        // program order that is on it, labelled at each other struct's first such field, each member then in error with
-        // its fields; else its one struct laid out, and E9918 when it nests past the limit (R21), or E9915 when its
-        // size reaches it (R12), its holders quiet. `stacked` marks Tarjan's stack, whose marks an edge of a member
-        // reaches only on the component itself, since any other record it holds is finished: so an edge is tested in
-        // constant time, and a cycle of n structs costs n, not n squared (005/04-1's R13 case found the scan).
-        static void _finish_structures(_checker_t *checker, core::view_t<symbol_t> component, const _edges_t &edges, const core::array_t<bool> *stacked, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
+        // Containment's two walks (`_check_containment`): by value alone, for E0603, then through dynamic arrays too,
+        // over the records the first left sound, for each record's layout after every record it holds.
+        enum class _walk_t : uint8_t
+        {
+            by_value,
+            laid_out,
+        };
+
+        // Whether `walk` follows `edge`: the first walk an edge by value; the second any edge to a record not in error.
+        static bool _follows(_checker_t *checker, _walk_t walk, const _containment_edge_t &edge)
+        {
+            return walk == _walk_t::by_value ? !edge.elsewhere : !(_row(checker, edge.held).flags & SYMBOL_ERRONEOUS);
+        }
+
+        // Each member of a component in error, with its fields, so nothing reports it again.
+        static void _component_in_error(_checker_t *checker, core::view_t<symbol_t> component)
+        {
+            for (uint32_t member = 0; member < component.count; member++)
+            {
+                symbol_t structure = component.data[member];
+                uint32_t from = 0;
+                uint32_t count = _record_fields(checker, structure, &from);
+                _row(checker, structure).flags |= SYMBOL_ERRONEOUS;
+                for (uint32_t field = from; field < from + count; field++)
+                {
+                    _row(checker, {field}).flags |= SYMBOL_ERRONEOUS;
+                }
+            }
+        }
+
+        // A finished component of a containment walk. By value: E0603 once when it holds a cycle (R1), at its first
+        // field in program order that is on it, labelled at each other struct's first such field, each member then in
+        // error with its fields. Laid out, where no cycle by value is left, so any cycle passes through a dynamic
+        // array: a cycle is a type that holds an array of itself, `unsupported` (recursive_arrays, 06 R25) at its first
+        // field on it, each member then in error; else its one record laid out after every record it holds, its arrays'
+        // elements included, and E9918 when it nests past the limit (R21), or E9915 when its size reaches it (R12), its
+        // holders quiet. `stacked` marks Tarjan's stack, whose marks an edge of a member reaches only on the component
+        // itself, since any other record it holds is finished: so an edge is tested in constant time, and a cycle of n
+        // structs costs n, not n squared (005/04-1's R13 case found the scan).
+        static void _finish_structures(_checker_t *checker, _walk_t walk, core::view_t<symbol_t> component, const _edges_t &edges, const core::array_t<bool> *stacked, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
         {
             bool cycle = component.count > 1;
             symbol_t first = {UINT32_MAX};
@@ -2301,10 +2372,22 @@ namespace pyco_script
                 {
                     symbol_t held = edges.edges[edge].held;
                     symbol_t field = edges.edges[edge].field;
-                    bool inside = stacked->data[held._value];
+                    bool inside = _follows(checker, walk, edges.edges[edge]) && stacked->data[held._value];
                     cycle = cycle || (inside && held._value == record);
                     first = inside && field._value < first._value ? field : first;
                 }
+            }
+            if (walk == _walk_t::by_value && !cycle)
+            {
+                return; // laid out by the second walk
+            }
+            if (walk == _walk_t::laid_out && cycle)
+            {
+                const symbol_row_t &reported = _row(checker, first);
+                _context_t context = _context(checker, reported.file);
+                _unsupported(checker, feature_t::recursive_arrays, reported.file, _range(context, _field_type_node(checker, context, reported.node)));
+                _component_in_error(checker, component);
+                return;
             }
             if (!cycle)
             {
@@ -2333,7 +2416,7 @@ namespace pyco_script
                 symbol_t structure = component.data[member];
                 for (uint32_t edge = edges.first[structure._value]; edge < edges.first[structure._value + 1] && structure._value != reported_owner._value; edge++)
                 {
-                    if (stacked->data[edges.edges[edge].held._value])
+                    if (!edges.edges[edge].elsewhere && stacked->data[edges.edges[edge].held._value])
                     {
                         const symbol_row_t &labelled = _row(checker, edges.edges[edge].field);
                         _context_t at = _context(checker, labelled.file);
@@ -2342,17 +2425,7 @@ namespace pyco_script
                     }
                 }
             }
-            for (uint32_t member = 0; member < component.count; member++)
-            {
-                symbol_t structure = component.data[member];
-                uint32_t from = 0;
-                uint32_t count = _record_fields(checker, structure, &from);
-                _row(checker, structure).flags |= SYMBOL_ERRONEOUS;
-                for (uint32_t field = from; field < from + count; field++)
-                {
-                    _row(checker, {field}).flags |= SYMBOL_ERRONEOUS;
-                }
-            }
+            _component_in_error(checker, component);
         }
 
         static bool _symbol_less(const symbol_t &first, const symbol_t &second, void *user_data)
@@ -2361,32 +2434,130 @@ namespace pyco_script
             return first._value < second._value;
         }
 
-        // A struct of Tarjan's walk over containment by value, and the next of its fields to follow.
+        // A record of a containment walk, and the next of its edges to look at.
         struct _containment_frame_t
         {
             symbol_t structure;
             uint32_t next;
         };
 
-        // E0603, E9915 and E9918 (06, 005/01 R1, R12 and R21): Tarjan's algorithm over the records, the structs and the
-        // enums with payloads (005/03 R1), a record reaching each record a field holds by value, an enum's fields its
-        // payloads', through optionals and results (005/04 R1), on explicit stacks (K3), so it is linear in the fields
-        // however deep the nesting: each record's edges are found once, before the walk. A component is finished after
-        // every one it reaches, so each record is laid out after the records it holds, and an enum counts as a level of
-        // depth (E9918).
+        // Tarjan's state for a containment walk: each record's index from 1 and its low link, its mark on the stack,
+        // the stack, and the frames of the walk in progress.
+        struct _tarjan_t
+        {
+            core::array_t<uint32_t> order;
+            core::array_t<uint32_t> low;
+            core::array_t<bool> stacked;
+            core::array_t<symbol_t> stack;
+            core::array_t<_containment_frame_t> frames;
+        };
+
+        // One walk of Tarjan's algorithm over the records `walk` reaches by the edges it follows (`_follows`), on
+        // explicit stacks (K3), each component finished after every one it reaches. False when it is refused.
+        static bool _walk_containment(_checker_t *checker, uint32_t collected, _walk_t walk, const _edges_t &edges, _tarjan_t *tarjan, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
+        {
+            for (uint32_t record = 0; record < collected; record++)
+            {
+                tarjan->order.data[record] = 0;
+                tarjan->low.data[record] = 0;
+                tarjan->stacked.data[record] = false;
+            }
+            core::clear(&tarjan->stack);
+            core::clear(&tarjan->frames);
+            uint32_t *order = tarjan->order.data;
+            uint32_t *low = tarjan->low.data;
+            bool *stacked = tarjan->stacked.data;
+            bool kept = true;
+            uint32_t visits = 0;
+            for (uint32_t start = checker->model->first_declared; start < collected && kept && !checker->refused; start++)
+            {
+                bool walked = _is_record(checker, start) && !(walk == _walk_t::laid_out && (_row(checker, {start}).flags & SYMBOL_ERRONEOUS));
+                if (!walked || order[start] != 0)
+                {
+                    continue;
+                }
+                order[start] = low[start] = ++visits;
+                stacked[start] = true;
+                kept = core::push(&tarjan->stack, {start}) && core::push(&tarjan->frames, {.structure = {start}, .next = 0});
+                while (tarjan->frames.count > 0 && kept)
+                {
+                    _containment_frame_t &frame = tarjan->frames.data[tarjan->frames.count - 1];
+                    uint32_t current = frame.structure._value;
+                    if (edges.first[current] + frame.next < edges.first[current + 1])
+                    {
+                        const _containment_edge_t &edge = edges.edges[edges.first[current] + frame.next];
+                        symbol_t held = edge.held;
+                        frame.next++;
+                        if (!_follows(checker, walk, edge))
+                        {
+                            continue;
+                        }
+                        if (order[held._value] == 0)
+                        {
+                            order[held._value] = low[held._value] = ++visits;
+                            stacked[held._value] = true;
+                            kept = core::push(&tarjan->stack, held) && core::push(&tarjan->frames, {.structure = held, .next = 0});
+                        }
+                        else if (stacked[held._value])
+                        {
+                            low[current] = order[held._value] < low[current] ? order[held._value] : low[current];
+                        }
+                        continue;
+                    }
+                    tarjan->frames.count--;
+                    if (low[current] == order[current])
+                    {
+                        uint32_t base = tarjan->stack.count;
+                        while (base > 0 && tarjan->stack.data[base - 1]._value != current)
+                        {
+                            base--;
+                        }
+                        base--;
+                        core::view_t<symbol_t> component = {.data = tarjan->stack.data + base, .count = tarjan->stack.count - base};
+                        kept = component.count < 2 || core::stable_sort(component, _symbol_less, nullptr, checker->allocator);
+                        if (kept)
+                        {
+                            _finish_structures(checker, walk, component, edges, &tarjan->stacked, layouts, fields);
+                        }
+                        for (uint32_t member = 0; member < component.count; member++)
+                        {
+                            stacked[component.data[member]._value] = false;
+                        }
+                        tarjan->stack.count = base;
+                    }
+                    if (tarjan->frames.count > 0)
+                    {
+                        uint32_t parent = tarjan->frames.data[tarjan->frames.count - 1].structure._value;
+                        low[parent] = low[current] < low[parent] ? low[current] : low[parent];
+                    }
+                }
+            }
+            return kept;
+        }
+
+        // E0603, E9915 and E9918 (06, 005/01 R1, R12 and R21), and a type that holds an array of itself (06 R25):
+        // Tarjan's algorithm over the records, the structs and the enums with payloads (005/03 R1), a record reaching
+        // each record a field holds, an enum's fields its payloads', through optionals and results (005/04 R1) by value
+        // and through dynamic arrays elsewhere, on explicit stacks (K3), so it is linear in the fields however deep the
+        // nesting: each record's edges are found once, before the walks. The first walk follows the edges by value
+        // alone, for E0603; the second every edge between records the first left sound, so each record is laid out
+        // after the records it holds, an array's element among them, and an enum and an array each count as a level of
+        // depth (E9918, R3).
         static void _check_containment(_checker_t *checker, uint32_t collected)
         {
-            core::array_t<uint32_t> order = {.allocator = checker->allocator}; // Tarjan's index, from 1
-            core::array_t<uint32_t> low = {.allocator = checker->allocator};
-            core::array_t<bool> stacked = {.allocator = checker->allocator};
-            core::array_t<symbol_t> stack = {.allocator = checker->allocator};
-            core::array_t<_containment_frame_t> frames = {.allocator = checker->allocator};
+            _tarjan_t tarjan = {
+                .order = {.allocator = checker->allocator},
+                .low = {.allocator = checker->allocator},
+                .stacked = {.allocator = checker->allocator},
+                .stack = {.allocator = checker->allocator},
+                .frames = {.allocator = checker->allocator},
+            };
             core::array_t<bytecode::layout_t> layouts = {.allocator = checker->allocator};
             core::array_t<bytecode::layout_t> fields = {.allocator = checker->allocator};
             core::array_t<uint32_t> first_edge = {.allocator = checker->allocator};
             core::array_t<_containment_edge_t> held_edges = {.allocator = checker->allocator};
-            core::array_t<type_t> pending = {.allocator = checker->allocator};
-            bool kept = core::resize(&order, collected) && core::resize(&low, collected) && core::resize(&stacked, collected) && core::resize(&layouts, collected) && core::resize(&first_edge, collected + 1);
+            core::array_t<_held_type_t> pending = {.allocator = checker->allocator};
+            bool kept = core::resize(&tarjan.order, collected) && core::resize(&tarjan.low, collected) && core::resize(&tarjan.stacked, collected) && core::resize(&layouts, collected) && core::resize(&first_edge, collected + 1);
             for (uint32_t record = checker->model->first_declared; record < collected && kept; record++)
             {
                 first_edge.data[record] = held_edges.count;
@@ -2402,73 +2573,17 @@ namespace pyco_script
                 first_edge.data[collected] = held_edges.count;
             }
             const _edges_t edges = {.edges = held_edges.data, .first = first_edge.data};
-            uint32_t visits = 0;
-            for (uint32_t start = checker->model->first_declared; start < collected && kept && !checker->refused; start++)
-            {
-                if (!_is_record(checker, start) || order.data[start] != 0)
-                {
-                    continue;
-                }
-                order.data[start] = low.data[start] = ++visits;
-                stacked.data[start] = true;
-                kept = core::push(&stack, {start}) && core::push(&frames, {.structure = {start}, .next = 0});
-                while (frames.count > 0 && kept)
-                {
-                    _containment_frame_t &frame = frames.data[frames.count - 1];
-                    uint32_t current = frame.structure._value;
-                    if (edges.first[current] + frame.next < edges.first[current + 1])
-                    {
-                        symbol_t held = edges.edges[edges.first[current] + frame.next].held;
-                        frame.next++;
-                        if (order.data[held._value] == 0)
-                        {
-                            order.data[held._value] = low.data[held._value] = ++visits;
-                            stacked.data[held._value] = true;
-                            kept = core::push(&stack, held) && core::push(&frames, {.structure = held, .next = 0});
-                        }
-                        else if (stacked.data[held._value])
-                        {
-                            low.data[current] = order.data[held._value] < low.data[current] ? order.data[held._value] : low.data[current];
-                        }
-                        continue;
-                    }
-                    frames.count--;
-                    if (low.data[current] == order.data[current])
-                    {
-                        uint32_t base = stack.count;
-                        while (base > 0 && stack.data[base - 1]._value != current)
-                        {
-                            base--;
-                        }
-                        base--;
-                        core::view_t<symbol_t> component = {.data = stack.data + base, .count = stack.count - base};
-                        kept = component.count < 2 || core::stable_sort(component, _symbol_less, nullptr, checker->allocator);
-                        if (kept)
-                        {
-                            _finish_structures(checker, component, edges, &stacked, &layouts, &fields);
-                        }
-                        for (uint32_t member = 0; member < component.count; member++)
-                        {
-                            stacked.data[component.data[member]._value] = false;
-                        }
-                        stack.count = base;
-                    }
-                    if (frames.count > 0)
-                    {
-                        uint32_t parent = frames.data[frames.count - 1].structure._value;
-                        low.data[parent] = low.data[current] < low.data[parent] ? low.data[current] : low.data[parent];
-                    }
-                }
-            }
+            kept = kept && _walk_containment(checker, collected, _walk_t::by_value, edges, &tarjan, &layouts, &fields);
+            kept = kept && _walk_containment(checker, collected, _walk_t::laid_out, edges, &tarjan, &layouts, &fields);
             if (!kept)
             {
                 _refused(checker);
             }
-            core::destroy(&order);
-            core::destroy(&low);
-            core::destroy(&stacked);
-            core::destroy(&stack);
-            core::destroy(&frames);
+            core::destroy(&tarjan.order);
+            core::destroy(&tarjan.low);
+            core::destroy(&tarjan.stacked);
+            core::destroy(&tarjan.stack);
+            core::destroy(&tarjan.frames);
             core::destroy(&fields);
             core::destroy(&first_edge);
             core::destroy(&held_edges);

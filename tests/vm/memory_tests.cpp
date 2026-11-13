@@ -5,6 +5,7 @@
 #include "cases.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 using namespace pyco_script;
@@ -138,6 +139,68 @@ void string_programs_run_as_the_evaluator_runs_them(test::context_t *context)
         evaluator::destroy(&outcome);
         bytecode::destroy(&program);
     }
+}
+
+void array_programs_run_as_the_evaluator_runs_them(test::context_t *context)
+{
+    // plans/005-data 06: the bytecode suite's array program, every array row, a copy on write of the program's array
+    // and of a slice, a record element's copy out, in, push and pop, split, `==`, a nested constant's element and an
+    // array's text form, full and empty (R12): (4, 2, 7, 7, 0, 2, false, 3, 18), the evaluator's and the VM's alike,
+    // with and without debug info, every array and string released by the case's end.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, ARRAY_FUNCTIONS, 1, debug == 1, &program, &ARRAY_MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, debug == 1 ? "the array program with debug info" : "the array program"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+        const uint64_t expected[] = {4, 2, 7, 7, 0, 2, 0, 3, 18};
+        bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 9;
+        for (uint32_t index = 0; index < 9 && returned; index++)
+        {
+            returned = outcome.results.data[index] == expected[index];
+        }
+        if (!returned)
+        {
+            printf("the array program: ran %u, trap %u, %u results, broken %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count, static_cast<uint32_t>(outcome.broken));
+            for (uint32_t index = 0; index < outcome.results.count; index++)
+            {
+                printf("  result %u: %llu\n", index, static_cast<unsigned long long>(outcome.results.data[index]));
+            }
+        }
+        PYCO_SCRIPT_CHECK(context, returned);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
+}
+
+void a_bound_decides_its_trap_before_a_copy(test::context_t *context)
+{
+    // plans/005-data 06 R16 (the auditor's addition at 06-1's design): a store out of bounds into a shared array traps
+    // with index_out_of_bounds, the evaluator's and the VM's alike, and so does the VM's run under a run allocator that
+    // refuses every allocation past the push's, the copy the store would make among them: the bound is decided before
+    // the array is made its own, never out_of_memory.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, ARRAY_BOUNDS_FUNCTIONS, 1, false, &program, &ARRAY_MEMORY));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a shared array stored out of bounds"));
+    vm::context_t machine = {};
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = 2};
+    uint64_t result = 0;
+    vm::ran_t ran = vm::run(&machine, &program, 0, {}, &result, core::allocator_of(&tracking));
+    bool bounded = ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::index_out_of_bounds && core::allocation_count(&tracking) == 1 && core::live_count(&tracking) == 0;
+    if (!bounded)
+    {
+        printf("a shared array stored out of bounds under a refusing allocator: ran %u, trap %u, %llu allocations, %u live\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(machine.trap),
+               static_cast<unsigned long long>(core::allocation_count(&tracking)), core::live_count(&tracking));
+    }
+    PYCO_SCRIPT_CHECK(context, bounded);
+    tracking.fail_at = 0;
+    core::destroy(&tracking);
+    vm::destroy(&machine);
+    bytecode::destroy(&program);
 }
 
 void a_trap_message_is_copied_out_as_the_evaluator_reads_it(test::context_t *context)
@@ -674,4 +737,213 @@ void appends_grow_their_room_by_doubling(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, ran && calls[1] <= calls[0] + 4);
     bytecode::destroy(&program);
     destroy(&built);
+}
+
+void pushes_grow_their_room_by_doubling(test::context_t *context)
+{
+    // plans/005-data 06 R5: a `push` loop of n makes at most ceil(log2 n) + 2 of the allocator's calls past the same
+    // loop of none, its storage's room doubling from 4 (`_grown`), for a scalar element and a record's. Counted, not
+    // timed: the platform's realloc may grow a block in place, which hides the copies from a timed ladder (AQ135).
+    // Room grown by the need alone would make n calls.
+    const char *const texts[2] = {
+        "pushed :: function(count int) int {\n    items := []int{}\n    for index in 0 ..< count {\n        items.push(index)\n    }\n    return items.length()\n}\n\n"
+        "main :: function() int {\n    return pushed(3)\n}\n",
+        "point :: struct { x int, y int }\n\npushed :: function(count int) int {\n    items := []point{}\n    for index in 0 ..< count {\n        items.push(point { .x = index })\n    }\n    return items.length()\n}\n\n"
+        "main :: function() int {\n    return pushed(3)\n}\n",
+    };
+    const uint64_t counts[4] = {0, 1000, 4096, 100000};
+    const uint64_t bounds[4] = {0, 12, 14, 19}; // ceil(log2 n) + 2
+    for (uint32_t text = 0; text < 2; text++)
+    {
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_text(context, texts[text], true, false, &built, &program));
+        uint32_t main = function_named(&program, "pushed");
+        PYCO_SCRIPT_REQUIRE(context, main != UINT32_MAX);
+        uint64_t calls[4] = {};
+        bool ran = true;
+        for (uint32_t run = 0; run < 4; run++)
+        {
+            core::tracking_allocator_t tracking = {.parent = context->allocator};
+            vm::context_t machine = {};
+            PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+            const uint64_t argument[1] = {counts[run]};
+            uint64_t result = 0;
+            uint64_t before = core::allocation_count(&tracking);
+            ran = ran && vm::run(&machine, &program, main, {argument, 1}, &result) == vm::ran_t::returned && result == counts[run];
+            calls[run] = core::allocation_count(&tracking) - before;
+            vm::destroy(&machine);
+            ran = ran && core::live_count(&tracking) == 0;
+            core::destroy(&tracking);
+        }
+        for (uint32_t run = 1; run < 4; run++)
+        {
+            bool within = ran && calls[run] >= calls[0] && calls[run] - calls[0] <= bounds[run];
+            if (!within)
+            {
+                printf("pushes of %s: ran %u, the allocator's calls %llu for %llu pushes, %llu for none\n", text == 0 ? "ints" : "points", ran, static_cast<unsigned long long>(calls[run]), static_cast<unsigned long long>(counts[run]),
+                       static_cast<unsigned long long>(calls[0]));
+            }
+            PYCO_SCRIPT_CHECK(context, within);
+        }
+        bytecode::destroy(&program);
+        destroy(&built);
+    }
+}
+
+void a_run_the_cap_ends_is_told_from_a_difference(test::context_t *context)
+{
+    // N16, AQ161: each run the fuzzes make holds at most RUN_BYTES_MOST live. A string doubled 40 times passes it: the
+    // evaluator's run under the cap ends refused, its tracker past the limit; the VM's beside it is `capped`, which a
+    // fuzz passes over; the VM's capped beside an evaluator whose peak stayed below a quarter of the cap is a
+    // difference; and an out_of_memory its allocator's refusal caused, as a refusal sweep makes one, is `refused`,
+    // neither passed over as the cap's nor compared as R1's (the spec suite's a_refused_judgement_is_no_mismatch).
+    const char *text = "doubled :: function(count int) int {\n    text := \"x\"\n    for index in 0 ..< count {\n        text += text\n    }\n    return text.length()\n}\n\n"
+                       "main :: function() int {\n    return doubled(3)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
+    uint32_t function = function_named(&program, "doubled");
+    PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+    const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 100000};
+    const uint64_t past[1] = {40};
+    core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+    core::tracking_allocator_t evaluated = {.parent = context->allocator, .limit_bytes = differential::RUN_BYTES_MOST};
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = differential::run_evaluator(&evaluated, bytecode::program(&program), function, {past, 1}, limits, &outcome, evaluator::mode_t::trusting);
+    PYCO_SCRIPT_CHECK(context, ran == evaluator::ran_t::refused && core::past_limit(&evaluated) > 0 && core::peak_bytes(&evaluated) >= differential::CAPPED_PEAK_LEAST);
+    differential::compared_t capped = differential::vm_alike(context->allocator, &program, function, {past, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference);
+    differential::compared_t unexplained = differential::vm_alike(context->allocator, &program, function, {past, 1}, limits, &outcome, differential::CAPPED_PEAK_LEAST - 1, &difference);
+    PYCO_SCRIPT_CHECK(context, capped == differential::compared_t::capped && unexplained == differential::compared_t::different);
+    evaluator::destroy(&outcome);
+    core::destroy(&evaluated);
+    // Three doublings return 8; each allocation of vm_alike's refused in turn, the VM's context's, its stacks' and its
+    // run's strings' among them, until the run needs no more, which then runs alike: every one ends `refused`, none a
+    // difference (DA19: the context's own refusal alone hid a compared one).
+    const uint64_t few[1] = {3};
+    evaluator::outcome_t returned = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, evaluator::run(bytecode::program(&program), function, {few, 1}, limits, &returned, evaluator::mode_t::trusting) == evaluator::ran_t::ran && returned.trap == bytecode::trap_t::none);
+    bool compared = true;
+    for (uint64_t refused = 1; refused < 4096 && compared; refused++)
+    {
+        core::tracking_allocator_t refusing = {.parent = context->allocator, .fail_at = refused};
+        core::clear(&difference);
+        differential::compared_t ended = differential::vm_alike(core::allocator_of(&refusing), &program, function, {few, 1}, limits, &returned, 0, &difference);
+        bool reached = refused <= core::allocation_count(&refusing);
+        compared = reached ? ended == differential::compared_t::refused && difference.bytes.count == 0 : ended == differential::compared_t::alike;
+        if (!compared)
+        {
+            printf("refusing allocation %llu of %llu: ended %u, reached %u: %.*s\n", static_cast<unsigned long long>(refused), static_cast<unsigned long long>(core::allocation_count(&refusing)), static_cast<uint32_t>(ended), reached, static_cast<int>(difference.bytes.count), difference.bytes.data);
+        }
+        refusing.fail_at = 0;
+        core::destroy(&refusing);
+        if (!reached)
+        {
+            break;
+        }
+    }
+    if (capped != differential::compared_t::capped || !compared)
+    {
+        printf("the run's cap: capped %u, unexplained %u, an out_of_memory of the allocator's refused %u: %.*s\n", static_cast<uint32_t>(capped), static_cast<uint32_t>(unexplained), compared, static_cast<int>(difference.bytes.count), difference.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, compared);
+    evaluator::destroy(&returned);
+    core::destroy(&difference.bytes);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
+void an_empty_optional_string_constant_keeps_its_word_zero(test::context_t *context)
+{
+    // AQ157, AQ152's skip by a white-box row: an empty `?string` of a struct constant names the program's string 0 by
+    // its zero, and copied into a result area its string word stays 0 on the VM and on the evaluator, with and without
+    // debug info. The differential reads no absent optional's value (record_leaves), so only the area's bytes show it.
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, EMPTY_STRING_FUNCTIONS, 1, debug == 1, &program, &EMPTY_STRING_MEMORY));
+        // A valid empty value, as the API's zeroed areas are, its padding past the presence byte marked, which the
+        // constant's copy writes whole, so a copy that never ran fails too.
+        alignas(8) uint8_t area[16] = {};
+        memset(area + 9, 0xAB, sizeof(area) - 9);
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        const uint64_t arguments[1] = {reinterpret_cast<uint64_t>(area)};
+        uint64_t results[1] = {};
+        bool ran = vm::run(&machine, &program, 0, {arguments, 1}, results) == vm::ran_t::returned;
+        uint64_t word = 0;
+        memcpy(&word, area, sizeof(word));
+        bool padding = true;
+        for (uint32_t at = 9; at < sizeof(area); at++)
+        {
+            padding = padding && area[at] == 0;
+        }
+        PYCO_SCRIPT_CHECK(context, ran && word == 0 && area[8] == 0 && padding);
+        vm::release_area(&machine, 2, area);
+        vm::destroy(&machine);
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        bool evaluated = evaluator::run(bytecode::program(&program), 0, {arguments, 1}, {.recursion_limit = 16, .step_budget = 100}, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none &&
+                         outcome.areas.count >= 16;
+        uint64_t evaluated_word = 1;
+        if (evaluated)
+        {
+            memcpy(&evaluated_word, outcome.areas.data, sizeof(evaluated_word));
+        }
+        PYCO_SCRIPT_CHECK(context, evaluated && evaluated_word == 0 && outcome.areas.data[8] == 0);
+        if (!ran || word != 0 || !evaluated || evaluated_word != 0)
+        {
+            printf("an empty ?string constant (debug %u): the VM ran %u, its word %llx; the evaluator ran %u, its word %llx\n", debug, ran, static_cast<unsigned long long>(word), evaluated, static_cast<unsigned long long>(evaluated_word));
+        }
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
+}
+
+void an_empty_optional_string_in_a_program_array_keeps_its_word_zero(test::context_t *context)
+{
+    // AQ164, the verifier's own skip by a white-box row: a program array's element holding an empty `?string`, a
+    // `[]?string`'s and a holder struct's beside an int32, names the program's string 0 by its zero; the verified copy
+    // keeps its word 0, so copied into the result areas the words are 0 on the VM and on the evaluator, with and
+    // without debug info, the holder's int32 7 showing the copy ran.
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, ARRAY_STRING_FUNCTIONS, 1, debug == 1, &program, &ARRAY_STRING_MEMORY));
+        alignas(8) uint8_t first[16] = {};
+        alignas(8) uint8_t second[24] = {};
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        const uint64_t arguments[2] = {reinterpret_cast<uint64_t>(first), reinterpret_cast<uint64_t>(second)};
+        uint64_t results[1] = {};
+        bool ran = vm::run(&machine, &program, 0, {arguments, 2}, results) == vm::ran_t::returned;
+        uint64_t words[2] = {};
+        memcpy(&words[0], first, sizeof(uint64_t));
+        memcpy(&words[1], second, sizeof(uint64_t));
+        int32_t count = 0;
+        memcpy(&count, second + 16, sizeof(count));
+        PYCO_SCRIPT_CHECK(context, ran && words[0] == 0 && words[1] == 0 && first[8] == 0 && second[8] == 0 && count == 7);
+        vm::release_area(&machine, 2, first);
+        vm::release_area(&machine, 4, second);
+        vm::destroy(&machine);
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        bool evaluated = evaluator::run(bytecode::program(&program), 0, {arguments, 2}, {.recursion_limit = 16, .step_budget = 100}, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none &&
+                         outcome.areas.count >= 40;
+        uint64_t evaluated_words[2] = {1, 1};
+        int32_t evaluated_count = 0;
+        if (evaluated)
+        {
+            memcpy(&evaluated_words[0], outcome.areas.data, sizeof(uint64_t));
+            memcpy(&evaluated_words[1], outcome.areas.data + 16, sizeof(uint64_t));
+            memcpy(&evaluated_count, outcome.areas.data + 32, sizeof(evaluated_count));
+        }
+        PYCO_SCRIPT_CHECK(context, evaluated && evaluated_words[0] == 0 && evaluated_words[1] == 0 && evaluated_count == 7);
+        if (!ran || words[0] != 0 || words[1] != 0 || count != 7 || !evaluated || evaluated_words[0] != 0 || evaluated_words[1] != 0 || evaluated_count != 7)
+        {
+            printf("an empty ?string in a program array (debug %u): the VM ran %u, its words %llx %llx, its count %d; the evaluator ran %u, its words %llx %llx, its count %d\n", debug, ran,
+                   static_cast<unsigned long long>(words[0]), static_cast<unsigned long long>(words[1]), count, evaluated, static_cast<unsigned long long>(evaluated_words[0]), static_cast<unsigned long long>(evaluated_words[1]),
+                   evaluated_count);
+        }
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
 }

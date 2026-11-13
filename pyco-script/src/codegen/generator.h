@@ -282,6 +282,7 @@ namespace pyco_script
             core::array_t<bytecode::layout_t> structure_layouts;
             core::array_t<uint64_t> field_offsets;     // each IR field's offset in its struct, by the IR's field index
             core::array_t<uint32_t> constant_indices;  // an IR struct constant's index among the program's, or _NONE
+            core::array_t<uint32_t> array_indices;     // an IR array's index among the program's arrays, or _NONE (005/06)
             bool records_past;                         // more records than the encoding names (RECORDS_MAXIMUM)
             core::array_t<uint32_t> record_stack;      // the records' and a constant's walks
             core::array_t<uint32_t> record_words;

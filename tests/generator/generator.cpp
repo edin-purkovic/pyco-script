@@ -124,7 +124,10 @@ namespace pyco_script
                                                        "if bindings", "guards", "optional locals", "try functions", "try calls", "result functions", "result values",
                                                        "result bindings", "string locals", "string joins", "string appends", "string slices", "string reads",
                                                        "string comparisons", "string loops", "string matches", "string interpolations", "string methods",
-                                                       "counted constants"};
+                                                       "counted constants", "array locals", "array literals", "array pushes", "array stores",
+                                                       "array reads", "array pops", "array slices", "array loops", "array comparisons", "splits",
+                                                       "holder locals", "holder literals", "field array methods", "field array stores",
+                                                       "arrays into optionals"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -272,6 +275,8 @@ namespace pyco_script
             uint32_t fault_number;    // their error enum, `low` and `high(T)`
             type_t result_type;       // their `T`, an integer type, and their parameters'
             type_t payload_structure; // the last root struct an enum's payload holds, or TYPE_NONE (AQ112)
+            uint32_t holder_number;   // the root's holder, with FEATURE_ARRAYS, or 0
+            uint32_t holder_fields[3]; // its fields' numbers: its `[]int`, its `[][]int`, and its `?[]int` or 0
             bool kept;                // false once an allocator refused
         };
 
@@ -420,10 +425,33 @@ namespace pyco_script
         // A string local's type (005/05): past every struct's, which no draw of a value's type gives, so strings live
         // in their own productions alone.
         constexpr type_t _STRING = {ir::TYPE_COUNT + 255};
+        // An array local's type (005/06-1), past the string's likewise: `[]int`, `[]string`, `[][]int`, or `[]s_N`, the
+        // last _ARRAY_STRUCTS plus the struct's index.
+        constexpr type_t _ARRAY_INT = {ir::TYPE_COUNT + 256};
+        constexpr type_t _ARRAY_STRING = {ir::TYPE_COUNT + 257};
+        constexpr type_t _ARRAY_GRID = {ir::TYPE_COUNT + 258};
+        constexpr uint32_t _ARRAY_STRUCTS = ir::TYPE_COUNT + 512;
+        // The holder (005/06-1b, AQ166 to AQ168): `h_N :: struct { a_I []int, a_G [][]int, a_M ?[]int }`, its last
+        // field with FEATURE_OPTIONALS, written with FEATURE_ARRAYS and kept out of the structs the other productions
+        // walk, so only its own productions write it; and `[]h_N`, an array of it, which the array productions write as
+        // any.
+        constexpr type_t _HOLDER = {ir::TYPE_COUNT + 254};
+        constexpr type_t _ARRAY_HOLDERS = {ir::TYPE_COUNT + 259};
 
         static bool _is_structure(type_t type)
         {
-            return type._value >= ir::TYPE_COUNT && type._value != _STRING._value;
+            return type._value >= ir::TYPE_COUNT && type._value < _HOLDER._value;
+        }
+
+        static bool _is_array(type_t type)
+        {
+            return type._value >= _ARRAY_INT._value;
+        }
+
+        // An array type's element: `int`, a string, `[]int`, the holder, or the struct.
+        static type_t _element_of(type_t array)
+        {
+            return ir::same(array, _ARRAY_INT) ? ir::TYPE_INT32 : ir::same(array, _ARRAY_STRING) ? _STRING : ir::same(array, _ARRAY_GRID) ? _ARRAY_INT : ir::same(array, _ARRAY_HOLDERS) ? _HOLDER : type_t{ir::TYPE_COUNT + (array._value - _ARRAY_STRUCTS)};
         }
 
         static const _structure_t &_structure_of(const _state_t *state, type_t type)
@@ -482,6 +510,17 @@ namespace pyco_script
                 _write(state, "string");
                 return;
             }
+            if (ir::same(type, _HOLDER))
+            {
+                _write_name(state, "h_", state->holder_number);
+                return;
+            }
+            if (_is_array(type))
+            {
+                _write(state, "[]");
+                _write_type(state, _element_of(type));
+                return;
+            }
             if (_is_structure(type))
             {
                 _write_name(state, "s_", _structure_of(state, type).number);
@@ -504,6 +543,16 @@ namespace pyco_script
             if (ir::same(type, _STRING))
             {
                 state->program->constructs[static_cast<uint32_t>(construct_t::string_local)]++;
+                return;
+            }
+            if (ir::same(type, _HOLDER))
+            {
+                state->program->constructs[static_cast<uint32_t>(construct_t::holder_local)]++;
+                return;
+            }
+            if (_is_array(type))
+            {
+                state->program->constructs[static_cast<uint32_t>(construct_t::array_local)]++;
                 return;
             }
             if (_is_structure(type))
@@ -2578,6 +2627,633 @@ namespace pyco_script
             state->scope.count = marked;
         }
 
+        // ---- arrays (plans/005-data 06-1) --------------------------------------------------------------------------
+
+        // Whether arrays may be written where the generator is: anywhere but a twin, whose side programs hold none.
+        static bool _arrays_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_ARRAYS) && state->twin == _twin_mode_t::none;
+        }
+
+        // Whether the holder may be written where the generator is: where arrays are, in the root's file.
+        static bool _holder_here(const _state_t *state)
+        {
+            return _arrays_here(state) && state->module == 0 && state->holder_number != 0;
+        }
+
+        // An array type to write here: `[]int` or `[][]int`, `[]string` where strings are, `[]s_N` where structs are,
+        // `[]h_N` where the holder is.
+        static type_t _array_type(_state_t *state)
+        {
+            type_t choices[5] = {_ARRAY_INT, _ARRAY_GRID, {}, {}, {}};
+            uint32_t count = 2;
+            if (_strings_here(state))
+            {
+                choices[count++] = _ARRAY_STRING;
+            }
+            if (_structures_here(state))
+            {
+                choices[count++] = {_ARRAY_STRUCTS + (_structure_type(state)._value - ir::TYPE_COUNT)};
+            }
+            if (_holder_here(state))
+            {
+                choices[count++] = _ARRAY_HOLDERS;
+            }
+            return choices[_below(state, count)];
+        }
+
+        static bool _array_expression(_state_t *state, type_t type);
+        static bool _holder_expression(_state_t *state);
+
+        // An assignable array local in scope, picked at random; false when there is none.
+        static bool _held_array(_state_t *state, _variable_t *picked)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->scope.count; index++)
+            {
+                count += _is_array(state->scope.data[index].type) && state->scope.data[index].assignable ? 1 : 0;
+            }
+            uint32_t chosen = count > 0 ? _below(state, count) : 0;
+            for (uint32_t index = 0; index < state->scope.count && count > 0; index++)
+            {
+                const _variable_t &variable = state->scope.data[index];
+                if (_is_array(variable.type) && variable.assignable && chosen-- == 0)
+                {
+                    *picked = variable;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // An element's value, as its own productions write one: an `int` leaf, a string, an `[]int`, the holder or a
+        // struct.
+        static bool _element_expression(_state_t *state, type_t element)
+        {
+            if (ir::same(element, _STRING))
+            {
+                return _string_expression(state);
+            }
+            if (ir::same(element, _HOLDER))
+            {
+                return _holder_expression(state);
+            }
+            if (_is_array(element))
+            {
+                return _array_expression(state, element);
+            }
+            if (_is_structure(element))
+            {
+                return _structure_expression(state, element, 0);
+            }
+            return _expression(state, element, 0);
+        }
+
+        // An array of `type`: a literal of one to three elements, `[]T{}`, a local's copy, a slice of a local within
+        // its length, or a `[]string` split from a string, by a separator made at run time and empty where traps are
+        // planted. True when it reads a local.
+        static bool _array_expression(_state_t *state, type_t type)
+        {
+            _variable_t variable = {};
+            bool held = !state->options.literal_leaves && _pick_variable(state, type, false, &variable);
+            bool strings = ir::same(type, _ARRAY_STRING);
+            uint32_t pick = _below(state, strings ? 6 : 5);
+            if (pick == 5)
+            {
+                static const char *const SEPARATORS[] = {"\",\"", "\"a\"", "\"\xc3\xa9\""};
+                _write(state, "(");
+                bool varying = _string_expression(state);
+                _write(state, ").split(");
+                if (_has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand))
+                {
+                    _write(state, "\"x\"[0 ..< 0]"); // empty, and no constant, so it traps where it runs
+                    state->program->planted[static_cast<uint32_t>(trap_t::empty_separator)]++;
+                }
+                else
+                {
+                    _write(state, SEPARATORS[_below(state, PYCO_SCRIPT_COUNT_OF(SEPARATORS))]);
+                }
+                _write(state, ")");
+                _count(state, construct_t::array_split);
+                return varying;
+            }
+            if (pick == 3 && held)
+            {
+                _write_name(state, "v_", variable.number);
+                return true;
+            }
+            if (pick == 4 && held)
+            {
+                _write_name(state, "v_", variable.number);
+                if (_below(state, 2) == 0)
+                {
+                    _write(state, "[0 ..< 0]");
+                }
+                else
+                {
+                    _write(state, "[0 ..< ");
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".length()]");
+                }
+                _count(state, construct_t::array_slice);
+                return true;
+            }
+            _count(state, construct_t::array_literal);
+            if (pick == 2)
+            {
+                _write_type(state, type);
+                _write(state, "{}");
+                return false;
+            }
+            bool varying = false;
+            _write(state, "[");
+            uint32_t count = 1 + _below(state, 3);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                _write(state, index == 0 ? "" : ", ");
+                varying = _element_expression(state, _element_of(type)) || varying;
+            }
+            _write(state, "]");
+            return varying;
+        }
+
+        // The holder's fields (005/06-1b): `h_N :: struct { a_I []int, a_G [][]int, a_M ?[]int }`, the first given a
+        // constant default one time in three, the last with FEATURE_OPTIONALS alone.
+        static void _write_holder(_state_t *state)
+        {
+            if (!_has(state, FEATURE_ARRAYS))
+            {
+                return;
+            }
+            state->holder_number = _name(state);
+            state->holder_fields[0] = _name(state);
+            state->holder_fields[1] = _name(state);
+            state->holder_fields[2] = _has(state, FEATURE_OPTIONALS) ? _name(state) : 0;
+            static const char *const TYPES[3] = {" []int", " [][]int", " ?[]int"};
+            _write_name(state, "h_", state->holder_number);
+            _write(state, " :: struct {");
+            for (uint32_t field = 0; field < 3 && state->holder_fields[field] != 0; field++)
+            {
+                _write(state, field > 0 ? ", " : " ");
+                _write_name(state, "a_", state->holder_fields[field]);
+                _write(state, TYPES[field]);
+                _write(state, field == 0 && _below(state, 3) == 0 ? " = [7, 8]" : "");
+            }
+            _write(state, " }\n\n");
+        }
+
+        // `v_N.a_F` for the holder local `variable` and its field `field`.
+        static void _write_holder_field(_state_t *state, const _variable_t &variable, uint32_t field)
+        {
+            _write_name(state, "v_", variable.number);
+            _write_name(state, ".a_", state->holder_fields[field]);
+        }
+
+        // A holder's value: a local's copy, `h_N{}`, or a literal of its fields made at run time (AQ167), each field
+        // written one time in two and the others at their defaults, the optional's an array wrapped (AQ168) or `none`.
+        // True when it reads a local.
+        static bool _holder_expression(_state_t *state)
+        {
+            _variable_t variable = {};
+            uint32_t pick = _below(state, 6);
+            if (pick == 0 && _pick_variable(state, _HOLDER, false, &variable))
+            {
+                _write_name(state, "v_", variable.number);
+                return true;
+            }
+            bool written[3] = {};
+            bool any = false;
+            for (uint32_t field = 0; field < 3; field++)
+            {
+                written[field] = pick != 1 && state->holder_fields[field] != 0 && _below(state, 2) == 0;
+                any = any || written[field];
+            }
+            _write_name(state, "h_", state->holder_number);
+            if (!any)
+            {
+                _write(state, "{}");
+                return false;
+            }
+            bool varying = false;
+            _write(state, " {");
+            const char *separator = " .";
+            for (uint32_t field = 0; field < 3; field++)
+            {
+                if (!written[field])
+                {
+                    continue;
+                }
+                _write(state, separator);
+                separator = ", .";
+                _write_name(state, "a_", state->holder_fields[field]);
+                _write(state, " = ");
+                if (field == 2 && _below(state, 3) == 0)
+                {
+                    _write(state, "none");
+                    continue;
+                }
+                varying = _array_expression(state, field == 1 ? _ARRAY_GRID : _ARRAY_INT) || varying;
+                if (field == 2)
+                {
+                    _count(state, construct_t::optional_array);
+                }
+            }
+            _write(state, " }");
+            _count(state, construct_t::holder_literal);
+            return varying;
+        }
+
+        // A holder's statement (AQ166 to AQ168): a holder local declared; or, with one held, a `push` onto a field's
+        // array, a `pop` of its `[]int` guarded by the length, an element of a field's array stored, guarded by the
+        // length, the local assigned, or its optional field given an array, wrapped, or `none`.
+        static void _holder_statement(_state_t *state)
+        {
+            _variable_t variable = {};
+            bool held = _pick_variable(state, _HOLDER, true, &variable);
+            // With a local held: a store 2 times in 7, as rare as it is, the others 1 each.
+            uint32_t pick = held ? _below(state, 7) : 0;
+            pick = pick == 6 ? 3 : pick;
+            if (pick == 5 && state->holder_fields[2] == 0)
+            {
+                pick = 1;
+            }
+            if (pick == 0)
+            {
+                uint32_t number = state->next_name + 1;
+                _write_name(state, "v_", number);
+                _write(state, " := ");
+                state->next_name++;
+                _holder_expression(state);
+                _declare_as(state, number, _HOLDER);
+                return;
+            }
+            if (pick == 1)
+            {
+                bool grid = _below(state, 3) == 0;
+                _write_holder_field(state, variable, grid ? 1 : 0);
+                _write(state, ".push(");
+                if (grid)
+                {
+                    _array_expression(state, _ARRAY_INT);
+                }
+                else
+                {
+                    _expression(state, ir::TYPE_INT32, 0);
+                }
+                _write(state, ")");
+                _count(state, construct_t::field_array_method);
+                return;
+            }
+            if (pick == 2 || pick == 3)
+            {
+                bool grid = pick == 3 && _below(state, 3) == 0;
+                uint32_t at = pick == 2 ? 0 : _below(state, 2);
+                _write(state, "if ");
+                _write_holder_field(state, variable, grid ? 1 : 0);
+                _write(state, ".length() > ");
+                _write_unsigned(state, at);
+                _write(state, " {\n");
+                state->indent++;
+                _write_indent(state);
+                if (pick == 2)
+                {
+                    _write(state, "_ = ");
+                    _write_holder_field(state, variable, 0);
+                    _write(state, ".pop()");
+                    _count(state, construct_t::field_array_method);
+                }
+                else
+                {
+                    _write_holder_field(state, variable, grid ? 1 : 0);
+                    _write(state, "[");
+                    _write_unsigned(state, at);
+                    _write(state, "]");
+                    uint32_t form = grid ? 0 : _below(state, 3);
+                    _write(state, form == 0 ? " = " : form == 1 ? " += " : "++");
+                    if (grid)
+                    {
+                        _array_expression(state, _ARRAY_INT);
+                    }
+                    else if (form < 2)
+                    {
+                        _expression(state, ir::TYPE_INT32, 0);
+                    }
+                    _count(state, construct_t::field_array_store);
+                }
+                _write(state, "\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}");
+                return;
+            }
+            _write_name(state, "v_", variable.number);
+            if (pick == 4)
+            {
+                _write(state, " = ");
+                _holder_expression(state);
+                return;
+            }
+            _write_name(state, ".a_", state->holder_fields[2]);
+            _write(state, " = ");
+            if (_below(state, 3) == 0)
+            {
+                _write(state, "none");
+                return;
+            }
+            _array_expression(state, _ARRAY_INT);
+            _count(state, construct_t::optional_array);
+        }
+
+        // An `int` read from a holder (AQ166, AQ168): a field's array's length, its first element guarded by the
+        // length, the length of its optional field through `??`, or of a fresh holder's array. True when it reads a
+        // local.
+        static bool _holder_value(_state_t *state)
+        {
+            _variable_t variable = {};
+            if (!_pick_variable(state, _HOLDER, false, &variable))
+            {
+                _write(state, "(");
+                bool varying = _holder_expression(state);
+                _write_name(state, ").a_", state->holder_fields[_below(state, 2)]);
+                _write(state, ".length()");
+                _count(state, construct_t::field_array_method);
+                return varying;
+            }
+            uint32_t pick = _below(state, state->holder_fields[2] != 0 ? 4 : 3);
+            if (pick == 0)
+            {
+                _write_holder_field(state, variable, _below(state, 2));
+                _write(state, ".length()");
+                _count(state, construct_t::field_array_method);
+                return true;
+            }
+            if (pick < 3)
+            {
+                uint32_t field = pick - 1;
+                _write(state, "(if ");
+                _write_holder_field(state, variable, field);
+                _write(state, ".length() > 0 then ");
+                _write_holder_field(state, variable, field);
+                _write(state, field == 0 ? "[0] else 0)" : "[0].length() else 0)");
+                _count(state, construct_t::field_array_method);
+                return true;
+            }
+            _write(state, "(");
+            _write_holder_field(state, variable, 2);
+            _write(state, " ?? ");
+            _array_expression(state, _ARRAY_INT);
+            _write(state, ").length()");
+            _count(state, construct_t::optional_array);
+            return true;
+        }
+
+        // An `int` or a `bool` read from arrays: a length, an element guarded by the length or planted past it, a `pop`
+        // guarded by the length, or two arrays' equality; or, one time in three where the holder is, an `int` read from
+        // it. True when it reads a local.
+        static bool _array_value(_state_t *state, type_t type)
+        {
+            uint32_t first = _here(state);
+            if (ir::same(type, ir::TYPE_INT32) && _holder_here(state) && _below(state, 3) == 0)
+            {
+                bool varying = _holder_value(state);
+                _record(state, first, range_kind_t::expression, type);
+                return varying;
+            }
+            type_t array = _array_type(state);
+            bool varying = false;
+            if (ir::same(type, ir::TYPE_BOOL))
+            {
+                _write(state, "(");
+                varying = _array_expression(state, array);
+                _write(state, _below(state, 2) == 0 ? " == " : " != ");
+                varying = _array_expression(state, array) || varying;
+                _write(state, ")");
+                _count(state, construct_t::array_comparison);
+                _record(state, first, range_kind_t::expression, type);
+                return varying;
+            }
+            _variable_t variable = {};
+            // An element read is an `int`'s, or the length of a string's or an `[]int`'s; a struct's array gives its
+            // length.
+            type_t read = ir::same(array, _ARRAY_GRID) || ir::same(array, _ARRAY_STRING) ? array : _ARRAY_INT;
+            bool readable = _pick_variable(state, read, false, &variable);
+            bool counted = !ir::same(read, _ARRAY_INT);
+            uint32_t pick = readable ? _below(state, 4) : 0;
+            _variable_t popped = {};
+            if (pick == 3 && !_pick_variable(state, _ARRAY_INT, true, &popped))
+            {
+                pick = 0;
+            }
+            if (pick == 0)
+            {
+                _write(state, "(");
+                varying = _array_expression(state, array);
+                _write(state, ").length()");
+            }
+            else if (pick < 3 && _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand))
+            {
+                // Its element at its length, past its last.
+                _write_name(state, "v_", variable.number);
+                _write(state, "[");
+                _write_name(state, "v_", variable.number);
+                _write(state, ".length()]");
+                _write(state, counted ? ".length()" : "");
+                state->program->planted[static_cast<uint32_t>(trap_t::index_out_of_bounds)]++;
+                varying = true;
+            }
+            else if (pick < 3)
+            {
+                uint32_t at = pick - 1;
+                _write(state, "(if ");
+                _write_name(state, "v_", variable.number);
+                _write(state, ".length() > ");
+                _write_unsigned(state, at);
+                _write(state, " then ");
+                _write_name(state, "v_", variable.number);
+                _write(state, "[");
+                _write_unsigned(state, at);
+                _write(state, counted ? "].length() else 0)" : "] else 0)");
+                varying = true;
+            }
+            else
+            {
+                _write(state, "(if ");
+                _write_name(state, "v_", popped.number);
+                _write(state, ".length() > 0 then ");
+                _write_name(state, "v_", popped.number);
+                _write(state, ".pop() else 0)");
+                _count(state, construct_t::array_pop);
+                varying = true;
+            }
+            _count(state, construct_t::array_read);
+            _record(state, first, range_kind_t::expression, type);
+            return varying;
+        }
+
+        // An array's statement: a local declared, or an empty one popped where traps are planted; a push; a pop guarded
+        // by the length; an element stored, guarded by the length or planted past it; the local assigned; or, not too
+        // deep, a by-value walk of
+        // it, with positions at a rate, the body a loop's, which may push onto the array it walks; or, one time in four
+        // where the holder is, and one in two while a holder local is held, the holder's statement.
+        static void _array_statement(_state_t *state, uint32_t depth)
+        {
+            _variable_t holder = {};
+            bool holding = _holder_here(state) && _pick_variable(state, _HOLDER, true, &holder);
+            if (_holder_here(state) && _below(state, holding ? 2 : 4) == 0)
+            {
+                _holder_statement(state);
+                return;
+            }
+            // A local's type two times in three, where one is held, so its push, store, walk or pop has it to work on.
+            _variable_t local = {};
+            type_t type = _below(state, 3) != 0 && _held_array(state, &local) ? local.type : _array_type(state);
+            type_t element = _element_of(type);
+            _variable_t variable = {};
+            bool held = _pick_variable(state, type, true, &variable);
+            // With a local held: a push 3 times in 11, a store and a walk 2 each, a declaration 2, an assignment 1 and
+            // a pop 1.
+            uint32_t draw = held ? _below(state, 11) : 0;
+            uint32_t pick = draw < 2 ? 0 : draw < 5 ? 1 : draw < 7 ? 2 : draw < 8 ? 3 : draw < 10 ? 4 : 5;
+            if (pick == 5)
+            {
+                _write(state, "if ");
+                _write_name(state, "v_", variable.number);
+                _write(state, ".length() > 0 {\n");
+                state->indent++;
+                _write_indent(state);
+                _write(state, "_ = ");
+                _write_name(state, "v_", variable.number);
+                _write(state, ".pop()\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}");
+                _count(state, construct_t::array_pop);
+                return;
+            }
+            bool deep = depth >= state->options.statement_depth || _spent(state);
+            if (pick == 4 && (deep || !_has(state, FEATURE_LOOPS) || state->in_defer))
+            {
+                pick = 1;
+            }
+            if (pick == 0)
+            {
+                uint32_t number = state->next_name + 1;
+                _write_name(state, "v_", number);
+                _write(state, " := ");
+                state->next_name++;
+                if (_has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand))
+                {
+                    // An empty array popped: `array_empty` (09).
+                    _write_type(state, type);
+                    _write(state, "{}\n");
+                    _write_indent(state);
+                    _write(state, "_ = ");
+                    _write_name(state, "v_", number);
+                    _write(state, ".pop()");
+                    _count(state, construct_t::array_pop);
+                    state->program->planted[static_cast<uint32_t>(trap_t::array_empty)]++;
+                }
+                else
+                {
+                    _array_expression(state, type);
+                }
+                _declare_as(state, number, type);
+                return;
+            }
+            if (pick == 1)
+            {
+                _write_name(state, "v_", variable.number);
+                _write(state, ".push(");
+                _element_expression(state, element);
+                _write(state, ")");
+                _count(state, construct_t::array_push);
+                return;
+            }
+            if (pick == 2)
+            {
+                bool planted = _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand);
+                uint32_t at = _below(state, 2);
+                if (planted)
+                {
+                    state->program->planted[static_cast<uint32_t>(trap_t::index_out_of_bounds)]++;
+                }
+                else
+                {
+                    _write(state, "if ");
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".length() > ");
+                    _write_unsigned(state, at);
+                    _write(state, " {\n");
+                    state->indent++;
+                    _write_indent(state);
+                }
+                _write_name(state, "v_", variable.number);
+                _write(state, "[");
+                if (planted)
+                {
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".length()");
+                }
+                else
+                {
+                    _write_unsigned(state, at);
+                }
+                _write(state, "]");
+                uint32_t form = _below(state, 3);
+                if (ir::same(element, ir::TYPE_INT32) && form == 2)
+                {
+                    _write(state, "++");
+                }
+                else if (ir::same(element, _STRING) && form != 0)
+                {
+                    _write(state, " += ");
+                    _string_literal(state);
+                }
+                else if (ir::same(element, ir::TYPE_INT32) && form == 1)
+                {
+                    _write(state, " += ");
+                    _element_expression(state, element);
+                }
+                else
+                {
+                    _write(state, " = ");
+                    _element_expression(state, element);
+                }
+                if (!planted)
+                {
+                    _write(state, "\n");
+                    state->indent--;
+                    _write_indent(state);
+                    _write(state, "}");
+                }
+                _count(state, construct_t::array_store);
+                return;
+            }
+            if (pick == 3)
+            {
+                _write_name(state, "v_", variable.number);
+                _write(state, " = ");
+                _array_expression(state, type);
+                return;
+            }
+            uint32_t label = _label(state);
+            uint32_t marked = state->scope.count;
+            bool positions = _below(state, 3) == 0;
+            _write(state, "for ");
+            if (positions)
+            {
+                _write_name(state, "v_", _declare(state, ir::TYPE_INT32, false));
+                _write(state, ", ");
+            }
+            _write_name(state, "v_", _declare(state, element, false));
+            _write(state, " in ");
+            _write_name(state, "v_", variable.number);
+            _write(state, " ");
+            _count(state, construct_t::array_loop);
+            _loop_body(state, depth, label, 0, 0);
+            state->scope.count = marked;
+        }
+
         static bool _expression(_state_t *state, type_t type, uint32_t depth)
         {
             if (_is_structure(type))
@@ -2605,6 +3281,11 @@ namespace pyco_script
             if (_strings_here(state) && depth > 0 && !_spent(state) && (ir::same(type, ir::TYPE_INT32) || ir::same(type, ir::TYPE_BOOL)) && _below(state, 10) == 0)
             {
                 return _string_value(state, type);
+            }
+            // An array's `int` or `bool`, one time in ten (005/06-1).
+            if (_arrays_here(state) && depth > 0 && !_spent(state) && (ir::same(type, ir::TYPE_INT32) || ir::same(type, ir::TYPE_BOOL)) && _below(state, 10) == 0)
+            {
+                return _array_value(state, type);
             }
             // A distinct value converted back to its base, one time in ten, or two of one compared for a `bool`, where
             // the root's distinct types may be written (02 R9). The whole is recorded as an expression of `type`, which
@@ -3692,11 +4373,17 @@ namespace pyco_script
             // A string's statement one time in twelve, where they may be written (005/05): a draw of its own, made only
             // then, so a program without the feature draws as before.
             bool strings = _strings_here(state) && _below(state, 12) == 0;
-            uint32_t pick = strings ? 0 : _below(state, 20);
+            // An array's likewise (005/06-1).
+            bool arrays = !strings && _arrays_here(state) && _below(state, 6) == 0;
+            uint32_t pick = strings || arrays ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
                 _string_statement(state, depth);
+            }
+            else if (arrays)
+            {
+                _array_statement(state, depth);
             }
             else if (pick < 5 || state->scope.count == 0)
             {
@@ -4533,6 +5220,7 @@ namespace pyco_script
             _write_type_definitions(state);
             // The structs first, so a payload may hold one.
             _write_structures(state);
+            _write_holder(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {

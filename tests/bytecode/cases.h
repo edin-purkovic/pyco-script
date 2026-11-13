@@ -61,6 +61,14 @@ struct hand_text_format_t
     pyco_script::core::format_specifier_t specifier;
 };
 
+// An array of a hand-built program's (plans/005-data 06 R1), added after its strings, before its struct constants.
+struct hand_array_t
+{
+    uint32_t element;
+    uint32_t length;
+    pyco_script::core::view_t<const uint8_t> bytes;
+};
+
 struct hand_memory_t
 {
     pyco_script::core::view_t<const hand_record_t> records;
@@ -68,6 +76,7 @@ struct hand_memory_t
     pyco_script::core::view_t<const pyco_script::core::string_view_t> strings; // the program's strings (005/05 R1)
     pyco_script::core::view_t<const hand_text_form_t> text_forms;               // its text forms and formats (R25, R27)
     pyco_script::core::view_t<const hand_text_format_t> text_formats;
+    pyco_script::core::view_t<const hand_array_t> arrays; // its arrays (005/06 R1)
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -88,11 +97,25 @@ extern const hand_function_t ENUM_FUNCTIONS[1];
 extern const hand_memory_t OPTIONAL_MEMORY;
 extern const hand_function_t OPTIONAL_FUNCTIONS[1];
 extern const hand_function_t SELF_SOME_FUNCTIONS[1]; // `some` made from its own value (AQ122), OPTIONAL_MEMORY's
+// An empty `?string` in a program array's element, a `[]?string`'s and a struct's (AQ164): copied into `main`'s two
+// result areas, its string words stay 0.
+extern const hand_memory_t ARRAY_STRING_MEMORY;
+extern const hand_function_t ARRAY_STRING_FUNCTIONS[1];
+// An empty `?string` constant copied into `main`'s result area (AQ152, AQ157): its string word stays 0.
+extern const hand_memory_t EMPTY_STRING_MEMORY;
+extern const hand_function_t EMPTY_STRING_FUNCTIONS[1];
 // The string program of programs.cpp (plans/005-data 05): a string's record and a struct holding one, two program
 // strings and two constants, and `main`, which runs each string row and a counted copy, constant and move, and returns
 // (12, 195, 233, 2, false, 0, 7); and `drain`, which copies its `&` string into its own slot and gives its length.
 extern const hand_memory_t STRING_MEMORY;
 extern const hand_function_t STRING_FUNCTIONS[2];
+// The array program of programs.cpp (plans/005-data 06 R1): arrays of int32, of strings, of arrays and of bools, an
+// empty one, constants holding them, a text form, and `main`, which runs every array row, writes an array's text and
+// returns (4, 2, 7, 7, 0, 2, false, 3, 18).
+extern const hand_memory_t ARRAY_MEMORY;
+extern const hand_function_t ARRAY_FUNCTIONS[1];
+// A shared array stored out of bounds (R16), of ARRAY_MEMORY: `main` traps with index_out_of_bounds.
+extern const hand_function_t ARRAY_BOUNDS_FUNCTIONS[1];
 // The text program of programs.cpp (plans/005-data 05 R25, R27): a struct holding a string, an enum with payloads, an
 // optional, a payload-less enum's form and a distinct type's, a format of each, and `main`, which appends each one's
 // text form to a string by `string_call` and returns whether it is the text TEXT_EXPECTED and its length.
@@ -148,6 +171,7 @@ void the_evaluator_refuses_malformed_code(pyco_script::test::context_t *context)
 void the_verifier_accepts_the_base(pyco_script::test::context_t *context);
 void each_rule_rejects_what_breaks_it_alone(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_the_verifier_ends_clean(pyco_script::test::context_t *context);
+void the_programs_arrays_are_made_at_verify(pyco_script::test::context_t *context);
 void the_verifiers_scratch_is_within_its_bound(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_the_frame(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_slots(pyco_script::test::context_t *context);

@@ -1,0 +1,65 @@
+# Dynamic arrays (plans/005-data 06 R7, R26): R7's kernels on the shipped VM, each over 1000 elements made at run time
+# and repeated n times: a sum by index and by `for`, an array pushed to 1000 from empty, and a sieve over `[]bool` of n
+# entries. R7's fifth, a walk by `for &mutable`, waits for element references (06-3). The C++ references are in
+# arrays.cpp.
+
+numbers :: function(count int) []int {
+    made := []int{}
+    for index in 0 ..< count {
+        made.push(index % 3)
+    }
+    return made
+}
+
+export sum_index :: function(n int) int {
+    values := numbers(1000)
+    total := 0
+    for _ in 0 ..< n {
+        for index in 0 ..< values.length() {
+            total += values[index]
+        }
+    }
+    return total
+}
+
+export sum_for :: function(n int) int {
+    values := numbers(1000)
+    total := 0
+    for _ in 0 ..< n {
+        for value in values {
+            total += value
+        }
+    }
+    return total
+}
+
+export pushed :: function(n int) int {
+    total := 0
+    for round in 0 ..< n {
+        values := []int{}
+        for index in 0 ..< 1000 {
+            values.push(index)
+        }
+        total += values.length() + values[round % 1000]
+    }
+    return total
+}
+
+export sieve :: function(n int) int {
+    composite := []bool{}
+    for _ in 0 ..< n {
+        composite.push(false)
+    }
+    count := 0
+    for candidate in 2 ..< n {
+        if !composite[candidate] {
+            count++
+            multiple := candidate + candidate
+            while multiple < n {
+                composite[multiple] = true
+                multiple += candidate
+            }
+        }
+    }
+    return count
+}

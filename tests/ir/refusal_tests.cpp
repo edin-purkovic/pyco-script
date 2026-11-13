@@ -203,6 +203,20 @@ static const char TEXT_PATHS[] = "point :: struct { x int, label string }\nshape
                                  "    total += if held?.contains(\"a\") ?? false then 1 else 0\n"
                                  "    return total + word.trim().length()\n}\n";
 
+// Every builder path of dynamic arrays (005/06-1), held as each half's are (06-arrays.md's Verification): literals of
+// scalars, strings, structs and arrays, a constant array and its element, `[]T{}`, an element read and stored, a
+// scalar's and a record's, compound and `++`, a string element appended, a slice of each kind, `length()`, `push` and
+// `pop` of a scalar and of a record, a by-value `for` with one name and with two over scalars and records, `==` and
+// `!=`, an array's text form and `split`.
+static const char ARRAY_PATHS[] = "point :: struct { x int, y int }\nPRIMES :: [2, 3, 5]\n\n"
+                                  "main :: function() int {\n    items := [1, 2, 3]\n    words := [\"a\", \"bc\"]\n    spots := [point { .x = 1 }, point{}]\n    grid := [[1], [2, 3]]\n"
+                                  "    empty := []int{}\n    items[0] = 4\n    items[1] += 2\n    items[2]++\n    words[1] += \"d\"\n    spots[1] = point { .y = 5 }\n"
+                                  "    spot := spots[0]\n    row := grid[1]\n    items.push(7)\n    spots.push(spot)\n    last := items.pop()\n    taken := spots.pop()\n"
+                                  "    total := items[1] + PRIMES[2] + spot.x + row[0] + last + taken.x + items[0 ..< 2].length() + items[1 ..= 2].length() + empty.length()\n"
+                                  "    for value in items {\n        total += value\n    }\n    for index, each in spots {\n        total += index + each.y\n    }\n"
+                                  "    for word in words {\n        total += word.length()\n    }\n    parts := \"a,b\".split(\",\")\n    text := \"{items} {words}\"\n"
+                                  "    same := if items == [4, 4, 4] && grid != [[1]] then 1 else 0\n    return total + parts.length() + text.length() + same\n}\n";
+
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
     PYCO_SCRIPT_CHECK(context, _sweep(context, TEXT_PATHS));
@@ -211,6 +225,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _sweep(context, RESULT_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, OPTIONAL_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, STRING_PATHS));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_PATHS));
     // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
     // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).
     bool clean = true;
@@ -319,6 +334,35 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             strcat(text, "    made := \"{word}{total:3}{check(1)}\"\n    assert(made.length() > 0, \"made {total}\")\n"
                          "    total += must(check(2), \"two {word}\") + (made.find(\"b\") ?? 0) + made.trim().length()\n    held := ?string{}\n    held = made\n"
                          "    total += (held?.find(\"b\") ?? 0) + (held?.trim()?.length() ?? 0)\n    return total\n}\n");
+            clean = _sweep(context, text);
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
+    // An array's index, element store and slice after `selections` choices of three blocks, so across them the push
+    // that grows the blocks lands in each one's temporaries and accesses; and a `push` and a by-value `for` after
+    // `arrays` array locals, each a slot and a constant's copy, so the slots' growth lands in the loop's snapshot and
+    // its element's slot (005/06-1).
+    for (uint32_t count = 0; count < 16 && clean; count++)
+    {
+        for (uint32_t kind = 0; kind < 2 && clean; kind++)
+        {
+            char text[4096] = "point :: struct { x int }\n\nmain :: function() int {\n    total := 1\n    items := [1, 2, 3]\n    spots := [point { .x = 2 }]\n";
+            for (uint32_t index = 0; index < count; index++)
+            {
+                char line[96] = {};
+                if (kind == 0)
+                {
+                    snprintf(line, sizeof(line), "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n");
+                }
+                else
+                {
+                    snprintf(line, sizeof(line), "    a%u := [%u]\n", index, index);
+                }
+                strcat(text, line);
+            }
+            strcat(text, kind == 0 ? "    at := 1\n    items[at] = items[0] + total\n    spots[0] = spots[0]\n    return items[at] + items[0 ..< at].length() + spots[0].x\n}\n"
+                                   : "    items.push(total)\n    spots.push(point { .x = total })\n    for value in items {\n        total += value\n    }\n"
+                                     "    for spot in spots {\n        total += spot.x\n    }\n    return total\n}\n");
             clean = _sweep(context, text);
         }
     }

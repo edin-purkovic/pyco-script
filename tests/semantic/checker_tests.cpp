@@ -508,6 +508,11 @@ static const _diagnosis_t FIXES[] = {
     {"X :: int64(1) + int32(2)", "label: `int64(1)` this is `int64`\nlabel: `int32(2)` this is `int`\n"},
     {"max :: 1", "note: it is a built-in name of the universe scope, which no declaration may reuse\n"},
     {"area :: function() {\n}\narea :: function() {\n}", "label: `area` declared here first\n"},
+    // 005/06-1: E0912's fix writes the empty array of the type the context expects; E0911's writes `length()` over
+    // another language's spelling, called or not.
+    {"main :: function() []int {\n    return []\n}", "machine: main :: function() []int {\n    return []int{}\n}\n"},
+    {"main :: function() int {\n    items := [1]\n    return items.len()\n}", "machine: main :: function() int {\n    items := [1]\n    return items.length()\n}\n"},
+    {"main :: function() int {\n    items := [1]\n    return items.length\n}", "machine: main :: function() int {\n    items := [1]\n    return items.length()\n}\n"},
 };
 
 void diagnostics_carry_their_fixes(test::context_t *context)
@@ -618,7 +623,9 @@ void untyped_floats_are_computed_in_each_type(test::context_t *context)
         // construct may hold one it skipped.
         {"UNUSED :: 1e40\nmain :: function() {\n}", "E0304 1 `1e40`\n", ""},
         {"USED :: 1e40\nmain :: function() float64 {\n    return USED\n}", "", ""},
-        {"UNUSED :: 1e40\nTEXT :: [UNUSED]", "", ""},
+        {"UNUSED :: 1e40\nTEXT :: [\"a\": UNUSED]", "", ""},
+        // An array literal gives an untyped constant its default type, `float`, where nothing else does (005/06).
+        {"WIDE :: 1e40\nTEXT :: [WIDE]", "E0304 2 `WIDE`\n", ""},
         // An interpolation gives an untyped constant its default type, `float`, which no use gives (005/05 R7).
         {"WIDE :: 1e40\nTEXT :: \"{WIDE}\"", "E0304 2 `WIDE`\n", ""},
     };
@@ -656,14 +663,14 @@ struct _unsupported_t
 static const _unsupported_t UNSUPPORTED[] = {
     {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
     {"shape :: interface { area :: function() int }", "interfaces", "shape :: interface { area :: function() int }"},
-    {"grid :: []int", "arrays", "[]int"},
+    {"grid :: [4]int", "arrays", "[4]int"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
-    {"X :: [1, 2]", "arrays", "[1, 2]"},
+    {"X :: [\"a\": 1]", "maps", "[\"a\": 1]"},
     {"area :: function(side vec3) {\n}", "vectors", "vec3"},
     {"area :: function(side [int: int]) {\n}", "maps", "[int: int]"},
-    {"area :: function(side []int) {\n}", "arrays", "[]int"},
+    {"area :: function(side [4]int) {\n}", "arrays", "[4]int"},
     {"area :: function(side span[int]) {\n}", "spans", "span[int]"},
     {"area :: function(each function(int) int) {\n}", "function_values", "function(int) int"},
     {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},
@@ -676,6 +683,13 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"LIMIT :: 3\nX :: LIMIT[0]", "arrays", "[0]"},
     {"LIMIT :: 3\nX :: LIMIT[0 ..< 1]", "arrays", "[0 ..< 1]"},
     {"point :: struct { x int = 5[1 ..= 2] }", "arrays", "[1 ..= 2]"},
+    // A type that holds an array of itself (06 R25, AQ170), directly or through another record, a struct's or an
+    // enum's, at its first field in program order on the cycle.
+    {"node :: struct { value int, children []node }", "recursive_arrays", "[]node"},
+    {"a :: struct { items []b }\nb :: struct { x int, back a }", "recursive_arrays", "[]b"},
+    {"b :: struct { x int, back a }\na :: struct { items []b }", "recursive_arrays", "a"},
+    {"tree :: enum { leaf, branch(children []tree) }", "recursive_arrays", "[]tree"},
+    {"tree :: enum { leaf, branch(children ?[]tree) }\nholder :: struct { t tree }", "recursive_arrays", "?[]tree"},
 };
 
 void unsupported_names_the_first_feature_met(test::context_t *context)
@@ -714,10 +728,10 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets the interface before any constant's expression is checked, but the array stands first.
-        {"X :: [1]\nshape :: interface { area :: function() int }", "arrays", ""},
+        // Collection meets the interface before any constant's expression is checked, but the map stands first.
+        {"X :: [\"a\": 1]\nshape :: interface { area :: function() int }", "maps", ""},
         {"shape :: interface { area :: function() int }\nmax_health :: 100", "interfaces", "E0206 2 `max_health`\n"},
-        {"X :: [1]\nY :: X + 1\nZ :: int8(100) * int8(2)", "arrays", "E0308 3 `int8(100) * int8(2)`\n"},
+        {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)", "maps", "E0308 3 `int8(100) * int8(2)`\n"},
         // A use of an unsupported definition is quiet.
         {"shape :: interface { area :: function() int }\narea :: function(at shape) {\n}\nORIGIN :: shape.area", "interfaces", ""},
         // A definition's name is checked by what it defines, supported or not.
@@ -725,7 +739,7 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         // `NAME :: type` is an alias (02), named as a type is. Aliases of aliases and their cycles, which stage 02-2
         // builds, are type_definition_tests.cpp's.
         {"shape :: interface { area :: function() int }\nORIGIN :: shape", "interfaces", "E0207 2 `ORIGIN`\n"},
-        {"X :: [1] + [2]", "arrays", ""},
+        {"X :: [\"a\": 1] + [\"b\": 2]", "maps", ""},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ORDERS); index++)

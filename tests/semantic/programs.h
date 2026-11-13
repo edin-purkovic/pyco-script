@@ -60,7 +60,8 @@ void destroy_program(compiled_program_t *compiled);
 bool same_text(pyco_script::core::string_view_t text, const char *expected);
 // Each diagnostic as `E1711 first.pyco:1 \`second\``, in the final order, with its labels and notes below it.
 bool program_listing(const compiled_program_t *compiled, pyco_script::core::string_builder_t *out);
-// Whether the listing is `expected`, printed when it is not.
+// Whether the listing is `expected`, printed when it is not, and what the model holds in error accounted for (V3,
+// accounting.h).
 bool lists_as(pyco_script::test::context_t *context, const compiled_program_t *compiled, const char *expected, const char *name);
 // The program's modules as `main: main.pyco | gfx: gfx/mesh.pyco gfx/scale.pyco`.
 bool modules_are(pyco_script::test::context_t *context, const compiled_program_t *compiled, const char *expected);

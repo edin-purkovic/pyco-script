@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+# tools/verification/gate.py: pyco-script's one gate for its heavy runs (AQ159). Every heavy run of ours, a driver's
+# (verify.sh, presets.sh, the table's workers, long_fuzzes.py, coverage_long_runs.sh) and a development build or suite
+# (gated.sh), takes a claim here before it starts and gives it back when it ends, so the drivers and development work
+# are counted in one place and their sum never passes pyco-script's two (CLAUDE.md, the machine section's last bullet;
+# 2026-11-10: a long fuzz at limit:2 beside 06-1's builds and suites, which no count saw, made three).
+# - **The room:** every heavy process of ours, by path under ROOTS: a test binary (`.../pyco-script-<name>-tests`), a
+#   `cmake --build` naming one of our directories, and a compile of our sources (`c++ ... <our path>`). Each belongs to
+#   its nearest ancestor that holds a claim, or to no one (lldb and debugserver start the program as their child). A
+#   holder counts the greater of its claims and its heavy processes, and the processes of no one count as they are, so
+#   a driver that runs more than it claimed is counted at what it runs (AQ160: a holder's one claim had hidden every
+#   process under it). A compile under a counted build is the build's; the other compiles of one owner count one,
+#   however many; a test binary under another of the same owner, as a suite starts itself for a case, is that one's
+#   (AQ165: a table worker's suite and its child counted two under one claim). A claim whose holder is gone (its pid
+#   dead, or reused: the start time differs) is dropped.
+# - **The pressure:** a claim is made only at memory pressure level 1, with swap not grown since a reading at least a
+#   minute old (CLAUDE.md, the second amendment of 2026-11-03). Every acquire records its reading, so a start soon after
+#   another waits for no new minute.
+# - **One reading, then the claim:** the room, the level and the swap are read in the one locked section that writes the
+#   claim, so no other start can fall between the reading and the launch (AQ159: long_fuzzes.py read its room, then
+#   slept a minute for the swap, then launched, and twice made three).
+# - **A group's own limit:** a claim names its group and the group's limit, `limit:1` for a long fuzz beside development
+#   work, so the fuzz takes one slot and leaves the other.
+# - **The pause file** `<gate>/pause`: while it is there no claim is made, so every tool stops at its next boundary (a
+#   row, a fuzz process, a preset, a development step) and nothing running is stopped (AQ109; never SIGSTOP).
+# The gate's directory is PYCO_SCRIPT_GATE, else DIRECTORY below; PYCO_SCRIPT_GATE_TOTAL and PYCO_SCRIPT_GATE_ROOTS
+# (colon-separated, in ROOTS' place, so a run of ours elsewhere changes no count it expects) are for the self-test.
+# Usage: python3 -I tools/verification/gate.py acquire <what> <group> <limit> <holder pid> [<log>]: waits, each wait
+#   said to the log (or stderr), then prints the claim's path; `release <claim>`; `used`: the count and what makes it;
+#   `pause`, `unpause`; `self-test`: plants test binaries, builds, compiles and development runs, held and not, and
+#   prints `gate self-test: passed` and exits 0, or names each failure and exits 1.
+import fcntl, json, os, re, signal, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DIRECTORY = "/private/tmp/claude-501/pyco-script-gate"
+# The repository, the scratchpads of the sessions working in it (both share this prefix), and the tree this file is in
+# (a frozen copy's).
+ROOTS = ["/path/to/pyco-script/",
+         "/private/tmp/claude-501/-path-to-pyco-script/",
+         os.path.realpath(os.path.join(HERE, "..", "..")) + "/"]
+TEST = re.compile(r"/pyco-script-[a-z-]+-tests(-switch)?$")
+COMPILERS = {"c++", "cc", "clang", "clang++", "ld", "ar", "ranlib", "libtool"}
+
+def _gate():
+    return os.environ.get("PYCO_SCRIPT_GATE", DIRECTORY)
+
+def _total():
+    return int(os.environ.get("PYCO_SCRIPT_GATE_TOTAL", "2"))
+
+def _roots():
+    given = [root.rstrip("/") + "/" for root in os.environ.get("PYCO_SCRIPT_GATE_ROOTS", "").split(":") if root]
+    # A path given as /tmp/... is /private/tmp/... on macOS; both spellings are ours.
+    roots = given or ROOTS
+    return roots + [root[len("/private"):] for root in roots if root.startswith("/private/")]
+
+def _ours(token, roots):
+    return any(root in token for root in roots)
+
+# Every process's pid, parent and arguments, split on spaces (none of our paths holds one).
+def _processes():
+    listed = subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True).stdout.split("\n")
+    table = {}
+    for line in listed:
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+            table[int(parts[0])] = (int(parts[1]), parts[2:])
+    return table
+
+def _kind(arguments, roots):
+    program = arguments[0]
+    name = os.path.basename(program)
+    if TEST.search(program) and _ours(program, roots):
+        return "test"
+    if name == "cmake" and "--build" in arguments and any(_ours(argument, roots) for argument in arguments[1:]):
+        return "build"
+    if name in COMPILERS and any(_ours(argument, roots) for argument in arguments[1:]):
+        return "compile"
+    return None
+
+def _ancestors(pid, table):
+    seen = []
+    while pid in table and pid not in seen and pid > 1:
+        seen.append(pid)
+        pid = table[pid][0]
+    return seen
+
+def _started(pid):
+    return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+
+def _claims():
+    folder = os.path.join(_gate(), "claims")
+    os.makedirs(folder, exist_ok=True)
+    found = []
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        try:
+            claim = json.load(open(path))
+        except (OSError, ValueError):
+            continue
+        claim["path"] = path
+        found.append(claim)
+    return found
+
+# The live claims, the stale ones removed (under the lock).
+def _live():
+    live = []
+    for claim in _claims():
+        if _started(claim["holder"]) == claim["started"]:
+            live.append(claim)
+        else:
+            try:
+                os.remove(claim["path"])
+            except FileNotFoundError:
+                pass
+    return live
+
+# The heavy runs in use: (count, the words saying what makes it).
+def count(live):
+    roots = _roots()
+    table = _processes()
+    claims_of = {}
+    for claim in live:
+        claims_of.setdefault(claim["holder"], []).append(claim)
+    # Each heavy process to its owner: its nearest ancestor holding a claim, or None.
+    found = {}
+    for pid, (_, arguments) in table.items():
+        kind = _kind(arguments, roots)
+        if kind is None:
+            continue
+        lineage = _ancestors(pid, table)
+        owner = next((ancestor for ancestor in lineage[1:] if ancestor in claims_of), None)
+        found[pid] = (kind, owner, lineage)
+    total = 0
+    said = []
+    for owner in list(claims_of) + [None]:
+        mine = {pid: kind for pid, (kind, held_by, _) in found.items() if held_by == owner}
+        builds = [pid for pid, kind in mine.items() if kind == "build"]
+        # A test binary under another of the same owner, as a suite starts itself for a case, is that one's (AQ165).
+        all_tests = {pid for pid, kind in mine.items() if kind == "test"}
+        tests = [pid for pid in all_tests if not all_tests & set(found[pid][2][1:])]
+        compiles = [pid for pid, kind in mine.items() if kind == "compile" and not set(builds) & set(found[pid][2])]
+        heavy = len(tests) + len(builds) + (1 if compiles else 0)
+        if owner is None:
+            total += heavy
+            said += [f"unclaimed test {table[pid][1][0]}" for pid in tests] + [f"unclaimed build {' '.join(table[pid][1][:4])}" for pid in builds]
+            said += [f"unclaimed compiles ({len(compiles)} processes)"] if compiles else []
+            continue
+        claimed = claims_of[owner]
+        total += max(len(claimed), heavy)
+        said += [f"claim {claim['group']}: {claim['what']}" for claim in claimed]
+        if heavy > len(claimed):
+            said.append(f"{heavy} heavy processes under holder {owner}'s {len(claimed)} claim(s)")
+    return total, said
+
+class _locked:
+    def __enter__(self):
+        os.makedirs(_gate(), exist_ok=True)
+        self.file = open(os.path.join(_gate(), "lock"), "w")
+        fcntl.flock(self.file, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_):
+        fcntl.flock(self.file, fcntl.LOCK_UN)
+        self.file.close()
+
+def pressure():
+    level = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
+    used = re.search(r"used = ([0-9.]+)M", subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout)
+    return level, float(used.group(1)) if used else 0.0
+
+# The readings kept, the newest last: (time, level, swap). The newest a minute to fifteen minutes old is compared.
+def _readings():
+    path = os.path.join(_gate(), "readings.txt")
+    kept = []
+    for line in open(path).read().split("\n") if os.path.exists(path) else []:
+        parts = line.split()
+        if len(parts) == 3:
+            kept.append((float(parts[0]), parts[1], float(parts[2])))
+    return kept
+
+def _record(readings, reading):
+    kept = (readings + [reading])[-200:]
+    path = os.path.join(_gate(), "readings.txt")
+    with open(path + ".new", "w") as out:
+        out.write("".join(f"{when:.0f} {level} {swap:.2f}\n" for when, level, swap in kept))
+    os.replace(path + ".new", path)
+
+def paused():
+    return os.path.exists(os.path.join(_gate(), "pause"))
+
+def _say_to(log):
+    def say(line):
+        text = time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n"
+        if log:
+            with open(log, "a") as out:
+                out.write(text)
+        else:
+            sys.stderr.write(text)
+    return say
+
+# Waits until `what`, of `group`, fits beside every heavy run of ours and the machine allows it, then claims its slot
+# for `holder` (a pid among the run's ancestors, alive while it runs) and returns the claim's path; or returns None once
+# `stop()` is true (a table worker whose rows are all taken). Each kind of wait is said when it begins and every five
+# minutes; the claim is said with what it was made beside.
+def acquire(what, group, limit, holder, say, stop=None, read=pressure, sleep=time.sleep, clock=time.time):
+    told = ("", 0.0)
+    started = _started(holder)
+    if not started:
+        raise SystemExit(f"gate: the holder {holder} is not running")
+    while True:
+        if stop is not None and stop():
+            return None
+        with _locked():
+            live = _live()
+            used, said = count(live)
+            in_group = sum(1 for claim in live if claim["group"] == group)
+            level, swap = read()
+            now = clock()
+            readings = _readings()
+            _record(readings, (now, level, swap))
+            earlier = [reading for reading in readings if 60 <= now - reading[0] <= 900]
+            if paused():
+                reason = "the pause file is there"
+            elif used + 1 > _total():
+                reason = f"{used} of pyco-script's {_total()} heavy runs in use: {'; '.join(said)}"
+            elif in_group + 1 > limit:
+                reason = f"{in_group} of {group}'s {limit} in use"
+            elif level != "1":
+                reason = f"memory pressure level {level}"
+            elif not earlier:
+                reason = "no swap reading a minute old yet"
+            elif swap > earlier[-1][2]:
+                reason = f"swap grew, {earlier[-1][2]:.0f} then {swap:.0f} MB"
+            else:
+                folder = os.path.join(_gate(), "claims")
+                path = os.path.join(folder, f"{group}-{holder}-{int(now * 1000)}.json")
+                with open(path + ".new", "w") as out:
+                    json.dump({"what": what, "group": group, "holder": holder, "started": started, "made": now}, out)
+                os.replace(path + ".new", path)
+                say(f"gate: {what} claims its slot beside {used} of {_total()} ({'; '.join(said) or 'nothing'}); pressure level 1, swap {swap:.0f} MB")
+                return path
+        kind = reason.split(",")[0].split(":")[0]
+        if kind != told[0] or now - told[1] >= 300:
+            say(f"gate: {what} waits: {reason}")
+            told = (kind, now)
+        sleep(10)
+
+def release(path):
+    with _locked():
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+def held(group):
+    with _locked():
+        return sum(1 for claim in _live() if claim["group"] == group)
+
+def used():
+    with _locked():
+        return count(_live())
+
+# ---- the self-test ------------------------------------------------------------------------------------------------
+
+def self_test():
+    failures = []
+    work = tempfile.mkdtemp(prefix="gate_self_test_")
+    os.environ["PYCO_SCRIPT_GATE"] = os.path.join(work, "gate")
+    os.environ["PYCO_SCRIPT_GATE_ROOTS"] = os.path.join(work, "ours")
+    os.environ["PYCO_SCRIPT_GATE_TOTAL"] = "2"
+    ours = os.path.join(work, "ours")
+    os.makedirs(ours)
+    # One sleeper, any arguments, run under the names of the heavy kinds: a test binary of ours, one of another tree's,
+    # a build naming our build directory, a compile of our source. Given `--then <program> <arguments...>`, it starts
+    # that as its child first, as a build starts its compiles.
+    source = os.path.join(work, "sleeper.c")
+    open(source, "w").write("#include <string.h>\n#include <unistd.h>\nint main(int count, char **arguments) {\n"
+                            "    for (int k = 1; k + 1 < count; k++) {\n"
+                            "        if (strcmp(arguments[k], \"--then\") == 0 && fork() == 0) {\n"
+                            "            execv(arguments[k + 1], arguments + k + 1);\n"
+                            "            _exit(1);\n"
+                            "        }\n"
+                            "    }\n"
+                            "    sleep(60);\n"
+                            "    return 0;\n"
+                            "}\n")
+    sleeper = os.path.join(work, "sleeper")
+    if subprocess.run(["cc", "-o", sleeper, source], capture_output=True).returncode != 0:
+        print("gate self-test: FAILED: the sleeper did not build")
+        return 1
+    def named(directory, name):
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, name)
+        subprocess.run(["cp", sleeper, path], check=True)
+        return path
+    test = named(os.path.join(ours, "build", "bin"), "pyco-script-spec-tests")
+    other = named(os.path.join(work, "theirs", "bin"), "pyco-script-spec-tests")
+    cmake = named(os.path.join(work, "tools"), "cmake")
+    compiler = named(os.path.join(work, "tools"), "cc")
+    started = []
+    def start(arguments, **options):
+        process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, **options)
+        started.append(process)
+        time.sleep(0.3)
+        return process
+    # Each planted process leads a group of its own, ended whole; a program under lldb, which debugserver starts in a
+    # session of its own, is ended by its path.
+    def stop(process):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        process.wait()
+    # Every process of a planted binary ended by its path, waited for until none is listed.
+    def gone(path):
+        deadline = time.time() + 10
+        while time.time() < deadline and subprocess.run(["pgrep", "-f", f"^{path}( |$)"], capture_output=True).returncode == 0:
+            subprocess.run(["pkill", "-9", "-f", f"^{path}( |$)"])
+            time.sleep(0.2)
+    def expect(number, why):
+        got, said = used()
+        if got != number:
+            failures.append(f"{why}: {number} in use, not {got} ({'; '.join(said)})")
+    level = ["1"]
+    swap = [100.0]
+    clock = [10000.0]
+    def read():
+        return level[0], swap[0]
+    def advance(seconds):
+        clock[0] += seconds
+    said = []
+    def quick(what, group, limit, holder, stop=None, rounds=3):
+        # An acquire that gives up after `rounds` sleeps of 10 s, each a minute of the clock: None when it waited.
+        slept = [0]
+        def sleeping(_):
+            slept[0] += 1
+            advance(60)
+        def given_up():
+            return slept[0] >= rounds or (stop is not None and stop())
+        return acquire(what, group, limit, holder, said.append, stop=given_up, read=read, sleep=sleeping, clock=lambda: clock[0])
+    try:
+        expect(0, "nothing running")
+        planted = start([test, "--seed=1"])
+        expect(1, "a test binary of ours")
+        foreign = start([other])
+        expect(1, "another tree's test binary is not ours")
+        stop(foreign)
+        build = start([cmake, "--build", os.path.join(ours, "build"), "-j", "4"])
+        expect(2, "a test binary and a build of ours")
+        # A compile under the build is the build's; one alone counts one, however many.
+        under = start(["/bin/sh", "-c", f"{compiler} -c {ours}/a.cpp & {compiler} -c {ours}/b.cpp & wait"])
+        expect(3, "a compile alone counts one beside the test and the build")
+        stop(under)
+        expect(2, "the compiles ended")
+        stop(build)
+        expect(1, "the build ended")
+        # A compile under a counted build is the build's: the build counts one, not two.
+        nested = start([cmake, "--build", os.path.join(ours, "build"), "--then", compiler, "-c", os.path.join(ours, "c.cpp")])
+        expect(2, "a build with a compile under it, beside the test")
+        stop(nested)
+        # AQ165: a test binary started by a test binary, as a suite starts itself for a case, is its parent's: one.
+        parent = start([test, "--then", test, "--seed=3"])
+        expect(2, "a test binary with a test binary under it counts one, beside the first test")
+        stop(parent)
+        stop(planted)
+        expect(0, "everything ended")
+        # The first claim waits for a reading a minute old, then is made.
+        holder = start(["/bin/sh", "-c", "sleep 60"])
+        first = quick("a development build", "dev", 1, holder.pid)
+        if first is None:
+            failures.append(f"a claim with room and a flat swap must be made within a minute's readings: {said[-3:]}")
+        expect(1, "one claim")
+        # Its holder's test binary under lldb, as the tools run them: held by the claim, so still one.
+        lldb = start(["/bin/sh", "-c", f"perl -e 'alarm 50; exec @ARGV' lldb --batch -o 'process launch -X false' -k quit -- {test} < /dev/null > /dev/null 2>&1"])
+        deadline = time.time() + 20
+        while time.time() < deadline and subprocess.run(["pgrep", "-f", f"^{test}$"], capture_output=True).returncode != 0:
+            time.sleep(0.5)
+        if subprocess.run(["pgrep", "-f", f"^{test}$"], capture_output=True).returncode != 0:
+            failures.append("the test binary under lldb did not start within 20 s")
+        if first is not None:
+            os.remove(first)
+        # The holder of the lldb run is the shell above: claim it for that shell, made with the clock as it is.
+        quick("a suite under lldb", "dev", 2, lldb.pid)
+        expect(1, "a claimed test binary under lldb and debugserver counts once")
+        # AQ160: a holder running more than it claimed counts what it runs: two test binaries under one claim's holder.
+        # The claim is made first, while its holder sleeps; then the holder starts both.
+        two = start(["/bin/sh", "-c", f"sleep 3; {test} --seed=5 & {test} --seed=6 & wait"])
+        one = quick("one claim for two suites", "dev", 2, two.pid)
+        if one is None:
+            failures.append(f"the claim for two suites must be made beside the lldb suite's: {said[-2:]}")
+        time.sleep(4)
+        expect(3, "two test binaries under a holder with one claim count two, beside the lldb suite's one")
+        if one is not None:
+            os.remove(one)
+        stop(two)
+        # A second claim fits the total; a third does not, and waits; the group's own limit holds below the total.
+        second = quick("a long fuzz process", "long-fuzz", 1, holder.pid)
+        if second is None:
+            failures.append("a second claim must fit within two")
+        expect(2, "two claims")
+        if quick("a third", "dev", 2, holder.pid) is not None:
+            failures.append("a third claim must not fit within two")
+        if second is not None:
+            os.remove(second)
+        if quick("a second long fuzz process", "long-fuzz", 1, holder.pid) is None:
+            failures.append("a long-fuzz claim must fit at limit 1 when none is held")
+        if quick("a third long fuzz process", "long-fuzz", 1, holder.pid) is not None:
+            failures.append("a group at its own limit must wait though the total has room")
+        stop(lldb)
+        gone(test)
+        # A dead holder's claims are dropped.
+        stop(holder)
+        expect(0, "a dead holder's claims are dropped")
+        # The room is read in the locked section that writes the claim, not before a wait: two test binaries started
+        # after an acquire began, while it waited for its minute's reading, hold the claim back.
+        holder = start(["/bin/sh", "-c", "sleep 60"])
+        planted_late = []
+        def plant_after_the_first_reading():
+            if len(said) and not planted_late:
+                planted_late.append(start([test, "--seed=2"]))
+                planted_late.append(start([test, "--seed=3"]))
+            return False
+        said.clear()
+        _record([], (clock[0] - 30, "1", swap[0]))
+        if quick("a claim with two starts during its wait", "dev", 2, holder.pid, stop=plant_after_the_first_reading, rounds=4) is not None:
+            failures.append("a claim must not be made when two unclaimed test binaries started during its wait")
+        gone(test)
+        # Pressure above 1 and swap grown each hold a claim back; the pause file holds it back too.
+        level[0] = "2"
+        if quick("a claim at level 2", "dev", 2, holder.pid) is not None:
+            failures.append("a claim must not be made at pressure level 2")
+        level[0] = "1"
+        advance(120)
+        swap[0] = 900.0
+        if quick("a claim with swap grown", "dev", 2, holder.pid, rounds=1) is not None:
+            failures.append("a claim must not be made while swap grew since the reading a minute old")
+        open(os.path.join(_gate(), "pause"), "w").close()
+        if quick("a claim while paused", "dev", 2, holder.pid) is not None:
+            failures.append("a claim must not be made while the pause file is there")
+        os.remove(os.path.join(_gate(), "pause"))
+        made = quick("a claim after the pause", "dev", 2, holder.pid)
+        if made is None:
+            failures.append(f"a claim must be made once the pause ends and the swap is flat: {said[-3:]}")
+        # gated.sh: a development run holds its claim while it runs and gives it back at its end.
+        if made is not None:
+            os.remove(made)
+        log = os.path.join(work, "dev.log")
+        env = dict(os.environ)
+        clock[0] = time.time()
+        _record(_readings(), (time.time() - 120, "1", 1e9))
+        gated = start(["bash", os.path.join(HERE, "gated.sh"), log, "a planted development suite", "dev", "1", test, "--seed=4"], env=env)
+        deadline = time.time() + 30
+        while time.time() < deadline and held("dev") == 0:
+            time.sleep(0.5)
+        expect(1, "a development run through gated.sh, its test binary held by its claim")
+        gone(test)
+        try:
+            gated.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            failures.append("gated.sh must end within 30 s of its command")
+            stop(gated)
+        expect(0, "gated.sh gives its claim back at its end")
+        text = open(log).read() if os.path.exists(log) else ""
+        if "begins: a planted development suite" not in text or "ends: a planted development suite" not in text:
+            failures.append(f"gated.sh must log its run's start and end: {text[-300:]}")
+        stop(holder)
+    except Exception as error:
+        failures.append(f"the self-test failed in itself: {type(error).__name__}: {error}")
+    finally:
+        for process in started:
+            stop(process)
+        for name in (test, compiler, cmake, other):
+            gone(name)
+        subprocess.run(["rm", "-rf", work])
+    for failure in failures:
+        print(f"gate self-test: FAILED: {failure}")
+    print("gate self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
+    return 1 if failures else 0
+
+def main(arguments):
+    if arguments == ["self-test"]:
+        return self_test()
+    if len(arguments) in (5, 6) and arguments[0] == "acquire":
+        path = acquire(arguments[1], arguments[2], int(arguments[3]), int(arguments[4]), _say_to(arguments[5] if len(arguments) == 6 else None))
+        print(path)
+        return 0
+    if len(arguments) == 2 and arguments[0] == "release":
+        release(arguments[1])
+        return 0
+    if arguments == ["used"]:
+        number, said = used()
+        print(f"{number}: {'; '.join(said) or 'nothing'}")
+        return 0
+    if len(arguments) == 2 and arguments[0] == "held":
+        print(held(arguments[1]))
+        return 0
+    if arguments == ["pause"]:
+        os.makedirs(_gate(), exist_ok=True)
+        open(os.path.join(_gate(), "pause"), "w").close()
+        return 0
+    if arguments == ["unpause"]:
+        try:
+            os.remove(os.path.join(_gate(), "pause"))
+        except FileNotFoundError:
+            pass
+        return 0
+    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | held <group> | pause | unpause | self-test\n")
+    return 2
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

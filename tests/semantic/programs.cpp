@@ -3,6 +3,8 @@
 
 #include "programs.h"
 
+#include "accounting.h"
+
 #include <stdio.h>
 
 using namespace pyco_script;
@@ -162,8 +164,15 @@ bool lists_as(test::context_t *context, const compiled_program_t *compiled, cons
     {
         printf("the diagnostics of `%s` are:\n%.*s", name, static_cast<int>(out.bytes.count), out.bytes.data);
     }
+    // V3: a program that compiled with no error reported holds none (AQ166: a struct's array field, erroneous with
+    // nothing reported, passed this suite's listing).
+    bool accounted = !compiled->checked || errors_accounted_for(&compiled->model);
+    if (!accounted)
+    {
+        printf("`%s` ends `compiled` with no error reported, and its model holds the error type or an erroneous symbol: an error went unreported (V3)\n", name);
+    }
     core::destroy(&out);
-    return same;
+    return same && accounted;
 }
 
 // The program's modules as `main: main.pyco | gfx: gfx/mesh.pyco gfx/scale.pyco`.

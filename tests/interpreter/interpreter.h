@@ -36,7 +36,8 @@ namespace pyco_script
             source::range_t range;        // the trapping instruction's, or the entry's name for a trap at the entry
             uint32_t function;            // the function the trap is in
             core::array_t<uint64_t> results;
-            core::array_t<uint8_t> text;
+            core::array_t<uint8_t> text;      // a string result's bytes, its leaf their first offset above their length
+            core::array_t<uint64_t> elements; // an array result's elements' leaves, its leaf likewise (005/06)
             core::array_t<ir::type_t> types;
             uint64_t steps;
             uint32_t deepest;

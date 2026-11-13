@@ -9,8 +9,9 @@
 # alone before it counts; the table's catches are judged by their marks). When they end, their slot goes to the
 # table's held worker (`join_1`), only if pass 1's rows left would take worker 0 longer than a base build, or for the
 # columns once pass 1 has ended (AQ148: a join at the checks' end ran three of our heavy runs beside the presets, and
-# its worker's base build ended as pass 1 did). Every start logs the slots in use and our processes' footprint. Every
-# worker given a slot counts as one, held or not. It ends with the results; a table with a row unapplied, unbuilt or
+# its worker's base build ended as pass 1 did). Every heavy run takes its slot through pyco-script's gate (gate.py,
+# AQ159): the presets each preset, the table each worker, so the count beside every run of ours, development work's
+# included, is the gate's; every start logs it and our processes' footprint. It ends with the results; a table with a row unapplied, unbuilt or
 # unrun, or a base failing, or a preset failing, is said. The long fuzzes are not run here: they run on the committed
 # bytes, after the commit, by long_fuzzes.py.
 # Usage: bash tools/verification/verify.sh <scratch directory> <title> [table option...]
@@ -18,31 +19,10 @@
 #   With no table option, the checks alone: an ordinary snapshot's verification.
 # The scratch directory holds verify.log, the table's trees, builds and log (table/), the presets' logs
 # (presets/checks/ and presets/rest/), and the watchdog's list of logs in flight (runs_in_flight.txt).
-# pyco-script's heavy runs in use (AQ88): the table's running workers while its log has not ended (AQ96), and each of
-# the logs named (our other heavy runs) not yet at RUN ENDED. Arguments: the table's log, its workers, then the other
-# logs.
-slots_in_use() {
-    local table=$1 workers=$2 used=0 log count
-    shift 2
-    # The table's own count while it runs, `slots.txt` beside its log (AQ96: its workers as running, a held one once it
-    # joins, one in pass 2); its workers as given until it writes one.
-    # AQ148 (a): every worker given a slot counts, held or not: worker 0 and each `join_<k>` made, since the table
-    # writes its count every 10 s and a worker joins only after a minute's readings, so a start just after a join
-    # file would otherwise read a count without it.
-    if ! tail -1 "$table" 2>/dev/null | grep -qE 'RUN ENDED$'; then
-        count=$(cat "$(dirname "$table")/slots.txt" 2>/dev/null)
-        [[ "$count" =~ ^[0-9]+$ ]] || count=$workers
-        local given=1 k
-        for ((k = 1; k < workers; k++)); do
-            [ -e "$(dirname "$table")/join_$k" ] && given=$((given + 1))
-        done
-        [ $given -gt $count ] && count=$given
-        used=$((used + count))
-    fi
-    for log in "$@"; do
-        tail -1 "$log" 2>/dev/null | grep -qE 'RUN ENDED$' || used=$((used + 1))
-    done
-    echo $used
+# pyco-script's heavy runs in use, by its one gate (gate.py, AQ159), which every driver, the table's workers and
+# development work take their slots through: its count and what makes it.
+in_use() {
+    python3 -I "$TOOLS/gate.py" used
 }
 # Whether the checks' log shows both presets' ctest passed and the run ended: `yes` or `no`.
 # The checks passed: both presets' ctest in full, no suite's verdict under lldb FAILED (lldb_verdict.sh, AQ118: a crash
@@ -90,32 +70,11 @@ ours_footprint() {
     done
     echo "$((total / 1024)) MB"
 }
-# `verify.sh self-test`: slots_in_use on logs and counts made for it, and checks_passed on checks' logs made for it;
-# prints `verify self-test: passed` or what failed.
+# `verify.sh self-test`: checks_passed on checks' logs made for it, and second_worker on tables' logs made for it (the
+# gate's count is gate.py's self-test); prints `verify self-test: passed` or what failed.
 if [ "${1:-}" = self-test ]; then
     D=$(mktemp -d)
-    printf 'x\n' > $D/running; printf 'x\nRUN ENDED\n' > $D/ended
     failed=0
-    check() { [ "$(slots_in_use "$@" | tail -1)" = "${EXPECTED}" ] || { echo "verify self-test: FAILED: slots_in_use $* gave $(slots_in_use "$@"), not ${EXPECTED}"; failed=1; }; }
-    EXPECTED=2 check $D/running 1 $D/running
-    EXPECTED=1 check $D/ended 1 $D/running
-    EXPECTED=1 check $D/running 1 $D/ended
-    EXPECTED=0 check $D/ended 1 $D/ended
-    EXPECTED=3 check $D/running 3
-    EXPECTED=1 check $D/missing 1
-    # AQ96: workers:3 held:1 with no join file, as the table writes it, is 1; the count is the table's, not the option's.
-    mkdir $D/table; printf 'x\n' > $D/table/reversions.log; printf '1\n' > $D/table/slots.txt
-    EXPECTED=1 check $D/table/reversions.log 3
-    EXPECTED=2 check $D/table/reversions.log 3 $D/running
-    # AQ148 (a): join_1 made counts worker 1 at once, whatever the table last wrote, so the presets beside it make
-    # three and must not start (2c and 2d ran three of our heavy runs for eight minutes on that race).
-    touch $D/table/join_1
-    EXPECTED=2 check $D/table/reversions.log 3
-    EXPECTED=3 check $D/table/reversions.log 3 $D/running
-    [ "$(slots_in_use $D/table/reversions.log 3 $D/running)" -ge 2 ] || { echo "verify self-test: FAILED: a start beside a held worker with its join file must find no free slot"; failed=1; }
-    rm $D/table/join_1
-    printf 'x\nRUN ENDED\n' > $D/table/reversions.log
-    EXPECTED=0 check $D/table/reversions.log 3
     # The checks' hand-off: both ctest lines and the end pass; one ctest line, or no end, does not.
     pass='2026-11-05 03:28:00   ctest: 100% tests passed, 0 tests failed out of 50'
     printf '%s\n%s\n2026-11-05 03:35:20 RUN ENDED\n' "$pass" "${pass/50/52}" > $D/checks
@@ -187,7 +146,7 @@ if [ $with_table = yes ]; then
 else
     echo $P1 > $FLIGHT
 fi
-say "the checks: the debug preset from empty, then sanitize, every suite and ctest (presets/checks/presets.log); $([ $with_table = yes ] && echo "2 of pyco-script's slots in use with the table's worker 0" || echo "1 of pyco-script's slots in use"); our footprint $(ours_footprint)"
+say "the checks: the debug preset from empty, then sanitize, every suite and ctest (presets/checks/presets.log), through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
 PRESETS="debug sanitize" bash $TOOLS/presets.sh $V/presets/checks "$TITLE: the checks" > $V/presets/checks/stdout.log 2>&1
 # The presets driver stamps its lines through a process of its own, which may still be writing when it exits
 # (003-10-3-3b): wait for its last line.
@@ -216,27 +175,16 @@ if [ $with_table = no ]; then
 fi
 # AQ148 (b): the checks' slot goes to the other presets first; the table's held worker joins only after them (below).
 printf '%s\n%s\n' $T $P2 > $FLIGHT
-# The other presets start once a slot of pyco-script's is free: PRESETS_SLOTS of them (2), against the table's running
-# workers while it runs and each of PRESETS_AFTER's logs (our other heavy runs, space-separated, such as the long fuzzes
-# on the commit before) not yet at RUN ENDED. AQ88: they had waited on the long fuzzes' end at 02-1, when the table's
-# end had freed a slot two hours before.
-workers=$(printf '%s\n' "$@" | sed -n 's/^workers://p' | tail -1)
-workers=${workers:-3}
+# The other presets take their slots through the gate, preset by preset, beside the table's workers and any other heavy
+# run of ours (AQ88: they had waited on the long fuzzes' end at 02-1, when the table's end had freed a slot two hours
+# before; AQ159: one count for every run of ours).
 (
-    slots=${PRESETS_SLOTS:-2}
-    if [ "$(slots_in_use $T $workers ${PRESETS_AFTER:-})" -ge "$slots" ]; then
-        say "the other presets wait for a slot of pyco-script's $slots: $(slots_in_use $T $workers ${PRESETS_AFTER:-}) in use, by the table and ${PRESETS_AFTER:-no other run}"
-        until [ "$(slots_in_use $T $workers ${PRESETS_AFTER:-})" -lt "$slots" ]; do
-            sleep 60
-        done
-    fi
-    # AQ148 (c): the slots in use and our footprint at every start.
-    say "the other presets begin: $(slots_in_use $T $workers ${PRESETS_AFTER:-}) of pyco-script's $slots slots in use before them; our footprint $(ours_footprint)"
-    PRESETS="dev release debug-switch fuzz coverage" PRESETS_GATE=1 bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets, beside the table" > $V/presets/rest/stdout.log 2>&1
+    say "the other presets begin, through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
+    PRESETS="dev release debug-switch fuzz coverage" bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets, beside the table" > $V/presets/rest/stdout.log 2>&1
     # Their slot to the table's held worker, when the table still has work a second worker can shorten (AQ148 (b)).
     case "$(second_worker $T)" in
-        yes) touch $V/table/join_1; say "join_1 made after the presets: pass 1's rows left outlast a base build; $(slots_in_use $T $workers ${PRESETS_AFTER:-}) slots in use; our footprint $(ours_footprint)";;
-        columns) touch $V/table/join_1; say "join_1 made after the presets, for the table's columns; $(slots_in_use $T $workers ${PRESETS_AFTER:-}) slots in use; our footprint $(ours_footprint)";;
+        yes) touch $V/table/join_1; say "join_1 made after the presets: pass 1's rows left outlast a base build; in use: $(in_use); our footprint $(ours_footprint)";;
+        columns) touch $V/table/join_1; say "join_1 made after the presets, for the table's columns; in use: $(in_use); our footprint $(ours_footprint)";;
         *) say "no second worker after the presets: the table's rows left don't outlast a base build, or it has ended";;
     esac
 ) &

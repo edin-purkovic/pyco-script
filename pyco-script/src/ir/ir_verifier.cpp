@@ -489,6 +489,76 @@ namespace pyco_script
             return false;
         }
 
+        // An array's operation (005/06): its array's access an array's, its element's slot of the element's type, an
+        // index of an integer type, a scalar value or result of the element's type, a slice's bounds int32s and its
+        // immediate 0 or 1, split's []string and two strings; and the access it writes, the array grown or written in
+        // or a slot written whole, none inside an optional or an enum, which only their whole writes write (005/04 R5,
+        // 005/03 R9).
+        static bool _check_array_types(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            form_t form = operation_info(row.opcode).form;
+            const value_t *operands = function->operands.data + row.first_operand;
+            type_t result = row.result_count > 0 ? function->values.data[row.first_result].type : TYPE_NONE;
+            // The array's access: the second of a record's load and pop and of split's none, else the first.
+            uint32_t array_access = form == form_t::array_record_load || form == form_t::array_record_pop ? 1 : 0;
+            type_t array = _access_type(verifier, row, array_access);
+            if (!is_array(program, array))
+            {
+                return _fail(verifier, row.block, instruction, "an array's operation reaches no array");
+            }
+            type_t element = array_element(program, array);
+            bool held = true;
+            switch (form)
+            {
+            case form_t::array_measure:
+                held = same(result, TYPE_INT32);
+                break;
+            case form_t::array_load:
+                held = is_scalar(element) && is_integer(_type(function, operands[0])) && same(result, element);
+                break;
+            case form_t::array_store:
+                held = is_scalar(element) && is_integer(_type(function, operands[0])) && same(_type(function, operands[1]), element);
+                break;
+            case form_t::array_push:
+                held = is_scalar(element) && same(_type(function, operands[0]), element);
+                break;
+            case form_t::array_pop:
+                held = is_scalar(element) && same(result, element);
+                break;
+            case form_t::array_slice:
+                held = same(_access_type(verifier, row, 1), array) && same(_type(function, operands[0]), TYPE_INT32) && same(_type(function, operands[1]), TYPE_INT32) && row.immediate <= 1;
+                break;
+            case form_t::array_record_load:
+            case form_t::array_record_store:
+            case form_t::array_record_push:
+            case form_t::array_record_pop:
+                held = is_structure(element) && same(_access_type(verifier, row, 1 - array_access), element) && (form == form_t::array_record_push || form == form_t::array_record_pop || is_integer(_type(function, operands[0])));
+                break;
+            default: // array_split
+                held = is_string(program, element) && is_string(program, _access_type(verifier, row, 1)) && is_string(program, _access_type(verifier, row, 2));
+                break;
+            }
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "an array's operation's element, index, value, bounds or other slot is not of the types its form holds");
+            }
+            // Every access it writes: the array it changes or the slot it writes whole.
+            bool tag = false;
+            for (uint32_t index = 0; index < row.access_count; index++)
+            {
+                bool written = form != form_t::array_measure && form != form_t::array_load && (index == 0 || form == form_t::array_record_pop);
+                written = written && !(form == form_t::array_record_load && index != 0) && !(form == form_t::array_slice && index != 0) && !(form == form_t::array_split && index != 0);
+                if (written && (_enters_optional(verifier, row, index) || _enters_enumeration(verifier, row, index, &tag)))
+                {
+                    return _fail(verifier, row.block, instruction, "an array's operation writes into an optional or an enum, which only their whole writes do");
+                }
+            }
+            return true;
+        }
+
         static bool _check_types(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -555,6 +625,41 @@ namespace pyco_script
             case form_t::slice:
                 operand_count = 2;
                 access_count = 2;
+                break;
+            // Arrays (005/06): an index, a value, a slice's two bounds; the array's access and an element's slot.
+            case form_t::array_measure:
+            case form_t::array_pop:
+                result_count = 1;
+                access_count = 1;
+                break;
+            case form_t::array_load:
+                operand_count = 1;
+                result_count = 1;
+                access_count = 1;
+                break;
+            case form_t::array_store:
+                operand_count = 2;
+                access_count = 1;
+                break;
+            case form_t::array_push:
+                operand_count = 1;
+                access_count = 1;
+                break;
+            case form_t::array_slice:
+                operand_count = 2;
+                access_count = 2;
+                break;
+            case form_t::array_record_load:
+            case form_t::array_record_store:
+                operand_count = 1;
+                access_count = 2;
+                break;
+            case form_t::array_record_push:
+            case form_t::array_record_pop:
+                access_count = 2;
+                break;
+            case form_t::array_split:
+                access_count = 3;
                 break;
             case form_t::unary:
             case form_t::conversion:
@@ -982,6 +1087,18 @@ namespace pyco_script
                 }
                 return true;
             }
+            case form_t::array_measure:
+            case form_t::array_load:
+            case form_t::array_store:
+            case form_t::array_push:
+            case form_t::array_pop:
+            case form_t::array_slice:
+            case form_t::array_record_load:
+            case form_t::array_record_store:
+            case form_t::array_record_push:
+            case form_t::array_record_pop:
+            case form_t::array_split:
+                return _check_array_types(verifier, instruction);
             case form_t::copy_constant:
                 if (row.immediate >= verifier->program->constants.count || !same(verifier->program->constants.data[row.immediate].type, _access_type(verifier, row, 0)))
                 {
@@ -1325,10 +1442,11 @@ namespace pyco_script
         // A slot's writes (005/01 R18): a slot is read only where a whole write of it dominates the read, earlier in
         // its block or in a block that dominates its block, as the bytecode verifier holds it. A read is a load, a
         // store of a field, a copy's source or a write of a field, a comparison's, and a call's struct argument; a
-        // whole write is a copy, a copy of a constant or a zeroing of the whole slot, or a call's struct result into
-        // it; a parameter's slot is written at the entry; and a return needs each result's slot written. The dominator
-        // tree is walked in preorder with an explicit stack, each slot holding the depth it became written at on the
-        // walk's path, and a log of those set, undone when a block's subtree is left.
+        // whole write is a copy, a copy of a constant or a zeroing of the whole slot, an operation's destination (a
+        // slice's, a split's, an element copied out or popped), or a call's struct result into it; a parameter's slot
+        // is written at the entry; and a return needs each result's slot written. The dominator tree is walked in
+        // preorder with an explicit stack, each slot holding the depth it became written at on the walk's path, and a
+        // log of those set, undone when a block's subtree is left.
         static bool _check_slot_writes(_verifier_t *verifier)
         {
             const function_t *function = verifier->function;
@@ -1377,7 +1495,7 @@ namespace pyco_script
                         // The accesses read, from `reads`, and those written whole after them, from `whole`.
                         uint32_t first_whole = held.access_count;
                         if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
-                            form == form_t::find || form == form_t::trim)
+                            form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop)
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }

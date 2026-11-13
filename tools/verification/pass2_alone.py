@@ -11,6 +11,8 @@
 # second amendment of 2026-11-03); a catch by a time limit alone (the runner's, the harness's, the engine's watchdog,
 # perl's alarm) is to rerun on a quiet machine; a catch by a case that times nothing, an assert, a sanitizer or a
 # crash stands; a miss stands. Swap, free pages and load at the start and the end; our crash reports before and after.
+# Its builds and runs hold one slot of pyco-script's gate (gate.py, group `table`, AQ159), taken before the copy is
+# built and given back at its end.
 # Usage: python3 -I tools/verification/pass2_alone.py <tree> <scratch> <seed> rows:<keys> [base:<suites>]
 # The log is <scratch>/pass2_alone.log, its last line RUN ENDED.
 import json
@@ -23,6 +25,7 @@ import time
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import carry  # noqa: E402
+import gate  # noqa: E402
 import processes  # noqa: E402
 
 tree, scratch, seed = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3]
@@ -116,12 +119,20 @@ def main():
         say(f"rows not defined, so not run: {', '.join(missing)}")
     subprocess.run(["rsync", "-rl", "--checksum", "--delete", "--exclude", "build", "--exclude", "snapshots", "--exclude", "audit", "--exclude", ".git", tree + "/", work + "/"], check=True)
     os.chdir(work)
+    claim = gate.acquire("pass 2's conditions by hand", "table", 1, os.getpid(), say)
+    try:
+        run_rows(rows)
+    finally:
+        gate.release(claim)
+    say(f"at the end: {conditions()}; crash reports (ours) after: {reports()}")
+    say("RUN ENDED")
+
+def run_rows(rows):
     subprocess.run(["cmake", "--preset", "debug"], capture_output=True, check=True)
     # Every suite a row names must have its base, on each preset its rows run on, for the floor its verdicts need.
     unbased = sorted({rows[key]["suite"] for key in keys if key in rows} - set(base_suites))
     if unbased:
         say(f"the rows name suites base: does not: {', '.join(unbased)}, so nothing runs")
-        say("RUN ENDED")
         return
     floors = {}
     for name, preset in sorted({(rows[key]["suite"], rows[key]["preset"]) for key in keys if key in rows} | {(name, "debug") for name in base_suites}):
@@ -175,8 +186,6 @@ def main():
             time.sleep(1)
             for path, text in originals.items():
                 open(path, "w", encoding="utf-8").write(text)
-    say(f"at the end: {conditions()}; crash reports (ours) after: {reports()}")
-    say("RUN ENDED")
 
 
 main()

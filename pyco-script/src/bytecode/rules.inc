@@ -22,19 +22,22 @@ PYCO_SCRIPT_RULE(padding, "a byte between the sections, or after the last, is no
 // ---- the records, in containment order, and the struct constants (plans/005-data 01 R6, R12, R17; 03 R9, C6) -------
 PYCO_SCRIPT_RULE(record_extent, "a record's fields are not where the previous record's ended, or the fields hold more than the records'")
 PYCO_SCRIPT_RULE(record_kind, "a record is of no kind")
-PYCO_SCRIPT_RULE(record_field, "a record's field is of no scalar type and no earlier record, an enum's case is of a scalar type, or a string's record has a field")
-PYCO_SCRIPT_RULE(record_case, "an enum's record has no case or more than 65,535, a case's payload is an enum's, an optional's or a string's record, or a payload is listed by another case or another enum too")
+PYCO_SCRIPT_RULE(record_field, "a record's field is of no scalar type and no earlier record, an enum's case is of a scalar type, a string's record has a field, or an array's record has not one")
+PYCO_SCRIPT_RULE(record_case, "an enum's record has no case or more than 65,535, a case's payload is an enum's, an optional's, a string's or an array's record, or a payload is listed by another case or another enum too")
 PYCO_SCRIPT_RULE(record_size, "a record's size reaches 2^31 bytes")
 PYCO_SCRIPT_RULE(record_depth, "a record nests more than 64 deep")
-// The strings (plans/005-data 05 R1, R10), before the struct constants that name them.
+// The strings (plans/005-data 05 R1, R10), before the arrays and the struct constants that name them.
 PYCO_SCRIPT_RULE(string_pool, "a string is not at the next multiple of 8 after the previous with zeros between, its count is not the program's, its capacity is not its length, its bytes pass the section or reach 2^31, or are not valid UTF-8, or the section holds more than the strings'")
-PYCO_SCRIPT_RULE(memory_constant, "a struct constant names no record, is not its record's size, is not at the next multiple of 8 after the previous with zeros between, holds a field not canonical for its type, a string's word that names no string of the program's, an enum's tag of no case or a byte no field of its case's payload covers that is not zero, or a byte no field covers that is not zero, or the bytes hold more than the constants'")
+// The program's arrays (plans/005-data 06 R1), after the strings their elements name and before the struct constants
+// that name them.
+PYCO_SCRIPT_RULE(array_pool, "an array's element is of no scalar type and no record, its length passes 2^31 - 1, its size is not its length times its element's size, it is not at the next multiple of 8 after the previous with zeros between, its bytes pass the section, an element is not canonical for its type or names a string the program does not have or an array not before it of its field's element type, or the section does not end at the last array's end rounded up to 8 with zeros between")
+PYCO_SCRIPT_RULE(memory_constant, "a struct constant names no record, is not its record's size, is not at the next multiple of 8 after the previous with zeros between, holds a field not canonical for its type, a string's word that names no string of the program's, an array's word that names no array of the program's of its element type, an enum's tag of no case or a byte no field of its case's payload covers that is not zero, or a byte no field covers that is not zero, or the bytes hold more than the constants'")
 
 // ---- the text forms, in containment order, and the formats (plans/005-data 05 R25, R27) ----------------------------
 PYCO_SCRIPT_RULE(text_form_kind, "a text form is of no kind")
 PYCO_SCRIPT_RULE(text_form_name, "a text form's name, or a child's, is not where the previous one ended in the names, is not valid UTF-8, is empty where its kind has one or not where it has none, or the names hold more than the forms'")
-PYCO_SCRIPT_RULE(text_form_operand, "a text form's operand is not of its kind: a scalar's a scalar type, an enumeration's an integer type, a string's, a struct's, a payload's, an enum's or an optional's form a record of its kind, a result's an enum's record of two cases, a distinct type's an earlier form that is no payload's")
-PYCO_SCRIPT_RULE(text_form_children, "a text form's children are not where the previous form's ended, or the children hold more than the forms', or they are not one for each of its record's fields or cases, one for an optional, two for a result, none for a scalar, a string or a distinct type, and at most 65,535 cases for an enumeration")
+PYCO_SCRIPT_RULE(text_form_operand, "a text form's operand is not of its kind: a scalar's a scalar type, an enumeration's an integer type, a string's, a struct's, a payload's, an enum's, an optional's or an array's form a record of its kind, a result's an enum's record of two cases, a distinct type's an earlier form that is no payload's")
+PYCO_SCRIPT_RULE(text_form_children, "a text form's children are not where the previous form's ended, or the children hold more than the forms', or they are not one for each of its record's fields or cases, one for an optional or an array, two for a result, none for a scalar, a string or a distinct type, and at most 65,535 cases for an enumeration")
 PYCO_SCRIPT_RULE(text_form_child, "a child's form is not an earlier one of its field's type, a case's not a payload form of its case's payload record, an optional's not of its payload's one field's type, or a payload form stands as a field's; an enumeration's case has a form or a value not canonical for its tag's type, or another kind's child has a value")
 PYCO_SCRIPT_RULE(text_format, "a format names no text form or a payload's, has a flag or a letter the format does not define, or a precision without its flag, or a part its form does not suit: padding or a width but for an integer's or a float's scalar form, a precision or `e` but for a float's, `x` or `b` but for an integer's")
 
@@ -54,7 +57,7 @@ PYCO_SCRIPT_RULE(record_debug, "a function's debug entries are not where the pre
 PYCO_SCRIPT_RULE(record_slots, "a function's slots are not where the previous function's ended, or the slots hold more than the functions'")
 PYCO_SCRIPT_RULE(record_slot, "a slot has no kind or names no record, a memory slot follows another kind, is not aligned to its record, or starts before the previous one's end, or the struct parameters' slots, numbered from 0 in order, and then the results', so numbered, are not one for each address parameter")
 PYCO_SCRIPT_RULE(record_memory, "a function's memory reaches 2^31 bytes, or is not where its last memory slot ends")
-PYCO_SCRIPT_RULE(record_counted, "a function's counted slots are not a run of its memory slots each of a record that holds a string, or a memory slot outside the run holds one, or an empty run is not at 0")
+PYCO_SCRIPT_RULE(record_counted, "a function's counted slots are not a run of its memory slots each of a record that holds a string or an array, or a memory slot outside the run holds one, or an empty run is not at 0")
 
 // ---- the tables, the names and the debug info's paths ---------------------------------------------------------------
 PYCO_SCRIPT_RULE(table_extent, "a jump table is not where the previous one ended, or passes the tables, or the last does not end them")

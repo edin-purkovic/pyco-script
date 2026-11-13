@@ -578,15 +578,15 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 06`, its version's last digit made 5.
-    const char *version_6 = "50 59 43 42 06";
+    // The header's magic and version, `50 59 43 42 07`, its version's last digit made 5.
+    const char *version_7 = "50 59 43 42 07";
     uint32_t at = 0;
-    while (at + strlen(version_6) <= text.count && memcmp(text.data + at, version_6, strlen(version_6)) != 0)
+    while (at + strlen(version_7) <= text.count && memcmp(text.data + at, version_7, strlen(version_7)) != 0)
     {
         at++;
     }
-    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_6) <= text.count);
-    text.data[at + strlen(version_6) - 1] = '5';
+    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_7) <= text.count);
+    text.data[at + strlen(version_7) - 1] = '5';
     PYCO_SCRIPT_CHECK(context, !_replays(context, text, true, fuzz_block, "a block that lost its verdict", path));
     core::destroy(&text);
 }

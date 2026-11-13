@@ -76,10 +76,11 @@ enum class _mutation_t : uint32_t
     optional,        // an optional's: its constant's presence or value, a store, a `make_case`'s payload, a write into it (04 R10)
     string,          // a string's: its word read or written as a scalar, its bytes, a copy made a move, its slot (05 R10)
     text,            // a text form's kind, name, operand, children or child, a format's flags, a text write's built-in or format (05 R27)
+    array,           // an array's: its length, a row's element type or record, its word as a scalar, a value its reference (06 R15)
     count,
 };
 
-static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's"};
+static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's", "an array's length, type, record, word or value"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
@@ -138,12 +139,14 @@ struct _change_t
     uint32_t optional_kind; // an optional's mutation's: which of the five, from 1 (005/04 R10)
     uint32_t string_kind;   // a string's mutation's: which of the five, from 1 (005/05 R10)
     uint32_t text_kind;     // a text form's mutation's: which of the nine, from 1 (005/05 R27)
+    uint32_t array_kind;    // an array's mutation's: which of the five, from 1 (005/06 R15)
 };
 
 constexpr uint32_t _ENUM_KINDS = 5;
 constexpr uint32_t _OPTIONAL_KINDS = 5;
 constexpr uint32_t _STRING_KINDS = 5;
 constexpr uint32_t _TEXT_KINDS = 9;
+constexpr uint32_t _ARRAY_KINDS = 5;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
 static uint32_t _word_at(const uint8_t *block, uint32_t offset)
@@ -861,6 +864,130 @@ static bool _mutate_string(const bytecode::verified_program_t *verified, uint8_t
         _set_word(block, offset, instruction.word, change);
         change->expects = true;
         change->expected = bytecode::rule_t::record_slot;
+        return true;
+    }
+}
+
+static bool _has_array(const bytecode::program_t *program)
+{
+    for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+    {
+        if (bytecode::record(program, index).kind == bytecode::record_kind_t::array)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An array's mutation (plans/005-data 06 R15), one of five, each refused: a program array's length one past its bytes
+// (array_pool); a scalar row's element type another scalar's (reference_record); a record row's record one past its
+// element's (refused by the first rule it reaches); an array slot's `address_of` made a frame load of its word as a
+// uint64 (memory_access); and a push's value made the array's own reference (reference_read). False when the block has
+// nothing of the kind drawn.
+static bool _mutate_array(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    uint32_t kind = change->array_kind > 0 ? change->array_kind - 1 : test::below(random, _ARRAY_KINDS); // aimed, or drawn here
+    change->array_kind = kind + 1;
+    uint32_t found = 0;
+    uint32_t offset = 0;
+    instruction_t instruction = {};
+    if (kind == 0)
+    {
+        for (uint32_t index = 0; index < bytecode::array_count(program); index++)
+        {
+            if (bytecode::array_constant(program, index).length > 0 && test::below(random, ++found) == 0)
+            {
+                // The directory's length word: the entry is four words, its length the third.
+                const uint32_t *entry = reinterpret_cast<const uint32_t *>(program->block + reinterpret_cast<const bytecode::_header_t *>(program->block)->sections[static_cast<uint32_t>(bytecode::_section_t::array_directory)].offset) + 4 * index;
+                offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(entry + 2) - program->block);
+                instruction.word = entry[2] + 1;
+            }
+        }
+        if (found == 0)
+        {
+            return false;
+        }
+        _set_word(block, offset, instruction.word, change);
+        change->expects = true;
+        change->expected = bytecode::rule_t::array_pool;
+        return true;
+    }
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        uint32_t words = 0;
+        instruction_t at_hand = {};
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
+        {
+            bytecode::format_t format = bytecode::opcode_info(at_hand.opcode).format;
+            bool matches = false;
+            if (kind == 1)
+            {
+                matches = format == bytecode::format_t::array_at || format == bytecode::format_t::array_put || format == bytecode::format_t::array_push || format == bytecode::format_t::array_pop;
+            }
+            else if (kind == 2)
+            {
+                matches = format == bytecode::format_t::array_record_at || format == bytecode::format_t::array_record_put || format == bytecode::format_t::array_record_push || format == bytecode::format_t::array_record_pop;
+            }
+            else if (kind == 3 && at_hand.opcode == bytecode::opcode_t::address_of)
+            {
+                for (uint32_t slot = 0; slot < shown.slots.count && !matches; slot++)
+                {
+                    const bytecode::slot_t &row = shown.slots.data[slot];
+                    matches = row.kind == bytecode::slot_kind_t::memory && row.place == at_hand.word && row.record < bytecode::record_count(program) && bytecode::record(program, row.record).kind == bytecode::record_kind_t::array;
+                }
+            }
+            else if (kind == 4)
+            {
+                matches = at_hand.opcode == bytecode::opcode_t::array_push;
+            }
+            if (matches && test::below(random, ++found) == 0)
+            {
+                offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
+                instruction = at_hand;
+            }
+        }
+    }
+    if (found == 0)
+    {
+        return false;
+    }
+    switch (kind)
+    {
+    case 1:
+    {
+        // Another scalar type: one past the element's, wrapping within the scalars. A push's and a pop's is `c`, the
+        // first word's top byte; a load's and a store's the second word.
+        uint32_t other = (bytecode::element_type_of(instruction) + 1) % (static_cast<uint32_t>(bytecode::type_t::address));
+        bool in_c = instruction.opcode == bytecode::opcode_t::array_push || instruction.opcode == bytecode::opcode_t::array_pop;
+        if (in_c)
+        {
+            _set_byte(block, offset, 3, other, change);
+        }
+        else
+        {
+            _set_word(block, offset + 4, other, change);
+        }
+        change->expects = true;
+        change->expected = bytecode::rule_t::reference_record;
+        return true;
+    }
+    case 2:
+        // The record above the second word's low byte, one past it.
+        _set_word(block, offset + 4, instruction.word + (1u << 8), change);
+        change->rejects = true;
+        return true;
+    case 3:
+        _set_word(block, offset, bytecode::code_of(bytecode::opcode_t::load_frame) | static_cast<uint32_t>(instruction.a) << 8 | static_cast<uint32_t>(bytecode::type_t::uint64) << 16, change);
+        change->expects = true;
+        change->expected = bytecode::rule_t::memory_access;
+        return true;
+    default:
+        // The pushed value's register `b` made the array's reference, `a`.
+        _set_byte(block, offset, 2, instruction.a, change);
+        change->expects = true;
+        change->expected = bytecode::rule_t::reference_read;
         return true;
     }
 }
@@ -1869,6 +1996,15 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
         change->expects = false;
         change->rejects = false;
         break;
+    case _mutation_t::array:
+        if (_mutate_array(bytecode::program(verified), block, random, change))
+        {
+            return;
+        }
+        change->array_kind = 0;
+        change->expects = false;
+        change->rejects = false;
+        break;
     case _mutation_t::swapped:
     {
         // Half of them aimed at a pair with a debug entry, a trapping instruction's, so an entry's move is met
@@ -2273,23 +2409,33 @@ static uint64_t _read_as_the_api_does(const bytecode::program_t *program, const 
 // says nothing of what it computes, and holds the mutant to nothing (`*held` false). False when the allocator refused.
 static bool _computes_alike(const allocator_t *allocator, const bytecode::program_t *original, const bytecode::program_t *mutant, uint32_t function, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, bool *held, bool *alike)
 {
+    // Each run under the cap (N16, AQ161); either one the cap ends says nothing of what it computes.
+    core::tracking_allocator_t first = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
+    core::tracking_allocator_t second = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
     evaluator::outcome_t expected = {.allocator = allocator};
     evaluator::outcome_t outcome = {.allocator = allocator};
-    bool kept = evaluator::run(original, function, arguments, limits, &expected, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
-    *held = kept && expected.trap != bytecode::trap_t::budget_exhausted;
+    evaluator::ran_t ran = differential::run_evaluator(&first, original, function, arguments, limits, &expected, evaluator::mode_t::trusting);
+    bool capped = ran == evaluator::ran_t::refused && core::past_limit(&first) > 0;
+    bool kept = ran == evaluator::ran_t::ran || capped;
+    *held = ran == evaluator::ran_t::ran && expected.trap != bytecode::trap_t::budget_exhausted;
     *alike = true;
     if (*held)
     {
         const evaluator::limits_t doubled = {.recursion_limit = limits.recursion_limit, .step_budget = 2 * limits.step_budget};
-        kept = evaluator::run(mutant, function, arguments, doubled, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
-        *alike = kept && outcome.trap == expected.trap && (expected.trap != bytecode::trap_t::none || outcome.results.count == expected.results.count);
-        for (uint32_t index = 0; index < expected.results.count && *alike && expected.trap == bytecode::trap_t::none; index++)
+        ran = differential::run_evaluator(&second, mutant, function, arguments, doubled, &outcome, evaluator::mode_t::trusting);
+        capped = ran == evaluator::ran_t::refused && core::past_limit(&second) > 0;
+        kept = ran == evaluator::ran_t::ran || capped;
+        *held = !capped;
+        *alike = capped || (kept && outcome.trap == expected.trap && (expected.trap != bytecode::trap_t::none || outcome.results.count == expected.results.count));
+        for (uint32_t index = 0; index < expected.results.count && *alike && !capped && expected.trap == bytecode::trap_t::none; index++)
         {
             *alike = outcome.results.data[index] == expected.results.data[index] && outcome.types.data[index] == expected.types.data[index];
         }
     }
     evaluator::destroy(&outcome);
     evaluator::destroy(&expected);
+    core::destroy(&second);
+    core::destroy(&first);
     return kept;
 }
 
@@ -2302,6 +2448,7 @@ struct _tally_t
     uint64_t held;       // the runs of mutants that keep a program valid held to the original's, which ended within its budget
     uint64_t unheld;     // and those whose original ran out of it
     uint32_t traps_read; // the trapping runs whose position and path were read
+    uint64_t capped;     // the runs the cap ended (N16, AQ161), passed over
 };
 
 // An accepted mutant's runs, which the fuzz and the block target share (plans/003 10 R18): each function, its
@@ -2384,11 +2531,16 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
             what = "an accepted mutant's struct areas were refused";
             break;
         }
+        core::tracking_allocator_t evaluated = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
         evaluator::outcome_t outcome = {.allocator = allocator};
         const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 2000};
-        evaluator::ran_t ran = evaluator::run(mutant, function, {arguments, running.parameters.count}, limits, &outcome, evaluator::mode_t::trusting);
+        evaluator::ran_t ran = differential::run_evaluator(&evaluated, mutant, function, {arguments, running.parameters.count}, limits, &outcome, evaluator::mode_t::trusting);
         tally->runs++;
-        if (ran == evaluator::ran_t::gap)
+        if (ran == evaluator::ran_t::refused && core::past_limit(&evaluated) > 0)
+        {
+            tally->capped++; // the cap's end, passed over (AQ161)
+        }
+        else if (ran == evaluator::ran_t::gap)
         {
             core::string_view_t broken = evaluator::assumption_name(outcome.broken);
             printf("the verifier's gap: function %u broke %.*s\n", function, static_cast<int>(broken.length), broken.data);
@@ -2402,9 +2554,13 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
         {
             tally->api_reads += _read_as_the_api_does(mutant, &outcome);
             tally->traps_read += outcome.trap != bytecode::trap_t::none ? 1 : 0;
-            differential::compared_t compared = differential::vm_alike(allocator, verified_program, function, {arguments, running.parameters.count}, limits, &outcome, difference);
+            differential::compared_t compared = differential::vm_alike(allocator, verified_program, function, {arguments, running.parameters.count}, limits, &outcome, core::peak_bytes(&evaluated), difference);
             tally->vm_runs++;
-            if (compared == differential::compared_t::refused)
+            if (compared == differential::compared_t::capped)
+            {
+                tally->capped++; // the cap's end, passed over (AQ161)
+            }
+            else if (compared == differential::compared_t::refused)
             {
                 what = "an accepted mutant's VM run was refused";
             }
@@ -2431,6 +2587,7 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
             }
         }
         evaluator::destroy(&outcome);
+        core::destroy(&evaluated);
         if (areas != nullptr)
         {
             core::free(allocator, areas, areas_size, 8);
@@ -2565,7 +2722,8 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
                                     .modes = {}, .slots = {_capped_slots, bytecode::SLOTS_MAXIMUM - 1}, .memory_size = 20 + 8 * (bytecode::SLOTS_MAXIMUM - 2)};
     return _add_seed(blocks, STRUCT_FUNCTIONS, 2, &STRUCT_MEMORY) && _add_seed(blocks, &_LONE, 1, &deep) && _add_seed(blocks, &_LONE, 1, &doubling) && _add_seed(blocks, &_RESULTS, 1, &point) &&
            _add_seed(blocks, _MAKER, 2, &fields) && _add_seed(blocks, &capped, 1, &fields) && _add_seed(blocks, ENUM_FUNCTIONS, 1, &ENUM_MEMORY) && _add_seed(blocks, OPTIONAL_FUNCTIONS, 1, &OPTIONAL_MEMORY) &&
-           _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY) && _add_seed(blocks, TEXT_FUNCTIONS, 1, &TEXT_MEMORY);
+           _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY) && _add_seed(blocks, TEXT_FUNCTIONS, 1, &TEXT_MEMORY) && _add_seed(blocks, ARRAY_FUNCTIONS, 1, &ARRAY_MEMORY) &&
+           _add_seed(blocks, ARRAY_BOUNDS_FUNCTIONS, 1, &ARRAY_MEMORY);
 }
 
 static bool _corpus(test::context_t *context, spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks, core::string_builder_t *spread)
@@ -2587,8 +2745,8 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         return false;
     }
     // Each of the fuzz's own programs compiled, at both levels, and each struct seed (six, the enum's, 005/03 R11, the
-    // optional's, 005/04 R10, the string's, 005/05 R10, and the text forms', R27) at both, so a seed left out is seen
-    // whatever the mutants find (01-3b's table, FQ1).
+    // optional's, 005/04 R10, the string's, 005/05 R10, the text forms', R27, and the two array programs, 06 R15) at
+    // both, so a seed left out is seen whatever the mutants find (01-3b's table, FQ1).
     uint32_t own_blocks = 0;
     uint32_t seed_blocks = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
@@ -2596,7 +2754,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
         seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
-    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 20);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 24);
     return true;
 }
 
@@ -2636,6 +2794,12 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     // And each text kind's, the blocks where a probe makes it (005/05 R27).
     core::array_t<uint32_t> texted_by[_TEXT_KINDS] = {};
     for (core::array_t<uint32_t> &list : texted_by)
+    {
+        list.allocator = context->allocator;
+    }
+    // And each array kind's (005/06 R15).
+    core::array_t<uint32_t> arrayed_by[_ARRAY_KINDS] = {};
+    for (core::array_t<uint32_t> &list : arrayed_by)
     {
         list.allocator = context->allocator;
     }
@@ -2701,6 +2865,20 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             }
             PYCO_SCRIPT_REQUIRE(context, !made || core::push(&texted_by[kind], index));
         }
+        for (uint32_t kind = 0; kind < _ARRAY_KINDS && _has_array(shown); kind++)
+        {
+            bool made = false;
+            for (uint32_t attempt = 0; attempt < 4 && !made; attempt++)
+            {
+                test::random_t tried = {.state = 7919u * (index + 1) + 31u * (kind + _ENUM_KINDS + _OPTIONAL_KINDS + _STRING_KINDS + _TEXT_KINDS) + attempt};
+                _change_t probed = {.mutation = _mutation_t::array};
+                probed.array_kind = kind + 1;
+                PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
+                made = _mutate_array(shown, scratch.program.block, &tried, &probed);
+                _free_copy(&scratch);
+            }
+            PYCO_SCRIPT_REQUIRE(context, !made || core::push(&arrayed_by[kind], index));
+        }
         // AQ123: each enum and optional kind's blocks, those where a probe makes it, four tries each, since a kind's
         // own draw may pass over its candidates; a kind is then drawn first and its block from these, so every run
         // makes each kind, where a draw of the block first left one unmade one run in five.
@@ -2738,6 +2916,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, texted_by[kind].count > 0);
     }
+    for (uint32_t kind = 0; kind < _ARRAY_KINDS; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, arrayed_by[kind].count > 0);
+    }
     PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && messaged > 0 && structured.count > 0 && fielded.count > 0 && entried.count > 0 && enumerated.count > 0 && optionaled.count > 0 && stringed.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
@@ -2755,6 +2937,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t optional_kinds[_OPTIONAL_KINDS] = {}; // an optional's by kind (005/04 R10)
     uint32_t string_kinds[_STRING_KINDS] = {};     // a string's by kind (005/05 R10)
     uint32_t text_kinds[_TEXT_KINDS] = {};         // a text form's by kind (005/05 R27)
+    uint32_t array_kinds[_ARRAY_KINDS] = {};       // an array's by kind (005/06 R15)
     // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
     uint32_t applied[static_cast<uint32_t>(_mutation_t::count)] = {};
     bool sound = true;
@@ -2768,6 +2951,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                               : mutation == _mutation_t::optional  ? test::below(&random, _OPTIONAL_KINDS)
                               : mutation == _mutation_t::string    ? test::below(&random, _STRING_KINDS)
                               : mutation == _mutation_t::text      ? test::below(&random, _TEXT_KINDS)
+                              : mutation == _mutation_t::array     ? test::below(&random, _ARRAY_KINDS)
                                                                    : 0;
         const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
                                                : tabling                                ? &tabled
@@ -2777,6 +2961,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : mutation == _mutation_t::optional        ? &optionaled_by[kind_drawn]
                                                : mutation == _mutation_t::string          ? &stringed_by[kind_drawn]
                                                : mutation == _mutation_t::text            ? &texted_by[kind_drawn]
+                                               : mutation == _mutation_t::array           ? &arrayed_by[kind_drawn]
                                                : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
                                                                                         : nullptr;
@@ -2791,6 +2976,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         change.optional_kind = mutation == _mutation_t::optional && aimed ? kind_drawn + 1 : 0;
         change.string_kind = mutation == _mutation_t::string && aimed ? kind_drawn + 1 : 0;
         change.text_kind = mutation == _mutation_t::text && aimed ? kind_drawn + 1 : 0;
+        change.array_kind = mutation == _mutation_t::array && aimed ? kind_drawn + 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(&chosen.program, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         trapping_pairs += change.trapping_pairs;
@@ -2798,6 +2984,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         optional_kinds[change.optional_kind > 0 ? change.optional_kind - 1 : 0] += change.mutation == _mutation_t::optional && change.optional_kind > 0 ? 1 : 0;
         string_kinds[change.string_kind > 0 ? change.string_kind - 1 : 0] += change.mutation == _mutation_t::string && change.string_kind > 0 ? 1 : 0;
         text_kinds[change.text_kind > 0 ? change.text_kind - 1 : 0] += change.mutation == _mutation_t::text && change.text_kind > 0 ? 1 : 0;
+        array_kinds[change.array_kind > 0 ? change.array_kind - 1 : 0] += change.mutation == _mutation_t::array && change.array_kind > 0 ? 1 : 0;
         entries_moved += change.entry_moved ? 1 : 0;
         far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
         moved_indices += change.expects && change.expected == bytecode::rule_t::table_index ? 1 : 0;
@@ -2855,7 +3042,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         bytecode::destroy(&verified_program);
         _free_copy(&copy);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM\n", count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs), static_cast<unsigned long long>(tally.vm_runs));
+    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM, %llu ended by the run's cap and passed over\n", count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs),
+           static_cast<unsigned long long>(tally.vm_runs), static_cast<unsigned long long>(tally.capped));
     printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(tally.held),
            static_cast<unsigned long long>(tally.unheld), tally.traps_read, static_cast<unsigned long long>(tally.api_reads % 1000));
     PYCO_SCRIPT_CHECK(context, entries_moved > 0);
@@ -2886,6 +3074,12 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     for (uint32_t kind = 0; kind < _TEXT_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, text_kinds[kind] > 0);
+    }
+    printf("pyco-script-spec-tests: the bytecode fuzz's array mutations (005/06 R15): an array's length %u, a row's element type %u, a record row's record %u, a word loaded as a scalar %u, a pushed value its array's reference %u\n",
+           array_kinds[0], array_kinds[1], array_kinds[2], array_kinds[3], array_kinds[4]);
+    for (uint32_t kind = 0; kind < _ARRAY_KINDS && count >= 2000; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, array_kinds[kind] > 0);
     }
     printf("pyco-script-spec-tests: the bytecode fuzz's mutations as made:");
     for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
@@ -2945,6 +3139,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         core::destroy(&list);
     }
+    for (core::array_t<uint32_t> &list : arrayed_by)
+    {
+        core::destroy(&list);
+    }
     core::destroy(&entried);
     core::destroy(&trapping);
     core::destroy(&structured);
@@ -2973,6 +3171,9 @@ bool block_verdict(const uint8_t *data, size_t size, bytecode::verified_t *verif
     _free_copy(&copy);
     return true;
 }
+
+// The block target's inputs a run's cap ended (AQ161), which blocks_fuzzed_by_coverage's last line counts.
+static uint64_t _capped_blocks = 0;
 
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
 {
@@ -3008,11 +3209,18 @@ bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
             test::random_t random = {.state = hash};
             _tally_t tally = {};
             what = _run_accepted(context->allocator, &verified_program, nullptr, &random, &tally, &difference);
+            _capped_blocks += tally.capped > 0 ? 1 : 0;
         }
     }
     if (what != nullptr)
     {
-        printf("fuzz failure: the block target: %s\nthe block, %u bytes\n", what, static_cast<uint32_t>(size));
+        // The input itself, so a finding needs no rerun to be read (AQ153's kind, AQ161).
+        printf("fuzz failure: the block target: %s\nthe block, %u bytes:", what, static_cast<uint32_t>(size));
+        for (size_t at = 0; at < size; at++)
+        {
+            printf("%s%02x", at % 32 == 0 ? "\n" : "", data[at]);
+        }
+        printf("\n");
     }
     core::destroy(&difference.bytes);
     bytecode::destroy(&verified_program);
@@ -3091,7 +3299,9 @@ void blocks_fuzzed_by_coverage(test::context_t *context)
                                  .progress_every = 0,
                                  .name = "the block target",
                                  .corpus_path = nullptr};
+    _capped_blocks = 0;
     run_coverage_target(context, "blocks_fuzzed_by_coverage", fuzz_block, options, {seeds.data, seeds.count});
+    printf("pyco-script-spec-tests: the block target: %llu inputs ended by the run's cap and passed over (N16, AQ161)\n", static_cast<unsigned long long>(_capped_blocks));
     core::destroy(&seeds);
     core::destroy(&spread.bytes);
     for (uint32_t index = 0; index < blocks.count; index++)

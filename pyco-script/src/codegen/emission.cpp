@@ -505,6 +505,116 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // An array's operation (005/06): its bytecode row, every access a reference in a register, the array's and an
+        // element slot's; a scalar row's element type and a record row's element record named in it, as its index, its
+        // value and a slice's bounds are fed in registers.
+        static bool _array_operation(_function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::function_t *function = state->function;
+            ir::form_t form = ir::operation_info(row.opcode).form;
+            uint32_t feeds[3] = {state->access_feeds.data[row.first_access], _NONE, _NONE};
+            for (uint32_t index = 1; index < row.access_count && index < 3; index++)
+            {
+                feeds[index] = state->access_feeds.data[row.first_access + index];
+            }
+            uint32_t array_access = form == ir::form_t::array_record_load || form == ir::form_t::array_record_pop ? 1 : 0;
+            uint32_t leaf = 0;
+            ir::type_t array = ir::access_type(state->ir, function, function->accesses.data[row.first_access + array_access], &leaf);
+            ir::type_t element = ir::array_element(state->ir, array);
+            uint32_t record = 0;
+            if (form == ir::form_t::array_split)
+            {
+                element = state->ir->string_type;
+            }
+            if (ir::is_structure(element) && !_record_of(state, element, &record))
+            {
+                state->refused = true;
+                return false;
+            }
+            uint8_t type = ir::is_structure(element) ? uint8_t{0} : static_cast<uint8_t>(type_of(element));
+            uint32_t operands[2] = {row.operand_count > 0 ? _feed(state, row, 0) : _NONE, row.operand_count > 1 ? _feed(state, row, 1) : _NONE};
+            bytecode::instruction_t emitted = {.opcode = bytecode::opcode_t::extended, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+            bool writes_result = false;
+            switch (form)
+            {
+            case ir::form_t::array_measure:
+                emitted = {.opcode = bytecode::opcode_t::array_length, .a = _register(state, row.first_result), .b = _register(state, feeds[0]), .c = 0, .d = 0, .word = 0};
+                writes_result = true;
+                break;
+            case ir::form_t::array_load:
+                emitted = {.opcode = bytecode::opcode_t::array_load, .a = _register(state, row.first_result), .b = _register(state, feeds[0]), .c = _register(state, operands[0]), .d = 0, .word = type};
+                writes_result = true;
+                break;
+            case ir::form_t::array_store:
+                emitted = {.opcode = bytecode::opcode_t::array_store, .a = _register(state, operands[1]), .b = _register(state, feeds[0]), .c = _register(state, operands[0]), .d = 0, .word = type};
+                break;
+            case ir::form_t::array_push:
+                emitted = {.opcode = bytecode::opcode_t::array_push, .a = _register(state, feeds[0]), .b = _register(state, operands[0]), .c = type, .d = 0, .word = 0};
+                break;
+            case ir::form_t::array_pop:
+                emitted = {.opcode = bytecode::opcode_t::array_pop, .a = _register(state, row.first_result), .b = _register(state, feeds[0]), .c = type, .d = 0, .word = 0};
+                writes_result = true;
+                break;
+            case ir::form_t::array_slice:
+                emitted = {.opcode = bytecode::opcode_t::array_slice,
+                           .a = _register(state, feeds[0]),
+                           .b = _register(state, feeds[1]),
+                           .c = 0,
+                           .d = 0,
+                           .word = uint32_t{_register(state, operands[0])} | uint32_t{_register(state, operands[1])} << 8 | (row.immediate == 1 ? 1u << 16 : 0u)};
+                break;
+            case ir::form_t::array_record_load:
+                emitted = {.opcode = bytecode::opcode_t::array_load_record, .a = _register(state, feeds[0]), .b = _register(state, feeds[1]), .c = _register(state, operands[0]), .d = 0, .word = record << 8};
+                break;
+            case ir::form_t::array_record_store:
+                emitted = {.opcode = bytecode::opcode_t::array_store_record, .a = _register(state, feeds[1]), .b = _register(state, feeds[0]), .c = _register(state, operands[0]), .d = 0, .word = record << 8};
+                break;
+            case ir::form_t::array_record_push:
+                emitted = {.opcode = bytecode::opcode_t::array_push_record, .a = _register(state, feeds[0]), .b = _register(state, feeds[1]), .c = 0, .d = 0, .word = record << 8};
+                break;
+            case ir::form_t::array_record_pop:
+                emitted = {.opcode = bytecode::opcode_t::array_pop_record, .a = _register(state, feeds[0]), .b = _register(state, feeds[1]), .c = 0, .d = 0, .word = record << 8};
+                break;
+            default: // array_split
+                emitted = {.opcode = bytecode::opcode_t::array_split, .a = _register(state, feeds[0]), .b = _register(state, feeds[1]), .c = _register(state, feeds[2]), .d = 0, .word = record << 8};
+                break;
+            }
+            if (!_put(state, emitted, row.range))
+            {
+                return false;
+            }
+            // Its reads noted in the order its format lists them (bytecode::registers_of): a store's value, or its
+            // element's place, first, then the array and the index; every other row's accesses, then its operands.
+            uint32_t reads[5] = {};
+            uint32_t read_count = 0;
+            if (form == ir::form_t::array_store || form == ir::form_t::array_record_store)
+            {
+                reads[read_count++] = form == ir::form_t::array_store ? operands[1] : feeds[1];
+                reads[read_count++] = feeds[0];
+                reads[read_count++] = operands[0];
+            }
+            else
+            {
+                for (uint32_t index = 0; index < row.access_count && index < 3; index++)
+                {
+                    reads[read_count++] = feeds[index];
+                }
+                for (uint32_t index = 0; index < row.operand_count && index < 2; index++)
+                {
+                    reads[read_count++] = operands[index];
+                }
+            }
+            for (uint32_t index = 0; index < read_count; index++)
+            {
+                _read(state, _register(state, reads[index]), reads[index]);
+            }
+            if (writes_result)
+            {
+                _write(state, emitted.a, row.first_result);
+            }
+            return !state->refused;
+        }
+
         // A slot operation (plans/005-data 01 R4, R17): a memory slot's field by its frame offset, a parameter's or a
         // result's through its address, and the whole-slot rows through references.
         static bool _memory(_function_state_t *state, uint32_t instruction)
@@ -518,6 +628,20 @@ namespace pyco_script
             uint32_t record = 0;
             switch (ir::operation_info(row.opcode).form)
             {
+            case ir::form_t::array_measure:
+            case ir::form_t::array_load:
+            case ir::form_t::array_store:
+            case ir::form_t::array_push:
+            case ir::form_t::array_pop:
+            case ir::form_t::array_slice:
+            case ir::form_t::array_record_load:
+            case ir::form_t::array_record_store:
+            case ir::form_t::array_record_push:
+            case ir::form_t::array_record_pop:
+            case ir::form_t::array_split:
+                PYCO_SCRIPT_UNUSED(offset);
+                PYCO_SCRIPT_UNUSED(emitted);
+                return _array_operation(state, row);
             case ir::form_t::load:
             {
                 uint8_t type = static_cast<uint8_t>(type_of(function->values.data[row.first_result].type));

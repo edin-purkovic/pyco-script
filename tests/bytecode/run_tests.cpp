@@ -35,6 +35,7 @@ static const test::case_t CASES[] = {
     {"the_verifier_accepts_the_base", the_verifier_accepts_the_base},
     {"each_rule_rejects_what_breaks_it_alone", each_rule_rejects_what_breaks_it_alone},
     {"a_refusal_anywhere_in_the_verifier_ends_clean", a_refusal_anywhere_in_the_verifier_ends_clean},
+    {"the_programs_arrays_are_made_at_verify", the_programs_arrays_are_made_at_verify},
     {"the_verifiers_scratch_is_within_its_bound", the_verifiers_scratch_is_within_its_bound},
     {"verifying_scales_linearly_in_the_frame", verifying_scales_linearly_in_the_frame, true},
     {"verifying_scales_linearly_in_slots", verifying_scales_linearly_in_slots, true},

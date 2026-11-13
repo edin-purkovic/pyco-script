@@ -27,7 +27,7 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     }
     bytecode::builder_t builder = bytecode::make_builder(allocator, debug, &registry, 0, 0, 0);
     bool kept = true;
-    // The records, then the strings and the struct constants, each at the index its place gives it.
+    // The records, then the strings, the arrays and the struct constants, each at the index its place gives it.
     for (uint32_t index = 0; memory && index < memory->records.count && kept; index++)
     {
         uint32_t at = 0;
@@ -37,6 +37,11 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     {
         uint32_t at = 0;
         kept = bytecode::add_string(&builder, memory->strings.data[index], &at) && at == index;
+    }
+    for (uint32_t index = 0; memory && index < memory->arrays.count && kept; index++)
+    {
+        uint32_t at = 0;
+        kept = bytecode::add_array(&builder, memory->arrays.data[index].element, memory->arrays.data[index].length, memory->arrays.data[index].bytes, &at) && at == index;
     }
     for (uint32_t index = 0; memory && index < memory->constants.count && kept; index++)
     {
@@ -350,6 +355,96 @@ const hand_function_t OPTIONAL_FUNCTIONS[1] = {
      .code = {OPTIONAL_CODE, PYCO_SCRIPT_COUNT_OF(OPTIONAL_CODE)}, .name_range = {}, .modes = {}, .slots = {OPTIONAL_SLOTS, 4}, .memory_size = 48},
 };
 
+// ---- an empty optional string in a constant (AQ152, AQ157) ----------------------------------------------------------
+
+// Records: 0 a string; 1 the `some` payload holding it; 2 the `?string`, 16 bytes, its presence at 8. The program's
+// string 0 is "hello", and constant 0 the empty `?string`, all zero, which names string 0 by its zero. `main(&result)`
+// copies it into its result area and returns: the area's string word must stay 0, never string 0's word, which a
+// translation that skipped no inactive part would write (AQ152's skip).
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    const uint32_t HELD_FIELDS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t MAYBE_STRING_FIELDS[] = {bytecode::RECORD_BASE + 1};
+    const hand_record_t EMPTY_STRING_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{HELD_FIELDS, 1}}, {{MAYBE_STRING_FIELDS, 1}, bytecode::record_kind_t::optional}};
+    const core::string_view_t EMPTY_STRING_TEXTS[] = {core::text("hello")};
+    const uint8_t EMPTY_STRING_BYTES[16] = {};
+    const hand_constant_t EMPTY_STRING_CONSTANTS[] = {{2, {EMPTY_STRING_BYTES, 16}}};
+    const type_t EMPTY_STRING_PARAMETERS[] = {type_t::address};
+    const bytecode::parameter_mode_t EMPTY_STRING_MODES[] = {bytecode::parameter_mode_t::value};
+    const bytecode::slot_t EMPTY_STRING_SLOTS[] = {{slot_kind_t::result, 2, 0}};
+    const instruction_t EMPTY_STRING_CODE[] = {
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t EMPTY_STRING_MEMORY = {{EMPTY_STRING_RECORDS, 3}, {EMPTY_STRING_CONSTANTS, 1}, {EMPTY_STRING_TEXTS, 1}};
+const hand_function_t EMPTY_STRING_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {EMPTY_STRING_PARAMETERS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {EMPTY_STRING_CODE, PYCO_SCRIPT_COUNT_OF(EMPTY_STRING_CODE)}, .name_range = {}, .modes = {EMPTY_STRING_MODES, 1}, .slots = {EMPTY_STRING_SLOTS, 1}, .memory_size = 0},
+};
+
+// ---- an empty optional string in a program array (AQ164) -----------------------------------------------------------
+
+// Records: 0 a string; 1 the `some` payload holding it; 2 the `?string`, 16 bytes; 3 `[]?string`; 4 holder { ?string,
+// int32 }, 24 bytes; 5 `[]holder`. The program's string 0 is "hello"; its arrays: 0 one empty `?string`, 1 one holder
+// of an empty `?string` and 7; constants 0 and 1 those arrays. `main(&first, &second)` copies element 0 of each into
+// its result areas: their string words must stay 0, which the verified copy's walk keeps by skipping an empty
+// optional's value (`_translate_words`).
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    const uint32_t HELD_STRING_FIELDS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t OPTIONAL_STRING_FIELDS[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t OPTIONAL_ELEMENT[] = {bytecode::RECORD_BASE + 2};
+    const uint32_t HOLDER_OF_FIELDS[] = {bytecode::RECORD_BASE + 2, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t HOLDER_OF_ELEMENT[] = {bytecode::RECORD_BASE + 4};
+    const hand_record_t ARRAY_STRING_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string},
+                                                  {{HELD_STRING_FIELDS, 1}},
+                                                  {{OPTIONAL_STRING_FIELDS, 1}, bytecode::record_kind_t::optional},
+                                                  {{OPTIONAL_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                                  {{HOLDER_OF_FIELDS, 2}},
+                                                  {{HOLDER_OF_ELEMENT, 1}, bytecode::record_kind_t::array}};
+    const core::string_view_t ARRAY_STRING_TEXTS[] = {core::text("hello")};
+    const uint8_t EMPTY_OPTIONAL_BYTES[16] = {};
+    const uint8_t HOLDER_OF_BYTES[24] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0};
+    const hand_array_t ARRAY_STRING_ARRAYS[] = {{bytecode::RECORD_BASE + 2, 1, {EMPTY_OPTIONAL_BYTES, 16}}, {bytecode::RECORD_BASE + 4, 1, {HOLDER_OF_BYTES, 24}}};
+    const uint8_t ARRAY_FIRST_WORD[] = {0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ARRAY_SECOND_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t ARRAY_STRING_CONSTANTS[] = {{3, {ARRAY_FIRST_WORD, 8}}, {5, {ARRAY_SECOND_WORD, 8}}};
+    const type_t ARRAY_STRING_PARAMETERS[] = {type_t::address, type_t::address};
+    const bytecode::parameter_mode_t ARRAY_STRING_MODES[] = {bytecode::parameter_mode_t::value, bytecode::parameter_mode_t::value};
+    const bytecode::slot_t ARRAY_STRING_SLOTS[] = {{slot_kind_t::memory, 3, 0}, {slot_kind_t::memory, 5, 8}, {slot_kind_t::result, 2, 0}, {slot_kind_t::result, 4, 1}};
+    const instruction_t ARRAY_STRING_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::copy_constant, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 3, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::load_immediate, .a = 4, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_load_record, .a = 0, .b = 2, .c = 4, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::array_load_record, .a = 1, .b = 3, .c = 4, .d = 0, .word = 4u << 8},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t ARRAY_STRING_MEMORY = {{ARRAY_STRING_RECORDS, 6}, {ARRAY_STRING_CONSTANTS, 2}, {ARRAY_STRING_TEXTS, 1}, {}, {}, {ARRAY_STRING_ARRAYS, 2}};
+const hand_function_t ARRAY_STRING_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {ARRAY_STRING_PARAMETERS, 2}, .results = {}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {ARRAY_STRING_CODE, PYCO_SCRIPT_COUNT_OF(ARRAY_STRING_CODE)}, .name_range = {}, .modes = {ARRAY_STRING_MODES, 2}, .slots = {ARRAY_STRING_SLOTS, 4}, .memory_size = 16, .counted_first = 0,
+     .counted_count = 2},
+};
+
 // ---- a string program (plans/005-data 05) ---------------------------------------------------------------------------
 //
 // Records: 0 a string; 1 named { string name, int32 count }, 16 bytes. Strings: 0 "héllo", 1 "ab". Constants: 0 the
@@ -426,6 +521,152 @@ const hand_function_t STRING_FUNCTIONS[2] = {
      .code = {STRING_CODE, PYCO_SCRIPT_COUNT_OF(STRING_CODE)}, .name_range = {}, .modes = {}, .slots = {STRING_SLOTS, 5}, .memory_size = 48, .counted_first = 0, .counted_count = 5},
     {.name = "drain", .parameters = {DRAIN_PARAMETERS, 1}, .results = {DRAIN_RESULTS, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {DRAIN_CODE, PYCO_SCRIPT_COUNT_OF(DRAIN_CODE)}, .name_range = {}, .modes = {DRAIN_MODES, 1}, .slots = {DRAIN_SLOTS, 2}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+};
+
+// ---- an array program (plans/005-data 06 R1) -----------------------------------------------------------------------
+//
+// Records: 0 a string; 1 []int32; 2 []string; 3 []bool; 4 [][]int32; 5 holder { []int32 values, int32 count }, 16
+// bytes; 6 []holder. Strings: 0 "héllo", 1 "ab", 2 "a,b", 3 ",". Arrays, their bytes at 0, 16, 32, 32 and 48 of the
+// section, 56 bytes: 0 [1, 2, 3] of int32; 1 ["héllo", "ab"]; 2 the empty []int32; 3 [array 0, array 2] of []int32; 4
+// [true, false]. Constants: 0 holder { array 0, 3 } at 0; 1 the []int32 array 0 at 16; 2 "a,b" at 24; 3 "," at 32;
+// 4 the [][]int32 array 3 at 40. `main`'s slots, every one counted: s0 and s1 []int32 at 0 and 8, s2 []string at 16,
+// s3 holder at 24, s4 []holder at 40, s5 and s6 strings at 48 and 56, s7 [][]int32 at 64. It copies array 0 into s0
+// and s1, pushes 7 onto s1 (a copy of the program's), measures it (4), loads s1[1] (2), stores 7 there, pops (7),
+// slices s0 = s1[1 ..< 3] and stores 5 at s0[0] (the slice's copy), loads s1[1] again (7), pushes s3's holder onto
+// s4, copies it out and in and pops it, measures s4 (0), splits "a,b" by "," into s2 and measures it (2), compares
+// s0 with s1 (false), copies s7's element 0 into s1 and measures it (3), and appends s0's text form and, s1 zeroed,
+// its empty one to s5 by format 0 (form 1, `[]int32`), "a,b[5, 3][]int32{}", and measures it (18):
+// (4, 2, 7, 7, 0, 2, false, 3, 18).
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    const uint32_t INT32_ELEMENT[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t STRING_ELEMENT[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t BOOL_ELEMENT[] = {static_cast<uint32_t>(type_t::boolean)};
+    const uint32_t ARRAY_ELEMENT[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t ARRAY_HOLDER_FIELDS[] = {bytecode::RECORD_BASE + 1, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t HOLDER_ELEMENT[] = {bytecode::RECORD_BASE + 5};
+    const hand_record_t ARRAY_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string},
+                                           {{INT32_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                           {{STRING_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                           {{BOOL_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                           {{ARRAY_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                           {{ARRAY_HOLDER_FIELDS, 2}},
+                                           {{HOLDER_ELEMENT, 1}, bytecode::record_kind_t::array}};
+    const core::string_view_t ARRAY_TEXTS[] = {core::text("h\xc3\xa9llo"), core::text("ab"), core::text("a,b"), core::text(",")};
+    const uint8_t INT32_BYTES[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0};
+    const uint8_t STRING_WORDS[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ARRAY_WORDS[] = {0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t BOOL_BYTES[] = {1, 0};
+    const hand_array_t ARRAY_ARRAYS[] = {{static_cast<uint32_t>(type_t::int32), 3, {INT32_BYTES, 12}},
+                                         {bytecode::RECORD_BASE + 0, 2, {STRING_WORDS, 16}},
+                                         {static_cast<uint32_t>(type_t::int32), 0, {nullptr, 0}},
+                                         {bytecode::RECORD_BASE + 1, 2, {ARRAY_WORDS, 16}},
+                                         {static_cast<uint32_t>(type_t::boolean), 2, {BOOL_BYTES, 2}}};
+    const uint8_t HOLDER_BYTES[] = {0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ARRAY_0_WORD[] = {0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t STRING_2_WORD[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t STRING_3_WORD[] = {3, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ARRAY_3_WORD[] = {3, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t ARRAY_CONSTANTS[] = {{5, {HOLDER_BYTES, 16}}, {1, {ARRAY_0_WORD, 8}}, {0, {STRING_2_WORD, 8}}, {0, {STRING_3_WORD, 8}}, {4, {ARRAY_3_WORD, 8}}};
+    constexpr uint8_t ARRAY_INT32 = static_cast<uint8_t>(type_t::int32);
+    constexpr uint8_t ARRAY_INT64 = static_cast<uint8_t>(type_t::int64);
+    const type_t ARRAY_RESULTS[] = {type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::boolean, type_t::int32, type_t::int32};
+    // Text forms: 0 int32's, 1 `[]int32`'s, its child form 0; format 0 of form 1 (plans/005-data 06 R12).
+    const bytecode::text_child_input_t ARRAY_FORM_CHILDREN[] = {{{}, 0, 0}};
+    const hand_text_form_t ARRAY_FORMS[] = {{bytecode::text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::int32), {}}, {bytecode::text_kind_t::array, core::text("[]int32"), 1, {ARRAY_FORM_CHILDREN, 1}}};
+    const hand_text_format_t ARRAY_FORMATS[] = {{1, {}}};
+    const bytecode::slot_t ARRAY_SLOTS[] = {{slot_kind_t::memory, 1, 0},  {slot_kind_t::memory, 1, 8},  {slot_kind_t::memory, 2, 16}, {slot_kind_t::memory, 5, 24},
+                                            {slot_kind_t::memory, 6, 40}, {slot_kind_t::memory, 0, 48}, {slot_kind_t::memory, 0, 56}, {slot_kind_t::memory, 4, 64}};
+    const instruction_t ARRAY_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 40},
+        {.opcode = opcode_t::address_of, .a = 5, .b = 0, .c = 0, .d = 0, .word = 48},
+        {.opcode = opcode_t::address_of, .a = 6, .b = 0, .c = 0, .d = 0, .word = 56},
+        {.opcode = opcode_t::address_of, .a = 7, .b = 0, .c = 0, .d = 0, .word = 64},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::copy, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 9, .b = ARRAY_INT32, .c = 0, .d = 0, .word = 7},
+        {.opcode = opcode_t::array_push, .a = 1, .b = 9, .c = ARRAY_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_length, .a = 10, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 11, .b = ARRAY_INT64, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::array_load, .a = 12, .b = 1, .c = 11, .d = 0, .word = ARRAY_INT32},
+        {.opcode = opcode_t::array_store, .a = 9, .b = 1, .c = 11, .d = 0, .word = ARRAY_INT32},
+        {.opcode = opcode_t::array_pop, .a = 13, .b = 1, .c = ARRAY_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 14, .b = ARRAY_INT32, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::load_immediate, .a = 15, .b = ARRAY_INT32, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::array_slice, .a = 0, .b = 1, .c = 0, .d = 0, .word = 14u | 15u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 16, .b = ARRAY_INT32, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 17, .b = ARRAY_INT32, .c = 0, .d = 0, .word = 5},
+        {.opcode = opcode_t::array_store, .a = 17, .b = 0, .c = 16, .d = 0, .word = ARRAY_INT32},
+        {.opcode = opcode_t::array_load, .a = 18, .b = 1, .c = 11, .d = 0, .word = ARRAY_INT32},
+        {.opcode = opcode_t::copy_constant, .a = 3, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 4, .b = 0, .c = 0, .d = 0, .word = 6u << 8},
+        {.opcode = opcode_t::array_push_record, .a = 4, .b = 3, .c = 0, .d = 0, .word = 5u << 8},
+        {.opcode = opcode_t::array_load_record, .a = 3, .b = 4, .c = 16, .d = 0, .word = 5u << 8},
+        {.opcode = opcode_t::array_store_record, .a = 3, .b = 4, .c = 16, .d = 0, .word = 5u << 8},
+        {.opcode = opcode_t::array_pop_record, .a = 3, .b = 4, .c = 0, .d = 0, .word = 5u << 8},
+        {.opcode = opcode_t::array_length, .a = 19, .b = 4, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 5, .b = 0, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::copy_constant, .a = 6, .b = 0, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::array_split, .a = 2, .b = 5, .c = 6, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::array_length, .a = 20, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::equal_records, .a = 21, .b = 0, .c = 1, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::copy_constant, .a = 7, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::array_load_record, .a = 1, .b = 7, .c = 16, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::array_length, .a = 22, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_call, .a = 5, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::string_call, .a = 5, .b = 1, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::string_length, .a = 31, .b = 5, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 23, .b = 10, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 24, .b = 12, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 25, .b = 13, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 26, .b = 18, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 27, .b = 19, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 28, .b = 20, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 29, .b = 21, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 30, .b = 22, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 23, .b = 9, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+// A shared array stored out of bounds (the auditor's addition at 06-1's design, R16): s0 the program's [1, 2, 3], 4
+// pushed (its own copy, the run's), s1 a copy of it (its count 2), and r2 stored at s1[5]: `index_out_of_bounds`,
+// decided before the copy the store would make, so a run allocator that refuses that copy changes no trap.
+namespace
+{
+    const bytecode::slot_t BOUNDS_SLOTS[] = {{slot_kind_t::memory, 1, 0}, {slot_kind_t::memory, 1, 8}};
+    const type_t BOUNDS_RESULTS[] = {type_t::int32};
+    const instruction_t BOUNDS_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = ARRAY_INT32, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::array_push, .a = 0, .b = 2, .c = ARRAY_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 3, .b = ARRAY_INT64, .c = 0, .d = 0, .word = 5},
+        {.opcode = opcode_t::array_store, .a = 2, .b = 1, .c = 3, .d = 0, .word = ARRAY_INT32},
+        {.opcode = opcode_t::return_values, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t ARRAY_MEMORY = {{ARRAY_RECORDS, 7}, {ARRAY_CONSTANTS, 5}, {ARRAY_TEXTS, 4}, {ARRAY_FORMS, 2}, {ARRAY_FORMATS, 1}, {ARRAY_ARRAYS, 5}};
+const hand_function_t ARRAY_BOUNDS_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {BOUNDS_RESULTS, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {BOUNDS_CODE, PYCO_SCRIPT_COUNT_OF(BOUNDS_CODE)}, .name_range = {}, .modes = {}, .slots = {BOUNDS_SLOTS, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 2},
+};
+const hand_function_t ARRAY_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {ARRAY_RESULTS, 9}, .write_back_count = 0, .frame_size = 32, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {ARRAY_CODE, PYCO_SCRIPT_COUNT_OF(ARRAY_CODE)}, .name_range = {}, .modes = {}, .slots = {ARRAY_SLOTS, 8}, .memory_size = 72, .counted_first = 0, .counted_count = 8},
 };
 
 // ---- a text program (plans/005-data 05 R25, R27) -------------------------------------------------------------------

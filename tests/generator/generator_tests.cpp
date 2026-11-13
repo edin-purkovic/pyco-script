@@ -252,7 +252,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     census->slowest = milliseconds > census->slowest ? milliseconds : census->slowest;
 }
 
-static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary"};
+static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TRAP_NAMES) == generator::TRAP_KINDS, "a name for each trap kind");
 
 // The mix's gates over a run of the fuzz.
@@ -517,7 +517,8 @@ void every_production_compiles(test::context_t *context)
     _census_t census = {};
     // 400 programs, so the rarest constructs are each written in a run: 005/03-2's enums with payloads drew their share
     // from field references' and NaN fields', and at 150 programs 3 of seeds 101-130 wrote one of them in none (HEAD's
-    // generator 1 of 30); at 400, none of the 30.
+    // generator 1 of 30); at 400, none of the 30. Arrays drew theirs in turn: at 400, 06-1's generator missed field
+    // references on 1 of seeds 13 and 101-130 (117), and 06-1b's, with the holder, on 1 (123), as it did at 500.
     uint32_t count = test::iterations(context, 400);
     bool sound = true;
     for (uint32_t input = 0; input < count && sound; input++)

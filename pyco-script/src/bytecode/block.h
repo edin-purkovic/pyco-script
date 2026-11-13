@@ -14,8 +14,9 @@ namespace pyco_script
         constexpr uint32_t _MAGIC = 0x42435950; // "PYCB"
         // 3 from 005/01-2: records, slots and struct constants (plans/005-data 01 R17); 4 from 005/03-2: a record's
         // kind (plans/005-data 03 R9); 5 from 005/05-1: strings and each function's counted slots (plans/005-data 05
-        // R1, R19); 6 from 005/05-2: the text forms and formats (plans/005-data 05 R25, R27).
-        constexpr uint32_t _VERSION = 6;
+        // R1, R19); 6 from 005/05-2: the text forms and formats (plans/005-data 05 R25, R27); 7 from 005/06-1: the
+        // program's arrays (plans/005-data 06 R1).
+        constexpr uint32_t _VERSION = 7;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
 
         enum class _section_t : uint32_t
@@ -42,9 +43,11 @@ namespace pyco_script
             text_children,    // text_child_t's five words a child, each form's a run in the forms' order
             text_formats,     // text_format_t's three words a format
             text_names,       // the forms' names and then their children's, in the forms' order, each after the previous
+            array_directory,  // four words an array: its element's type, its first byte in array_bytes, its length, its size
+            array_bytes,      // the arrays' elements, each array's at the multiple of 8 after the previous one's, zeros between
         };
 
-        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::text_names) + 1, "a section for each of the block's parts");
+        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::array_bytes) + 1, "a section for each of the block's parts");
 
         // The `paths` section, with debug info (plans/003 09 R15): a word holding the files' count, then each file's
         // path as its first byte and its length, from the bytes' start, then the bytes, each path where the previous

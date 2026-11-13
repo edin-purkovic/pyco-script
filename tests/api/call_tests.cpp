@@ -750,10 +750,23 @@ void a_refusal_anywhere_in_a_failing_compile_ends_clean(test::context_t *context
 }
 
 // Each allocation of `text`'s compile refused in turn: each refusal ends `refused` (or with no compiler), and past the
-// last the compile is whole; nothing leaked. The count of allocations refused is added to `swept`.
+// last the compile ends as it does unrefused, `compiled` or, for a construct beyond the subset, `unsupported`; nothing
+// leaked. The count of allocations refused is added to `swept`.
 static bool _compile_refused_in_turn(test::context_t *context, const char *text, uint64_t *swept)
 {
-    bool clean = true;
+    compiled_t whole = compiled_t::none;
+    {
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        program_t *program = nullptr;
+        whole = compiler ? compile_text(compiler, text_of(text), {}, &program) : compiled_t::none;
+        destroy(program);
+        destroy(compiler);
+    }
+    bool clean = whole == compiled_t::compiled || whole == compiled_t::unsupported;
+    if (!clean)
+    {
+        printf("the unrefused compile of this program ends %u:\n%s\n", static_cast<uint32_t>(whole), text);
+    }
     for (uint64_t refused = 1; refused < 1000000 && clean; refused++)
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
@@ -762,7 +775,7 @@ static bool _compile_refused_in_turn(test::context_t *context, const char *text,
         compiled_t compiled = compiler ? compile_text(compiler, text_of(text), {}, &program) : compiled_t::none;
         bool reached = refused <= core::allocation_count(&tracking);
         tracking.fail_at = 0;
-        clean = reached ? !compiler || compiled == compiled_t::refused : compiled == compiled_t::compiled;
+        clean = reached ? !compiler || compiled == compiled_t::refused : compiled == whole;
         if (!clean)
         {
             printf("refusing allocation %llu of this compile: compiled %u\n%s\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(compiled), text);
@@ -790,9 +803,14 @@ void a_refusal_anywhere_in_the_checker_ends_clean(test::context_t *context)
     // refusal ends `refused` (or with no compiler), and past the last the compile is whole; nothing leaked.
     //
     // The type table grows by doubling, so interning allocates only where it grows: a refusal reaches an interning
-    // only when the table's growth falls on it. The `?.` program is swept again after 0 to 15 struct declarations, so
-    // the growth point moves across each of its internings (05's Verification: each half's paths after 0 to 15
-    // selections), every allocation of every one refused in turn.
+    // only when the table's growth falls on it. Each program with an interning is swept again after 0 to 63 struct
+    // declarations, each a row, an operand and a hash entry, so the growth points move across each of its
+    // internings: these programs hold under 64 types, so some count puts every interning on a doubling of each of the
+    // table's arrays (AQ158), every allocation of every compile refused in turn.
+    //
+    // 06-1's checker paths (005/06's Verification) join them: an array literal of each element type, `[]T{}`, an
+    // element and a slice, an element's store, `push` and `pop`, a by-value loop, `==`, `split`, and a constant's
+    // element and slice folded. They end `unsupported` until 06-1's lowering, as the whole compile does.
     static const char PATHS[] = "point :: struct { x int, name ?string }\nNOTHING :: ?string{}\nWORD :: ?string{} ?? \"ab c\"\nNONE :: ?point{}\n\n"
                                 "main :: function() int {\n    total := (NOTHING?.length() ?? 7) + (NOTHING?.find(\"a\") ?? 3) + (NOTHING?.trim()?.length() ?? 2)\n"
                                 "    total += (NONE?.x ?? 1) + (NONE?.name?.length() ?? 5)\n    full := ?string{}\n    full = WORD\n"
@@ -800,18 +818,27 @@ void a_refusal_anywhere_in_the_checker_ends_clean(test::context_t *context)
     static const char MESSAGES[] = "problem :: enum { negative }\n\ncheck :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.negative\n    }\n    return n\n}\n\n"
                                    "main :: function() int {\n    word := \" ab c \"\n    text := \"{word}:{2.5:.2}:{check(2)}\"\n    assert(text.length() > 0, \"made {text.length()} bytes\")\n"
                                    "    total := must(check(1), \"checked\") + (text.find(\"ab\") ?? -1)\n    return total + word.trim().length()\n}\n";
+    static const char ARRAYS[] = "PRIMES :: [2, 3, 5, 7]\nTHIRD :: PRIMES[2]\nMIDDLE :: PRIMES[1 ..< 3]\npoint :: struct { x int }\n\n"
+                                 "main :: function() int {\n    items := [1, 2, 3]\n    names := [\"a\", \"b\"]\n    points := [point { .x = 1 }]\n    empty := []float{}\n"
+                                 "    items[0] = 4\n    items.push(5)\n    last := items.pop()\n    total := items[1] + items[0 ..< 2].length() + last + THIRD + MIDDLE.length()\n"
+                                 "    for index, name in names {\n        total += index + name.length()\n    }\n    parts := \"a,b\".split(\",\")\n"
+                                 "    return total + (if items == [4, 2] then 1 else 0) + points.length() + empty.length() + parts.length()\n}\n";
     uint64_t swept = 0;
     bool clean = _compile_refused_in_turn(context, MESSAGES, &swept);
-    char text[sizeof(PATHS) + 16 * 32] = {};
-    for (uint32_t fillers = 0; fillers < 16 && clean; fillers++)
+    static const char *const INTERNING[] = {PATHS, ARRAYS};
+    char text[sizeof(ARRAYS) + sizeof(PATHS) + 64 * 32] = {};
+    for (const char *program : INTERNING)
     {
-        uint32_t length = 0;
-        for (uint32_t filler = 0; filler < fillers; filler++)
+        for (uint32_t fillers = 0; fillers < 64 && clean; fillers++)
         {
-            length += static_cast<uint32_t>(snprintf(text + length, sizeof(text) - length, "f%u :: struct { x int }\n", filler));
+            uint32_t length = 0;
+            for (uint32_t filler = 0; filler < fillers; filler++)
+            {
+                length += static_cast<uint32_t>(snprintf(text + length, sizeof(text) - length, "f%u :: struct { x int }\n", filler));
+            }
+            snprintf(text + length, sizeof(text) - length, "%s", program);
+            clean = _compile_refused_in_turn(context, text, &swept);
         }
-        snprintf(text + length, sizeof(text) - length, "%s", PATHS);
-        clean = _compile_refused_in_turn(context, text, &swept);
     }
     PYCO_SCRIPT_CHECK(context, clean);
     PYCO_SCRIPT_CHECK(context, swept > 1000);

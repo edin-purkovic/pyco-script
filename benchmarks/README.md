@@ -84,10 +84,25 @@ The note of a stage that measures sets the three side by side.
 | collatz, longest under | `collatz(limit int) int` | 200000 | 2000, 1161 | 1000, 871 |
 | hash, FNV-1a by `wrapping_mul` | `hash(count int) uint32` | 20000000 | 10000, 268611349 | 5000, 2368165789 |
 | mandelbrot, float64, 100 iterations | `mandelbrot(size int) int` | 500 | 40, 423 | 20, 110 |
+| a string appended to, `counted/` | `appended(n int) int` | 40000000 | 1000, 1000 | 500, 500 |
+| a string passed down four calls | `passed(n int) int` | 9000000 | 1000, 3000 | 500, 1500 |
+| a call of K string locals, K = 0, 1, 4 | `calls_K(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
+| a call of 16 string locals | `calls_16(n int) int` | 9000000 | 1000, 1000 | 500, 500 |
+| 1000 ints summed by index, `arrays/` | `sum_index(n int) int` | 120000 | 20, 19980 | 10, 9990 |
+| 1000 ints summed by `for` | `sum_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
+| 1000 ints pushed from empty | `pushed(n int) int` | 20000 | 20, 20190 | 10, 10045 |
+| a sieve over `[]bool` | `sieve(n int) int` | 6000000 | 2000, 303 | 1000, 168 |
 
 - **Full sizes:** each is the least at which the plain C++ reference takes 10 ms or more and Pyco Script optimized 1 s
   or less, on `release` at 11-1 (Apple M4 Pro). The auditor's preview sizes were the start, and five were raised: tak
   from 24, 16, 8 (1.54 ms in C++), loops from 3000, primes from 200000, hash from 10000000 and mandelbrot from 400.
+- **A counted value's kernels** (plans/005-data 06 R26), `counted/counted.pyco` and `arrays/arrays.pyco`, each program
+  read by several rows: stage 05's R19 kernels and R7's array kernels on the shipped VM, so every baseline guards a
+  counted value. The counted kernels' sizes are from the shipped VM's figures (`snapshots/005-05-measure/run_vm.log`,
+  06-1b), calls_16's at 9000000, where C++ takes about 6 ms, since 10 ms would take Pyco Script past 1 s; the array
+  kernels' from R7's design figures, until a stage's run alone measures the shipped VM's. R7's fifth kernel, a walk by
+  `for &mutable`, waits for element references (06-3). The four `calls_K` share one C++ reference, as do `sum_index`
+  and `sum_for`.
 - **The ctest sizes' results** are the auditor's run of the references, and the runner checks them against the
   references at every run.
 - **The second size** gives another result, so a reference folded on a constant input is found as a result, not by

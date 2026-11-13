@@ -319,6 +319,8 @@ namespace pyco_script
         failure_unwrapped, // `must` of a failed result
         index_out_of_bounds, // a string's byte or slice outside it
         string_boundary,     // a string's slice whose end falls inside a character's bytes
+        array_empty,         // `pop()` of an empty array
+        empty_separator,     // `split("")`
     };
 
     // A trap, or one frame of its call stack: the function, the offset of its instruction that trapped or of its call

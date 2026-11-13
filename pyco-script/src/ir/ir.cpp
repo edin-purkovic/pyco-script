@@ -73,7 +73,7 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary"};
+        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator"};
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -164,7 +164,9 @@ namespace pyco_script
         bool has_effect(opcode_t opcode)
         {
             const operation_info_t &info = operation_info(opcode);
-            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::unpack_case || info.form == form_t::append || info.form == form_t::join || info.form == form_t::slice || info.form == form_t::move || info.form == form_t::text || info.form == form_t::find || info.form == form_t::trim;
+            return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::unpack_case || info.form == form_t::append || info.form == form_t::join || info.form == form_t::slice || info.form == form_t::move || info.form == form_t::text || info.form == form_t::find || info.form == form_t::trim ||
+                   info.form == form_t::array_store || info.form == form_t::array_push || info.form == form_t::array_pop || info.form == form_t::array_slice || info.form == form_t::array_record_load ||
+                   info.form == form_t::array_record_store || info.form == form_t::array_record_push || info.form == form_t::array_record_pop || info.form == form_t::array_split;
         }
 
         // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then
@@ -312,6 +314,8 @@ namespace pyco_script
             core::destroy(&program->string_bytes);
             core::destroy(&program->_by_structure);
             core::destroy(&program->_by_constant);
+            core::destroy(&program->_by_array);
+            core::destroy(&program->arrays);
             core::destroy(&program->_by_optional);
             core::destroy(&program->text_types);
             core::destroy(&program->text_children);
@@ -371,6 +375,17 @@ namespace pyco_script
             return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).strings;
         }
 
+        bool is_array(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::array;
+        }
+
+        type_t array_element(const program_t *program, type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_array(program, type), "an array's structure");
+            return field_type(program, type, 0);
+        }
+
         bool is_result(const program_t *program, type_t type)
         {
             return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::enumeration && structure(program, type).checker_type._value != 0;
@@ -407,7 +422,8 @@ namespace pyco_script
             for (uint32_t index = 0; index < access.index_count; index++)
             {
                 uint32_t field = function->path.data[access.first_index + index];
-                if (!is_structure(type) || type._value - TYPE_COUNT >= program->structures.count || field >= structure(program, type).field_count)
+                // An array's one field is its element's type, no place in its slot: no path enters one (005/06 R4).
+                if (!is_structure(type) || type._value - TYPE_COUNT >= program->structures.count || field >= structure(program, type).field_count || structure(program, type).kind == structure_kind_t::array)
                 {
                     return TYPE_NONE;
                 }

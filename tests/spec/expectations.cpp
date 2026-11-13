@@ -86,7 +86,9 @@ namespace pyco_script
         // which a result's `try` gives too, is 04-2's); from 005/04-2, E0712 for alternatives (R15); from 005/05-1,
         // 10's E1001 and E1006 and the limit E9920 (R17, R18), E1005 being 06's (R8); from 005/05-1b, E1802 (R24),
         // which only a constant's slice reaches while a compile-time call is unsupported; from 005/05-2, 10's E1002 and
-        // E1003 and the limit E9921 (R7, R26), E1004 waiting for a function's value (M4's function_values).
+        // E1003 and the limit E9921 (R7, R26), E1004 waiting for a function's value (M4's function_values); from
+        // 005/06-1, 09's E0903, E0907, E0910, E0911 and E0912 and 10's E1005 (E0901, E0902 and E0908 are 06-2's,
+        // E0909 06-3's, and E0904 to E0906 the maps', stage 07's).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -167,6 +169,12 @@ namespace pyco_script
             case code_t::e1002:
             case code_t::e1003:
             case code_t::e9921:
+            case code_t::e0903:
+            case code_t::e0907:
+            case code_t::e0910:
+            case code_t::e0911:
+            case code_t::e0912:
+            case code_t::e1005:
                 return true;
             default:
                 return false;
@@ -276,6 +284,11 @@ namespace pyco_script
             if (compared == differential::compared_t::different || compared == differential::compared_t::limited)
             {
                 kept = core::append(&compiled->internal, core::text(prefix)) && core::append(&compiled->internal, core::view(&difference));
+            }
+            else if (compared == differential::compared_t::capped)
+            {
+                // No example holds strings or arrays near the run's cap (N16), so one that meets it is internal.
+                kept = core::append(&compiled->internal, core::text(prefix)) && core::append(&compiled->internal, core::text("a run passed the run's cap of RUN_BYTES_MOST"));
             }
             core::destroy(&difference.bytes);
             return kept;
@@ -406,6 +419,7 @@ namespace pyco_script
             // area (the struct results' areas follow the struct parameters'), then the write-backs.
             core::clear(&compiled->vm_results);
             core::clear(&compiled->vm_text);
+            core::clear(&compiled->vm_elements);
             uint32_t parameters = 0;
             for (uint32_t slot = 0; slot < function.slots.count; slot++)
             {
@@ -414,7 +428,7 @@ namespace pyco_script
             for (uint32_t index = 0, scalar = 0, result = 0; kept && ran != vm::ran_t::trapped && index < compiled->outcome.types.count; index++)
             {
                 kept = ir::is_structure(compiled->outcome.types.data[index])
-                           ? parameters + result < area_first.count && differential::record_leaves(&compiled->bytecode, area_record.data[parameters + result], areas.data + area_first.data[parameters + result], &compiled->vm_results, &compiled->vm_text)
+                           ? parameters + result < area_first.count && differential::record_leaves(&compiled->bytecode, area_record.data[parameters + result], areas.data + area_first.data[parameters + result], &compiled->vm_results, &compiled->vm_text, &compiled->vm_elements)
                            : scalar < function.results.count && core::push(&compiled->vm_results, raw.data[scalar]);
                 result += ir::is_structure(compiled->outcome.types.data[index]) ? 1 : 0;
                 scalar += ir::is_structure(compiled->outcome.types.data[index]) ? 0 : 1;
@@ -493,6 +507,7 @@ namespace pyco_script
             compiled->outcome = {.allocator = allocator};
             compiled->vm_results = {.allocator = allocator};
             compiled->vm_text = {.allocator = allocator};
+            compiled->vm_elements = {.allocator = allocator};
             compiled->vm_trap = bytecode::trap_t::none;
             compiled->vm_range = {};
             compiled->vm_message = {.allocator = allocator};
@@ -543,55 +558,9 @@ namespace pyco_script
             return kept;
         }
 
-        bool errors_accounted_for(const semantic::model_t *model)
-        {
-            if (model->status != semantic::status_t::compiled)
-            {
-                return true;
-            }
-            bool clean = true;
-            for (uint32_t file = 0; file < model->files.count && clean; file++)
-            {
-                const core::array_t<semantic::type_t> &types = model->files.data[file].types;
-                for (uint32_t node = 0; node < types.count && clean; node++)
-                {
-                    clean = !semantic::same(types.data[node], semantic::TYPE_ERROR);
-                }
-            }
-            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && clean; symbol++)
-            {
-                const semantic::symbol_row_t &row = model->symbols.data[symbol];
-                clean = !(row.flags & semantic::SYMBOL_ERRONEOUS) && !semantic::same(row.type, semantic::TYPE_ERROR);
-            }
-            // A signature's parameters and result, and a `results` type's types, are each a part; a part that is a
-            // `results` type is a row of its own, so one pass over the rows reaches every part.
-            const semantic::type_table_t *table = &model->types;
-            for (uint32_t row = semantic::BUILT_IN_TYPE_COUNT; row < table->rows.count && clean; row++)
-            {
-                semantic::type_t type = {row};
-                semantic::type_kind_t kind = semantic::kind_of(table, type);
-                if (kind == semantic::type_kind_t::signature)
-                {
-                    clean = !semantic::same(semantic::result_type(table, type), semantic::TYPE_ERROR);
-                    for (uint32_t index = 0; index < semantic::parameter_count(table, type) && clean; index++)
-                    {
-                        clean = !semantic::same(semantic::parameter_type(table, type, index), semantic::TYPE_ERROR);
-                    }
-                }
-                else if (kind == semantic::type_kind_t::results)
-                {
-                    for (uint32_t index = 0; index < semantic::result_count(table, type) && clean; index++)
-                    {
-                        clean = !semantic::same(semantic::result_at(table, type, index), semantic::TYPE_ERROR);
-                    }
-                }
-            }
-            return clean;
-        }
-
         bool append_results(core::string_builder_t *out, const compiled_t *compiled, const interpreter::outcome_t *outcome)
         {
-            return append_results(out, compiled, core::view(&outcome->results), core::view(&outcome->types), core::view(&outcome->text));
+            return append_results(out, compiled, core::view(&outcome->results), core::view(&outcome->types), core::view(&outcome->text), core::view(&outcome->elements));
         }
 
         // A scalar's bits in 03's text form.
@@ -721,13 +690,48 @@ namespace pyco_script
             return written && core::append_byte(out, '"');
         }
 
+        static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, core::view_t<const uint8_t> text, core::view_t<const uint64_t> elements,
+                                      uint32_t *leaf);
+
+        // An array in 10's form, `[1, 2]` or `[]int{}` (005/06): its leaf its elements' first in `elements` above their
+        // count, each element's leaves there, its element's leaf count apart, a record element's written as a struct
+        // is, so once for each level of its type's nesting.
+        static bool _append_array(core::string_builder_t *out, const compiled_t *compiled, const ir::structure_t &row, uint64_t bits, core::view_t<const uint8_t> text, core::view_t<const uint64_t> elements)
+        {
+            uint32_t first = static_cast<uint32_t>(bits >> 32);
+            uint32_t length = static_cast<uint32_t>(bits);
+            ir::type_t element = compiled->ir.fields.data[row.first_field];
+            uint32_t stride = ir::is_structure(element) ? ir::leaf_count(&compiled->ir, element) : 1;
+            if (uint64_t{first} + uint64_t{length} * stride > elements.count)
+            {
+                return false; // elements past the list, which no run gives
+            }
+            if (length == 0)
+            {
+                // The empty array with its type, `[]int{}` (10, R12; AQ169).
+                return semantic::append_written_type(out, &compiled->model, &compiled->program, row.checker_type) && core::append(out, core::text("{}"));
+            }
+            semantic::type_t declared = semantic::array_element(&compiled->model.types, row.checker_type);
+            bool written = core::append_byte(out, '[');
+            for (uint32_t index = 0; index < length && written; index++)
+            {
+                uint32_t opened = 0;
+                uint32_t at = first + index * stride;
+                written = (index == 0 || core::append(out, core::text(", "))) && _open_distinct(out, compiled, declared, &opened);
+                written = written && (ir::is_structure(element) ? _append_structure(out, compiled, element, elements, text, elements, &at) : _append_declared(out, compiled, declared, elements.data[at], element));
+                written = written && _close(out, opened);
+            }
+            return written && core::append_byte(out, ']');
+        }
+
         // A struct's scalars from `*leaf` on in 10's form, `point { .x = 1, .y = 2 }`, a field of a struct its own; an
         // enum with payloads in 07's, `shape.circle(2.0)` or `shape.empty`, its tag's case alone, its payload's values
         // positional, every other case's leaves zero and passed over (005/03 R9); an optional in 10's, `none` or its
         // value's text, `some(...)` around a value that is an optional itself, and a result as `ok(42)`, `ok(1, 2)` or
         // `failed(parse_error.empty)` (005/04 R4): on a stack of the struct and its next field, whatever the nesting's
         // depth.
-        static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, core::view_t<const uint8_t> text, uint32_t *leaf)
+        static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, core::view_t<const uint8_t> text, core::view_t<const uint64_t> elements,
+                                      uint32_t *leaf)
         {
             struct open_t
             {
@@ -751,6 +755,16 @@ namespace pyco_script
                     written = *leaf < results.count && _append_quoted(out, text, results.data[(*leaf)++]) && _close(out, opened);
                     *leaf += top.skipped;
                     open.count--;
+                    continue;
+                }
+                if (row.kind == ir::structure_kind_t::array)
+                {
+                    // Its one leaf, then what it ends passes over, as a string's.
+                    uint32_t opened = top.opened;
+                    uint32_t skipped = top.skipped;
+                    open.count--;
+                    written = *leaf < results.count && _append_array(out, compiled, row, results.data[(*leaf)++], text, elements) && _close(out, opened);
+                    *leaf += skipped;
                     continue;
                 }
                 if (top.next == 0 && row.kind == ir::structure_kind_t::optional)
@@ -888,7 +902,8 @@ namespace pyco_script
             return index < semantic::result_count(types, result) ? semantic::result_at(types, result, index) : semantic::TYPE_NONE;
         }
 
-        bool append_results(core::string_builder_t *out, const compiled_t *compiled, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types, core::view_t<const uint8_t> text)
+        bool append_results(core::string_builder_t *out, const compiled_t *compiled, core::view_t<const uint64_t> results, core::view_t<const ir::type_t> types, core::view_t<const uint8_t> text,
+                            core::view_t<const uint64_t> elements)
         {
             bool written = true;
             uint32_t leaf = 0;
@@ -899,7 +914,7 @@ namespace pyco_script
                 written = (index == 0 || core::append(out, core::text(", "))) && _open_distinct(out, compiled, _declared_result(compiled, index), &opened);
                 if (written && ir::is_structure(type))
                 {
-                    written = _append_structure(out, compiled, type, results, text, &leaf);
+                    written = _append_structure(out, compiled, type, results, text, elements, &leaf);
                 }
                 else if (written)
                 {
@@ -915,6 +930,7 @@ namespace pyco_script
             core::destroy(&compiled->internal.bytes);
             core::destroy(&compiled->vm_results);
             core::destroy(&compiled->vm_text);
+            core::destroy(&compiled->vm_elements);
             core::destroy(&compiled->vm_message);
             bytecode::destroy(&compiled->bytecode);
             interpreter::destroy(&compiled->optimized);
@@ -1023,7 +1039,7 @@ namespace pyco_script
                     return true;
                 }
                 core::string_builder_t written = {.bytes = {.allocator = compiled->allocator}};
-                bool kept = append_results(&written, compiled, core::view(&compiled->vm_results), core::view(&compiled->outcome.types), core::view(&compiled->vm_text));
+                bool kept = append_results(&written, compiled, core::view(&compiled->vm_results), core::view(&compiled->outcome.types), core::view(&compiled->vm_text), core::view(&compiled->vm_elements));
                 *met = kept && core::equal(core::view(&written), expected.text);
                 core::destroy(&written.bytes);
                 return kept;

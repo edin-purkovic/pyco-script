@@ -337,10 +337,10 @@ namespace pyco_script
 
         // A value of `type` whose every bit is zero, as an empty optional holds it (005/04 R5): a scalar's 0, a
         // struct's every field's zero, an enum with payloads' first case, tag 0, with its payload's zeros, a result's
-        // `ok` of zeros, an enum
-        // without payloads' 0 of its underlying type, as a case's value is typed, which no case need have, since
-        // nothing reads an empty optional's value, an optional's `none`; 0 for a type in error. A field's type nests at
-        // most E9918's depth, and an optional's the parser's.
+        // `ok` of zeros, a string's `""` and an array's empty array (005/05 R1, 005/06 R1), an enum without payloads' 0
+        // of its underlying type, as a case's value is typed, which no case need have, since nothing reads an empty
+        // optional's value, an optional's `none`; 0 for a type in error. A field's type nests at most E9918's depth,
+        // and an optional's the parser's.
         static value_t _zero_value(_checker_t *checker, type_t type)
         {
             const type_table_t *types = &checker->model->types;
@@ -356,6 +356,10 @@ namespace pyco_script
             if (same(type, TYPE_STRING))
             {
                 return _string_value(checker, core::text("")); // its word all zero bits (20, 005/05 R1)
+            }
+            if (is_array(types, type))
+            {
+                return _array_value(checker, type, {}); // the empty array, its word all zero bits (005/06 R1)
             }
             if (is_enumeration(types, type) && !has_payloads(types, type))
             {
@@ -477,6 +481,10 @@ namespace pyco_script
             if (same(type, TYPE_STRING))
             {
                 return _string_value(checker, core::text("")); // `string{}` is `""` (06)
+            }
+            if (is_array(&checker->model->types, type))
+            {
+                return _array_value(checker, type, {}); // `[]T{}` is the empty array (09)
             }
             if (is_enumeration(&checker->model->types, type))
             {

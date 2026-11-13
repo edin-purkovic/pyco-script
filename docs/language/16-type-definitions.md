@@ -58,7 +58,10 @@ seconds added to frames, a local position passed where a world position belongs.
 - **Conversions** go both ways and cost nothing: `meters(2.5)`, `float(distance)`. A distinct type converts to and from
   its base alone, in every form, the deliberate conversions included: `int(distance)` is an error (E0310), whose note
   writes the conversion through the base, `int(float(distance))`. A distinct type of a distinct type converts to and
-  from the type it was defined over.
+  from the type it was defined over. A typed argument is of the base's type, or of a distinct type the chain reaches;
+  nothing is wrapped for it, so a `float` value is not a `?float`. An argument with no type of its own takes the base
+  as its type, as `meters(2.5)` does: an untyped constant, `none`, and an array literal of untyped constants, so over
+  `?float` a constant holds its value and `none` is empty, and a constant the base does not take is E0310.
 - **Operators** are the base type's, between two values of the distinct type, and give the distinct type:
   `meters + meters` is `meters`. An untyped constant adapts like beside any typed operand (`distance * 2.0`); a value of
   the base type does not, and mixing them is an error (E0301) with a conversion as its fix.
@@ -112,6 +115,28 @@ seconds :: distinct float
 
 main :: function() float {
     total := meters(1.0) + seconds(1.0)   # expect error E0301 at "meters(1.0) + seconds(1.0)"
+    return 0.0
+}
+```
+
+```pyco
+reading :: distinct ?float
+maybe_float :: ?float
+
+main :: function() (float, float) {
+    present := reading(2.5)
+    missing := reading(none)
+    return maybe_float(present) ?? 0.0, maybe_float(missing) ?? -1.0
+}
+# expect: 2.5, -1.0
+```
+
+```pyco
+reading :: distinct ?float
+
+main :: function() float {
+    level := 2.5
+    sample := reading(level)   # expect error E0310 at "reading(level)"
     return 0.0
 }
 ```

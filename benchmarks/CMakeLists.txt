@@ -16,6 +16,8 @@ add_library(pyco-script-benchmark-objects OBJECT
     collatz/collatz.cpp
     hash/hash.cpp
     mandelbrot/mandelbrot.cpp
+    counted/counted.cpp
+    arrays/arrays.cpp
     boundary/boundary.cpp)
 target_include_directories(pyco-script-benchmark-objects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/tests")
 target_link_libraries(pyco-script-benchmark-objects PRIVATE pyco_script)
@@ -75,7 +77,7 @@ if(TARGET pyco-script-switch)
 endif()
 
 # One ctest entry for each benchmark, so a failing one is named by its entry.
-foreach(name fib fib_iterative tak loops primes collatz hash mandelbrot)
+foreach(name fib fib_iterative tak loops primes collatz hash mandelbrot appended passed calls_0 calls_1 calls_4 calls_16 sum_index sum_for pushed sieve)
     add_test(NAME pyco-script-benchmark-${name} COMMAND pyco-script-benchmark-tests ${name}_is_benchmarked)
     if(TARGET pyco-script-switch)
         add_test(NAME pyco-script-benchmark-switch-${name} COMMAND pyco-script-benchmark-tests-switch ${name}_is_benchmarked)

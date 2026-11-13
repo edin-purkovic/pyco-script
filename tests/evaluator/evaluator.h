@@ -78,6 +78,9 @@ namespace pyco_script
             // A string in them, as the IR's interpreter gives one (plans/005-data 05): its bytes here, its leaf their
             // first offset in the high 32 bits and its length in the low 32, each appended in leaf order.
             core::array_t<uint8_t> text;
+            // An array in them likewise (plans/005-data 06): its elements' leaves here, together, after each element's
+            // own arrays, its leaf their first above its length.
+            core::array_t<uint64_t> elements;
             // A `trap_message`'s message (plans/005-data 05 R28): its string's bytes, copied at the trap.
             core::array_t<uint8_t> message;
             bool has_message;

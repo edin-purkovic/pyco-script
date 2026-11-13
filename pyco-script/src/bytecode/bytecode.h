@@ -911,6 +911,8 @@ namespace pyco_script
         // block, read in place; a struct constant's string word holds a string's index here, which a copy of it turns
         // into this header's address.
         uint32_t string_count(const program_t *program);
+        // The sections the verified program reads its constants and strings from (06 R27).
+        void constant_tables(const program_t *program, const uint32_t **constant_entries, const uint8_t **constant_bytes, const uint32_t **string_offsets, const uint8_t **strings);
         const string_header_t *string(const program_t *program, uint32_t index);
         // The program's arrays (plans/005-data 06 R1), read in place: an array constant's words are indexes, which the
         // verified program's own copy of each (`array_header`) holds as addresses.
@@ -1193,6 +1195,13 @@ namespace pyco_script
             uint32_t memory_size;
             uint32_t parameter_count;
             uint32_t counted_count;
+            // Its counted slots, side by side in its frame's memory (05 R19): their rows in the block, and the run
+            // they fill, from `counted_place` for `counted_bytes`, a multiple of 8, since every counted record holds a
+            // word. A call zeroes the run and a return releases each slot from these, with no function_t built
+            // (06 R27).
+            const slot_t *counted_slots;
+            uint32_t counted_place;
+            uint32_t counted_bytes;
         };
 
         // How a whole write of a record counts (plans/005-data 05 R4, 06 R3, R26): not at all; a string's word or an
@@ -1231,6 +1240,14 @@ namespace pyco_script
             // `_array_bytes` bytes; `_array_headers` each array's, or null for an empty one, whose word is 0.
             uint8_t *_arrays;
             array_header_t **_array_headers;
+            // The block's struct constants and strings as the run reads them, inline (06 R27): each constant's record,
+            // offset and size, three words, and their bytes; each string's offset in `_strings`.
+            const uint32_t *_constant_entries;
+            const uint8_t *_constant_bytes;
+            const uint32_t *_string_offsets;
+            const uint8_t *_strings;
+            uint32_t _constant_count;
+            uint32_t _string_count;
             uint64_t _array_bytes;
             uint32_t _array_count;
             const allocator_t *_allocator;
@@ -1251,8 +1268,29 @@ namespace pyco_script
         [[nodiscard]] verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified);
         // The verified program's block, which the accessors above read.
         const program_t *program(const verified_program_t *verified);
-        // A record's layout, and its field's offset, from the verified program's own table.
-        layout_t record_layout(const verified_program_t *verified, uint32_t record);
+        // A record's layout from the verified program's own table, inline, since every whole write asks (06 R27).
+        inline layout_t record_layout(const verified_program_t *verified, uint32_t record)
+        {
+            PYCO_SCRIPT_ASSERT(record < verified->_record_count, "a record of the program");
+            return verified->_layouts[record];
+        }
+
+        // A struct constant and a string of the block, as `memory_constant` and `string` give them, inline for the run
+        // (06 R27).
+        inline memory_constant_t memory_constant(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_constant_count, "a struct constant of the program");
+            const uint32_t *entry = verified->_constant_entries + 3 * index;
+            return {.record = entry[0], .bytes = {.data = verified->_constant_bytes + entry[1], .count = entry[2]}};
+        }
+
+        inline const string_header_t *string(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_string_count, "a string of the program");
+            return reinterpret_cast<const string_header_t *>(verified->_strings + verified->_string_offsets[index]);
+        }
+
+        // A field's offset, from the verified program's own table.
         uint32_t field_offset(const verified_program_t *verified, uint32_t record, uint32_t field);
         bool record_plain(const verified_program_t *verified, uint32_t record);
         // A payload record's enum record and its case there, which `make_case` and `unpack_case` name it by (C6), or

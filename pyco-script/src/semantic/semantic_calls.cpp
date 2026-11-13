@@ -56,8 +56,9 @@ namespace pyco_script
         // ---- conversions --------------------------------------------------------------------------------------------
 
         // A distinct type's conversion (16, 005/02 R4): to and from its base alone, at no cost, its value its
-        // representation's; an untyped constant converted to the base first. Any other pairing is E0310, its note
-        // writing the conversion through the base.
+        // representation's. An untyped constant has taken the base's type before this (R30, `_conversion`), so one that
+        // reaches here is of a kind the base takes none of. Any other pairing is E0310, its note writing the
+        // conversion through the base.
         // The type a distinct type is defined over at the end of its chain of distinct types (16).
         static type_t _distinct_root(const type_table_t *types, type_t type)
         {
@@ -77,7 +78,25 @@ namespace pyco_script
             return is_optional(types, root) || is_result(types, root) || is_string(types, root) || is_array(types, root) || is_structure(types, root) || (is_enumeration(types, root) && has_payloads(types, root));
         }
 
-        static _operand_t _convert_distinct(_checker_t *checker, type_t target, _operand_t operand, source::range_t argument, source::range_t call, bool *trapped)
+        bool _constant_to_distinct(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _operand_t *operand)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (!is_distinct(types, target) || !is_untyped(types, operand->type))
+            {
+                return true;
+            }
+            type_t root = _distinct_root(types, target);
+            _operand_t constant = *operand;
+            _adapted_t adapted = _adapt(checker, context, node, _range(context, node), operand, root);
+            if (adapted == _adapted_t::failed)
+            {
+                return false;
+            }
+            *operand = adapted == _adapted_t::adapted && same(operand->type, root) ? _operand_t{.type = distinct_base(types, target), .value = operand->value} : constant;
+            return true;
+        }
+
+        static _operand_t _convert_distinct(_checker_t *checker, type_t target, _operand_t operand, source::range_t call)
         {
             const type_table_t *types = &checker->model->types;
             if (same(operand.type, target))
@@ -88,11 +107,6 @@ namespace pyco_script
             if (to_distinct && same(operand.type, distinct_base(types, target)))
             {
                 return {.type = target, .value = operand.value};
-            }
-            if (to_distinct && is_untyped(types, operand.type) && !_record_rooted(types, target))
-            {
-                _operand_t based = _convert(checker, distinct_base(types, target), operand, argument, call, trapped);
-                return same(based.type, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = target, .value = based.value};
             }
             if (is_distinct(types, operand.type) && same(target, distinct_base(types, operand.type)))
             {
@@ -132,6 +146,13 @@ namespace pyco_script
             if (same(operand.type, target))
             {
                 return operand;
+            }
+            if (is_enumeration(types, target) && has_payloads(types, target))
+            {
+                // An enum with payloads has no integer conversion (07); from a value made at run time it compiled,
+                // found by AQ176's matrix.
+                diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                return ERROR_OPERAND;
             }
             if (is_enumeration(types, operand.type))
             {
@@ -183,7 +204,17 @@ namespace pyco_script
             // them (16, AQ163).
             if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
             {
-                return _convert_distinct(checker, target, operand, argument, call, trapped);
+                return _convert_distinct(checker, target, operand, call);
+            }
+            const type_table_t *types = &checker->model->types;
+            if (!is_enumeration(types, target) && !is_scalar(types, target))
+            {
+                // No conversion covers an optional, a result, a struct, a string or an array, which only an alias can
+                // name here: 03's conversions are to a scalar type, an enum's are 07's, and a value is wrapped where an
+                // optional is wanted, never by a call (08). AQ176: `reading :: ?float` then `reading(level)` faulted
+                // the IR.
+                diagnostics::report(checker->diagnostics, code_t::e0310, call);
+                return ERROR_OPERAND;
             }
             if (is_optional(&checker->model->types, operand.type) || is_result(&checker->model->types, operand.type))
             {
@@ -316,19 +347,9 @@ namespace pyco_script
             {
                 operand.type = distinct_base(types, target);
             }
-            if (is_distinct(types, target) && is_untyped(types, operand.type) && _record_rooted(types, target))
+            if (!_constant_to_distinct(checker, context, argument, target, &operand))
             {
-                // An untyped constant converted to a distinct type over a record takes the root's type as an
-                // assignment's value would, an optional's by its wrapping (08), then the distinct type (16, AQ163).
-                // One that does not take it is E0310 with its note, as `_convert_distinct` writes it.
-                type_t root = _distinct_root(types, target);
-                _operand_t constant = operand;
-                _adapted_t adapted = _adapt(checker, context, argument, _range(context, argument), &operand, root);
-                if (adapted == _adapted_t::failed)
-                {
-                    return ERROR_OPERAND;
-                }
-                operand = adapted == _adapted_t::adapted && same(operand.type, root) ? _operand_t{.type = distinct_base(types, target), .value = operand.value} : constant;
+                return ERROR_OPERAND;
             }
             _operand_t result = _convert(checker, target, operand, _range(context, argument), call);
             if (_record_rooted(types, result.type))
@@ -662,6 +683,11 @@ namespace pyco_script
         {
             source::range_t value_range = _range(context, value_node);
             uint64_t bits = 0;
+            // A constant given to a distinct type takes its base's type first, as in `T(x)` (R30).
+            if (!_constant_to_distinct(checker, context, value_node, target, &operand))
+            {
+                return ERROR_OPERAND;
+            }
             if (built_in == built_in_t::checked_convert)
             {
                 // `T(x)` as a `?T`, and `none` where `T(x)` would trap (03): checked as `T(x)` is, a constant's trap
@@ -688,7 +714,7 @@ namespace pyco_script
             // other pairing E0310 (005/02 R4).
             if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
             {
-                return _convert_distinct(checker, target, operand, value_range, call, nullptr);
+                return _convert_distinct(checker, target, operand, call);
             }
             if (is_enumeration(&checker->model->types, target) || is_enumeration(&checker->model->types, operand.type))
             {

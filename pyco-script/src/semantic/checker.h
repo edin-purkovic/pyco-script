@@ -520,6 +520,11 @@ namespace pyco_script
         // Gives an untyped operand the type `target` where it is used, recording the type and value at `node` (0 for
         // a chain's prefix, which has none), with any error at `range`. A typed operand is left as it is.
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target);
+        // An untyped constant given to a distinct type `target` takes its root's type, as an assignment's value would,
+        // and is never converted through the base (16, R30): `operand` then of the base's type; a constant of a kind
+        // the root takes none of left as it is, for the conversion's E0310; false when the root can't hold it (03's
+        // error reported at `node`). Anything else is left as it is.
+        bool _constant_to_distinct(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _operand_t *operand);
         // A type written in a type's place: a name of a scalar type, E0315 for one that is not, and `unsupported` for
         // the types beyond M3's subset.
         type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node);

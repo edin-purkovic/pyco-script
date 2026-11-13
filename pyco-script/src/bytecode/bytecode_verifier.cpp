@@ -4001,13 +4001,24 @@ namespace pyco_script
             for (uint32_t index = 0; index < functions; index++)
             {
                 function_t shown = function(program, index);
+                const slot_t *counted = shown.slots.data + shown.counted_first;
+                uint32_t place = shown.counted_count > 0 ? counted[0].place : 0;
+                uint64_t end = shown.counted_count > 0 ? counted[shown.counted_count - 1].place + layouts[counted[shown.counted_count - 1].record].size : 0;
                 callees[index] = {.code = shown.code.data,
                                   .constants = shown.constants.data,
                                   .frame_size = shown.frame_size,
                                   .memory_size = shown.memory_size,
                                   .parameter_count = shown.parameters.count,
-                                  .counted_count = shown.counted_count};
+                                  .counted_count = shown.counted_count,
+                                  .counted_slots = counted,
+                                  .counted_place = place,
+                                  .counted_bytes = static_cast<uint32_t>(end - place)};
             }
+            const uint32_t *constant_entries = nullptr;
+            const uint8_t *constant_bytes = nullptr;
+            const uint32_t *string_offsets = nullptr;
+            const uint8_t *strings = nullptr;
+            constant_tables(program, &constant_entries, &constant_bytes, &string_offsets, &strings);
             *verified = {._program = *program,
                          ._callees = callees,
                          ._layouts = layouts,
@@ -4020,6 +4031,12 @@ namespace pyco_script
                          ._array_headers = nullptr,
                          ._array_bytes = 0,
                          ._array_count = 0,
+                         ._constant_entries = constant_entries,
+                         ._constant_bytes = constant_bytes,
+                         ._string_offsets = string_offsets,
+                         ._strings = strings,
+                         ._constant_count = memory_constant_count(program),
+                         ._string_count = string_count(program),
                          ._allocator = program->allocator,
                          ._record_count = records,
                          ._field_count = fields,
@@ -4044,12 +4061,6 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(index < verified->_array_count, "an array of the program");
             return reinterpret_cast<uintptr_t>(verified->_array_headers[index]);
-        }
-
-        layout_t record_layout(const verified_program_t *verified, uint32_t index)
-        {
-            PYCO_SCRIPT_ASSERT(index < verified->_record_count, "a record of the program");
-            return verified->_layouts[index];
         }
 
         uint32_t field_offset(const verified_program_t *verified, uint32_t index, uint32_t field)

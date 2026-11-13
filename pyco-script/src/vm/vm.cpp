@@ -699,7 +699,7 @@ namespace pyco_script
                 _release_text(context, word);
                 break;
             case _counting_t::translate:
-                _set_word(at, reinterpret_cast<uintptr_t>(bytecode::string(bytecode::program(context->program), static_cast<uint32_t>(word))));
+                _set_word(at, reinterpret_cast<uintptr_t>(bytecode::string(context->program, static_cast<uint32_t>(word))));
                 break;
             }
         }
@@ -1006,26 +1006,25 @@ namespace pyco_script
             _count_record(context, payload, to, _counting_t::release);
         }
 
-        // A function's counted slots, side by side (R19): zeroed by one memset over their run as its frame is made, and
-        // released one by one, then zeroed again, at its return and at a trap.
-        static void _zero_counted(const bytecode::verified_program_t *verified, const bytecode::function_t &function, uint8_t *memory)
+        // A function's counted slots, side by side (R19): their run zeroed as its frame is made, and each released,
+        // then the run zeroed again, at its return and at a trap. From the callee record, with no function_t built: the
+        // run is a multiple of 8 bytes, zeroed a word at a time (06 R27).
+        static PYCO_SCRIPT_INLINE void _zero_counted(const bytecode::callee_t &callee, uint8_t *memory)
         {
-            if (function.counted_count == 0)
+            uint8_t *run = memory + callee.counted_place;
+            for (uint32_t at = 0; at < callee.counted_bytes; at += 8)
             {
-                return;
+                _set_word(run + at, 0);
             }
-            const bytecode::slot_t &first = function.slots.data[function.counted_first];
-            const bytecode::slot_t &last = function.slots.data[function.counted_first + function.counted_count - 1];
-            memset(memory + first.place, 0, last.place + bytecode::record_layout(verified, last.record).size - first.place);
         }
 
-        static void _release_counted(const context_t *context, const bytecode::function_t &function, uint8_t *memory)
+        static void _release_counted(const context_t *context, const bytecode::callee_t &callee, uint8_t *memory)
         {
-            for (uint32_t slot = function.counted_first; slot < function.counted_first + function.counted_count; slot++)
+            for (uint32_t slot = 0; slot < callee.counted_count; slot++)
             {
-                _count_record(context, function.slots.data[slot].record, memory + function.slots.data[slot].place, _counting_t::release);
+                _count_record(context, callee.counted_slots[slot].record, memory + callee.counted_slots[slot].place, _counting_t::release);
             }
-            _zero_counted(context->program, function, memory);
+            _zero_counted(callee, memory);
         }
 
         // ---- a trap's message (R28) ---------------------------------------------------------------------------------
@@ -1607,7 +1606,11 @@ namespace pyco_script
         // is too small, kept once made; in `relocate_at_every_call` a chunk of its own, for a frame with any memory.
         // The frame record keeps where the stack stood, which its return gives back. False when the allocator
         // refused.
-        static bool _hold_memory(context_t *context, frame_t *frame, uint32_t size)
+        static bool _next_chunk(context_t *context, frame_t *frame, uint64_t needed);
+
+        // A frame's memory of `size` bytes: in the chunk in use when it fits, inline; else the next chunk, out of line
+        // (06 R27).
+        static PYCO_SCRIPT_INLINE bool _hold_memory(context_t *context, frame_t *frame, uint32_t size)
         {
             frame->chunk = context->chunk;
             frame->used = context->used;
@@ -1618,12 +1621,17 @@ namespace pyco_script
             }
             uint64_t needed = _aligned_8(size);
             bool fits = context->chunk < context->chunk_count && context->used + needed <= context->chunks[context->chunk].size;
-            if (fits && !context->relocate_at_every_call)
+            if (fits && !context->relocate_at_every_call) [[likely]]
             {
                 frame->memory = context->chunks[context->chunk].bytes + context->used;
                 context->used += needed;
                 return true;
             }
+            return _next_chunk(context, frame, needed);
+        }
+
+        PYCO_SCRIPT_NOINLINE static bool _next_chunk(context_t *context, frame_t *frame, uint64_t needed)
+        {
             // The next chunk: past the one in use, or the first.
             uint32_t next = context->chunk_count == 0 ? 0 : context->chunk + 1;
             if (next < context->chunk_count && (context->chunks[next].size < needed || context->relocate_at_every_call))
@@ -1665,13 +1673,21 @@ namespace pyco_script
 
         // A frame's memory given back at its return: the stack as it stood before it; in `relocate_at_every_call` its
         // chunk freed, so a reference kept past it reads freed memory.
-        static void _release_memory(context_t *context, const frame_t *frame)
+        PYCO_SCRIPT_NOINLINE static void _free_relocated(context_t *context, const frame_t *frame)
         {
-            if (context->relocate_at_every_call && frame->memory != nullptr && context->chunk < context->chunk_count && context->chunks[context->chunk].bytes == frame->memory)
+            if (frame->memory != nullptr && context->chunk < context->chunk_count && context->chunks[context->chunk].bytes == frame->memory)
             {
                 core::free(context->allocator, context->chunks[context->chunk].bytes, context->chunks[context->chunk].size, 8);
                 context->chunks[context->chunk] = {};
                 context->chunk_count = context->chunk;
+            }
+        }
+
+        static PYCO_SCRIPT_INLINE void _release_memory(context_t *context, const frame_t *frame)
+        {
+            if (context->relocate_at_every_call) [[unlikely]]
+            {
+                _free_relocated(context, frame);
             }
             context->chunk = frame->chunk;
             context->used = frame->used;
@@ -1927,13 +1943,21 @@ namespace pyco_script
         // arguments included. Doubling, bounded by the limit's registers, which the depth, checked first, keeps
         // `needed` within; in the test mode a new block at every call, so a pointer kept across it is freed memory.
         // False when the allocator refused, the stack unchanged.
-        static bool _hold_registers(context_t *context, uint64_t needed, uint32_t used)
+        static bool _grow_registers(context_t *context, uint64_t needed, uint32_t used);
+
+        // Room in the registers for `needed`, its check inline and the growth out of line (06 R27).
+        static PYCO_SCRIPT_INLINE bool _hold_registers(context_t *context, uint64_t needed, uint32_t used)
         {
-            uint32_t capacity = context->register_capacity;
-            if (needed <= capacity && !context->relocate_at_every_call)
+            if (needed <= context->register_capacity && !context->relocate_at_every_call) [[likely]]
             {
                 return true;
             }
+            return _grow_registers(context, needed, used);
+        }
+
+        PYCO_SCRIPT_NOINLINE static bool _grow_registers(context_t *context, uint64_t needed, uint32_t used)
+        {
+            uint32_t capacity = context->register_capacity;
             uint64_t bound = _register_bound(context->recursion_limit);
             uint64_t grown = capacity;
             while (grown < needed)
@@ -2218,7 +2242,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_constant(format, page, result, operands, evaluation, kind, other)           \
     {                                                                                                         \
         _check<format_t::memory_constant, page_t::extended, type_class_t::none>(net, pc, registers);          \
-        bytecode::memory_constant_t constant = bytecode::memory_constant(program, pc[1]);                     \
+        bytecode::memory_constant_t constant = bytecode::memory_constant(context->program, pc[1]);            \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
         bool counted = _counted(context, constant.record);                                                    \
         if (counted)                                                                                          \
@@ -2676,7 +2700,7 @@ namespace pyco_script
                     trap = bytecode::trap_t::out_of_memory;
                     goto _trapped;
                 }
-                _zero_counted(context->program, bytecode::function(program, index), made.memory);
+                _zero_counted(callee, made.memory);
                 frame = &context->frames[context->frame_count++];
                 *frame = made;
             }
@@ -2703,7 +2727,7 @@ namespace pyco_script
             {
                 if (frame->counted != 0)
                 {
-                    _release_counted(context, bytecode::function(program, frame->function), frame->memory);
+                    _release_counted(context, bytecode::callee(context->program, frame->function), frame->memory);
                 }
                 _release_memory(context, frame);
             }
@@ -2771,7 +2795,7 @@ namespace pyco_script
                 const frame_t &held = context->frames[standing];
                 if (held.counted != 0)
                 {
-                    _release_counted(context, bytecode::function(program, held.function), held.memory);
+                    _release_counted(context, bytecode::callee(context->program, held.function), held.memory);
                 }
             }
             _take_message(context);
@@ -2925,7 +2949,7 @@ namespace pyco_script
             {
                 return _entry_trapped(context, entry, bytecode::trap_t::out_of_memory);
             }
-            _zero_counted(verified, entry, context->frames[0].memory);
+            _zero_counted(bytecode::callee(verified, function), context->frames[0].memory);
             context->frames[0].counted = entry.counted_count;
             PYCO_SCRIPT_ASSERT(entry.frame_size <= context->register_capacity, "the entry's frame inside the registers held (09 R2)");
             for (uint32_t index = 0; index < arguments.count; index++)

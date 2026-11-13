@@ -114,6 +114,8 @@ void array_literals_take_one_element_type(pyco_script::test::context_t *context)
 void array_elements_and_slices_are_checked(pyco_script::test::context_t *context);
 void array_methods_and_loops_are_checked(pyco_script::test::context_t *context);
 void arrays_are_fields_of_structs(pyco_script::test::context_t *context);
+// conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
+void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
 void renames_scale_linearly(pyco_script::test::context_t *context);
 void repeated_imports_scale_linearly(pyco_script::test::context_t *context);

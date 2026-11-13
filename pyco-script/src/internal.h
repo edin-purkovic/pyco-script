@@ -213,6 +213,14 @@ namespace pyco_script
 #define PYCO_SCRIPT_NOINLINE __attribute__((noinline))
 #endif
 
+// Puts a function into its callers: a small step every call or every instruction takes, whose call would cost more
+// than its body (plans/005-data 06 R27).
+#if defined(_MSC_VER)
+#define PYCO_SCRIPT_INLINE __forceinline
+#else
+#define PYCO_SCRIPT_INLINE inline __attribute__((always_inline))
+#endif
+
 // ---- the 128-bit product --------------------------------------------------------------------------------------------
 // The hash and the float conversions need the full product of two 64-bit integers. A compiler's 128-bit type is used
 // only where the target multiplies 64 by 64 bits in hardware; elsewhere (32-bit x86 and ARM, wasm32) the type would be

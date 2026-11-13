@@ -62,6 +62,22 @@ void distinct_types_are_their_own(test::context_t *context)
     // and its own methods alone. R4a: its own built-in functions, and a conversion where a rule names a type or a
     // family: E0401, E0409, E0301 for a count, E0506 for a parameter.
     const program_case_t PROGRAMS[] = {
+        // R30: a constant given to a distinct type takes its base's type, never converted through it: 03's error at the
+        // constant when the base can't hold it, E0310 with its note when the base takes none of its kind; the
+        // deliberate conversions alike. On 035352c `small(2.5)`, `wide(2.5)` and `paint(1)` compiled, converted
+        // through the base, and `small(300)` was E0304 at the whole conversion.
+        _one("a constant the base can't hold (R30)", "small :: distinct int8\nwide :: distinct uint64\n\nmain :: function() (small, small, wide) {\n    return small(300), small(2.5), wide(2.5)\n}\n",
+             "E0304 main.pyco:5 `300`\nE0305 main.pyco:5 `2.5`\nE0305 main.pyco:5 `2.5`\n"),
+        _one("a constant of a kind the base takes none of (R30)", "color :: enum { red, green }\npaint :: distinct color\n\nmain :: function() paint {\n    return paint(1)\n}\n",
+             "E0310 main.pyco:5 `paint(1)`\n  note `paint` converts to and from `color` alone: convert through it\n"),
+        _one("the deliberate conversions to a distinct type (R30)",
+             "small :: distinct int8\n\nmain :: function() (?small, small, small, small) {\n    return checked_convert[small](2.5), saturating_convert[small](300), wrapping_convert[small](300), bit_cast[small](1.5)\n}\n",
+             "E0305 main.pyco:4 `2.5`\nE0304 main.pyco:4 `300`\nE0304 main.pyco:4 `300`\nE0305 main.pyco:4 `1.5`\n"),
+        // A typed declaration (E0205) and a typed definition (E0211) give their constant to the distinct type alike.
+        _one("a typed declaration's constant (R30)", "small :: distinct int8\n\nmain :: function() small {\n    count: small = 300\n    return count\n}\n",
+             "E0205 main.pyco:4 `count: small`\nE0304 main.pyco:4 `300`\n"),
+        _one("a typed definition's constant (R30)", "small :: distinct int8\nLIMIT :: small = 300\n\nmain :: function() small {\n    return LIMIT\n}\n",
+             "E0211 main.pyco:2 `small = 300`\nE0304 main.pyco:2 `300`\n"),
         _one("operators", "meters :: distinct float\n\nmain :: function() float {\n    d := meters(2.0)\n    e := d + d * 2.0 - meters(1.0)\n    e += meters(0.5)\n    e++\n    return float(-e)\n}\n", ""),
         _one("beside its base", "meters :: distinct float\n\nmain :: function() float {\n    d := meters(2.0)\n    x := 1.0\n    return float(d + x)\n}\n",
              "E0301 main.pyco:6 `d + x`\n  label main.pyco:6 `d` this is `meters`\n  label main.pyco:6 `x` this is `float`\n"),

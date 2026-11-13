@@ -283,6 +283,7 @@ static const test::case_t CASES[] = {
     {"array_elements_and_slices_are_checked", array_elements_and_slices_are_checked},
     {"array_methods_and_loops_are_checked", array_methods_and_loops_are_checked},
     {"arrays_are_fields_of_structs", arrays_are_fields_of_structs},
+    {"conversions_cover_every_pair", conversions_cover_every_pair},
     {"strings_give_their_bytes_and_characters", strings_give_their_bytes_and_characters},
     {"joined_strings_stay_below_their_limit", joined_strings_stay_below_their_limit},
     {"interpolations_check_their_parts", interpolations_check_their_parts},

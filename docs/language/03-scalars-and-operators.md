@@ -112,7 +112,9 @@ main :: function() int {
 ## Conversions
 
 A type name called with one value, `T(x)`, converts `x` to the scalar type `T`. Every conversion is defined for every
-input: it gives the exact value, rounds as stated, or traps. **Nothing saturates or wraps silently.**
+input: it gives the exact value, rounds as stated, or traps. **Nothing saturates or wraps silently.** A conversion's
+target is a scalar type, an enum (07) or a distinct type (16): `string`, an optional, a result or an array, named
+directly or through an alias, is no conversion's target (E0310).
 
 | From | To | Result |
 |---|---|---|

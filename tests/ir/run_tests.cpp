@@ -15,6 +15,7 @@ static const test::case_t CASES[] = {
     {"structs_run_as_values", structs_run_as_values},
     {"methods_run_as_values", methods_run_as_values},
     {"distinct_types_run_as_values", distinct_types_run_as_values},
+    {"conversions_run_to_their_values", conversions_run_to_their_values},
     {"enums_and_matches_run_as_values", enums_and_matches_run_as_values},
     {"payloads_run_as_values", payloads_run_as_values},
     {"optionals_run_as_values", optionals_run_as_values},

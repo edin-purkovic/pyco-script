@@ -37,6 +37,8 @@ void strings_run_as_values(pyco_script::test::context_t *context);
 void string_methods_and_text_forms_run(pyco_script::test::context_t *context);
 void the_verifier_refuses_broken_string_forms(pyco_script::test::context_t *context);
 
+// ir/conversion_tests.cpp: every conversion of the matrix that compiles, run to its value (AQ176).
+void conversions_run_to_their_values(pyco_script::test::context_t *context);
 // ir/array_tests.cpp: dynamic arrays run as values (005/06), every count released.
 void arrays_run_as_values(pyco_script::test::context_t *context);
 

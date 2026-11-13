@@ -319,7 +319,7 @@ namespace pyco_script
                 _typed_definition_fix(checker, context, type_node, value_node, written, operand, range);
                 if (is_untyped(&checker->model->types, operand.type) && is_numeric(&checker->model->types, operand_representation(&checker->model->types, written)))
                 {
-                    operand = _convert(checker, written, operand, _range(context, value_node), _range(context, value_node));
+                    operand = _constant_to_distinct(checker, context, value_node, written, &operand) ? _convert(checker, written, operand, _range(context, value_node), _range(context, value_node)) : ERROR_OPERAND;
                 }
                 return same(operand.type, written) && operand.value._value != 0 ? operand : ERROR_OPERAND;
             }

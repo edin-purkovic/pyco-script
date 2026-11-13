@@ -432,7 +432,8 @@ namespace pyco_script
                 untyped = is_untyped(&checker->model->types, value.type);
                 if (untyped && is_scalar(&checker->model->types, operand_representation(&checker->model->types, type)))
                 {
-                    _operand_t converted = _convert(checker, type, value, _range(context, value_node), _range(context, value_node));
+                    _operand_t taken = value;
+                    _operand_t converted = _constant_to_distinct(checker, context, value_node, type, &taken) ? _convert(checker, type, taken, _range(context, value_node), _range(context, value_node)) : ERROR_OPERAND;
                     if (!same(converted.type, TYPE_ERROR))
                     {
                         _record(context, value_node, converted.type, converted.value);

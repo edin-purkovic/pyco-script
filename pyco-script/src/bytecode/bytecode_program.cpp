@@ -97,6 +97,14 @@ namespace pyco_script
             return _words(program, _section_t::string_directory);
         }
 
+        void constant_tables(const program_t *program, const uint32_t **constant_entries, const uint8_t **constant_bytes, const uint32_t **string_offsets, const uint8_t **strings)
+        {
+            *constant_entries = _section<uint32_t>(program, _section_t::memory_constants);
+            *constant_bytes = _section<uint8_t>(program, _section_t::memory_bytes);
+            *string_offsets = _section<uint32_t>(program, _section_t::string_directory);
+            *strings = _section<uint8_t>(program, _section_t::strings);
+        }
+
         const string_header_t *string(const program_t *program, uint32_t index)
         {
             PYCO_SCRIPT_ASSERT(index < string_count(program), "a string of the program");

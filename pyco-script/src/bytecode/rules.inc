@@ -85,6 +85,7 @@ PYCO_SCRIPT_RULE(trap_code, "a trap instruction raises a trap its row does not h
 PYCO_SCRIPT_RULE(memory_access, "a load or a store of the frame's memory is not at a field of its type in a memory slot, or a load reads into an enum other than its tag as a uint32, or a store writes into one")
 PYCO_SCRIPT_RULE(address_slot, "an address_of is not at a memory slot's first byte")
 PYCO_SCRIPT_RULE(record_index, "a copy, a zeroing or a comparison names no record, a struct constant's copy no constant, or a case's make or unpack no payload record an enum lists")
+PYCO_SCRIPT_RULE(constant_cell, "a program constant read in place names a struct constant that is no string's or array's one word (005/06 R41)")
 PYCO_SCRIPT_RULE(string_condition, "a string comparison names no condition")
 PYCO_SCRIPT_RULE(built_in, "a string_call names no built-in, a text write names no format, or a bit its built-in does not read is not zero")
 PYCO_SCRIPT_RULE(frame_exact, "a function's frame is not the larger of its parameters, its results and one past the highest register its code names")

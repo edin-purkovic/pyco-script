@@ -30,6 +30,8 @@ static const test::case_t CASES[] = {
     {"a_run_the_cap_ends_is_told_from_a_difference", a_run_the_cap_ends_is_told_from_a_difference},
     {"an_empty_optional_string_constant_keeps_its_word_zero", an_empty_optional_string_constant_keeps_its_word_zero},
     {"an_empty_optional_string_in_a_program_array_keeps_its_word_zero", an_empty_optional_string_in_a_program_array_keeps_its_word_zero},
+    {"a_counted_slot_reads_zero_at_every_entry", a_counted_slot_reads_zero_at_every_entry},
+    {"a_constants_cell_is_read_in_place", a_constants_cell_is_read_in_place},
     {"deep_records_compare_as_the_evaluator_compares_them", deep_records_compare_as_the_evaluator_compares_them},
     {"frames_memory_crosses_chunks_and_comes_back", frames_memory_crosses_chunks_and_comes_back},
     {"narrow_fields_load_as_the_evaluator_loads_them", narrow_fields_load_as_the_evaluator_loads_them},

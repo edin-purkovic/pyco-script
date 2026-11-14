@@ -212,6 +212,35 @@ function 0 fails () -> (), frame 1, memory 8, counted slots 0 to 0
     PYCO_SCRIPT_CHECK(context, ends);
     core::destroy(&out);
     bytecode::destroy(&program);
+    // The message read where the program holds it (plans/005-data 06 R41): its constant's cell, a read-only reference,
+    // in the copy's place.
+    const bytecode::instruction_t IN_PLACE[] = {
+        {.opcode = bytecode::opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4},
+        {.opcode = bytecode::opcode_t::trap_message, .a = static_cast<uint8_t>(bytecode::trap_t::assertion_failed), .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    hand_function_t in_place = MESSAGE_FUNCTIONS[0];
+    in_place.code = {IN_PLACE, PYCO_SCRIPT_COUNT_OF(IN_PLACE)};
+    in_place.slots = {};
+    in_place.memory_size = 0;
+    in_place.counted_count = 0;
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, &in_place, 1, false, &program, &TEXT_MEMORY));
+    out = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_REQUIRE(context, bytecode::disassemble(&program, nullptr, &out));
+    static const char EXPECTED_IN_PLACE[] = R"text(
+function 0 fails () -> (), frame 1
+     0  constant_address r0, struct constant 4 in place
+     2  trap_message assertion_failed, r0
+)text";
+    written = core::view(&out);
+    length = sizeof(EXPECTED_IN_PLACE) - 1;
+    ends = written.length >= length && memcmp(written.data + written.length - length, EXPECTED_IN_PLACE, length) == 0;
+    if (!ends)
+    {
+        printf("the message read in place: the disassembly is:\n%.*s", static_cast<int>(written.length), written.data);
+    }
+    PYCO_SCRIPT_CHECK(context, ends);
+    core::destroy(&out);
+    bytecode::destroy(&program);
 }
 
 void the_disassembly_shows_text_forms_and_formats(test::context_t *context)

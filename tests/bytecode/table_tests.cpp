@@ -262,8 +262,8 @@ void the_pages_hold_their_rows(test::context_t *context)
 {
     // Each row has a code on its page, the next in the table's order, and the page gives the row back; `extended` is
     // primary, and every extended row is of a format the extended encoding has (R3): ab, abc, abc_count, a memory
-    // row's (plans/005-data 01 R17, 03 R9), a string row's (05), an array's record row or split (06), or a method's
-    // (06-2c).
+    // row's (plans/005-data 01 R17, 03 R9), a string row's (05), an array's record row or split (06), a method's
+    // (06-2c), or a program constant's reference (06 R41).
     uint32_t counts[2] = {};
     bool held = true;
     for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
@@ -281,7 +281,8 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::string_call || info.format == format_t::trap_message || info.format == format_t::array_record_at || info.format == format_t::array_record_put ||
                         info.format == format_t::array_record_push || info.format == format_t::array_record_pop || info.format == format_t::array_split || info.format == format_t::fixed_record_at ||
                         info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill || info.format == format_t::array_call ||
-                        info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method);
+                        info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method ||
+                        info.format == format_t::constant_address);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));

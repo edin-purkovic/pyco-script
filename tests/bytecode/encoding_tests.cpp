@@ -83,6 +83,7 @@ static instruction_t _sample(opcode_t opcode)
         break;
     case format_t::address_of:
     case format_t::memory_constant:
+    case format_t::constant_address:
         instruction.a = 200;
         instruction.word = 0x7FFFFFFF;
         break;
@@ -322,6 +323,7 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, true, 2, UINT32_MAX};
     case format_t::address_of:
     case format_t::memory_constant:
+    case format_t::constant_address:
         return {true, false, false, 2, UINT32_MAX};
     case format_t::memory_copy:
     case format_t::memory_case:
@@ -509,6 +511,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8}, "", "1", -1},
         {{.opcode = opcode_t::copy, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
         {{.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "1", "", -1},
+        {{.opcode = opcode_t::constant_address, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0}, "", "1", -1},
         {{.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 3u << 8}, "1", "", -1},
         {{.opcode = opcode_t::equal_records, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
         {{.opcode = opcode_t::address_field, .a = 1, .b = 2, .c = 0, .d = 0, .word = 8}, "2", "1", -1},
@@ -567,8 +570,8 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::fixed_reversed, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u << 8}, "12", "", -1},
         {{.opcode = opcode_t::fixed_swap, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8}, "123", "", -1},
     };
-    // A slot for each format, the last a fixed array's slice.
-    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::fixed_slice) + 1;
+    // A slot for each format, the last a program constant's reference (plans/005-data 06 R41).
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::constant_address) + 1;
     bytecode::registers_t registers = {};
     uint32_t reads[FORMATS] = {};
     uint32_t writes[FORMATS] = {};

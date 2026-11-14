@@ -58,6 +58,8 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
         .compiled = false,
         .built = false,
         .violation = {.bytes = {.allocator = allocator}},
+        .plain = {.allocator = ir_allocator},
+        .plain_count = 0,
     };
     semantic::resolver_source_t source = {.user_data = built, .list = _list, .read = _read, .is_host_module = _is_host_module};
     semantic::check_options_t options = {.required_entry = entry ? core::text("main") : core::string_view_t{}};
@@ -96,6 +98,11 @@ void build_text(const allocator_t *allocator, const char *text, built_program_t 
 
 void destroy(built_program_t *built)
 {
+    for (uint32_t function = 0; function < built->plain_count; function++)
+    {
+        ir::_destroy_body(&built->plain.data[function]);
+    }
+    core::destroy(&built->plain);
     core::destroy(&built->violation.bytes);
     ir::destroy(&built->ir);
     semantic::destroy(&built->model);
@@ -284,9 +291,12 @@ bool run_text(test::context_t *context, const built_program_t *built, const inte
 
 bool optimize_program(built_program_t *built)
 {
+    built->built = built->built && built->plain_count == 0 && core::resize(&built->plain, built->ir.functions.count);
     for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
     {
-        built->built = !built->ir.functions.data[function].built || ir::optimize(&built->ir, function, &built->violation) == ir::verified_t::held;
+        built->built = ir::copy_function(&built->plain.data[function], &built->ir.functions.data[function], built->plain.allocator);
+        built->plain_count += built->built ? 1 : 0;
+        built->built = built->built && (!built->ir.functions.data[function].built || ir::optimize(&built->ir, function, &built->violation) == ir::verified_t::held);
     }
     return built->built;
 }

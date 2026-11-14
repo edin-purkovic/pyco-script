@@ -12,7 +12,10 @@ static const interpreter::limits_t LIMITS = {.recursion_limit = 200, .step_budge
 codegen::generated_t generate_bytecode(test::context_t *context, built_program_t *built, const codegen::options_t &options, bytecode::verified_program_t *program, core::string_builder_t *message, core::string_builder_t *listed)
 {
     diagnostics::list_t list = {.allocator = context->allocator};
-    codegen::generated_t generated = codegen::generate(context->allocator, &built->ir, &built->registry, &list, program, message, options);
+    // An optimized program's plain forms, as the compiler passes them, unless the case gave its own.
+    codegen::options_t given = options;
+    given.unoptimized = options.unoptimized.count > 0 || built->plain_count < built->ir.functions.count ? options.unoptimized : core::view_t<const ir::function_t>{.data = built->plain.data, .count = built->plain_count};
+    codegen::generated_t generated = codegen::generate(context->allocator, &built->ir, &built->registry, &list, program, message, given);
     bool written = listed == nullptr || diagnostics::finish(&list, &built->registry);
     for (uint32_t index = 0; listed != nullptr && index < diagnostics::count(&list) && written; index++)
     {

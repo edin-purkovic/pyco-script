@@ -398,6 +398,14 @@ namespace pyco_script
                 _text(disassembly, core::text(", struct constant "));
                 _unsigned(disassembly, instruction.word);
                 return;
+            case format_t::constant_address:
+                // A program constant read in place (R41): its cell's address, a read-only reference.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", struct constant "));
+                _unsigned(disassembly, instruction.word);
+                _text(disassembly, core::text(" in place"));
+                return;
             case format_t::memory_compare:
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);

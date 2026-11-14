@@ -2934,6 +2934,15 @@ namespace pyco_script
         pc += _WORDS<format_t::memory_constant, page_t::extended>;                                            \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
+// A program constant read where the program holds it (005/06 R41): a's register its cell's address, which every row
+// reads as a slot's and the verifier lets none write, move or pass.
+#define PYCO_SCRIPT_VM_BODY_constant_address(format, page, result, operands, evaluation, kind, other)                \
+    {                                                                                                                \
+        _check<format_t::constant_address, page_t::extended, type_class_t::none>(net, pc, registers);                \
+        registers[_a(word)] = reinterpret_cast<uint64_t>(bytecode::constant_cell(context->program, pc[1]));          \
+        pc += _WORDS<format_t::constant_address, page_t::extended>;                                                  \
+        PYCO_SCRIPT_VM_NEXT();                                                                                       \
+    }
 #define PYCO_SCRIPT_VM_BODY_memory_zero(format, page, result, operands, evaluation, kind, other)              \
     {                                                                                                         \
         _check<format_t::memory_zero, page_t::extended, type_class_t::none>(net, pc, registers);              \
@@ -3469,7 +3478,7 @@ namespace pyco_script
         _redispatch:
             switch (code)
             {
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
             default:
@@ -3481,7 +3490,7 @@ namespace pyco_script
             }
 #else
             PYCO_SCRIPT_VM_NEXT();
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
 #endif

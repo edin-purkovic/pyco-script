@@ -55,6 +55,90 @@ void coalescing_leaves_the_moves_a_shape_needs(test::context_t *context)
     }
 }
 
+// R41's entry zeroing: the `zero` rows each program keeps at O0 and optimized. The frame's entry zeroes the counted run
+// whole, so the optimized level drops a whole counted slot's `zero` reached on every path with the slot still zero,
+// and keeps one a loop's back edge or an earlier value of a shared frame slot reaches.
+static const _shape_t ENTRY_ZEROS[] = {
+    {"a declaration in a straight line", "f :: function() int {\n    s := \"\"\n    s += \"x\"\n    return s.length()\n}\n\nmain :: function() int {\n    return f()\n}\n", 1, 0},
+    {"a declaration in a loop, written in it",
+     "f :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        s := \"\"\n        s += \"x\"\n        total += s.length()\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 1},
+    {"a declaration before a loop",
+     "f :: function(n int) int {\n    s := \"\"\n    for _ in 0 ..< n {\n        s += \"x\"\n    }\n    return s.length()\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 0},
+    {"two strings one after the other",
+     "f :: function() int {\n    a := \"\"\n    a += \"x\"\n    total := a.length()\n    b := \"\"\n    b += \"yy\"\n    return total + b.length()\n}\n\nmain :: function() int {\n    return f()\n}\n", 2, 1}, // `b` shares `a`'s frame slot, which holds "x" at `b`'s zero
+    {"an array declared in a loop, pushed in it",
+     "f :: function(n int) int {\n    total := 0\n    for i in 0 ..< n {\n        values := []int{}\n        values.push(i)\n        total += values.length()\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 1},
+    {"a struct with a string",
+     "pair :: struct { name string, count int }\n\nf :: function() int {\n    p := pair{}\n    p.count = 2\n    p.name += \"x\"\n    return p.count + p.name.length()\n}\n\nmain :: function() int {\n    return f()\n}\n", 1, 0},
+};
+
+void entry_zeros_stand_in_for_zero_rows(test::context_t *context)
+{
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ENTRY_ZEROS); index++)
+    {
+        const _shape_t &shape = ENTRY_ZEROS[index];
+        uint32_t o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::zero);
+        uint32_t optimized = opcodes_in(context, shape.text, true, bytecode::opcode_t::zero);
+        if (o0 != shape.o0 || optimized != shape.optimized)
+        {
+            printf("%s: %u zeros at O0 and %u optimized, %u and %u expected\n", shape.name, o0, optimized, shape.o0, shape.optimized);
+        }
+        PYCO_SCRIPT_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && runs_alike(context, shape.text, shape.name));
+    }
+}
+
+// R41's constants read in place: each program's `copy_constant` rows at O0 and optimized, and its `constant_address`
+// rows optimized. A temporary written whole by a string's or an array's constant and then only read in its block is
+// the constant's cell, loaded as a constant is, so before a loop; one passed as a `&` argument, read in another block,
+// or pushed (the IR's table: a push may write every slot it names) keeps its temporary.
+struct _in_place_t
+{
+    const char *name;
+    const char *text;
+    uint32_t o0;        // copy_constant at O0
+    uint32_t optimized; // copy_constant optimized
+    uint32_t cells;     // constant_address optimized
+};
+
+static const _in_place_t IN_PLACE[] = {
+    {"an append in a loop, the cell before it",
+     "f :: function(n int) int {\n    text := \"\"\n    for _ in 0 ..< n {\n        text += \"x\"\n    }\n    return text.length()\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 0, 1},
+    {"a comparison, a search and a find",
+     "f :: function(word string) int {\n    total := 0\n    if word == \"abc\" {\n        total += 1\n    }\n    if word.contains(\"b\") {\n        total += 2\n    }\n    if word < \"m\" {\n        total += 4\n    }\n"
+     "    found := word.find(\"c\")\n    if found != none {\n        total += 8\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(\"abc\") + f(\"zz\")\n}\n",
+     6, 0, 6}, // main's two arguments by value too, each copied from its cell
+    {"a split's separator", "f :: function(word string) int {\n    pieces := word.split(\",\")\n    return pieces.length()\n}\n\nmain :: function() int {\n    return f(\"a,b,c\")\n}\n", 2, 0, 2},
+    {"a by-value argument copied from the cell",
+     "take :: function(text string) int {\n    return text.length()\n}\n\nf :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += take(\"abc\")\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 0, 1},
+    {"a `&` argument keeps its temporary",
+     "look :: function(&text string) int {\n    return text.length()\n}\n\nf :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += look(\"de\")\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 1, 0},
+    {"an array compared with a literal and searched in one",
+     "f :: function(x int) int {\n    total := 0\n    values := [1, 2, 3]\n    if values == [1, 2, 3] {\n        total += 1\n    }\n    if [4, 5, 6].contains(x) {\n        total += 2\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(5)\n}\n", 3, 1, 2},
+    {"a loop over a literal keeps its temporary",
+     "f :: function() int {\n    total := 0\n    for v in [7, 8] {\n        total += v\n    }\n    return total\n}\n\nmain :: function() int {\n    return f()\n}\n", 1, 1, 0},
+    {"an interpolation's buffer keeps its temporary",
+     "f :: function(x int) int {\n    return \"n={x}\".length()\n}\n\nmain :: function() int {\n    return f(42)\n}\n", 1, 1, 0}, // a temporary, written by `text` after its copy
+    {"a string pushed keeps its temporary",
+     "f :: function(word string) int {\n    parts := [\"a\", word]\n    return parts.length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 1, 1}, // main's argument a cell
+};
+
+void constants_are_read_in_place(test::context_t *context)
+{
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(IN_PLACE); index++)
+    {
+        const _in_place_t &shape = IN_PLACE[index];
+        uint32_t o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::copy_constant);
+        uint32_t optimized = opcodes_in(context, shape.text, true, bytecode::opcode_t::copy_constant);
+        uint32_t cells = opcodes_in(context, shape.text, true, bytecode::opcode_t::constant_address);
+        uint32_t cells_o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::constant_address);
+        if (o0 != shape.o0 || optimized != shape.optimized || cells != shape.cells || cells_o0 != 0)
+        {
+            printf("%s: %u copy_constant at O0 and %u optimized, %u constant_address optimized and %u at O0; %u, %u and %u expected\n", shape.name, o0, optimized, cells, cells_o0, shape.o0, shape.optimized, shape.cells);
+        }
+        PYCO_SCRIPT_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && cells == shape.cells && cells_o0 == 0 && runs_alike(context, shape.text, shape.name));
+    }
+}
+
 void values_live_through_loops_keep_their_registers(test::context_t *context)
 {
     // AQ1: each value defined before a loop and used only after it lives over the whole loop, so no value of the loop

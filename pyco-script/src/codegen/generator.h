@@ -85,13 +85,15 @@ namespace pyco_script
         };
 
         // What a register of an allocated value past the IR's holds (plans/005-data 01 R17): a constant loaded for its
-        // uses, a memory slot's reference taken for the one instruction that reads it, or a struct parameter's or
-        // result's address, in its window register from the entry on.
+        // uses, a memory slot's reference taken for the one instruction that reads it, a struct parameter's or
+        // result's address, in its window register from the entry on, or a program constant's read-only reference,
+        // `constant_address`, loaded and hoisted as a constant is (plans/005-data 06 R41).
         enum class _load_kind_t : uint32_t
         {
             constant = 0,
             address,
             parameter,
+            constant_address,
         };
 
         // A constant loaded into a register of its own: before the one use it serves, or, hoisted, on the edges
@@ -99,7 +101,7 @@ namespace pyco_script
         // slot's reference is loaded as a constant is, right before its use; a parameter's address is no load at all.
         struct _load_t
         {
-            uint32_t constant; // the IR constant value; for an address, its access
+            uint32_t constant; // the IR constant value; for an address, its access; for a constant's, its bytecode index
             uint32_t loop;     // the loop region it is hoisted before, or _NONE: loaded right before `use`
             uint32_t use;      // the instruction it is loaded for, when not hoisted
             _load_kind_t kind;
@@ -167,6 +169,25 @@ namespace pyco_script
         bool _has_tests(const ir::function_t *function);
         [[nodiscard]] bool _expand_tests(const allocator_t *allocator, const ir::function_t *function, ir::function_t *expanded);
 
+        // What an IR operation does to the memory slots its accesses name, for the entry's zeroing (plans/005-data 06
+        // R41): a closed table with every operation listed, which a case holds to operations.inc; `unlisted`, an
+        // operation with no entry, is taken to write every slot it names.
+        // - none: it names no slot; reads: it reads each; writes_first: it writes its first and reads the rest;
+        // - writes_all: it may write each (a call's, a store's, an array's or a fixed array's change);
+        // - zeroes: a whole slot's `zero` leaves it zero, a field's writes it; moves: it writes its first, and its
+        //   second, when whole, is left zero (05's R3).
+        enum class _slot_effect_t : uint8_t
+        {
+            unlisted,
+            none,
+            reads,
+            writes_first,
+            writes_all,
+            zeroes,
+            moves,
+        };
+        _slot_effect_t _slot_effect(ir::opcode_t opcode);
+
         struct _function_state_t
         {
             const allocator_t *allocator;
@@ -196,6 +217,18 @@ namespace pyco_script
             // Selection.
             core::array_t<uint32_t> uses;  // a value's uses: operands and edges' arguments
             core::array_t<uint8_t> fused;  // an instruction fused into its block's branch
+            // The entry's zeroing (R41): at the optimized level, a whole counted slot's `zero` that the frame's entry
+            // zeroing already did on every path, which emits nothing; the data-flow's bits, a block's words in turn.
+            bool drops_entry_zeros;
+            core::array_t<uint8_t> dropped;
+            core::array_t<uint64_t> unzeroed;
+            // Constants read in place (R41), at the optimized level: an IR temporary written once, whole, by a string's
+            // or an array's `copy_constant` and then only read through references in that block, is no frame slot,
+            // its `copy_constant` emits nothing and each read takes the constant's `constant_address`. A temporary's
+            // bytecode constant, or _NONE; the pass's scratch, a temporary's writer, its one `copy_constant`.
+            bool reads_constants_in_place;
+            core::array_t<uint32_t> slot_cell;
+            core::array_t<uint32_t> cell_writer;
             core::array_t<uint32_t> feeds; // an operand's register's value, an IR value or a load's, or _IMMEDIATE
             // Loops.
             core::array_t<uint32_t> region_last;    // a region's last position, its blocks' terminators' latest

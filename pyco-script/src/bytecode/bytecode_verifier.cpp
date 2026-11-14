@@ -1788,6 +1788,20 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
                 break;
+            case format_t::constant_address:
+            {
+                // A string's or an array's constant of one word and no node, the cell the verified program makes (R41).
+                if (instruction.word >= verifier->memory_constant_count)
+                {
+                    return _rejected(verifier, rule_t::record_index, index, at);
+                }
+                const uint32_t *entry = verifier->memory_constants + 5 * instruction.word;
+                if (!(_is_string(verifier, entry[0]) || _is_array(verifier, entry[0])) || entry[2] != sizeof(uint64_t) || entry[4] != 0)
+                {
+                    return _rejected(verifier, rule_t::constant_cell, index, at);
+                }
+                break;
+            }
             case format_t::string_compare:
                 if (static_cast<uint32_t>(condition_of(instruction)) >= STRING_CONDITION_COUNT)
                 {
@@ -2301,6 +2315,7 @@ namespace pyco_script
             case format_t::frame_load:
             case format_t::through_load:
             case format_t::address_of:
+            case format_t::constant_address:
             case format_t::memory_compare:
             case format_t::memory_field:
             case format_t::string_compare:
@@ -2337,8 +2352,8 @@ namespace pyco_script
                 return 1; // its reference's, whose target it reaches (R22a)
             }
             if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
-                info.format == format_t::address_of || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at || info.format == format_t::array_call ||
-                info.format == format_t::fixed_method || _one_type(info.result, &type))
+                info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at ||
+                info.format == format_t::array_call || info.format == format_t::fixed_method || _one_type(info.result, &type))
             {
                 return 0;
             }
@@ -2369,7 +2384,7 @@ namespace pyco_script
                 *result = type_set(static_cast<type_t>(named));
                 return true;
             }
-            if (info.format == format_t::address_of)
+            if (info.format == format_t::address_of || info.format == format_t::constant_address)
             {
                 return false; // a reference, which is no set: the dataflow gives its state
             }
@@ -2598,6 +2613,40 @@ namespace pyco_script
             return target;
         }
 
+        // A program constant's target (005/06 R41): a field target whose slot is _CONSTANT_SLOT, which no frame has,
+        // and whose record is the constant's. Its reference is read-only, so every row that writes through it, or moves
+        // from it, is `reference_mutable`; no call takes it (`argument_reference`); and the written rule takes it as
+        // written, since the program holds it. UINT32_MAX when the function's targets are full (`*full`) or refused.
+        constexpr uint32_t _CONSTANT_SLOT = UINT32_MAX - 1;
+
+        static uint32_t _constant_target(_verifier_t *verifier, uint32_t index, uint32_t constant_record, bool *full)
+        {
+            const _function_record_t &record = verifier->records[index];
+            *full = false;
+            uint64_t key = static_cast<uint64_t>(_CONSTANT_SLOT) << 32 | constant_record;
+            if (const uint32_t *found = core::find(&verifier->field_target_index, key))
+            {
+                return *found;
+            }
+            uint32_t target = record.slots_count + verifier->field_targets.count / 2;
+            if (target >= SLOTS_MAXIMUM)
+            {
+                *full = true;
+                return UINT32_MAX;
+            }
+            if (!core::push(&verifier->field_targets, _CONSTANT_SLOT) || !core::push(&verifier->field_targets, constant_record) || !core::insert(&verifier->field_target_index, key, target))
+            {
+                verifier->refused = true;
+                return UINT32_MAX;
+            }
+            return target;
+        }
+
+        static bool _is_constant_target(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
+        {
+            return _is_reference(state) && _target_slot(verifier, record, state) == _CONSTANT_SLOT;
+        }
+
         // The state an instruction writing one value writes, from the states of its joined reads: result_set on their
         // sets, and unset from an unset read, or a class none of whose sets holds its operands. Each read has a state:
         // the entry's registers all have theirs, and a block is first walked once a predecessor's walk has carried it
@@ -2615,6 +2664,14 @@ namespace pyco_script
                 bool within = false;
                 uint32_t target = count == 1 && _is_reference(states[0]) ? _field_target(verifier, index, states[0], instruction.word, &full, &within) : UINT32_MAX;
                 return target == UINT32_MAX ? _UNSET : _reference(target, _is_mutable(states[0]) && !within);
+            }
+            // A program constant read in place (R41): a read-only reference to its target; a constant the row may not
+            // name writes nothing a read can rely on, and `constant_cell` rejects it at the instruction.
+            if (opcode_info(instruction.opcode).format == format_t::constant_address)
+            {
+                bool full = false;
+                uint32_t target = instruction.word < verifier->memory_constant_count ? _constant_target(verifier, index, verifier->memory_constants[5 * instruction.word], &full) : UINT32_MAX;
+                return target == UINT32_MAX ? _UNSET : _reference(target, false);
             }
             // A move carries a reference as it is; any other row reading one writes nothing a read can rely on, and the
             // reference rule rejects it at the read.
@@ -3171,18 +3228,6 @@ namespace pyco_script
             return held < verifier->record_count && _is_array(verifier, held) ? _fields_of(verifier, held).data[0] : UINT32_MAX;
         }
 
-        // Whether a method's first reference is written through (005/06-2c): its array changed, or the slot it writes
-        // whole (`last`, `index_of`, `reversed`); `contains` and a scalar `remove`'s value write a register.
-        static bool _method_writes(const instruction_t &instruction)
-        {
-            format_t format = opcode_info(instruction.opcode).format;
-            if (format == format_t::fixed_method)
-            {
-                return instruction.opcode != opcode_t::fixed_contains;
-            }
-            return format == format_t::array_call && array_method_of(instruction) != array_method_t::contains;
-        }
-
         // Whether `sort` orders an element (11): a scalar but `bool`, or a string's record.
         static bool _sorts(const _verifier_t *verifier, uint32_t element)
         {
@@ -3666,30 +3711,17 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::reference_record, index, at);
                 }
             }
-            bool writes = format == format_t::through_store || format == format_t::memory_copy || format == format_t::memory_zero || format == format_t::memory_constant || format == format_t::memory_case ||
-                          format == format_t::string_pair || format == format_t::string_join || format == format_t::string_slice ||
-                          (format == format_t::string_call && !built_in_writes(built_in_of(instruction))) || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop ||
-                          format == format_t::array_slice || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop ||
-                          format == format_t::array_split || format == format_t::fixed_put || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
-                          format == format_t::fixed_slice || format == format_t::array_insert || format == format_t::array_reserve || _method_writes(instruction);
-            if (writes && !_is_mutable(frame[references[0]]))
+            // Each reference the row writes through or moves from, by the opcode table's `writes` (plans/005-data 06
+            // R41; a move leaves its source zero, 05's R3), is a mutable one; through every other it only reads, so a
+            // read-only reference serves it, a program constant's among them. No list here: a row states its own.
+            uint8_t written[2] = {};
+            uint32_t written_count = written_references(instruction, written);
+            for (uint32_t write = 0; write < written_count; write++)
             {
-                return _rejected(verifier, rule_t::reference_mutable, index, at);
-            }
-            // A method's record `remove` writes its destination slot whole as well as its array (005/06-2c).
-            if (format == format_t::array_call && array_method_of(instruction) == array_method_t::remove_record && reference_count > 1 && !_is_mutable(frame[references[1]]))
-            {
-                return _rejected(verifier, rule_t::reference_mutable, index, at);
-            }
-            // A pop writes its element's slot as well as its array (plans/005-data 06).
-            if (format == format_t::array_record_pop && !_is_mutable(frame[references[1]]))
-            {
-                return _rejected(verifier, rule_t::reference_mutable, index, at);
-            }
-            // A move leaves its source zero, a write of it too (plans/005-data 05 R3).
-            if (instruction.opcode == opcode_t::move_record && !_is_mutable(frame[references[1]]))
-            {
-                return _rejected(verifier, rule_t::reference_mutable, index, at);
+                if (!_is_mutable(frame[written[write]]))
+                {
+                    return _rejected(verifier, rule_t::reference_mutable, index, at);
+                }
             }
             for (uint32_t value = 0; value < value_count; value++)
             {
@@ -3738,7 +3770,8 @@ namespace pyco_script
                     {
                         _state_t expected = _parameter_state(verifier, callee, slot, memory_slots, &ordinal);
                         const slot_t &taken = verifier->slots[callee.slots_first + _target_of(expected)];
-                        if (_target_record(verifier, record, state) != taken.record || (_is_mutable(expected) && !_is_mutable(state)))
+                        // A frame slot's reference, whole or a field's; a program constant's is no argument (R41).
+                        if (_is_constant_target(verifier, record, state) || _target_record(verifier, record, state) != taken.record || (_is_mutable(expected) && !_is_mutable(state)))
                         {
                             return _rejected(verifier, rule_t::argument_reference, index, at);
                         }
@@ -3965,13 +3998,16 @@ namespace pyco_script
             core::dominators({.count = blocks, .first_predecessor = d.first_predecessor, .predecessors = d.predecessors, .preorder = d.preorder, .vertex = d.vertex, .parent = d.parent, .reached = number}, d.work,
                              d.dominator);
             core::dominator_children(blocks, d.dominator, d.first_child, d.children, d.placed);
-            // The walk: a parameter's slot is written at the entry, every other unwritten. The results' slots end the
-            // list (_slots_hold), so a return checks those alone.
+            // The walk: a parameter's slot is written at the entry, and so is each slot of the counted run, which every
+            // entry zeroes whole, the zero bytes `zero` writes (plans/005-data 06 R41; the callee record's run, made
+            // below from these same fields, is what the VM zeroes); every other unwritten. The results' slots end the
+            // list (_slots_hold), so a return checks those alone; none is in the run.
             uint32_t first_result = slots;
             for (uint32_t slot = 0; slot < slots; slot++)
             {
                 slot_kind_t kind = verifier->slots[record.slots_first + slot].kind;
-                d.written[slot] = kind == slot_kind_t::parameter ? 0 : _UNWRITTEN;
+                bool counted = slot >= record.counted_first && slot - record.counted_first < record.counted_count;
+                d.written[slot] = kind == slot_kind_t::parameter || counted ? 0 : _UNWRITTEN;
                 first_result = kind == slot_kind_t::result && first_result == slots ? slot : first_result;
             }
             uint32_t logged = 0;
@@ -4235,8 +4271,15 @@ namespace pyco_script
                         default:
                             break;
                         }
+                        // A program constant is written (R41); a write to one is `reference_mutable`, at the
+                        // instruction.
                         for (uint32_t read = 0; read < read_count; read++)
                         {
+                            if (reads[read] == _CONSTANT_SLOT)
+                            {
+                                continue;
+                            }
+                            PYCO_SCRIPT_ASSERT(reads[read] < slots, "a slot the walk reads is the function's");
                             if (d.written[reads[read]] == _UNWRITTEN)
                             {
                                 _note(at, rule_t::slot_unwritten, &first_violation, &first_rule);
@@ -4244,6 +4287,11 @@ namespace pyco_script
                         }
                         for (uint32_t write = 0; write < write_count; write++)
                         {
+                            if (writes[write] == _CONSTANT_SLOT)
+                            {
+                                continue;
+                            }
+                            PYCO_SCRIPT_ASSERT(writes[write] < slots, "a slot the walk writes is the function's");
                             if (d.written[writes[write]] == _UNWRITTEN)
                             {
                                 d.written[writes[write]] = level;
@@ -4639,6 +4687,37 @@ namespace pyco_script
             return true;
         }
 
+        // Each struct constant's cell (plans/005-data 06 R41), after the arrays, whose words a cell may hold: a
+        // string's or an array's constant, one word with no node reference, copied and translated as `copy_constant`
+        // leaves it in a slot (`_translate_words`); every other constant's cell 0, which no `constant_address` names
+        // (the verifier).
+        static bool _make_cells(verified_program_t *verified)
+        {
+            uint32_t count = verified->_constant_count;
+            if (count == 0)
+            {
+                return true;
+            }
+            uint64_t *cells = static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * count, alignof(uint64_t)));
+            if (cells == nullptr)
+            {
+                return false;
+            }
+            verified->_constant_cells = cells;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                const uint32_t *entry = verified->_constant_entries + 5 * index;
+                counting_t counting = verified->_counting[entry[0]];
+                cells[index] = 0;
+                if ((counting == counting_t::string || counting == counting_t::array) && entry[2] == sizeof(uint64_t) && entry[4] == 0)
+                {
+                    memcpy(&cells[index], verified->_constant_bytes + entry[1], sizeof(uint64_t));
+                    _translate_words(verified, entry[0], reinterpret_cast<uint8_t *>(&cells[index]));
+                }
+            }
+            return true;
+        }
+
         verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified)
         {
             *verified = {};
@@ -4767,6 +4846,7 @@ namespace pyco_script
                          ._fixed_shapes = shapes,
                          ._arrays = nullptr,
                          ._array_headers = nullptr,
+                         ._constant_cells = nullptr,
                          ._array_bytes = 0,
                          ._array_count = 0,
                          ._constant_entries = constant_entries,
@@ -4780,7 +4860,7 @@ namespace pyco_script
                          ._record_count = records,
                          ._field_count = fields,
                          ._function_count = functions};
-            if (!_make_arrays(verified))
+            if (!_make_arrays(verified) || !_make_cells(verified))
             {
                 // Refused: everything made here is freed, the block stays the caller's and `verified` is empty.
                 verified->_program = {};
@@ -4843,6 +4923,10 @@ namespace pyco_script
                 core::free(verified->_allocator, verified->_payload_enumerations, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
                 core::free(verified->_allocator, verified->_payload_cases, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
                 core::free(verified->_allocator, verified->_fixed_shapes, sizeof(fixed_shape_t) * verified->_record_count, alignof(fixed_shape_t));
+            }
+            if (verified->_constant_cells)
+            {
+                core::free(verified->_allocator, verified->_constant_cells, sizeof(uint64_t) * verified->_constant_count, alignof(uint64_t));
             }
             if (verified->_layouts)
             {

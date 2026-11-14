@@ -138,7 +138,7 @@ namespace pyco_script
         // ---- the table ----------------------------------------------------------------------------------------------
 
         static constexpr format_t FORMATS[] = {
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) format_t::format,
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) format_t::format,
 #include "opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
         };
@@ -161,7 +161,8 @@ namespace pyco_script
                    format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at || format == format_t::string_slice || format == format_t::string_call ||
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
-                   format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve;
+                   format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
+                   format == format_t::constant_address;
         }
 
         static constexpr _pages_t _layout()
@@ -196,9 +197,9 @@ namespace pyco_script
         static_assert(_PAGES[static_cast<uint32_t>(opcode_t::extended)] == page_t::primary, "`extended` is a primary opcode");
 
         static const opcode_info_t OPCODES[] = {
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics)                                                                                                     \
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics)                                                                                              \
     {core::text(#name), format_t::format, page_t::page, code_of(opcode_t::name), type_class_t::result, type_class_t::operands, traps, _evaluations::evaluation != _evaluations::none, _evaluations::evaluation, \
-     _kinds::kind, _kinds::other, core::text(semantics)},
+     _kinds::kind, _kinds::other, writes_t::writes, core::text(semantics)},
 #include "opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
         };
@@ -269,6 +270,59 @@ namespace pyco_script
             return 2;
         }
 
+        uint32_t written_references(const instruction_t &instruction, uint8_t *registers)
+        {
+            switch (opcode_info(instruction.opcode).writes)
+            {
+            case writes_t::none:
+                return 0;
+            case writes_t::a:
+                registers[0] = instruction.a;
+                return 1;
+            case writes_t::b:
+                registers[0] = instruction.b;
+                return 1;
+            case writes_t::a_and_b:
+            case writes_t::a_moving_b:
+                registers[0] = instruction.a;
+                registers[1] = instruction.b;
+                return 2;
+            case writes_t::built_in:
+                if (built_in_writes(built_in_of(instruction)))
+                {
+                    return 0; // a register, `a`, and the strings it reads
+                }
+                registers[0] = instruction.a;
+                return 1;
+            case writes_t::method:
+                switch (array_method_of(instruction))
+                {
+                case array_method_t::contains:
+                    return 0;
+                case array_method_t::remove:
+                    registers[0] = instruction.b;
+                    return 1;
+                case array_method_t::remove_record:
+                    registers[0] = instruction.b;
+                    registers[1] = instruction.a;
+                    return 2;
+                case array_method_t::last:
+                case array_method_t::clear:
+                case array_method_t::index_of:
+                case array_method_t::sort:
+                case array_method_t::reversed:
+                case array_method_t::swap:
+                    registers[0] = instruction.a;
+                    return 1;
+                }
+                // A method past the list writes through every register it may name, which the verifier refuses first.
+                registers[0] = instruction.a;
+                registers[1] = instruction.b;
+                return 2;
+            }
+            return 0;
+        }
+
         void registers_of(const instruction_t &instruction, registers_t *registers)
         {
             registers->read_count = 0;
@@ -295,6 +349,7 @@ namespace pyco_script
                 break;
             case format_t::a_type_immediate:
             case format_t::a_type_constant:
+            case format_t::constant_address:
                 registers->writes[registers->write_count++] = instruction.a;
                 break;
             case format_t::branch_registers:

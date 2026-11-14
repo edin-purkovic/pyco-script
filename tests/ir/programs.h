@@ -26,6 +26,10 @@ struct built_program_t
     bool compiled;                                 // checked, with no error
     bool built;                                    // and built, every function verified
     pyco_script::core::string_builder_t violation; // the verifier's first, when one failed
+    // Optimized: each function's form before its passes, as the compiler keeps it for codegen's limits and its plain
+    // level (005/05 AQ136, 005/06 R41), `plain_count` of them; none at O0.
+    pyco_script::core::array_t<pyco_script::ir::function_t> plain;
+    uint32_t plain_count;
 };
 
 // Resolves and checks `files` from `allocator`, `main` the required entry when `entry`: `compiled` says whether it
@@ -52,6 +56,8 @@ bool dumps_as(pyco_script::test::context_t *context, const built_program_t *buil
 // What `main` does under the runner's limits, or these: `returned 1, 2`, or `trapped with integer_overflow at 4:12`.
 bool run_text(pyco_script::test::context_t *context, const built_program_t *built, const pyco_script::interpreter::limits_t &limits, pyco_script::core::string_builder_t *out);
 // R7's passes on every built function, the verifier after each; false with its text in `violation`.
+// Optimizes every built function, each copied first as it was built (`plain`), as the compiler does. False when a pass
+// failed or an allocator refused.
 bool optimize_program(built_program_t *built);
 // One pass on every built function, then the verifier.
 bool run_pass_on(built_program_t *built, pyco_script::ir::pass_t pass);

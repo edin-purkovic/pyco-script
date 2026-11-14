@@ -36,7 +36,9 @@ bool generate_text(test::context_t *context, const char *text, bool optimized, b
     }
     diagnostics::list_t list = {.allocator = context->allocator};
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-    codegen::generated_t generated = codegen::generate(context->allocator, &built->ir, &built->registry, &list, program, &message, {.debug = debug, .function_words_maximum = 0, .program_bytes_maximum = 0});
+    // An optimized program's plain forms, as the compiler passes them (005/05 AQ136, 005/06 R41).
+    core::view_t<const ir::function_t> plain = {.data = built->plain.data, .count = built->plain_count == built->ir.functions.count ? built->plain_count : 0};
+    codegen::generated_t generated = codegen::generate(context->allocator, &built->ir, &built->registry, &list, program, &message, {.debug = debug, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain});
     if (generated != codegen::generated_t::generated)
     {
         printf("not generated (%u): %.*s\n", static_cast<uint32_t>(generated), static_cast<int>(message.bytes.count), message.bytes.data);

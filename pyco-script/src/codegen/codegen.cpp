@@ -21,6 +21,10 @@ namespace pyco_script
             core::destroy(&state->position);
             core::destroy(&state->uses);
             core::destroy(&state->fused);
+            core::destroy(&state->dropped);
+            core::destroy(&state->unzeroed);
+            core::destroy(&state->slot_cell);
+            core::destroy(&state->cell_writer);
             core::destroy(&state->feeds);
             core::destroy(&state->region_last);
             core::destroy(&state->outermost_loop);
@@ -118,6 +122,10 @@ namespace pyco_script
                     .position = {.allocator = allocator},
                     .uses = {.allocator = allocator},
                     .fused = {.allocator = allocator},
+                    .dropped = {.allocator = allocator},
+                    .unzeroed = {.allocator = allocator},
+                    .slot_cell = {.allocator = allocator},
+                    .cell_writer = {.allocator = allocator},
                     .feeds = {.allocator = allocator},
                     .region_last = {.allocator = allocator},
                     .outermost_loop = {.allocator = allocator},
@@ -471,6 +479,7 @@ namespace pyco_script
             core::array_t<bytecode::type_t> results;
             core::string_builder_t name;
             uint64_t bytes_bound; // a plain generation's: its functions' shares of the program's bytes bound
+            bool optimized;       // the optimized level's own generation: entry zeros dropped, constants read in place (R41)
         };
 
         // Every container on `allocator` (AQ128: the records', slots' and struct constants' were the heap's); false
@@ -533,6 +542,11 @@ namespace pyco_script
             state->refused = false;
             bool measured = false;
             state->registers_bounded = false;
+            // The entry's zeroing stands in for a `zero`, and a constant is read in place, in the optimized program
+            // alone (plans/005-data 06 R41): O0's program, and the plain program each limit is measured on, keep every
+            // `zero` and every constant's copy, so the two levels' runs compare.
+            state->drops_entry_zeros = generation->optimized && !plain;
+            state->reads_constants_in_place = generation->optimized && !plain;
             if (plain)
             {
                 uint64_t words_maximum = state->builder->function_words_maximum > 0 && state->builder->function_words_maximum < bytecode::FUNCTION_WORDS_MAXIMUM ? state->builder->function_words_maximum : bytecode::FUNCTION_WORDS_MAXIMUM;
@@ -613,6 +627,7 @@ namespace pyco_script
             _generation_t real = {};
             _generation_t plain = {};
             generated_t generated = _begin_generation(&real, allocator, ir, registry, message, options) && (!plain_level || _begin_generation(&plain, allocator, ir, registry, message, options)) ? generated_t::generated : generated_t::refused;
+            real.optimized = plain_level;
             for (uint32_t index = 0; index < ir->functions.count && generated == generated_t::generated; index++)
             {
                 _function_result_t result = _function_result_t::kept;

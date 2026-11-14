@@ -9,6 +9,7 @@
 // (docs/claude/layout.md).
 
 #include "cases.h"
+#include "evaluator/evaluator.h"
 
 #include <pyco-script/src/bytecode/block.h>
 
@@ -1185,7 +1186,7 @@ static void _length_of_a_struct(bytecode::program_t *program)
     _set_byte(&_code(program, 0)[19], 2, 3);
 }
 
-// main's append to s4, which nothing has written: an append reads what it grows.
+// main's append to s4, which nothing has written but the frame's entry, which zeroes the counted run (R41).
 static void _append_to_an_unwritten_string(bytecode::program_t *program)
 {
     _set_byte(&_code(program, 0)[18], 1, 7);
@@ -1201,6 +1202,27 @@ static void _byte_at_an_int64(bytecode::program_t *program)
 static void _move_from_a_read_only_string(bytecode::program_t *program)
 {
     _set_byte(&_code(program, 1)[2], 3, bytecode::code_of(opcode_t::move_record));
+}
+
+// main's address_of r7 of s4 at 8 made a program constant's cell (plans/005-data 06 R41), of `constant`.
+static void _cell_of(bytecode::program_t *program, uint32_t constant)
+{
+    uint32_t encoded[2] = {};
+    PYCO_SCRIPT_UNUSED(bytecode::encode({.opcode = opcode_t::constant_address, .a = 7, .b = 0, .c = 0, .d = 0, .word = constant}, encoded));
+    _code(program, 0)[8] = encoded[0];
+    _code(program, 0)[9] = encoded[1];
+}
+
+// Of constant 1, named { "ab", 7 }: no string's or array's one word, so no cell.
+static void _cell_of_a_record(bytecode::program_t *program)
+{
+    _cell_of(program, 1);
+}
+
+// Of constant 2, past the two.
+static void _cell_past_the_constants(bytecode::program_t *program)
+{
+    _cell_of(program, 2);
 }
 
 // ---- the array base's patches (plans/005-data 06 R1) ----------------------------------------------------------------
@@ -1326,7 +1348,7 @@ static void _array_slice_past_its_flags(bytecode::program_t *program)
     _code(program, 0)[36] |= 1u << 18;
 }
 
-// The zeroing made s1's, so s4 is unwritten at the holder's push.
+// The zeroing made s1's, so nothing but the frame's entry has written s4 at the holder's push (R41).
 static void _array_pushed_unwritten(bytecode::program_t *program)
 {
     _set_byte(&_code(program, 0)[47], 1, 1);
@@ -1351,7 +1373,6 @@ static const _rule_case_t ARRAY_CASES[] = {
     {"an array's store of another type", bytecode::rule_t::operand_type, 0, 28, false, _array_store_of_another_type},
     {"an array's slice by a reference", bytecode::rule_t::reference_read, 0, 35, false, _array_slice_by_a_reference},
     {"an array's slice with a bit above its flags", bytecode::rule_t::decode, 0, 35, false, _array_slice_past_its_flags},
-    {"a push onto an unwritten array", bytecode::rule_t::slot_unwritten, 0, 49, false, _array_pushed_unwritten},
     {"a record element's load of another record", bytecode::rule_t::reference_record, 0, 51, false, _array_record_of_another_element},
     {"a split into an []int32", bytecode::rule_t::reference_record, 0, 62, false, _array_split_into_ints},
     {"an array's length past 2^31 - 1", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_too_long},
@@ -1587,9 +1608,10 @@ static const _rule_case_t STRING_CASES[] = {
     {"a string's word loaded through a reference", bytecode::rule_t::reference_record, 0, 41, false, _string_word_loaded_through},
     {"a scalar stored into a string's word", bytecode::rule_t::memory_access, 0, 41, false, _scalar_stored_into_a_string},
     {"a string's length of a struct", bytecode::rule_t::reference_record, 0, 19, false, _length_of_a_struct},
-    {"an append to an unwritten string", bytecode::rule_t::slot_unwritten, 0, 18, false, _append_to_an_unwritten_string},
     {"a byte at an int64 offset", bytecode::rule_t::operand_type, 0, 26, false, _byte_at_an_int64},
     {"a move from a read-only string", bytecode::rule_t::reference_mutable, 1, 2, false, _move_from_a_read_only_string},
+    {"a constant's cell of a record's constant", bytecode::rule_t::constant_cell, 0, 8, false, _cell_of_a_record},
+    {"a constant's cell past the constants", bytecode::rule_t::record_index, 0, 8, false, _cell_past_the_constants},
 };
 
 // ---- the text program's rules (plans/005-data 05 R25, R27) ----------------------------------------------------------
@@ -3743,6 +3765,477 @@ void struct_constant_nodes_are_held(test::context_t *context)
         if (!held)
         {
             printf("struct constant nodes, %s: verified %u\n", trial == 0 ? "a node all zero named" : "its zero run instead", static_cast<uint32_t>(verified));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
+// R41 (plans/005-data 06): a slot of the counted run is written at the entry, which zeroes the run whole, the bytes a
+// `zero` writes; so an append to a string, and a push onto an array, that only the entry has written are accepted,
+// where before R41 each was `slot_unwritten`. A memory slot outside the run stays unwritten (each rule's cases'
+// "an argument never written").
+// The verdict a cell put in place of an `address_of` of register `held` at `from` must have, by the opcode table
+// (plans/005-data 06 R41): walking on in a straight line, the first row that reads the register and writes through
+// it or moves from it (`written_references`) is refused, `reference_mutable`, and a call passing it,
+// `argument_reference`; none before the register is written again, or the function's end, and it is accepted. False
+// when the walk meets what it can't judge, a transfer of control or a move carrying the reference on.
+static bool _cell_verdict(const bytecode::function_t &shown, uint32_t from, uint8_t held, bool *refused, bytecode::rule_t *rule, uint32_t *at, opcode_t *opcode)
+{
+    *refused = false;
+    uint32_t words = 0;
+    bytecode::instruction_t instruction = {};
+    for (uint32_t offset = from; offset < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, offset, &instruction, &words); offset += words)
+    {
+        if (offset == from)
+        {
+            continue;
+        }
+        bytecode::format_t format = bytecode::opcode_info(instruction.opcode).format;
+        bytecode::registers_t registers = {};
+        bytecode::registers_of(instruction, &registers);
+        bool reads = false;
+        for (uint32_t read = 0; read < registers.read_count; read++)
+        {
+            reads = reads || registers.reads[read] == held;
+        }
+        uint8_t written[2] = {};
+        uint32_t written_count = bytecode::written_references(instruction, written);
+        bool through = false;
+        for (uint32_t write = 0; write < written_count; write++)
+        {
+            through = through || written[write] == held;
+        }
+        if (reads && format == bytecode::format_t::call)
+        {
+            *refused = true;
+            *rule = bytecode::rule_t::argument_reference;
+            *at = offset;
+            *opcode = instruction.opcode;
+            return true;
+        }
+        if (through)
+        {
+            *refused = true;
+            *rule = bytecode::rule_t::reference_mutable;
+            *at = offset;
+            *opcode = instruction.opcode;
+            return true;
+        }
+        if ((reads && instruction.opcode == opcode_t::move) || format == bytecode::format_t::jump || format == bytecode::format_t::switch_table || format == bytecode::format_t::branch_short || format == bytecode::format_t::branch_registers ||
+            format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless)
+        {
+            return false;
+        }
+        for (uint32_t write = 0; write < registers.write_count; write++)
+        {
+            if (registers.writes[write] == held)
+            {
+                return true;
+            }
+        }
+        if (format == bytecode::format_t::return_values || format == bytecode::format_t::trap)
+        {
+            return true;
+        }
+    }
+    return true;
+}
+
+namespace
+{
+    struct _cell_base_t
+    {
+        const hand_function_t *functions;
+        uint32_t count;
+        const hand_memory_t *memory;
+    };
+
+    // The hand programs whose functions hold the rows that write through a reference (R41), each accepted.
+    const _cell_base_t CELL_BASES[] = {{STRING_FUNCTIONS, 2, &STRING_MEMORY},      {ARRAY_FUNCTIONS, 1, &ARRAY_MEMORY}, {ARRAY_STRING_FUNCTIONS, 1, &ARRAY_STRING_MEMORY}, {EMPTY_STRING_FUNCTIONS, 1, &EMPTY_STRING_MEMORY},
+                                       {TEXT_FUNCTIONS, 1, &TEXT_MEMORY},          {&MESSAGE_FUNCTIONS[0], 1, &TEXT_MEMORY}, {METHOD_FUNCTIONS, 1, &METHOD_MEMORY},
+                                       {FIXED_COUNTED_FUNCTIONS, 1, &FIXED_COUNTED_MEMORY}};
+
+    const uint8_t EMPTY_WORD[sizeof(uint64_t)] = {};
+
+    bool _transfers(bytecode::format_t format)
+    {
+        return format == bytecode::format_t::jump || format == bytecode::format_t::switch_table || format == bytecode::format_t::branch_short || format == bytecode::format_t::branch_registers ||
+               format == bytecode::format_t::branch_registers_unless || format == bytecode::format_t::branch_bool || format == bytecode::format_t::branch_bool_unless;
+    }
+} // namespace
+
+void no_writer_takes_a_constants_cell(test::context_t *context)
+{
+    // R41, by the opcode table and not by a list. First, every `address_of` of a string's or an array's memory slot
+    // in the hand programs made in turn the cell of each constant of its record that has one: the verdict the table
+    // gives (`_cell_verdict`), refused at the first row writing through it or moving from it or a call passing it,
+    // else accepted. Then, before each row that writes through a reference or moves from one, by its row's `writes`
+    // (`written_references`), and each call passing a reference, of a string's or an array's slot, that register
+    // made a program constant's cell of the slot's record, an empty one added to the program's constants for each such
+    // record: refused at that row, `reference_mutable`, or `argument_reference` at the call. The rows refused are
+    // listed, and each of the table's kinds of `writes` but none is met.
+    uint32_t patches = 0;
+    uint32_t refused = 0;
+    uint32_t accepted = 0;
+    uint32_t unjudged = 0;
+    for (const _cell_base_t &base : CELL_BASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, base.functions, base.count, false, &program, base.memory));
+        bytecode::rejection_t rejection = {};
+        for (uint32_t function = 0; function < base.count; function++)
+        {
+            bytecode::function_t shown = bytecode::function(&program, function);
+            uint32_t words = 0;
+            bytecode::instruction_t instruction = {};
+            for (uint32_t offset = 0; offset < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, offset, &instruction, &words); offset += words)
+            {
+                uint32_t record = UINT32_MAX;
+                for (uint32_t slot = 0; slot < shown.slots.count && instruction.opcode == opcode_t::address_of; slot++)
+                {
+                    const bytecode::slot_t &row = shown.slots.data[slot];
+                    bytecode::record_kind_t kind = row.record < bytecode::record_count(&program) ? bytecode::record(&program, row.record).kind : bytecode::record_kind_t::structure;
+                    bool cell = kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array;
+                    record = row.kind == bytecode::slot_kind_t::memory && row.place == instruction.word && cell ? row.record : record;
+                }
+                for (uint32_t constant = 0; constant < bytecode::memory_constant_count(&program) && record != UINT32_MAX; constant++)
+                {
+                    bytecode::memory_constant_t held = bytecode::memory_constant(&program, constant);
+                    if (held.record != record || held.bytes.count != sizeof(uint64_t) || held.references.count != 0)
+                    {
+                        continue;
+                    }
+                    patches++;
+                    bool expected_refused = false;
+                    bytecode::rule_t expected_rule = bytecode::rule_t::block_size;
+                    uint32_t expected_at = 0;
+                    opcode_t writer = opcode_t::step;
+                    if (!_cell_verdict(shown, offset, instruction.a, &expected_refused, &expected_rule, &expected_at, &writer))
+                    {
+                        unjudged++;
+                        continue;
+                    }
+                    bytecode::program_t patched = {};
+                    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, base.functions, base.count, false, &patched, base.memory));
+                    uint32_t encoded[2] = {};
+                    PYCO_SCRIPT_UNUSED(bytecode::encode({.opcode = opcode_t::constant_address, .a = instruction.a, .b = 0, .c = 0, .d = 0, .word = constant}, encoded));
+                    _code(&patched, function)[offset] = encoded[0];
+                    _code(&patched, function)[offset + 1] = encoded[1];
+                    bytecode::verified_t verified = bytecode::verify(context->allocator, &patched, &rejection);
+                    bool held_verdict = expected_refused ? verified == bytecode::verified_t::rejected && rejection.rule == expected_rule && rejection.function == function && rejection.offset == expected_at
+                                                         : verified == bytecode::verified_t::accepted;
+                    if (!held_verdict)
+                    {
+                        core::string_view_t name = bytecode::rule_name(rejection.rule);
+                        printf("a cell of constant %u at function %u, offset %u: verified %u, %.*s at %u, expected %s at %u\n", constant, function, offset, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset,
+                               expected_refused ? "refused" : "accepted", expected_at);
+                    }
+                    PYCO_SCRIPT_CHECK(context, held_verdict);
+                    refused += expected_refused ? 1 : 0;
+                    accepted += expected_refused ? 0 : 1;
+                    bytecode::destroy(&patched);
+                }
+            }
+        }
+        bytecode::destroy(&program);
+    }
+    PYCO_SCRIPT_CHECK(context, refused > 0 && accepted > 0);
+    printf("pyco-script-bytecode-tests: a constant's cell for an address: %u patches, %u refused, %u accepted, %u not judged\n", patches, refused, accepted, unjudged);
+    // Then each writing operand on its own.
+    uint32_t by_writes[static_cast<uint32_t>(bytecode::writes_t::method) + 1] = {};
+    uint32_t arguments = 0;
+    uint32_t operands = 0;
+    uint32_t read_only = 0;
+    uint32_t evaluated = 0;
+    uint32_t skipped = 0;
+    bool rows[512] = {};
+    bool read_rows[512] = {};
+    for (const _cell_base_t &base : CELL_BASES)
+    {
+        // The base's constants, then an empty one for each string's and array's record.
+        core::array_t<hand_constant_t> constants = {.allocator = context->allocator};
+        core::array_t<uint32_t> empty_of = {.allocator = context->allocator}; // a record's empty constant, or UINT32_MAX
+        for (uint32_t index = 0; index < base.memory->constants.count; index++)
+        {
+            PYCO_SCRIPT_REQUIRE(context, core::push(&constants, base.memory->constants.data[index]));
+        }
+        for (uint32_t index = 0; index < base.memory->records.count; index++)
+        {
+            bytecode::record_kind_t kind = base.memory->records.data[index].kind;
+            bool cell = kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array;
+            PYCO_SCRIPT_REQUIRE(context, core::push(&empty_of, cell ? constants.count : UINT32_MAX));
+            PYCO_SCRIPT_REQUIRE(context, !cell || core::push(&constants, hand_constant_t{.record = index, .bytes = {EMPTY_WORD, sizeof(uint64_t)}, .references = {}}));
+        }
+        hand_memory_t memory = *base.memory;
+        memory.constants = {constants.data, constants.count};
+        core::array_t<hand_function_t> functions = {.allocator = context->allocator};
+        core::array_t<bytecode::instruction_t> code = {.allocator = context->allocator};
+        for (uint32_t index = 0; index < base.count; index++)
+        {
+            PYCO_SCRIPT_REQUIRE(context, core::push(&functions, base.functions[index]));
+        }
+        for (uint32_t function = 0; function < base.count; function++)
+        {
+            const hand_function_t &hand = base.functions[function];
+            bool straight = true;
+            for (uint32_t index = 0; index < hand.code.count; index++)
+            {
+                straight = straight && !_transfers(bytecode::opcode_info(hand.code.data[index].opcode).format);
+            }
+            // Each register's slot record as the latest `address_of` of it gives it, in a straight line.
+            uint32_t held[bytecode::FRAME_REGISTERS_MAXIMUM] = {};
+            uint32_t place_of[bytecode::FRAME_REGISTERS_MAXIMUM] = {}; // the slot's place, for an `address_of` again
+            for (uint32_t register_index = 0; register_index < bytecode::FRAME_REGISTERS_MAXIMUM; register_index++)
+            {
+                held[register_index] = UINT32_MAX;
+            }
+            for (uint32_t index = 0; index < hand.code.count && straight; index++)
+            {
+                const bytecode::instruction_t &row = hand.code.data[index];
+                bytecode::format_t format = bytecode::opcode_info(row.opcode).format;
+                uint8_t written[2] = {};
+                uint32_t written_count = bytecode::written_references(row, written);
+                // Every register the row reads that holds a reference, each once: a call's arguments, refused; any
+                // other row's, refused where the table says the row writes through it or moves from it, and else
+                // accepted, which the evaluator then runs.
+                uint8_t taken[bytecode::FRAME_REGISTERS_MAXIMUM] = {};
+                uint32_t taken_count = 0;
+                bytecode::registers_t reads = {};
+                bytecode::registers_of(row, &reads);
+                for (uint32_t read = 0; read < reads.read_count; read++)
+                {
+                    bool seen = false;
+                    for (uint32_t take = 0; take < taken_count; take++)
+                    {
+                        seen = seen || taken[take] == reads.reads[read];
+                    }
+                    if (!seen && held[reads.reads[read]] != UINT32_MAX)
+                    {
+                        taken[taken_count++] = reads.reads[read];
+                    }
+                }
+                for (uint32_t take = 0; take < taken_count; take++)
+                {
+                    uint32_t record = held[taken[take]];
+                    if (empty_of.data[record] == UINT32_MAX)
+                    {
+                        skipped++;
+                        continue; // a reference of no string's or array's slot
+                    }
+                    bool through = false;
+                    for (uint32_t write = 0; write < written_count; write++)
+                    {
+                        through = through || written[write] == taken[take];
+                    }
+                    bool refusing = format == bytecode::format_t::call || through;
+                    bytecode::rule_t expected = format == bytecode::format_t::call ? bytecode::rule_t::argument_reference : bytecode::rule_t::reference_mutable;
+                    // The cell loaded into the register right before the row, and where the row only reads it and
+                    // writes no other value into it, the slot's reference again right after.
+                    bytecode::registers_t writes = {};
+                    bytecode::registers_of(row, &writes);
+                    bool restored = !refusing && index + 1 < hand.code.count; // none after a function's last row
+                    for (uint32_t write = 0; write < writes.write_count; write++)
+                    {
+                        restored = restored && writes.writes[write] != taken[take];
+                    }
+                    core::clear(&code);
+                    for (uint32_t copied = 0; copied < hand.code.count; copied++)
+                    {
+                        PYCO_SCRIPT_REQUIRE(context, copied != index || core::push(&code, bytecode::instruction_t{.opcode = opcode_t::constant_address, .a = taken[take], .b = 0, .c = 0, .d = 0, .word = empty_of.data[record]}));
+                        PYCO_SCRIPT_REQUIRE(context, core::push(&code, hand.code.data[copied]));
+                        PYCO_SCRIPT_REQUIRE(context, copied != index || !restored || core::push(&code, bytecode::instruction_t{.opcode = opcode_t::address_of, .a = taken[take], .b = 0, .c = 0, .d = 0, .word = place_of[taken[take]]}));
+                    }
+                    functions.data[function].code = {code.data, code.count};
+                    bytecode::program_t patched = {};
+                    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions.data, functions.count, false, &patched, &memory));
+                    uint32_t at = 0;
+                    bytecode::function_t shown = bytecode::function(&patched, function);
+                    uint32_t words = 0;
+                    bytecode::instruction_t decoded = {};
+                    for (uint32_t counted = 0; counted <= index && bytecode::decode(shown.code.data, shown.code.count, at, &decoded, &words); counted++)
+                    {
+                        at += words; // past the rows before it and the cell's
+                    }
+                    bytecode::rejection_t rejection = {};
+                    bytecode::verified_t verified = bytecode::verify(context->allocator, &patched, &rejection);
+                    bool named = refusing ? verified == bytecode::verified_t::rejected && rejection.rule == expected && rejection.function == function && rejection.offset == at : verified == bytecode::verified_t::accepted;
+                    if (!named)
+                    {
+                        core::string_view_t name = bytecode::rule_name(rejection.rule);
+                        core::string_view_t row_name = bytecode::opcode_info(row.opcode).name;
+                        printf("a cell for r%u of %.*s at function %u, offset %u, %s expected: verified %u, %.*s at %u\n", taken[take], static_cast<int>(row_name.length), row_name.data, function, at, refusing ? "refused" : "accepted",
+                               static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+                    }
+                    PYCO_SCRIPT_CHECK(context, named);
+                    // The evaluator's own rules, in its checking mode, for a function the host enters with nothing:
+                    // the program runs to the row and breaks its memory assumption there where the table says the row
+                    // writes through the cell, and runs on with none broken where it says the row only reads it, so a
+                    // row the table marks wrong is met either way.
+                    if (hand.parameters.count == 0)
+                    {
+                        evaluator::outcome_t outcome = {.allocator = context->allocator};
+                        evaluator::ran_t ran = evaluator::run(&patched, function, {}, {.recursion_limit = 64, .step_budget = 10000}, &outcome);
+                        bool agrees = refusing ? ran == evaluator::ran_t::malformed && outcome.broken == evaluator::assumption_t::memory : ran == evaluator::ran_t::ran && outcome.broken == evaluator::assumption_t::none;
+                        if (!agrees)
+                        {
+                            core::string_view_t row_name = bytecode::opcode_info(row.opcode).name;
+                            printf("the evaluator on a cell for r%u of %.*s, %s expected: ran %u, broke %u\n", taken[take], static_cast<int>(row_name.length), row_name.data, refusing ? "broken" : "run", static_cast<uint32_t>(ran),
+                                   static_cast<uint32_t>(outcome.broken));
+                        }
+                        PYCO_SCRIPT_CHECK(context, agrees);
+                        evaluated++;
+                        evaluator::destroy(&outcome);
+                    }
+                    operands += refusing ? 1 : 0;
+                    read_only += refusing ? 0 : 1;
+                    arguments += format == bytecode::format_t::call ? 1 : 0;
+                    by_writes[static_cast<uint32_t>(bytecode::opcode_info(row.opcode).writes)] += refusing && format != bytecode::format_t::call ? 1 : 0;
+                    rows[static_cast<uint32_t>(row.opcode)] = rows[static_cast<uint32_t>(row.opcode)] || refusing;
+                    read_rows[static_cast<uint32_t>(row.opcode)] = read_rows[static_cast<uint32_t>(row.opcode)] || !refusing;
+                    bytecode::destroy(&patched);
+                }
+                functions.data[function].code = hand.code;
+                // The registers this row writes: the slot an `address_of` names, a reference a move carries.
+                uint32_t carried = row.opcode == opcode_t::move ? held[row.b] : UINT32_MAX;
+                bytecode::registers_t registers = {};
+                bytecode::registers_of(row, &registers);
+                for (uint32_t write = 0; write < registers.write_count; write++)
+                {
+                    held[registers.writes[write]] = UINT32_MAX;
+                }
+                held[row.a] = row.opcode == opcode_t::move ? carried : held[row.a];
+                for (uint32_t slot = 0; slot < hand.slots.count && row.opcode == opcode_t::address_of; slot++)
+                {
+                    const bytecode::slot_t &place = hand.slots.data[slot];
+                    held[row.a] = place.kind == bytecode::slot_kind_t::memory && place.place == row.word ? place.record : held[row.a];
+                    place_of[row.a] = row.word;
+                }
+                place_of[row.a] = row.opcode == opcode_t::move ? place_of[row.b] : place_of[row.a];
+            }
+        }
+        core::destroy(&code);
+        core::destroy(&functions);
+        core::destroy(&empty_of);
+        core::destroy(&constants);
+    }
+    printf("pyco-script-bytecode-tests: a constant's cell for a reference operand: %u refused, %u of them calls' arguments, %u only read and accepted, %u run by the evaluator, each as the table says, %u operands of no string's or array's slot passed over; refused by writes a %u, b %u, a and b %u, a moving b %u, a built-in's %u, a method's %u; the rows:",
+           operands, arguments, read_only, evaluated, skipped, by_writes[1], by_writes[2], by_writes[3], by_writes[4], by_writes[5], by_writes[6]);
+    for (uint32_t row = 0; row < bytecode::opcode_count(); row++)
+    {
+        if (rows[row])
+        {
+            core::string_view_t name = bytecode::opcode_info(static_cast<opcode_t>(row)).name;
+            printf(" %.*s", static_cast<int>(name.length), name.data);
+        }
+    }
+    printf("; read in place:");
+    for (uint32_t row = 0; row < bytecode::opcode_count(); row++)
+    {
+        if (read_rows[row])
+        {
+            core::string_view_t name = bytecode::opcode_info(static_cast<opcode_t>(row)).name;
+            printf(" %.*s", static_cast<int>(name.length), name.data);
+        }
+    }
+    printf("\n");
+    for (uint32_t kind = 1; kind <= static_cast<uint32_t>(bytecode::writes_t::method); kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, by_writes[kind] > 0);
+    }
+    PYCO_SCRIPT_CHECK(context, read_only > 0);
+    // A record `remove` into a read-only slot (the table's second register of a `method`): the methods program's
+    // records, its `&point` parameter the slot, a []point of its frame the array, zeroed first.
+    const uint32_t POINT_ARRAY = 2;
+    const uint32_t POINT = 1;
+    const bytecode::type_t ADDRESS[] = {bytecode::type_t::address};
+    const bytecode::parameter_mode_t READ_ONLY[] = {bytecode::parameter_mode_t::reference};
+    const bytecode::slot_t REMOVE_SLOTS[] = {{bytecode::slot_kind_t::memory, POINT_ARRAY, 0}, {bytecode::slot_kind_t::parameter, POINT, 0}};
+    const bytecode::instruction_t REMOVE_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = POINT_ARRAY << 8},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::array_method_t::remove_record) | 2u << 8},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    const hand_function_t remover = {.name = "remover", .parameters = {ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                     .code = {REMOVE_CODE, PYCO_SCRIPT_COUNT_OF(REMOVE_CODE)}, .name_range = {}, .modes = {READ_ONLY, 1}, .slots = {REMOVE_SLOTS, 2}, .memory_size = 8, .counted_first = 0, .counted_count = 1};
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &remover, 1, false, &program, &METHOD_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::reference_mutable && rejection.function == 0 && rejection.offset == 6;
+        if (!named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a record remove into a read-only slot: verified %u, %.*s at function %u, offset %u\n", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, named);
+        bytecode::destroy(&program);
+    }
+    // Last, a cell as a call's argument, for the string base's `drain(&text string)` and for it made `&mutable`: no
+    // argument takes one (`argument_reference`, R41's `&` OUT), at the call.
+    const bytecode::type_t CALLER_RESULTS[] = {bytecode::type_t::int32};
+    const bytecode::instruction_t CALLER_CODE[] = {
+        {.opcode = opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::call, .a = 0, .b = 1, .c = 1, .d = 0, .word = 1},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const bytecode::parameter_mode_t MUTABLE[] = {bytecode::parameter_mode_t::mutable_reference};
+    for (uint32_t mode = 0; mode < 2; mode++)
+    {
+        hand_function_t drain = STRING_FUNCTIONS[1];
+        drain.modes = mode == 0 ? drain.modes : core::view_t<const bytecode::parameter_mode_t>{MUTABLE, 1};
+        const hand_function_t functions[] = {{.name = "caller", .parameters = {}, .results = {CALLER_RESULTS, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                              .code = {CALLER_CODE, PYCO_SCRIPT_COUNT_OF(CALLER_CODE)}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0},
+                                             drain};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions, 2, false, &program, &STRING_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::argument_reference && rejection.function == 0 && rejection.offset == 2;
+        if (!named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a cell for drain's %s parameter: verified %u, %.*s at function %u, offset %u\n", mode == 0 ? "`&`" : "`&mutable`", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, named);
+        // The evaluator's own rule, in its checking mode, as the call's: no argument takes a cell.
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(&program, 0, {}, {.recursion_limit = 64, .step_budget = 10000}, &outcome);
+        bool broken = ran == evaluator::ran_t::malformed && outcome.broken == evaluator::assumption_t::memory;
+        PYCO_SCRIPT_CHECK(context, broken);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
+}
+
+void counted_slots_are_written_at_the_entry(test::context_t *context)
+{
+    struct accepted_t
+    {
+        const char *name;
+        const hand_function_t *functions;
+        uint32_t count;
+        const hand_memory_t *memory;
+        void (*patch)(bytecode::program_t *program);
+    };
+    const accepted_t ACCEPTED[] = {
+        {"an append to a string only the entry wrote", STRING_FUNCTIONS, 2, &STRING_MEMORY, _append_to_an_unwritten_string},
+        {"a push onto an array only the entry wrote", ARRAY_FUNCTIONS, 1, &ARRAY_MEMORY, _array_pushed_unwritten},
+    };
+    for (const accepted_t &accepted : ACCEPTED)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, accepted.functions, accepted.count, false, &program, accepted.memory));
+        accepted.patch(&program);
+        bytecode::rejection_t rejection = {};
+        bool held = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: %.*s at function %u, offset %u\n", accepted.name, static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
         }
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);

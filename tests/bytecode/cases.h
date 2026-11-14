@@ -181,6 +181,8 @@ void the_evaluator_refuses_malformed_code(pyco_script::test::context_t *context)
 // verifier_tests.cpp: the verifier on a base program, each rule's breakage of it, and a refusal at each allocation.
 void the_verifier_accepts_the_base(pyco_script::test::context_t *context);
 void each_rule_rejects_what_breaks_it_alone(pyco_script::test::context_t *context);
+void counted_slots_are_written_at_the_entry(pyco_script::test::context_t *context);
+void no_writer_takes_a_constants_cell(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_the_verifier_ends_clean(pyco_script::test::context_t *context);
 void the_programs_arrays_are_made_at_verify(pyco_script::test::context_t *context);
 void the_verifiers_scratch_is_within_its_bound(pyco_script::test::context_t *context);

@@ -17,8 +17,9 @@ namespace pyco_script
         // R1, R19); 6 from 005/05-2: the text forms and formats (plans/005-data 05 R25, R27); 7 from 005/06-1: the
         // program's arrays (plans/005-data 06 R1); 8 from 005/06-2a: a struct constant's nodes and their references
         // (plans/005-data 06 R36); 9 from 005/06-2b: a record's fourth word, a fixed array's length (06 R2); 10 from
-        // 005/06-2c: the extended page's codes, moved by the methods' rows.
-        constexpr uint32_t _VERSION = 10;
+        // 005/06-2c: the extended page's codes, moved by the methods' rows; 11 from 005/06-2f: `constant_address` and
+        // the program constants' cells (plans/005-data 06 R41).
+        constexpr uint32_t _VERSION = 11;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
         // A record's words in the `records` section.
         constexpr uint32_t _RECORD_WORDS = 4;

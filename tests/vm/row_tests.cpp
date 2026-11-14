@@ -385,6 +385,7 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::address_of:
         case format_t::memory_copy:
         case format_t::memory_constant:
+        case format_t::constant_address:
         case format_t::memory_zero:
         case format_t::memory_compare:
         case format_t::memory_field:

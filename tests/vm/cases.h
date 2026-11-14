@@ -43,6 +43,8 @@ void pushes_grow_their_room_by_doubling(pyco_script::test::context_t *context);
 void a_run_the_cap_ends_is_told_from_a_difference(pyco_script::test::context_t *context);
 void an_empty_optional_string_constant_keeps_its_word_zero(pyco_script::test::context_t *context);
 void an_empty_optional_string_in_a_program_array_keeps_its_word_zero(pyco_script::test::context_t *context);
+void a_counted_slot_reads_zero_at_every_entry(pyco_script::test::context_t *context);
+void a_constants_cell_is_read_in_place(pyco_script::test::context_t *context);
 void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::context_t *context);
 void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
 void narrow_fields_load_as_the_evaluator_loads_them(pyco_script::test::context_t *context);

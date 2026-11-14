@@ -31,4 +31,5 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   it out, each section's bytes as they were; its struct constants' section is empty, so a constant's two new words
   change nothing in it. At version 9 (005/06-2b: a record's fourth word, a fixed array's length) its version byte alone
   changed, since its records section is empty, and at version 10 (005/06-2c: the extended page's codes, moved by the
-  methods' rows) its version byte alone again, since its code holds no extended instruction.
+  methods' rows) its version byte alone again, since its code holds no extended instruction, and at version 11
+  (005/06 R41: the extended page's `constant_address`, each constant's cell made at verify) its version byte alone.

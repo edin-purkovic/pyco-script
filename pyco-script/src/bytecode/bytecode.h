@@ -250,6 +250,9 @@ namespace pyco_script
             fixed_slice,       // a a mutable reference, the `[]T` made; b a reference read, the fixed array; c the first
                                // index; the second word's low byte the end's register; each index's bits a uint64
                                // (005/06-2b-b, AQ184: codegen gives `..=`'s end and an index's sign in them)
+            constant_address,  // extended: a written, a reference to a program constant, read-only; the second word its
+                               // cell's index (005/06 R41): the cell holds the constant's word, as a slot of its record
+                               // would, and no row writes, moves or passes it
         };
 
         enum class page_t : uint8_t
@@ -258,9 +261,24 @@ namespace pyco_script
             extended,
         };
 
+        // What a row does through the references it takes, the opcode table's `writes` (plans/005-data 06 R41): the
+        // registers it writes through or moves from, each of which must hold a mutable reference, so no program
+        // constant's; it only reads through every other reference it takes.
+        enum class writes_t : uint8_t
+        {
+            none,       // it writes through no reference
+            a,          // through a
+            b,          // through b
+            a_and_b,    // through a and b: a record pop's slot and its array
+            a_moving_b, // through a, and b left zero: a move (005/05 R3)
+            built_in,   // through a, unless its built-in writes a register (`built_in_writes`)
+            method,     // by its method: through b for `remove`, through b and a for a record's, else through a but
+                        // for `contains`
+        };
+
         enum class opcode_t : uint16_t
         {
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) name,
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) name,
 #include "opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
         };
@@ -278,6 +296,7 @@ namespace pyco_script
             core::operation_t evaluation;
             core::scalar_kind_t kind;
             core::scalar_kind_t other;
+            writes_t writes;
             core::string_view_t semantics;
         };
 
@@ -287,7 +306,7 @@ namespace pyco_script
         // (R3). Both are known at compile time, so the VM's dispatch tables are built from the table, and its switch's
         // cases are a row's code (plans/003 09 R1).
         constexpr page_t _PAGES[] = {
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, semantics) page_t::page,
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) page_t::page,
 #include "opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
         };
@@ -588,6 +607,7 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::address_of:
             case format_t::memory_constant:
+            case format_t::constant_address:
                 return {.a = true, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::memory_copy:
             case format_t::memory_case:
@@ -701,6 +721,10 @@ namespace pyco_script
         };
 
         void registers_of(const instruction_t &instruction, registers_t *registers);
+
+        // The registers an instruction writes through or moves from, by its row's `writes` (R41), into `registers`,
+        // at most two; their count.
+        uint32_t written_references(const instruction_t &instruction, uint8_t *registers);
 
         // ---- layouts (layout.cpp) ----------------------------------------------------------------------------------
 
@@ -1415,6 +1439,10 @@ namespace pyco_script
             // `_array_bytes` bytes; `_array_headers` each array's, or null for an empty one, whose word is 0.
             uint8_t *_arrays;
             array_header_t **_array_headers;
+            // Each struct constant's cell (plans/005-data 06 R41): for a string's or an array's constant, the word a
+            // `copy_constant` of it leaves in a slot, its program string's or array's address, or 0; for any other, 0.
+            // `constant_address` gives a cell's address, a read-only reference the verifier lets no row write.
+            uint64_t *_constant_cells;
             // The block's struct constants and strings as the run reads them, inline (06 R27): each constant's record,
             // offset and size, three words, and their bytes; each string's offset in `_strings`.
             const uint32_t *_constant_entries;
@@ -1466,6 +1494,13 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(index < verified->_constant_count, "a struct constant of the program");
             const uint32_t *entry = verified->_constant_entries + 5 * index;
             return {.record = entry[0], .bytes = {.data = verified->_constant_bytes + entry[1], .count = entry[2]}, .references = {.data = verified->_constant_references + 3 * entry[3], .count = 3 * entry[4]}};
+        }
+
+        // A struct constant's cell (R41), the address `constant_address` puts in its register.
+        inline const uint64_t *constant_cell(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_constant_count, "a struct constant of the program");
+            return verified->_constant_cells + index;
         }
 
         inline const string_header_t *string(const verified_program_t *verified, uint32_t index)

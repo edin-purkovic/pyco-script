@@ -995,3 +995,183 @@ void an_empty_optional_string_in_a_program_array_keeps_its_word_zero(test::conte
         bytecode::destroy(&program);
     }
 }
+
+void a_counted_slot_reads_zero_at_every_entry(test::context_t *context)
+{
+    // R41 (plans/005-data 06): every entry zeroes the counted run whole, so a string slot nothing has written reads as
+    // "": `read` returns its length, 0, entered by the host and by `caller`'s call; then again after `fill`, whose
+    // frame held "ab" in the same slot when it trapped; in both stack modes, the VM and the evaluator, which checks
+    // every read against the slots written, alike.
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::type_t;
+    const hand_record_t records[] = {{{nullptr, 0}, bytecode::record_kind_t::string}};
+    const core::string_view_t strings[] = {core::text("ab"), core::text("")};
+    const uint8_t ab[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t constants[] = {{0, {ab, 8}, {}}};
+    const hand_memory_t memory = {{records, 1}, {constants, 1}, {strings, 2}, {}, {}, {}};
+    const instruction_t read[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_length, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 1, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const instruction_t caller[] = {
+        {.opcode = opcode_t::call, .a = 0, .b = 0, .c = 1, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const instruction_t fill[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::trap, .a = static_cast<uint8_t>(bytecode::trap_t::assertion_failed), .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    // A move leaves its source zero (05's R3), which R41's data-flow counts on: "ab" moved from s0 to s1, so s0 reads
+    // as "" and s1 as "ab": (0, 2).
+    const instruction_t moved[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move_record, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::string_length, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_length, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 2, .b = 2, .c = 0, .d = 0, .word = 0},
+    };
+    const type_t INT32_ONLY[] = {type_t::int32};
+    const type_t INT32_TWO[] = {type_t::int32, type_t::int32};
+    const bytecode::slot_t string_slot[] = {{bytecode::slot_kind_t::memory, 0, 0}};
+    const bytecode::slot_t string_slots[] = {{bytecode::slot_kind_t::memory, 0, 0}, {bytecode::slot_kind_t::memory, 0, 8}};
+    const hand_function_t functions[] = {
+        {.name = "read", .parameters = {}, .results = {INT32_ONLY, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {read, PYCO_SCRIPT_COUNT_OF(read)},
+         .name_range = {}, .modes = {}, .slots = {string_slot, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+        {.name = "caller", .parameters = {}, .results = {INT32_ONLY, 1}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {caller, PYCO_SCRIPT_COUNT_OF(caller)}, .name_range = {}},
+        {.name = "fill", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {fill, PYCO_SCRIPT_COUNT_OF(fill)},
+         .name_range = {}, .modes = {}, .slots = {string_slot, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+        {.name = "moved", .parameters = {}, .results = {INT32_TWO, 2}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {moved, PYCO_SCRIPT_COUNT_OF(moved)},
+         .name_range = {}, .modes = {}, .slots = {string_slots, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 2},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, functions, 4, false, &program, &memory));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a counted slot read at the host's entry"));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 1, {}, limits, "a counted slot read at a call's entry"));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 3, {}, limits, "a move's source read after it"));
+    {
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 3, {}, limits, &outcome, evaluator::mode_t::checking);
+        bool held = ran == evaluator::ran_t::ran && outcome.broken == evaluator::assumption_t::none && outcome.results.count == 2 && outcome.results.data[0] == 0 && outcome.results.data[1] == 2;
+        PYCO_SCRIPT_CHECK(context, held);
+        evaluator::destroy(&outcome);
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        uint64_t results[2] = {99, 99};
+        bool moved_held = vm::run(&machine, &program, 3, {}, results) == vm::ran_t::returned && results[0] == 0 && results[1] == 2;
+        if (!held || !moved_held)
+        {
+            printf("a move's source: the evaluator %u, the VM (%llu, %llu)\n", held ? 1u : 0u, static_cast<unsigned long long>(results[0]), static_cast<unsigned long long>(results[1]));
+        }
+        PYCO_SCRIPT_CHECK(context, moved_held);
+        vm::destroy(&machine);
+    }
+    for (uint32_t function = 0; function < 2; function++)
+    {
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), function, {}, limits, &outcome, evaluator::mode_t::checking);
+        bool held = ran == evaluator::ran_t::ran && outcome.broken == evaluator::assumption_t::none && outcome.trap == bytecode::trap_t::none && outcome.results.count == 1 && outcome.results.data[0] == 0;
+        if (!held)
+        {
+            printf("the evaluator, function %u: ran %u, broken %u, trap %u\n", function, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.broken), static_cast<uint32_t>(outcome.trap));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        evaluator::destroy(&outcome);
+    }
+    for (uint32_t relocating = 0; relocating < 2; relocating++)
+    {
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = relocating == 1}, &machine));
+        uint64_t result = 99;
+        bool trapped = vm::run(&machine, &program, 2, {}, &result) == vm::ran_t::trapped;
+        uint64_t by_host = 99;
+        uint64_t by_call = 99;
+        bool reads = vm::run(&machine, &program, 0, {}, &by_host) == vm::ran_t::returned && vm::run(&machine, &program, 1, {}, &by_call) == vm::ran_t::returned;
+        bool held = trapped && reads && by_host == 0 && by_call == 0;
+        if (!held)
+        {
+            printf("after a trap with the slot full, relocating %u: trapped %u, read %u, %llu by the host, %llu by a call\n", relocating, trapped ? 1u : 0u, reads ? 1u : 0u, static_cast<unsigned long long>(by_host),
+                   static_cast<unsigned long long>(by_call));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        vm::destroy(&machine);
+    }
+    bytecode::destroy(&program);
+}
+
+void a_constants_cell_is_read_in_place(test::context_t *context)
+{
+    // R41 (plans/005-data 06): `constant_address` gives a program constant's cell, a read-only reference, which every
+    // reading row takes as it takes a slot's: "héllo"'s length (6), [1, 2, 3]'s (3), the string copied out of it and
+    // appended to with it ("héllohéllo", 12 bytes), and compared with that (true). Twice on the VM in
+    // both stack modes, the cells unchanged after; and the evaluator in checking mode alike.
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::type_t;
+    const uint32_t INT32_ELEMENT[] = {static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t records[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{INT32_ELEMENT, 1}, bytecode::record_kind_t::array}};
+    const core::string_view_t strings[] = {core::text("h\xc3\xa9llo"), core::text("")};
+    const uint8_t INT32_BYTES[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0};
+    const hand_array_t arrays[] = {{static_cast<uint32_t>(type_t::int32), 3, {INT32_BYTES, 12}}};
+    const uint8_t first[] = {1, 0, 0, 0, 0, 0, 0, 0}; // string 0, array 0: each index plus 1
+    const hand_constant_t constants[] = {{0, {first, 8}, {}}, {1, {first, 8}, {}}};
+    const hand_memory_t memory = {{records, 2}, {constants, 2}, {strings, 2}, {}, {}, {arrays, 1}};
+    const instruction_t read[] = {
+        {.opcode = opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_length, .a = 10, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::constant_address, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::array_length, .a = 11, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::string_append, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_length, .a = 12, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_compare, .a = 13, .b = 0, .c = 2, .d = 0, .word = static_cast<uint32_t>(bytecode::string_condition_t::less) << 8},
+        {.opcode = opcode_t::return_values, .a = 10, .b = 4, .c = 0, .d = 0, .word = 0},
+    };
+    const type_t RESULTS[] = {type_t::int32, type_t::int32, type_t::int32, type_t::boolean};
+    const bytecode::slot_t slots[] = {{bytecode::slot_kind_t::memory, 0, 0}};
+    const hand_function_t functions[] = {
+        {.name = "read", .parameters = {}, .results = {RESULTS, 4}, .write_back_count = 0, .frame_size = 14, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {read, PYCO_SCRIPT_COUNT_OF(read)},
+         .name_range = {}, .modes = {}, .slots = {slots, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 1000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, functions, 1, false, &program, &memory));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a constant's cell read in place"));
+    uint64_t cells[2] = {*bytecode::constant_cell(&program, 0), *bytecode::constant_cell(&program, 1)};
+    PYCO_SCRIPT_CHECK(context, cells[0] != 0 && cells[1] != 0);
+    for (uint32_t relocating = 0; relocating < 2; relocating++)
+    {
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 16, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = relocating == 1}, &machine));
+        bool held = true;
+        for (uint32_t run = 0; run < 2; run++)
+        {
+            uint64_t results[4] = {99, 99, 99, 99};
+            held = held && vm::run(&machine, &program, 0, {}, results) == vm::ran_t::returned && results[0] == 6 && results[1] == 3 && results[2] == 12 && results[3] == 1;
+            if (!held)
+            {
+                printf("a constant's cell, relocating %u, run %u: (%llu, %llu, %llu, %llu)\n", relocating, run, static_cast<unsigned long long>(results[0]), static_cast<unsigned long long>(results[1]), static_cast<unsigned long long>(results[2]),
+                       static_cast<unsigned long long>(results[3]));
+            }
+        }
+        PYCO_SCRIPT_CHECK(context, held && *bytecode::constant_cell(&program, 0) == cells[0] && *bytecode::constant_cell(&program, 1) == cells[1]);
+        vm::destroy(&machine);
+    }
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+    bool held = ran == evaluator::ran_t::ran && outcome.broken == evaluator::assumption_t::none && outcome.trap == bytecode::trap_t::none && outcome.results.count == 4 && outcome.results.data[0] == 6 && outcome.results.data[2] == 12;
+    if (!held)
+    {
+        printf("a constant's cell, the evaluator: ran %u, broken %u, trap %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.broken), static_cast<uint32_t>(outcome.trap));
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    evaluator::destroy(&outcome);
+    bytecode::destroy(&program);
+}

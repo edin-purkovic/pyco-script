@@ -167,3 +167,36 @@ void the_check_finds_wrong_code(test::context_t *context)
         destroy(&built);
     }
 }
+
+// R41's closed table (plans/005-data 06): every operation of operations.inc has an entry in codegen's slot effects, so
+// a later operation cannot be taken for a read by default; and an operation of a form that names a memory slot is
+// never listed as naming none. The forms listed as naming none are the scalar and the control forms.
+void every_operation_has_a_slot_effect(test::context_t *context)
+{
+    static const ir::opcode_t OPERATIONS[] = {
+#define PYCO_SCRIPT_OPERATION(name, dump_name, form, operand_types, traps, evaluated) ir::opcode_t::name,
+#include <pyco-script/src/ir/operations.inc>
+#undef PYCO_SCRIPT_OPERATION
+    };
+    static const ir::form_t NO_SLOT[] = {ir::form_t::binary, ir::form_t::unary, ir::form_t::comparison, ir::form_t::conversion, ir::form_t::shift, ir::form_t::overflow, ir::form_t::ternary,
+                                         ir::form_t::fits, ir::form_t::branch, ir::form_t::jump, ir::form_t::step, ir::form_t::switch_branch, ir::form_t::trap};
+    uint32_t listed = 0;
+    for (ir::opcode_t opcode : OPERATIONS)
+    {
+        codegen::_slot_effect_t effect = codegen::_slot_effect(opcode);
+        bool slotless = false;
+        for (ir::form_t form : NO_SLOT)
+        {
+            slotless = slotless || ir::operation_info(opcode).form == form;
+        }
+        bool held = effect != codegen::_slot_effect_t::unlisted && (effect == codegen::_slot_effect_t::none) == slotless;
+        if (!held)
+        {
+            core::string_view_t name = ir::operation_info(opcode).name;
+            printf("%.*s: slot effect %u, its form %s\n", static_cast<int>(name.length), name.data, static_cast<uint32_t>(effect), slotless ? "names no slot" : "names a slot");
+        }
+        listed += held ? 1 : 0;
+        PYCO_SCRIPT_CHECK(context, held);
+    }
+    PYCO_SCRIPT_CHECK(context, listed == PYCO_SCRIPT_COUNT_OF(OPERATIONS) && listed == 112);
+}

@@ -43,6 +43,7 @@ void a_float_production_over_constants_is_taken_back(pyco_script::test::context_
 void the_reducer_keeps_the_failure(pyco_script::test::context_t *context);
 void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(pyco_script::test::context_t *context);
 void the_corpus_still_holds(pyco_script::test::context_t *context);
+void a_run_past_the_interpreters_cap_is_passed_over(pyco_script::test::context_t *context);
 void a_twins_entry_replays_as_a_side_pair(pyco_script::test::context_t *context);
 void a_corpus_file_holds_every_file_of_its_program(pyco_script::test::context_t *context);
 void the_oracle_reports_each_fault(pyco_script::test::context_t *context);

@@ -301,6 +301,7 @@ static const test::case_t CASES[] = {
     {"comparison_is_exact_within_the_reach", comparison_is_exact_within_the_reach},
     {"verdicts_follow_v16", verdicts_follow_v16},
     {"examples_are_judged_whole", examples_are_judged_whole},
+    {"an_example_past_the_interpreters_cap_fails", an_example_past_the_interpreters_cap_fails},
     {"a_refused_judgement_is_no_mismatch", a_refused_judgement_is_no_mismatch},
     {"errors_are_accounted_for", errors_are_accounted_for},
     {"manifest_hash_is_fnv1a_of_the_block_as_written", manifest_hash_is_fnv1a_of_the_block_as_written},

@@ -54,6 +54,7 @@ struct oracle_report_t
     uint32_t frame_most;                          // the largest frame codegen made, at O0
     double bound_most[3];                         // the most of its bound a frame, a code and a block took (AQ136)
     uint32_t runs;                                // runs held to each other, the ladder's included
+    bool capped;                                  // an interpreter run its cap ended (AQ198), passed over as refused
     pyco_script::core::array_t<uint64_t> results; // the O0 run's, when it returned
     uint32_t twin_types[pyco_script::ir::TYPE_COUNT];
     uint32_t twin_outcomes[TWIN_OUTCOMES];

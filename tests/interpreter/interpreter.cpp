@@ -1852,15 +1852,19 @@ namespace pyco_script
 
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome)
         {
-            const allocator_t *allocator = outcome->allocator;
+            // The outcome on the caller's allocator, which outlives the run; the run's machine on a tracker capped at
+            // RUN_BYTES_MOST (AQ198), every block of it given back before the run returns.
+            const allocator_t *outlives = outcome->allocator;
+            core::tracking_allocator_t capped_run = {.parent = outlives, .limit_bytes = RUN_BYTES_MOST};
+            const allocator_t *allocator = core::allocator_of(&capped_run);
             outcome->trap = ir::trap_t::none;
             outcome->range = {};
             outcome->function = function;
-            outcome->results = {.allocator = allocator};
-            outcome->types = {.allocator = allocator};
-            outcome->text = {.allocator = allocator};
-            outcome->elements = {.allocator = allocator};
-            outcome->message = {.bytes = {.allocator = allocator}};
+            outcome->results = {.allocator = outlives};
+            outcome->types = {.allocator = outlives};
+            outcome->text = {.allocator = outlives};
+            outcome->elements = {.allocator = outlives};
+            outcome->message = {.bytes = {.allocator = outlives}};
             outcome->has_message = false;
             outcome->steps = 0;
             outcome->deepest = 0;
@@ -2344,6 +2348,9 @@ namespace pyco_script
             core::destroy(&machine.bindings);
             core::destroy(&machine.leaves);
             core::destroy(&places);
+            PYCO_SCRIPT_ASSERT(core::live_count(&capped_run) == 0, "the run's machine given back whole");
+            ran = ran == ran_t::refused && core::past_limit(&capped_run) > 0 ? ran_t::capped : ran;
+            core::destroy(&capped_run);
             return ran;
         }
 

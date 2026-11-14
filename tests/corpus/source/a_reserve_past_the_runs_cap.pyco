@@ -1,0 +1,6 @@
+# broke: the source target: the checker built IR the interpreter could not run at 0d09306, 11818269525106139482/120019 (AQ198)
+main :: function() int {
+    values := []int{}
+    values.reserve(int64(3_00_000_000))   # expect trap out_of_memory
+    return values.length()
+}

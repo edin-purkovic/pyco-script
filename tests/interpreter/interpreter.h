@@ -51,7 +51,15 @@ namespace pyco_script
             ran = 0, // it returned or trapped, as `outcome` says
             refused, // the allocator refused
             unbuilt, // a function it reached was not built, which no compiled program has
+            capped,  // the run would have held more than RUN_BYTES_MOST: no comparison stands on it (AQ198)
         };
+
+        // What one run may hold (AQ198), the run's machine on a tracker of its own inside `run`, so no caller runs the
+        // interpreter uncapped: the VM's and the evaluator's cap, differential's RUN_BYTES_MOST (64 MiB, N16, AQ161),
+        // times 9. The interpreter holds 8 bytes a leaf where they hold an `int8` or a `bool` in one, and grows an
+        // array by the same doubling, so 8 for the width and 1 for the headers and the machine's own tables: a run the
+        // interpreter's cap ends would have ended at theirs.
+        constexpr size_t RUN_BYTES_MOST = size_t{9} * (size_t{64} << 20);
 
         // Runs the function at `function` of `program` with `arguments`' bits, one per scalar parameter; a struct
         // parameter of the entry starts as its type's zero.

@@ -23,6 +23,7 @@ static const test::case_t CASES[] = {
     {"the_reducer_keeps_the_failure", the_reducer_keeps_the_failure},
     {"the_reducer_takes_a_pressure_function_to_what_its_failure_needs", the_reducer_takes_a_pressure_function_to_what_its_failure_needs},
     {"the_corpus_still_holds", the_corpus_still_holds},
+    {"a_run_past_the_interpreters_cap_is_passed_over", a_run_past_the_interpreters_cap_is_passed_over},
     {"a_twins_entry_replays_as_a_side_pair", a_twins_entry_replays_as_a_side_pair},
     {"a_corpus_file_holds_every_file_of_its_program", a_corpus_file_holds_every_file_of_its_program},
     {"the_oracle_reports_each_fault", the_oracle_reports_each_fault},

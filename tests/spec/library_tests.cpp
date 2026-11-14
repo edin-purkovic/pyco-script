@@ -415,6 +415,7 @@ static bool _bytecode_alike(test::context_t *context, const source::registry_t *
 // Entries run by _built_and_run, which the source target's cost calibration counts (AQ178), and the source target's
 // WORK, SOURCE_WORK unless the calibration sets another (AQ177).
 static uint32_t _runs_made = 0;
+static uint32_t _runs_capped = 0; // of those, the runs the interpreter's cap passed over (AQ198)
 static uint64_t _source_work = SOURCE_WORK;
 
 uint64_t source_work()
@@ -474,12 +475,23 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = step_budget};
     bool runs = sound && built->entry >= 0 && built->functions.data[built->entry].built;
     _runs_made += runs ? 1 : 0;
+    // AQ198: a run the interpreter's own cap ends (interpreter::RUN_BYTES_MOST) is passed over as a capped comparison
+    // is, its bytecode still generated alike at both levels, and counted in the census.
     interpreter::outcome_t unoptimized = {.allocator = context->allocator};
     interpreter::outcome_t optimized = {.allocator = context->allocator};
-    if (runs && interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &unoptimized) != interpreter::ran_t::ran)
+    if (runs)
     {
-        sound = false;
-        *what = "built IR the interpreter could not run";
+        interpreter::ran_t ran = interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &unoptimized);
+        if (ran == interpreter::ran_t::capped)
+        {
+            runs = false;
+            _runs_capped++;
+        }
+        else if (ran != interpreter::ran_t::ran)
+        {
+            sound = false;
+            *what = "built IR the interpreter could not run";
+        }
     }
     bytecode::verified_program_t built_bytecode = {};
     bytecode::verified_program_t optimized_bytecode = {};
@@ -502,7 +514,13 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         *what = "optimized IR using a capability the built IR does not";
     }
     core::clear(&out.bytes);
-    if (sound && runs && (interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &optimized) != interpreter::ran_t::ran || !interpreter::same(&unoptimized, &optimized, &out)))
+    interpreter::ran_t optimized_ran = sound && runs ? interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &optimized) : interpreter::ran_t::ran;
+    if (optimized_ran == interpreter::ran_t::capped)
+    {
+        runs = false; // the optimized program's run past the cap too (AQ198): passed over, its bytecode still generated
+        _runs_capped++;
+    }
+    else if (sound && runs && (optimized_ran != interpreter::ran_t::ran || !interpreter::same(&unoptimized, &optimized, &out)))
     {
         printf("the optimized run: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
         sound = false;
@@ -1142,6 +1160,7 @@ void sources_fuzzed_by_coverage(test::context_t *context)
                                  .name = "the source target",
                                  .corpus_path = nullptr};
     run_coverage_target(context, "sources_fuzzed_by_coverage", fuzz_source, options, {seeds.data, seeds.count});
+    printf("pyco-script-spec-tests: the source target: %u entries run, %u of the runs passed over at the interpreter's cap (AQ198)\n", _runs_made, _runs_capped);
     for (uint32_t index = 0; index < corpus.count; index++)
     {
         core::destroy(&corpus.data[index]);

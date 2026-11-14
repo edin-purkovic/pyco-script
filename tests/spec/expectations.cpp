@@ -342,6 +342,12 @@ namespace pyco_script
             {
                 return core::append(&compiled->internal, core::text("the optimized run reached a function that was not built"));
             }
+            if (ran == interpreter::ran_t::capped)
+            {
+                // AQ198: as the VM's run at its cap, an example the interpreter's cap ends fails, never passing
+                // unjudged.
+                return core::append(&compiled->internal, core::text("the optimized run passed the interpreter's cap of RUN_BYTES_MOST"));
+            }
             core::string_builder_t difference = {.bytes = {.allocator = compiled->allocator}};
             bool kept = interpreter::same(&compiled->outcome, &compiled->optimized, &difference) ||
                         (core::append(&compiled->internal, core::text("the optimized run differs from O0's: ")) && core::append(&compiled->internal, core::view(&difference)));
@@ -495,6 +501,12 @@ namespace pyco_script
             if (ran == interpreter::ran_t::unbuilt)
             {
                 return core::append(&compiled->internal, core::text("the run reached a function that was not built"));
+            }
+            if (ran == interpreter::ran_t::capped)
+            {
+                // AQ198: as the VM's run at its cap, an example the interpreter's cap ends fails, never passing
+                // unjudged.
+                return core::append(&compiled->internal, core::text("the run passed the interpreter's cap of RUN_BYTES_MOST"));
             }
             compiled->ran = true;
             if (!_run_bytecode(compiled, &compiled->outcome, "the program's bytecode at O0: ", &compiled->bytecode) || (compiled->internal.bytes.count == 0 && !_run_vm(compiled)))

@@ -32,6 +32,7 @@ void examples_are_resolved_from_main(pyco_script::test::context_t *context);
 void comparison_is_exact_within_the_reach(pyco_script::test::context_t *context);
 void verdicts_follow_v16(pyco_script::test::context_t *context);
 void examples_are_judged_whole(pyco_script::test::context_t *context);
+void an_example_past_the_interpreters_cap_fails(pyco_script::test::context_t *context);
 void a_refused_judgement_is_no_mismatch(pyco_script::test::context_t *context);
 void errors_are_accounted_for(pyco_script::test::context_t *context);
 void manifest_hash_is_fnv1a_of_the_block_as_written(pyco_script::test::context_t *context);

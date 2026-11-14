@@ -567,3 +567,27 @@ void manifest_lines_are_read_against_the_specification(test::context_t *context)
     spec::destroy(&manifest);
     spec::destroy(&specification);
 }
+
+void an_example_past_the_interpreters_cap_fails(test::context_t *context)
+{
+    // AQ198: an example whose run the interpreter's cap ends (interpreter::RUN_BYTES_MOST: a `reserve` of 300,000,000
+    // `int`s asks 4 GiB of it) fails with one `internal` mismatch, as one whose VM run passes the VM's cap does, never
+    // passing unjudged.
+    static const char CHAPTER[] = "```pyco\nmain :: function() int {\n    values := []int{}\n    values.reserve(int64(300_000_000))   # expect trap out_of_memory\n    return values.length()\n}\n```\n";
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 1 && specification.problems.count == 0);
+    spec::manifest_t manifest = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text("")) && manifest.problems.count == 0);
+    spec::judgement_t judgement = {};
+    PYCO_SCRIPT_REQUIRE(context, spec::judge(context->allocator, &specification, &manifest, 0, &judgement));
+    bool internal = judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::internal;
+    if (judgement.verdict != spec::verdict_t::failed || !internal)
+    {
+        printf("an example past the interpreter's cap: verdict %u, %u mismatches\n", static_cast<uint32_t>(judgement.verdict), judgement.comparison.mismatches.count);
+    }
+    PYCO_SCRIPT_CHECK(context, judgement.verdict == spec::verdict_t::failed && internal);
+    spec::destroy(&judgement);
+    spec::destroy(&manifest);
+    spec::destroy(&specification);
+}

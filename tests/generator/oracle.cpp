@@ -30,7 +30,7 @@ const char *twin_outcome_name(twin_outcome_t outcome)
 
 oracle_report_t empty_report(const allocator_t *allocator)
 {
-    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .detail = {.bytes = {.allocator = allocator}}};
+    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -94,7 +94,10 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
     core::tracking_allocator_t evaluated = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
     evaluator::outcome_t outcome = {.allocator = allocator};
     core::string_builder_t difference = {.bytes = {.allocator = allocator}};
-    bool alike = interpreter::run(ir, entry, {.data = nullptr, .count = 0}, limits, &expected) == interpreter::ran_t::ran;
+    interpreter::ran_t ran = interpreter::run(ir, entry, {.data = nullptr, .count = 0}, limits, &expected);
+    // AQ198: a run the interpreter's cap ended holds no comparison; the program is passed over as a refusal is.
+    report->capped = report->capped || ran == interpreter::ran_t::capped;
+    bool alike = ran == interpreter::ran_t::ran;
     if (fault == oracle_fault_t::ladder_results)
     {
         _tamper(&expected);
@@ -108,7 +111,12 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
                          differential::compared_t::alike;
     core::destroy(&arguments);
     report->runs += 4;
-    if (!alike)
+    if (ran == interpreter::ran_t::capped)
+    {
+        _fail(report, oracle_check_t::refused, core::text("the interpreter's run past its cap"));
+        alike = true; // no comparison stood; passed over, not a ladder's difference
+    }
+    else if (!alike)
     {
         char limits_text[96];
         snprintf(limits_text, sizeof(limits_text), " (a recursion limit of %u, a step budget of %llu)", limits.recursion_limit, static_cast<unsigned long long>(limits.step_budget));
@@ -180,7 +188,15 @@ static bool _within_bounds(const allocator_t *allocator, const built_program_t *
 static bool _level(const allocator_t *allocator, const generator::program_t *program, built_program_t *built, const char *level, interpreter::outcome_t *expected, oracle_report_t *report, oracle_fault_t fault)
 {
     uint32_t entry = static_cast<uint32_t>(built->ir.entry);
-    if (interpreter::run(&built->ir, entry, {.data = nullptr, .count = 0}, LIMITS, expected) != interpreter::ran_t::ran)
+    interpreter::ran_t ran = interpreter::run(&built->ir, entry, {.data = nullptr, .count = 0}, LIMITS, expected);
+    if (ran == interpreter::ran_t::capped)
+    {
+        // AQ198: the interpreter's cap ended the run, which holds no comparison: passed over as a refusal is, counted.
+        report->capped = true;
+        _fail(report, oracle_check_t::refused, core::text("the interpreter's run past its cap"));
+        return false;
+    }
+    if (ran != interpreter::ran_t::ran)
     {
         _fail(report, oracle_check_t::interpreter, core::text(level));
         return false;

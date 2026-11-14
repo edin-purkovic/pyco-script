@@ -9,6 +9,12 @@ using namespace pyco_script;
 static const test::case_t CASES[] = {
     {"every_family_runs_alike_on_bytecode", every_family_runs_alike_on_bytecode},
     {"structs_run_alike_on_bytecode", structs_run_alike_on_bytecode},
+    {"nested_defaults_are_held_by_their_nodes", nested_defaults_are_held_by_their_nodes},
+    {"nested_constants_run_alike", nested_constants_run_alike},
+    {"the_deepest_nodes_copy_whole", the_deepest_nodes_copy_whole},
+    {"constants_holding_wide_arrays_are_built_once", constants_holding_wide_arrays_are_built_once},
+    {"wide_arrays_run_alike", wide_arrays_run_alike},
+    {"an_empty_wide_array_is_a_program_array", an_empty_wide_array_is_a_program_array},
     {"methods_run_alike_on_bytecode", methods_run_alike_on_bytecode},
     {"distinct_types_run_alike_on_bytecode", distinct_types_run_alike_on_bytecode},
     {"enums_and_matches_run_alike_on_bytecode", enums_and_matches_run_alike_on_bytecode},

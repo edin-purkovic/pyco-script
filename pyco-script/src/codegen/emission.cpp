@@ -505,6 +505,13 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // A slice's unsigned flag (plans/005-data 06 R24): its bounds are of one integer type, its first operand's.
+        static uint32_t _slice_signedness(const ir::function_t *function, const ir::instruction_t &row)
+        {
+            ir::type_t bound = function->values.data[function->operands.data[row.first_operand]._value].type;
+            return ir::is_signed(bound) ? 0u : bytecode::SLICE_UNSIGNED;
+        }
+
         // An array's operation (005/06): its bytecode row, every access a reference in a register, the array's and an
         // element slot's; a scalar row's element type and a record row's element record named in it, as its index, its
         // value and a slice's bounds are fed in registers.
@@ -561,7 +568,7 @@ namespace pyco_script
                            .b = _register(state, feeds[1]),
                            .c = 0,
                            .d = 0,
-                           .word = uint32_t{_register(state, operands[0])} | uint32_t{_register(state, operands[1])} << 8 | (row.immediate == 1 ? 1u << 16 : 0u)};
+                           .word = uint32_t{_register(state, operands[0])} | uint32_t{_register(state, operands[1])} << 8 | (row.immediate == 1 ? bytecode::SLICE_INCLUSIVE : 0u) | _slice_signedness(function, row)};
                 break;
             case ir::form_t::array_record_load:
                 emitted = {.opcode = bytecode::opcode_t::array_load_record, .a = _register(state, feeds[0]), .b = _register(state, feeds[1]), .c = _register(state, operands[0]), .d = 0, .word = record << 8};
@@ -746,7 +753,7 @@ namespace pyco_script
                     first_offset = _feed(state, row, 0);
                     last_offset = _feed(state, row, 1);
                     written.opcode = bytecode::opcode_t::string_slice;
-                    written.word = uint32_t{_register(state, first_offset)} | uint32_t{_register(state, last_offset)} << 8 | (row.immediate == 1 ? 1u << 16 : 0u);
+                    written.word = uint32_t{_register(state, first_offset)} | uint32_t{_register(state, last_offset)} << 8 | (row.immediate == 1 ? bytecode::SLICE_INCLUSIVE : 0u) | _slice_signedness(function, row);
                 }
                 if (!_put(state, written, row.range))
                 {

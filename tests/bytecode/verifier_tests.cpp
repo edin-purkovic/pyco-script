@@ -720,8 +720,8 @@ static void _constant_of_another_record(bytecode::program_t *program)
 static void _bytes_past_the_last_constant(bytecode::program_t *program)
 {
     uint32_t *constants = _section<uint32_t>(program, bytecode::_section_t::memory_constants);
-    constants[3] = 0;
-    constants[5] = 8;
+    constants[5] = 0; // the second constant's record, five words a constant (plans/005-data 06 R36)
+    constants[7] = 8; // and its size
 }
 
 // main's last point at 42, after the pair's end but not aligned to its 4.
@@ -812,7 +812,7 @@ static void _constant_of_no_record(bytecode::program_t *program)
 // The pair constant at 16, not where point's ended, at 8.
 static void _constant_not_where_the_previous_ended(bytecode::program_t *program)
 {
-    _section<uint32_t>(program, bytecode::_section_t::memory_constants)[4] = 16;
+    _section<uint32_t>(program, bytecode::_section_t::memory_constants)[6] = 16; // the second constant's first byte
 }
 
 // main's second slot of kind 7, no kind.
@@ -1299,6 +1299,12 @@ static void _array_slice_by_a_reference(bytecode::program_t *program)
     _code(program, 0)[36] = 0u | 15u << 8;
 }
 
+// The slice's second word with a bit above its flags (R24).
+static void _array_slice_past_its_flags(bytecode::program_t *program)
+{
+    _code(program, 0)[36] |= 1u << 18;
+}
+
 // The zeroing made s1's, so s4 is unwritten at the holder's push.
 static void _array_pushed_unwritten(bytecode::program_t *program)
 {
@@ -1323,6 +1329,7 @@ static const _rule_case_t ARRAY_CASES[] = {
     {"an array's load of another type", bytecode::rule_t::reference_record, 0, 26, false, _array_load_of_another_type},
     {"an array's store of another type", bytecode::rule_t::operand_type, 0, 28, false, _array_store_of_another_type},
     {"an array's slice by a reference", bytecode::rule_t::reference_read, 0, 35, false, _array_slice_by_a_reference},
+    {"an array's slice with a bit above its flags", bytecode::rule_t::decode, 0, 35, false, _array_slice_past_its_flags},
     {"a push onto an unwritten array", bytecode::rule_t::slot_unwritten, 0, 49, false, _array_pushed_unwritten},
     {"a record element's load of another record", bytecode::rule_t::reference_record, 0, 51, false, _array_record_of_another_element},
     {"a split into an []int32", bytecode::rule_t::reference_record, 0, 62, false, _array_split_into_ints},
@@ -2344,6 +2351,214 @@ static bool _measure_wide(test::context_t *context, void *user_data, uint32_t co
     return kept;
 }
 
+// R36's nodes (plans/005-data 06 R36): `wide`, 129 int64s (1,032 bytes, past CONSTANT_INLINE_BYTES), and its constant;
+// then, as `*shape` says, `count` constants of `holder` (a `wide` and an int64), each naming that node and holding its
+// own int64, or one constant of a record of `count` `wide` fields, each a reference to that node. Each node's
+// references are found by halving as the canonical walk reads through them, so both are linear in `count` and its log.
+static bool _measure_nodes(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    bool many = *static_cast<const bool *>(user_data);
+    uint32_t wide_fields[129] = {};
+    for (uint32_t &field : wide_fields)
+    {
+        field = static_cast<uint32_t>(type_t::int64);
+    }
+    const uint32_t holder_fields[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::int64)};
+    core::array_t<uint32_t> many_fields = {.allocator = context->allocator};
+    core::array_t<uint32_t> references = {.allocator = context->allocator};
+    core::array_t<uint64_t> owns = {.allocator = context->allocator};
+    core::array_t<hand_constant_t> constants = {.allocator = context->allocator};
+    static const uint8_t WIDE_BYTES[1032] = {1};
+    bool kept = core::push(&constants, hand_constant_t{0, {WIDE_BYTES, 1032}, {}});
+    for (uint32_t index = 0; index < count && kept; index++)
+    {
+        kept = many ? core::push(&many_fields, bytecode::RECORD_BASE + 0) : core::push(&owns, uint64_t{index} + 1);
+        kept = kept && core::push(&references, many ? 1032 * index : 0) && core::push(&references, 0u) && core::push(&references, 0u);
+    }
+    for (uint32_t index = 0; index < count && kept && !many; index++)
+    {
+        kept = core::push(&constants, hand_constant_t{1, {reinterpret_cast<const uint8_t *>(owns.data + index), 8}, {references.data + 3 * index, 3}});
+    }
+    kept = kept && (!many || core::push(&constants, hand_constant_t{2, {}, {references.data, references.count}}));
+    const hand_record_t records[] = {{{wide_fields, 129}}, {{holder_fields, 2}}, {{many_fields.data, many_fields.count}}};
+    const instruction_t nothing[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {nothing, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+    const hand_memory_t memory = {.records = {records, many ? 3u : 2u}, .constants = {constants.data, constants.count}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}};
+    bytecode::program_t program = {};
+    kept = kept && build_unverified(context->allocator, &lone, 1, false, &program, &memory);
+    if (kept)
+    {
+        bytecode::rejection_t rejection = {};
+        clock_t started = clock();
+        kept = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        if (!kept)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("nodes at %u: %.*s\n", count, static_cast<int>(name.length), name.data);
+        }
+    }
+    bytecode::destroy(&program);
+    core::destroy(&many_fields);
+    core::destroy(&references);
+    core::destroy(&owns);
+    core::destroy(&constants);
+    return kept;
+}
+
+void verifying_scales_linearly_in_nodes(test::context_t *context)
+{
+    // R36: the ladder's items are struct constants each naming one node, and then one constant's references, `verify`
+    // alone timed.
+    const bool shapes[2] = {false, true};
+    const char *const names[2][1] = {{"verifying constants each naming a node"}, {"verifying a constant of many references"}};
+    for (uint32_t shape = 0; shape < 2; shape++)
+    {
+        PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names[shape], 1, _measure_nodes, const_cast<bool *>(shapes + shape), 32000));
+    }
+}
+
+// AQ180: `count` struct constants of `tail_enum { small(int32), big(count + 1 chunks of 128 int64s) }`, each its small
+// case and the union's tail after it a zero run of about `count` KB. The canonical walk takes each run whole, so the
+// verify is linear in `count`; read byte by byte, as at 06-2a's cut, it was `count` runs of `count` KB, quadratic.
+static bool _measure_tails(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    PYCO_SCRIPT_UNUSED(user_data);
+    uint32_t chunk_fields[128] = {};
+    for (uint32_t &field : chunk_fields)
+    {
+        field = static_cast<uint32_t>(type_t::int64);
+    }
+    const uint32_t small_fields[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t cases[] = {bytecode::RECORD_BASE + 1, bytecode::RECORD_BASE + 2};
+    core::array_t<uint32_t> big_fields = {.allocator = context->allocator};
+    core::array_t<uint32_t> references = {.allocator = context->allocator};
+    core::array_t<uint8_t> owns = {.allocator = context->allocator};
+    core::array_t<hand_constant_t> constants = {.allocator = context->allocator};
+    bool kept = true;
+    for (uint32_t index = 0; index <= count && kept; index++)
+    {
+        kept = core::push(&big_fields, bytecode::RECORD_BASE + 0);
+    }
+    // The enum: its tag, its union at 8 (the chunks' alignment), the small case's int32 at 8, the tail from 12.
+    uint32_t tail = 8 + 1024 * (count + 1) - 12;
+    for (uint32_t index = 0; index < count && kept; index++)
+    {
+        uint32_t value = index + 1;
+        for (uint32_t byte = 0; byte < 12 && kept; byte++)
+        {
+            kept = core::push(&owns, static_cast<uint8_t>(byte < 8 ? 0 : value >> (8 * (byte - 8))));
+        }
+        kept = kept && core::push(&references, 12u) && core::push(&references, bytecode::MEMORY_CONSTANT_ZERO) && core::push(&references, tail);
+    }
+    for (uint32_t index = 0; index < count && kept; index++)
+    {
+        kept = core::push(&constants, hand_constant_t{3, {owns.data + 12 * index, 12}, {references.data + 3 * index, 3}});
+    }
+    const hand_record_t records[] = {{{chunk_fields, 128}}, {{small_fields, 1}}, {{big_fields.data, big_fields.count}}, {{cases, 2}, bytecode::record_kind_t::enumeration}};
+    const instruction_t nothing[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {nothing, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+    const hand_memory_t memory = {.records = {records, 4}, .constants = {constants.data, constants.count}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}};
+    bytecode::program_t program = {};
+    kept = kept && build_unverified(context->allocator, &lone, 1, false, &program, &memory);
+    if (kept)
+    {
+        bytecode::rejection_t rejection = {};
+        clock_t started = clock();
+        kept = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        if (!kept)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("zero runs at %u: %.*s\n", count, static_cast<int>(name.length), name.data);
+        }
+    }
+    bytecode::destroy(&program);
+    core::destroy(&big_fields);
+    core::destroy(&references);
+    core::destroy(&owns);
+    core::destroy(&constants);
+    return kept;
+}
+
+void verifying_zero_runs_takes_each_whole(test::context_t *context)
+{
+    // AQ180: the ladder's items are constants each with a zero run of about the ladder's size in KB, `verify` alone
+    // timed: linear, each run taken in one step however long.
+    const char *const names[1] = {"verifying constants of a zero run growing with their count"};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_tails, nullptr, 4000));
+}
+
+void struct_constant_forms_are_one(test::context_t *context)
+{
+    // AQ180 and AQ67's one form: an enum's union tail past its case's payload is a zero run exactly when it is past
+    // CONSTANT_INLINE_BYTES, and its own bytes otherwise; a field is a node exactly when its record is past it.
+    // Records: `wide` 129 int64s (1,032 bytes), `small` an int32, `tail_enum` { small, wide } (tag, union at 8, 1,040
+    // bytes, so the small case's tail is 1,028 bytes), `mid` 64 int64s (512), `short_enum` { small, mid } (520, a tail
+    // of 508), and `pair` { mid, int64 }.
+    uint32_t wide_fields[129] = {};
+    for (uint32_t &field : wide_fields)
+    {
+        field = static_cast<uint32_t>(type_t::int64);
+    }
+    uint32_t mid_fields[64] = {};
+    for (uint32_t &field : mid_fields)
+    {
+        field = static_cast<uint32_t>(type_t::int64);
+    }
+    const uint32_t small_fields[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t tail_cases[] = {bytecode::RECORD_BASE + 1, bytecode::RECORD_BASE + 0};
+    const uint32_t short_cases[] = {bytecode::RECORD_BASE + 4, bytecode::RECORD_BASE + 3}; // a second `small`: a payload is one enum's
+    const uint32_t pair_fields[] = {bytecode::RECORD_BASE + 3, static_cast<uint32_t>(type_t::int64)};
+    const hand_record_t records[] = {{{wide_fields, 129}}, {{small_fields, 1}}, {{tail_cases, 2}, bytecode::record_kind_t::enumeration}, {{mid_fields, 64}}, {{small_fields, 1}}, {{short_cases, 2}, bytecode::record_kind_t::enumeration}, {{pair_fields, 2}}};
+    static const uint8_t small_case[1040] = {0, 0, 0, 0, 0, 0, 0, 0, 5}; // tag 0, the small case's 5, then zeros
+    static const uint8_t big_case[1040] = {1, 0, 0, 0, 0, 0, 0, 0, 7};   // tag 1, the wide's first int64 7, then zeros
+    static const uint8_t mid_bytes[520] = {3};                           // a `mid` (512) or a `pair` (520), inline
+    static const uint8_t pair_own[8] = {4};                              // a `pair`'s int64 beside its node
+    struct variant_t
+    {
+        const char *name;
+        uint32_t record;
+        const uint8_t *bytes;
+        uint32_t own;
+        uint32_t reference[3];
+        uint32_t references;
+        bool node; // a `mid` constant first, the reference's node
+        bool accepted;
+    };
+    const variant_t VARIANTS[] = {
+        {"a small case's long tail as a zero run", 2, small_case, 12, {12, bytecode::MEMORY_CONSTANT_ZERO, 1028}, 1, false, true},
+        {"a small case's long tail inline", 2, small_case, 1040, {}, 0, false, false},
+        {"a zero run a word short of the tail", 2, small_case, 20, {12, bytecode::MEMORY_CONSTANT_ZERO, 1020}, 1, false, false},
+        {"a zero run starting past the payload", 2, small_case, 16, {16, bytecode::MEMORY_CONSTANT_ZERO, 1024}, 1, false, false},
+        {"the large case, its payload inline", 2, big_case, 1040, {}, 0, false, true},
+        {"a short tail inline", 5, small_case, 520, {}, 0, false, true},
+        {"a short tail as a zero run", 5, small_case, 12, {12, bytecode::MEMORY_CONSTANT_ZERO, 508}, 1, false, false},
+        {"a field at most the inline bytes inline", 6, mid_bytes, 520, {}, 0, false, true},
+        {"a field at most the inline bytes as a node", 6, pair_own, 8, {0, 0, 3}, 1, true, false},
+    };
+    const instruction_t nothing[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {nothing, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+    for (const variant_t &variant : VARIANTS)
+    {
+        const hand_constant_t with_node[] = {{3, {mid_bytes, 512}, {}}, {variant.record, {variant.bytes, variant.own}, {variant.reference, 3 * variant.references}}};
+        const hand_constant_t *constants = variant.node ? with_node : with_node + 1;
+        const hand_memory_t memory = {.records = {records, 7}, .constants = {constants, variant.node ? 2u : 1u}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &program, &memory));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool held = variant.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::memory_constant;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("struct constant forms, %s: verified %u, %.*s\n", variant.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
 void verifying_scales_linearly_in_records(test::context_t *context)
 {
     // R17: the ladder's items are a record's fields and the accesses to them together, `verify` alone timed.
@@ -2784,8 +2999,8 @@ void memory_rules_hold_on_their_own_programs(test::context_t *context)
         bytecode::program_t past_program = {};
         PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &past_program, &short_bytes));
         uint32_t *entries = _section<uint32_t>(&past_program, bytecode::_section_t::memory_constants);
-        entries[3] = 1;
-        entries[5] = 32;
+        entries[5] = 1;  // the second constant's record, five words a constant (06 R36)
+        entries[7] = 32; // and its size
         bytecode::rejection_t refused = {};
         PYCO_SCRIPT_CHECK(context, bytecode::verify(context->allocator, &past_program, &refused) == bytecode::verified_t::rejected && refused.rule == bytecode::rule_t::memory_constant);
         bytecode::destroy(&past_program);
@@ -3135,4 +3350,97 @@ void field_references_hold_their_rules(test::context_t *context)
         }
     }
     core::destroy(&slots);
+}
+
+void struct_constant_nodes_are_held(test::context_t *context)
+{
+    // A struct constant held by its structure (plans/005-data 06 R36): `wide`, 129 int64s (1,032 bytes, past
+    // CONSTANT_INLINE_BYTES), and `holder`, a `wide` then an int64. Constant 0 is a `wide` whole; constant 1 a
+    // `holder` whose `wide` is constant 0's node, its own bytes the int64 alone. Accepted; then each part of the rule
+    // broken alone, each rejected by memory_constant: a reference to a node of another record, to itself, own bytes of
+    // another count, a reference inside a field rather than at one, a zero run of no bytes, and (AQ180) a zero run over
+    // a field, a scalar's or a record's, and a field past the inline bytes held inline, which is a second form.
+    uint32_t wide_fields[129] = {};
+    for (uint32_t &field : wide_fields)
+    {
+        field = static_cast<uint32_t>(bytecode::type_t::int64);
+    }
+    const uint32_t holder_fields[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(bytecode::type_t::int64)};
+    uint32_t unsigned_fields[129] = {};
+    for (uint32_t &field : unsigned_fields)
+    {
+        field = static_cast<uint32_t>(bytecode::type_t::uint64);
+    }
+    const hand_record_t records[] = {{{wide_fields, 129}}, {{holder_fields, 2}}, {{unsigned_fields, 129}}};
+    uint8_t wide_bytes[1032] = {};
+    for (uint32_t field = 0; field < 129; field++)
+    {
+        wide_bytes[8 * field] = static_cast<uint8_t>(field + 1);
+    }
+    uint8_t own_bytes[1040] = {9}; // the variant's, apart from the holder's so the builder interns neither
+    const uint8_t holder_bytes[8] = {7}; // the valid holder's
+    struct variant_t
+    {
+        const char *name;
+        uint32_t reference[6]; // one or two references
+        uint32_t references;
+        uint32_t own;
+        bool accepted;
+        bool later; // the holder first, naming the `wide` after it
+    };
+    const variant_t VARIANTS[] = {
+        {"a node of its field's record", {0, 0, 0}, 1, 8, true, false},
+        {"a node of another record", {0, 0, 1}, 1, 8, false, false},
+        {"a node naming itself", {0, 3, 0}, 1, 8, false, false},
+        {"a node after it", {0, 1, 0}, 1, 8, false, true},
+        {"own bytes of another count", {0, 0, 0}, 1, 16, false, false},
+        {"a reference inside a field", {8, 0, 0}, 1, 8, false, false},
+        {"a zero run of no bytes", {0, bytecode::MEMORY_CONSTANT_ZERO, 0}, 1, 8, false, false},
+        // Two references that overlap, and two out of offset order, the cover kept exact in count.
+        {"two references that overlap", {0, 0, 0, 1028, bytecode::MEMORY_CONSTANT_ZERO, 8}, 2, 0, false, false},
+        {"two references out of order", {1032, bytecode::MEMORY_CONSTANT_ZERO, 8, 0, 0, 0}, 2, 0, false, false},
+        // A reference past its record's end, its own bytes counted as if inside.
+        {"a reference past its record's end", {16, 0, 0}, 1, 8, false, false},
+        // A reference of the constant's own record at 0, its whole size: an earlier node of the same record. The
+        // canonical walk steps over a node only at a field of its record, and a field's record is strictly shallower
+        // than its holder's, so this one is read into and refused, and every accepted chain of nodes steps down a
+        // level of record depth, which the VM's stack of RECORD_DEPTH_MAXIMUM + 1 relies on.
+        {"a node of its own record at its start", {0, 1, 1}, 1, 0, false, false},
+        // A node of another record of the same size, the reference naming the field's: only the node's record refuses
+        // it.
+        {"a node of a record of the same size", {0, 2, 0}, 1, 8, false, false},
+        // A zero run of no bytes before a node at the same offset, the cover exact: only the run's size refuses it.
+        {"a zero run of no bytes beside a node", {0, bytecode::MEMORY_CONSTANT_ZERO, 0, 0, 0, 0}, 2, 8, false, false},
+        // AQ180: a zero run stands only as an enum's union tail, where no field is. Over the `wide` field, the walk
+        // would read a record's every leaf from three words; over the int64, a scalar is read inside it.
+        {"a zero run over a record field", {0, bytecode::MEMORY_CONSTANT_ZERO, 1032}, 1, 8, false, false},
+        {"a zero run over a scalar field", {0, 0, 0, 1032, bytecode::MEMORY_CONSTANT_ZERO, 8}, 2, 0, false, false},
+        // AQ67's one form: a field past the inline bytes is a node, never its bytes inline.
+        {"a field past the inline bytes held inline", {}, 0, 1040, false, false},
+    };
+    const bytecode::instruction_t nothing[] = {{.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {nothing, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+    for (const variant_t &variant : VARIANTS)
+    {
+        // The `wide`, a `holder` of it, then the variant; or, `later`, the variant first, naming the `wide` after it.
+        static const uint32_t FIRST[] = {0, 0, 0};
+        static const uint32_t SECOND[] = {0, 1, 0};
+        // A `wide` of uint64s third, a node of the same size as `wide`'s and of another record.
+        const hand_constant_t in_order[] = {{0, {wide_bytes, 1032}, {}}, {1, {holder_bytes, 8}, {FIRST, 3}}, {2, {wide_bytes, 1032}, {}}, {1, {own_bytes, variant.own}, {variant.reference, 3 * variant.references}}};
+        const hand_constant_t later[] = {{1, {own_bytes, variant.own}, {variant.reference, 3 * variant.references}}, {0, {wide_bytes, 1032}, {}}, {1, {holder_bytes, 8}, {SECOND, 3}}, {2, {wide_bytes, 1032}, {}}};
+        const hand_constant_t *constants = variant.later ? later : in_order;
+        const hand_memory_t memory = {.records = {records, 3}, .constants = {constants, 4}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &program, &memory));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool held = variant.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::memory_constant;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("struct constant nodes, %s: verified %u, %.*s\n", variant.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
 }

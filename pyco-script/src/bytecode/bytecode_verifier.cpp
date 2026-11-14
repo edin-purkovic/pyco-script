@@ -45,11 +45,12 @@ namespace pyco_script
         }
 
         // Each section's element, in bytes, so its size is a whole number of them.
-        // The records' sections are a record's two words, a field's one, a slot's three and a struct constant's three
-        // (plans/005-data 01 R17); the strings' a directory's word and a byte (05 R1).
-        static const uint32_t _ELEMENT_SIZES[SECTION_COUNT] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
-                                                                3 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 3 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
-                                                                sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t)};
+        // The records' sections are a record's two words, a field's one, a slot's three and a struct constant's five
+        // (plans/005-data 01 R17, 06 R36); the strings' a directory's word and a byte (05 R1); a constant's reference
+        // three words (06 R36). Listed in full, so a section added without its element fails the build, not a block.
+        static const uint32_t _ELEMENT_SIZES[] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
+                                                  3 * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 5 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
+                                                  sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -108,10 +109,12 @@ namespace pyco_script
             uint32_t record_field_count;
             const slot_t *slots;
             uint32_t slots_count;
-            const uint32_t *memory_constants; // three a constant
+            const uint32_t *memory_constants; // five a constant, a node (06 R36)
             uint32_t memory_constant_count;
             const uint8_t *memory_bytes;
             uint32_t memory_bytes_size;
+            const uint32_t *constant_references; // three a reference (06 R36)
+            uint32_t constant_reference_count;
             const uint32_t *string_directory; // each string's header's offset in `strings` (plans/005-data 05 R1)
             uint32_t string_count;
             const uint8_t *strings;
@@ -142,6 +145,9 @@ namespace pyco_script
             // Each record's enum, the one record of that kind listing it as a case's payload, or NO_RECORD (C6).
             core::array_t<uint32_t> payload_enumerations;
             core::array_t<uint64_t> walk;
+            // A node's references' bytes before each, the canonical walk's map from its record into its own bytes (06
+            // R36): sized to the most references a constant has.
+            core::array_t<uint64_t> reference_before;
             // The function's field targets (plans/005-data 01 R22a): each a slot and the record of a field in it, two
             // words, interned by the pair, so a reference's state names its record as well as its slot.
             core::array_t<uint32_t> field_targets;
@@ -282,7 +288,9 @@ namespace pyco_script
             verifier->record_fields = _view<uint32_t>(verifier, _section_t::record_fields, &verifier->record_field_count);
             verifier->slots = _view<slot_t>(verifier, _section_t::slots, &verifier->slots_count);
             verifier->memory_constants = _view<uint32_t>(verifier, _section_t::memory_constants, &words);
-            verifier->memory_constant_count = words / 3;
+            verifier->memory_constant_count = words / 5;
+            verifier->constant_references = _view<uint32_t>(verifier, _section_t::constant_references, &words);
+            verifier->constant_reference_count = words / 3;
             verifier->memory_bytes = _view<uint8_t>(verifier, _section_t::memory_bytes, &verifier->memory_bytes_size);
             verifier->string_directory = _view<uint32_t>(verifier, _section_t::string_directory, &verifier->string_count);
             verifier->strings = _view<uint8_t>(verifier, _section_t::strings, &verifier->strings_size);
@@ -446,12 +454,145 @@ namespace pyco_script
             return true;
         }
 
+        // A struct constant's node as the canonical walk reads it (plans/005-data 06 R36): its own bytes, its record's
+        // in offset order with every referenced range left out, and its references, three words each in offset order
+        // and apart (held before the walk); `next` the first reference the walk has not passed. A constant of no
+        // reference, and an array's element, are their bytes whole.
+        struct _node_t
+        {
+            const uint8_t *bytes;
+            const uint32_t *references;
+            uint32_t count;
+            uint32_t next;
+        };
+
+        // A reference's bytes in its record: its node's record's size, or a zero run's count.
+        static uint64_t _reference_size(const _verifier_t *verifier, const uint32_t *reference)
+        {
+            return reference[1] == MEMORY_CONSTANT_ZERO ? reference[2] : verifier->layouts.data[reference[2]].size;
+        }
+
+        // How many of the node's references start at or before `offset`, by halving.
+        static uint32_t _references_from(const _node_t &node, uint64_t offset)
+        {
+            uint32_t low = 0;
+            uint32_t high = node.count;
+            while (low < high)
+            {
+                uint32_t middle = low + (high - low) / 2;
+                if (node.references[3 * middle] <= offset)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+            return low;
+        }
+
+        // The node's record's byte at `offset` into `*byte`: its own byte past the references before it, found by
+        // halving, so a read costs the log of the references; false inside any reference, which no field's read
+        // enters (AQ180: a zero run stands only where no field is).
+        static bool _node_byte(const _verifier_t *verifier, const _node_t &node, uint64_t offset, uint8_t *byte)
+        {
+            uint32_t low = _references_from(node, offset);
+            // `low` references start at or before it; those wholly before it are skipped, and the last may hold it.
+            if (low > 0)
+            {
+                const uint32_t *last = node.references + 3 * (low - 1);
+                if (offset < last[0] + _reference_size(verifier, last))
+                {
+                    return false;
+                }
+            }
+            *byte = node.bytes[offset - (low == 0 ? 0 : verifier->reference_before.data[low])];
+            return true;
+        }
+
+        // `size` bytes of the node's record from `offset`, little-endian, into `out`; false inside a node reference.
+        static bool _node_read(const _verifier_t *verifier, const _node_t &node, uint64_t offset, uint32_t size, void *out)
+        {
+            uint8_t *into = static_cast<uint8_t *>(out);
+            for (uint32_t at = 0; at < size; at++)
+            {
+                if (!_node_byte(verifier, node, offset + at, into + at))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Whether the node's own bytes are zero from `first` to `end`, with no reference in the range (AQ180): a zero
+        // run is taken whole where the walk meets it, at an enum's union tail, never byte by byte, so a gap costs its
+        // own bytes and one search, and the walk's gaps, apart and in increasing order, read each own byte once.
+        static bool _node_zero(const _verifier_t *verifier, const _node_t &node, uint64_t first, uint64_t end)
+        {
+            if (first >= end)
+            {
+                return true;
+            }
+            uint32_t low = _references_from(node, first);
+            // The reference that starts at or before `first` must end by it, and the next must start at `end` or
+            // after.
+            if (low > 0 && first < node.references[3 * (low - 1)] + _reference_size(verifier, node.references + 3 * (low - 1)))
+            {
+                return false;
+            }
+            if (low < node.count && node.references[3 * low] < end)
+            {
+                return false;
+            }
+            const uint8_t *own = node.bytes + (first - (low == 0 ? 0 : verifier->reference_before.data[low]));
+            for (uint64_t at = 0; at < end - first; at++)
+            {
+                if (own[at] != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The walk at a record field of `record` at `at` (plans/005-data 06 R36): true when the next reference is a
+        // node of that record starting there, which it steps over.
+        static bool _steps_over(_node_t *node, uint64_t at, uint32_t record)
+        {
+            if (node->next < node->count && node->references[3 * node->next] == at && node->references[3 * node->next + 1] != MEMORY_CONSTANT_ZERO && node->references[3 * node->next + 2] == record)
+            {
+                node->next++;
+                return true;
+            }
+            return false;
+        }
+
+        // The walk at an enum's union tail, from its case's payload's end to the enum's (AQ180, AQ67's one form): past
+        // CONSTANT_INLINE_BYTES it is the next reference, a zero run covering it exactly, taken whole; else no
+        // reference, its own bytes, which the walk's next gap holds zero. False when the tail is not its form.
+        static bool _union_tail(const _verifier_t *verifier, _node_t *node, uint64_t first, uint64_t end)
+        {
+            if (end - first <= CONSTANT_INLINE_BYTES)
+            {
+                return true;
+            }
+            const uint32_t *reference = node->references + 3 * node->next;
+            if (node->next < node->count && reference[0] == first && reference[1] == MEMORY_CONSTANT_ZERO && reference[2] == end - first)
+            {
+                node->next++;
+                return true;
+            }
+            PYCO_SCRIPT_UNUSED(verifier);
+            return false;
+        }
+
         // Whether a struct constant of `record` at `bytes` has one form (AQ67): every field canonical for its type, and
         // every byte no field covers, its padding and an empty record's byte, zero; an enum's tag one of its cases, and
         // every byte its case's payload does not cover zero (plans/005-data 03 U4). The walk takes the fields in
         // increasing offset, on the walk's stack, a level an entry (K3, R21), and reads each byte once, so the whole
         // is linear in the section.
-        static bool _canonical_fields(_verifier_t *verifier, uint32_t record, const uint8_t *bytes)
+        static bool _canonical_fields(_verifier_t *verifier, uint32_t record, _node_t *node)
         {
             uint64_t covered = 0; // the end of the last field walked
             verifier->walk.count = 0;
@@ -469,9 +610,12 @@ namespace pyco_script
                     // A string's word is its string's index among the program's (plans/005-data 05 W5); an array's, an
                     // array's index among those this walk may name, whose element's type is the record's (06 R1).
                     uint64_t word = 0;
-                    memcpy(&word, bytes + base, sizeof(word));
+                    if (!_node_read(verifier, *node, base, sizeof(word), &word))
+                    {
+                        return false;
+                    }
                     bool named = _is_string(verifier, held) ? word < verifier->string_count : word < verifier->arrays_named && verifier->array_directory[4 * word] == fields.data[0];
-                    if (!_zero_between(bytes, covered, base) || !named)
+                    if (!_node_zero(verifier, *node, covered, base) || !named)
                     {
                         return false;
                     }
@@ -481,6 +625,19 @@ namespace pyco_script
                 }
                 if (field == fields.count && !_is_optional(verifier, held))
                 {
+                    if (_is_enumeration(verifier, held))
+                    {
+                        // Its case's payload walked: the union's tail after it, its own bytes or a zero run whole.
+                        uint32_t tag = 0;
+                        PYCO_SCRIPT_UNUSED(_node_read(verifier, *node, base, sizeof(tag), &tag)); // read when it was entered
+                        uint64_t payload_end = base + _offset_of(verifier, held, tag) + verifier->layouts.data[fields.data[tag] - RECORD_BASE].size;
+                        uint64_t end = base + verifier->layouts.data[held].size;
+                        if (!_node_zero(verifier, *node, covered, payload_end) || !_union_tail(verifier, node, payload_end, end))
+                        {
+                            return false;
+                        }
+                        covered = end - payload_end > CONSTANT_INLINE_BYTES ? end : payload_end;
+                    }
                     verifier->walk.count -= 2;
                     continue;
                 }
@@ -490,16 +647,21 @@ namespace pyco_script
                     // presence byte itself (plans/005-data 04 R5): its next field 0, 1 once its value is walked, and
                     // `fields.count` (1) never, since it is ended here.
                     uint64_t presence = base + _presence_offset(verifier, held);
+                    uint8_t present = 0;
+                    if (!_node_byte(verifier, *node, presence, &present))
+                    {
+                        return false;
+                    }
                     if (field == 0)
                     {
                         top = uint64_t(held) << 32 | 1;
-                        if (bytes[presence] > 1 || !_zero_between(bytes, covered, base))
+                        if (present > 1 || !_node_zero(verifier, *node, covered, base))
                         {
                             return false;
                         }
-                        if (bytes[presence] == 0)
+                        if (present == 0)
                         {
-                            if (!_zero_between(bytes, base, presence))
+                            if (!_node_zero(verifier, *node, base, presence))
                             {
                                 return false;
                             }
@@ -511,7 +673,7 @@ namespace pyco_script
                         verifier->walk.data[verifier->walk.count++] = base;
                         continue;
                     }
-                    if (!_zero_between(bytes, covered, presence))
+                    if (!_node_zero(verifier, *node, covered, presence))
                     {
                         return false;
                     }
@@ -525,8 +687,11 @@ namespace pyco_script
                     // union is zero by the walk's next gap (U4).
                     top = uint64_t(held) << 32 | fields.count;
                     uint32_t tag = 0;
-                    memcpy(&tag, bytes + base, sizeof(tag));
-                    if (!_zero_between(bytes, covered, base) || tag >= fields.count)
+                    if (!_node_read(verifier, *node, base, sizeof(tag), &tag))
+                    {
+                        return false;
+                    }
+                    if (!_node_zero(verifier, *node, covered, base) || tag >= fields.count)
                     {
                         return false;
                     }
@@ -541,18 +706,36 @@ namespace pyco_script
                 uint32_t type = fields.data[field];
                 if (type < TYPE_COUNT)
                 {
-                    if (!_zero_between(bytes, covered, at) || !is_canonical(static_cast<type_t>(type), _field_bits(bytes + at, static_cast<type_t>(type))))
+                    uint8_t scalar[8] = {};
+                    if (!_node_zero(verifier, *node, covered, at) || !_node_read(verifier, *node, at, static_cast<uint32_t>(scalar_layout(static_cast<type_t>(type)).size), scalar) ||
+                        !is_canonical(static_cast<type_t>(type), _field_bits(scalar, static_cast<type_t>(type))))
                     {
                         return false;
                     }
                     covered = at + scalar_layout(static_cast<type_t>(type)).size;
                     continue;
                 }
+                // A record field past CONSTANT_INLINE_BYTES is a node reference of its record starting there, held as a
+                // node, stepped over (06 R36); one at most that is its own bytes, walked (AQ67's one form, AQ180).
+                if (!_node_zero(verifier, *node, covered, at))
+                {
+                    return false;
+                }
+                if (verifier->layouts.data[type - RECORD_BASE].size > CONSTANT_INLINE_BYTES)
+                {
+                    if (!_steps_over(node, at, type - RECORD_BASE))
+                    {
+                        return false;
+                    }
+                    covered = at + verifier->layouts.data[type - RECORD_BASE].size;
+                    continue;
+                }
                 PYCO_SCRIPT_ASSERT(verifier->walk.count + 2 <= verifier->walk.capacity, "a record's nesting within RECORD_DEPTH_MAXIMUM (record_depth)");
                 verifier->walk.data[verifier->walk.count++] = uint64_t(type - RECORD_BASE) << 32;
                 verifier->walk.data[verifier->walk.count++] = at;
             }
-            return _zero_between(bytes, covered, verifier->layouts.data[record].size);
+            // Every reference taken, and every byte past the last field zero.
+            return _node_zero(verifier, *node, covered, verifier->layouts.data[record].size) && node->next == node->count;
         }
 
         // The strings (plans/005-data 05 R1, R10), each where the directory says, at the next multiple of 8 after the
@@ -617,7 +800,8 @@ namespace pyco_script
                 for (uint32_t at = 0; at < entry[2] && held; at++)
                 {
                     const uint8_t *bytes = verifier->array_bytes + first + at * stride;
-                    held = scalar ? is_canonical(static_cast<type_t>(element), _field_bits(bytes, static_cast<type_t>(element))) : _canonical_fields(verifier, element - RECORD_BASE, bytes);
+                    _node_t whole = {.bytes = bytes, .references = nullptr, .count = 0, .next = 0};
+                    held = scalar ? is_canonical(static_cast<type_t>(element), _field_bits(bytes, static_cast<type_t>(element))) : _canonical_fields(verifier, element - RECORD_BASE, &whole);
                 }
                 if (!held)
                 {
@@ -722,22 +906,57 @@ namespace pyco_script
                 return false;
             }
             uint64_t end = 0;
+            uint32_t references_end = 0;
             for (uint32_t constant = 0; constant < verifier->memory_constant_count; constant++)
             {
-                const uint32_t *entry = verifier->memory_constants + 3 * constant;
+                const uint32_t *entry = verifier->memory_constants + 5 * constant;
                 uint64_t first = (end + 7) & ~uint64_t{7};
-                bool held = entry[0] < verifier->record_count && entry[2] == verifier->layouts.data[entry[0]].size && entry[1] == first && first + entry[2] <= verifier->memory_bytes_size;
+                // A node (06 R36): its references the next run of the section, in offset order and apart, each inside
+                // its record, a node an earlier constant of the reference's record, a zero run of some bytes; its own
+                // bytes its record's size less theirs. Where each may stand is the canonical walk's (AQ180): a node at
+                // a field past CONSTANT_INLINE_BYTES, a zero run as an enum's union tail past it, nothing else. So the
+                // cover is exact: a node's expansion writes its record's bytes and no more, however many places name
+                // it, and no block can make a copy pass its destination. The canonical walk below steps over a node
+                // only at a field of the node's record, which is strictly shallower than its holder, so a chain of
+                // nodes steps down a level of record depth each, at most RECORD_DEPTH_MAXIMUM, the VM's copy's stack.
+                bool held = entry[0] < verifier->record_count && entry[3] == references_end && uint64_t{entry[3]} + entry[4] <= verifier->constant_reference_count;
+                uint64_t size = held ? verifier->layouts.data[entry[0]].size : 0;
+                uint64_t referenced = 0;
+                uint64_t after = 0;
+                if (held && !core::resize(&verifier->reference_before, entry[4] + 1))
+                {
+                    verifier->refused = true;
+                    return false;
+                }
+                for (uint32_t index = 0; index < entry[4] && held; index++)
+                {
+                    const uint32_t *reference = verifier->constant_references + 3 * (uint64_t{entry[3]} + index);
+                    bool node = reference[1] != MEMORY_CONSTANT_ZERO;
+                    held = node ? reference[1] < constant && reference[2] < verifier->record_count && verifier->memory_constants[5 * reference[1]] == reference[2] : reference[2] > 0;
+                    uint64_t bytes = held ? _reference_size(verifier, reference) : 0;
+                    held = held && reference[0] >= after && uint64_t{reference[0]} + bytes <= size;
+                    verifier->reference_before.data[index] = referenced;
+                    referenced += bytes;
+                    after = uint64_t{reference[0]} + bytes;
+                }
+                if (held)
+                {
+                    verifier->reference_before.data[entry[4]] = referenced;
+                }
+                held = held && entry[2] == size - referenced && entry[1] == first && first + entry[2] <= verifier->memory_bytes_size;
                 for (uint64_t at = end; at < first && held; at++)
                 {
                     held = verifier->memory_bytes[at] == 0;
                 }
-                if (!held || !_canonical_fields(verifier, entry[0], verifier->memory_bytes + first))
+                _node_t node = {.bytes = verifier->memory_bytes + first, .references = verifier->constant_references + 3 * uint64_t{entry[3]}, .count = entry[4], .next = 0};
+                if (!held || !_canonical_fields(verifier, entry[0], &node))
                 {
                     return _rejected(verifier, rule_t::memory_constant, NO_FUNCTION, NO_OFFSET);
                 }
                 end = first + entry[2];
+                references_end = entry[3] + entry[4];
             }
-            if (end != verifier->memory_bytes_size)
+            if (end != verifier->memory_bytes_size || references_end != verifier->constant_reference_count)
             {
                 return _rejected(verifier, rule_t::memory_constant, NO_FUNCTION, NO_OFFSET);
             }
@@ -2721,7 +2940,10 @@ namespace pyco_script
         }
 
         // An index's value type in a memory row's list: any integer type, one of them, as a class reads it
-        // (plans/005-data 06 R8: an index is compared in full in its own type).
+        // (plans/005-data 06 R8: an index is compared in full in its own type). A slice's bounds are one too (R24). A
+        // type set holds bits, and every 64-bit value is canonical for int64 and uint64 alike, so no set tells a
+        // slice's unsigned flag right or wrong: the flag decides only whether an all-ones `last` with `..=` traps,
+        // which the runs of programs hold, never a memory access.
         constexpr uint8_t _ANY_INTEGER = 0xFF;
 
         static bool _within_an_integer(type_set_t set)
@@ -2801,9 +3023,9 @@ namespace pyco_script
                 references[reference_count++] = instruction.a;
                 references[reference_count++] = instruction.b;
                 values[value_count] = slice_first(instruction);
-                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                value_types[value_count++] = _ANY_INTEGER;
                 values[value_count] = slice_last(instruction);
-                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                value_types[value_count++] = _ANY_INTEGER;
                 break;
             case format_t::string_call:
             {
@@ -2863,9 +3085,9 @@ namespace pyco_script
                 references[reference_count++] = instruction.a;
                 references[reference_count++] = instruction.b;
                 values[value_count] = slice_first(instruction);
-                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                value_types[value_count++] = _ANY_INTEGER;
                 values[value_count] = slice_last(instruction);
-                value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                value_types[value_count++] = _ANY_INTEGER;
                 break;
             case format_t::array_record_at:
                 references[reference_count++] = instruction.a;
@@ -2991,7 +3213,7 @@ namespace pyco_script
                     fits = record_of(instruction) < verifier->record_count && _is_string(verifier, record_of(instruction)) && (reference == 0 ? _is_array_of(verifier, held, RECORD_BASE + record_of(instruction)) : _is_string(verifier, held));
                     break;
                 case format_t::memory_constant:
-                    fits = held == verifier->memory_constants[3 * instruction.word];
+                    fits = held == verifier->memory_constants[5 * instruction.word];
                     break;
                 case format_t::memory_case:
                 {
@@ -3699,6 +3921,8 @@ namespace pyco_script
                 .memory_constant_count = 0,
                 .memory_bytes = nullptr,
                 .memory_bytes_size = 0,
+                .constant_references = nullptr,
+                .constant_reference_count = 0,
                 .string_directory = nullptr,
                 .string_count = 0,
                 .strings = nullptr,
@@ -3717,6 +3941,7 @@ namespace pyco_script
                 .payload_enumerations = {.allocator = allocator},
                 .offsets = {.allocator = allocator},
                 .walk = {.allocator = allocator},
+                .reference_before = {.allocator = allocator},
                 .field_targets = {.allocator = allocator},
                 .field_target_index = {.allocator = allocator, .seed = 0},
                 .marks = {.allocator = allocator},
@@ -3755,6 +3980,7 @@ namespace pyco_script
             core::destroy(&verifier.payload_enumerations);
             core::destroy(&verifier.offsets);
             core::destroy(&verifier.walk);
+            core::destroy(&verifier.reference_before);
             core::destroy(&verifier.field_targets);
             core::destroy(&verifier.field_target_index);
             core::destroy(&verifier.marks);
@@ -4016,9 +4242,10 @@ namespace pyco_script
             }
             const uint32_t *constant_entries = nullptr;
             const uint8_t *constant_bytes = nullptr;
+            const uint32_t *constant_references = nullptr;
             const uint32_t *string_offsets = nullptr;
             const uint8_t *strings = nullptr;
-            constant_tables(program, &constant_entries, &constant_bytes, &string_offsets, &strings);
+            constant_tables(program, &constant_entries, &constant_bytes, &constant_references, &string_offsets, &strings);
             *verified = {._program = *program,
                          ._callees = callees,
                          ._layouts = layouts,
@@ -4033,6 +4260,7 @@ namespace pyco_script
                          ._array_count = 0,
                          ._constant_entries = constant_entries,
                          ._constant_bytes = constant_bytes,
+                         ._constant_references = constant_references,
                          ._string_offsets = string_offsets,
                          ._strings = strings,
                          ._constant_count = memory_constant_count(program),

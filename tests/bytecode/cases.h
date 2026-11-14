@@ -44,6 +44,7 @@ struct hand_constant_t
 {
     uint32_t record;
     pyco_script::core::view_t<const uint8_t> bytes;
+    pyco_script::core::view_t<const uint32_t> references; // three words each (plans/005-data 06 R36); none for most
 };
 
 // A text form and a format of a hand-built program (plans/005-data 05 R25, R27), added after its constants.
@@ -176,8 +177,12 @@ void the_verifiers_scratch_is_within_its_bound(pyco_script::test::context_t *con
 void verifying_scales_linearly_in_the_frame(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_slots(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_records(pyco_script::test::context_t *context);
+void verifying_scales_linearly_in_nodes(pyco_script::test::context_t *context);
+void verifying_zero_runs_takes_each_whole(pyco_script::test::context_t *context);
 void memory_rules_hold_on_their_own_programs(pyco_script::test::context_t *context);
 void field_references_hold_their_rules(pyco_script::test::context_t *context);
+void struct_constant_nodes_are_held(pyco_script::test::context_t *context);
+void struct_constant_forms_are_one(pyco_script::test::context_t *context);
 
 // layout_tests.cpp: the layout routine against C++'s sizeof, alignof and offsetof.
 void layouts_are_cpps(pyco_script::test::context_t *context);

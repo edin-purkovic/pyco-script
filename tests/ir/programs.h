@@ -40,6 +40,10 @@ void build_program(const pyco_script::allocator_t *allocator, const ir_file_t *f
 void build_text(const pyco_script::allocator_t *allocator, const char *text, built_program_t *built);
 void destroy(built_program_t *built);
 
+// R36's constants held by their structure, every builder path of them (programs.cpp), for the IR's and codegen's
+// refusal sweeps.
+extern const char NODE_PATHS_TEXT[];
+
 // The program's IR dump.
 bool ir_dump(const built_program_t *built, pyco_script::core::string_builder_t *out);
 // Whether the dump is `expected`, printed when it is not.

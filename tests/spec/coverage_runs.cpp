@@ -23,6 +23,7 @@ namespace
         const char *reduce;
         const char *debugger;
         bool verify_cost;
+        bool block_cost;
         bool source_cost;
     };
 
@@ -276,87 +277,173 @@ namespace
         printf("pyco-script-spec-tests: the verifier's cost at %u bytes: at most %.0f us\n", options.maximum_size, most / 1000);
     }
 
-    // `--fuzz-source-cost`, an informative figure, not the hang bound's source (cases.h): main.pyco texts of the
-    // target's maximum size built to each of the compiler's limits, each run through the target, its processor time
-    // printed a byte and whole, never asserted. A fuzzed input has taken longer than the most of them. A shape is a
-    // head, a part repeated until the size is reached, and a tail; a nesting shape's part is a statement nested to the
-    // parser's limit.
+    // `--fuzz-source-cost`, an informative figure, not the hang bound's source (cases.h): main.pyco texts built to each
+    // of the compiler's limits at the target's maximum size, and two run to their step budget (AQ177) at four sizes,
+    // each run through the target, its processor time printed a byte and whole, with the budget its size gives. Every
+    // shape has a `main` the target runs: one that reaches no run fails the calibration, which would time the checker
+    // alone (AQ178). `--fuzz-source-work=<n>` measures under another WORK. A shape is a head, a part repeated until the
+    // size is reached, and a tail; a part is its lead, its nesting (`open` `depth` times, `middle`, `close` as many),
+    // and its trail, a `#` in any of them the part's index, so each part's names are its own. A nesting shape's part
+    // is a statement nested to the parser's limit. (AQ178: the nesting shapes once repeated their whole statement at
+    // each level, `x := (x := (`, a syntax error, and the others one name, a redeclaration, so they timed failures.)
     struct _source_shape_t
     {
         const char *name;
         const char *head;
+        const char *lead; // once a part, before its nesting
         const char *open; // nested `depth` times, or repeated when `depth` is 0
         const char *middle;
         const char *close;
+        const char *trail; // once a part, after its nesting
         uint32_t depth;
         const char *tail;
+        bool every_size; // measured at each of _SIZES, else at the maximum alone
     };
+
+    const uint32_t _SIZES[] = {2048, 8192, 16384, 32768};
+
+    // `shape`'s text at most `size` bytes long, in `built`.
+    bool _shape_text(const _source_shape_t &shape, uint32_t size, core::string_builder_t *built)
+    {
+        core::array_t<char> &text = built->bytes;
+        core::clear(&text);
+        size_t room = size - strlen(shape.tail) - 1;
+        bool made = core::append(built, core::text(shape.head));
+        uint32_t levels = shape.depth > 0 ? shape.depth : 1;
+        for (uint32_t index = 0; made && text.count < room; index++)
+        {
+            // One part, each `#` its index.
+            char number[16];
+            snprintf(number, sizeof(number), "%u", index);
+            const char *pieces[] = {shape.lead, shape.open, shape.middle, shape.close, shape.trail};
+            const uint32_t times[] = {1, levels, 1, shape.depth, 1};
+            size_t part = 0;
+            for (uint32_t piece = 0; piece < 5; piece++)
+            {
+                for (const char *at = pieces[piece]; *at; at++)
+                {
+                    part += (*at == '#' ? strlen(number) : 1) * times[piece];
+                }
+            }
+            if (text.count + part > room)
+            {
+                break;
+            }
+            for (uint32_t piece = 0; piece < 5 && made; piece++)
+            {
+                for (uint32_t time = 0; time < times[piece] && made; time++)
+                {
+                    for (const char *at = pieces[piece]; *at && made; at++)
+                    {
+                        made = *at == '#' ? core::append(built, core::text(number)) : core::push(&text, *at);
+                    }
+                }
+            }
+        }
+        return made && core::append(built, core::text(shape.tail));
+    }
 
     void _source_cost(test::context_t *context, fuzzer::target_t target, const fuzzer::options_t &options)
     {
+        // The `f` shapes' `main` calls `f` with values the checker can't fold away: `y` 7 and `c` true, from `main`'s
+        // own locals, so each nesting runs (the whiles and loops to the budget).
+#define PYCO_SCRIPT_CALLS_F "}\n\nmain :: function() int {\n    y := 7\n    c := y > 0\n    f(y, c)\n    return 0\n}\n"
+#define PYCO_SCRIPT_RETURNS_F "}\n\nmain :: function() int {\n    y := 7\n    return f(y)\n}\n"
         const _source_shape_t shapes[] = {
-            {"nested ifs", "f :: function(y int, c bool) {\n", "if c {\n", "x := y\n", "}\n", 254, "}\n"},
-            {"nested whiles", "f :: function(y int, c bool) {\n", "while c {\n", "break\n", "}\n", 254, "}\n"},
-            {"nested loops", "f :: function(y int, c bool) {\n", "for _ in 0 ..< y {\n", "x := y\n", "}\n", 254, "}\n"},
-            {"nested brackets", "f :: function(y int, c bool) {\n", "x := (", "y", ")\n", 250, "}\n"},
-            {"nested sums", "f :: function(y int, c bool) {\n", "x := y + (", "y", ")\n", 250, "}\n"},
-            {"nested conditionals", "f :: function(y int, c bool) {\n", "x := if c then (", "y", ") else y\n", 125, "}\n"},
-            {"nested calls", "g :: function(y int) int {\n    return y\n}\n\nf :: function(y int, c bool) {\n", "x := g(", "y", ")\n", 250, "}\n"},
-            {"functions", "", "h :: function(y int) int {\n    return y * 3 + 1\n}\n", "", "", 0, ""},
-            {"values live", "f :: function(y int) int {\n", "x := y * 3 + 1\ny = x + y\n", "", "", 0, "return y\n}\n"},
-            {"one expression", "f :: function(y int) int {\n    return y", " + y * 3", "", "", 0, "\n}\n"},
+            {"nested ifs", "f :: function(y int, c bool) {\n", "", "if c {\n", "x := y\n", "}\n", "", 254, PYCO_SCRIPT_CALLS_F, false},
+            {"nested whiles", "f :: function(y int, c bool) {\n", "", "while c {\n", "break\n", "}\n", "", 254, PYCO_SCRIPT_CALLS_F, false},
+            {"nested loops", "f :: function(y int, c bool) {\n", "", "for _ in 0 ..< y {\n", "x := y\n", "}\n", "", 254, PYCO_SCRIPT_CALLS_F, false},
+            {"nested brackets", "f :: function(y int, c bool) {\n", "x# := ", "(", "y", ")", "\n", 250, PYCO_SCRIPT_CALLS_F, false},
+            {"nested sums", "f :: function(y int, c bool) {\n", "x# := ", "y + (", "y", ")", "\n", 250, PYCO_SCRIPT_CALLS_F, false},
+            {"nested conditionals", "f :: function(y int, c bool) {\n", "x# := ", "if c then (", "y", ") else y", "\n", 125, PYCO_SCRIPT_CALLS_F, false},
+            {"nested calls", "g :: function(y int) int {\n    return y\n}\n\nf :: function(y int, c bool) {\n", "x# := ", "g(", "y", ")", "\n", 250, PYCO_SCRIPT_CALLS_F, false},
+            {"functions", "", "", "h# :: function(y int) int {\n    return y * 3 + 1\n}\n", "", "", "", 0, "main :: function() int {\n    return h0(7)\n}\n", false},
+            {"values live", "f :: function(p int) int {\nx := 0\ny := p\n", "", "x = y * 3 + 1\ny = x + y\n", "", "", "", 0, "return y\n" PYCO_SCRIPT_RETURNS_F, false},
+            {"one expression", "f :: function(y int) int {\n    return y", "", " + y * 3", "", "", "", 0, "\n" PYCO_SCRIPT_RETURNS_F, false},
+            // AQ177: a loop's body, and a function's called from a loop, filling the size and run to the budget (a step
+            // a back edge or a call): a step's cost grows with what it runs.
+            {"a loop to its budget", "main :: function() int {\n    x := 1\n    n := 0\n    while n < 2147483647 {\n        n += 1\n", "", "        x = (x * 3 + n) & 1023\n", "", "", "", 0,
+             "    }\n    return x\n}\n", true},
+            {"calls to the budget", "g :: function(n int) int {\n    x := n\n", "", "    x = (x * 3 + n) & 1023\n", "", "", "", 0,
+             "    return x\n}\n\nmain :: function() int {\n    total := 0\n    for n in 0 ..< 2147483647 {\n        total = (total + g(n)) & 1023\n    }\n    return total\n}\n", true},
         };
+#undef PYCO_SCRIPT_CALLS_F
+#undef PYCO_SCRIPT_RETURNS_F
         core::string_builder_t built = {.bytes = {.allocator = context->allocator}};
-        core::array_t<char> &text = built.bytes;
         double most = 0;
         const char *costliest = "";
+        uint32_t costliest_size = 0;
         for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(shapes); index++)
         {
             const _source_shape_t &shape = shapes[index];
-            core::clear(&text);
-            size_t room = options.maximum_size - strlen(shape.tail) - 1;
-            bool made = core::append(&built, core::text(shape.head));
-            while (made && text.count < room)
+            for (uint32_t which = 0; which < PYCO_SCRIPT_COUNT_OF(_SIZES); which++)
             {
-                // One part: a statement nested to the limit, or the part repeated once.
-                size_t part = shape.depth > 0 ? shape.depth * (strlen(shape.open) + strlen(shape.close)) + strlen(shape.middle) : strlen(shape.open);
-                if (text.count + part > room)
+                uint32_t size = shape.every_size ? _SIZES[which] : options.maximum_size;
+                if (!shape.every_size && which > 0)
                 {
                     break;
                 }
-                for (uint32_t level = 0; level < (shape.depth > 0 ? shape.depth : 1) && made; level++)
+                bool made = _shape_text(shape, size, &built);
+                PYCO_SCRIPT_CHECK(context, made);
+                if (!made)
                 {
-                    made = core::append(&built, core::text(shape.open));
+                    continue;
                 }
-                made = made && core::append(&built, core::text(shape.middle));
-                for (uint32_t level = 0; level < shape.depth && made; level++)
+                double taken = 0;
+                bool ran = false;
+                bool passed = source_text_cost(context, target, built.bytes.data, built.bytes.count, &taken, &ran);
+                PYCO_SCRIPT_CHECK(context, passed && ran);
+                printf("pyco-script-spec-tests: the source target's cost: %s, %u bytes, budget %llu steps: %.1f ms, %.0f ns a byte%s\n", shape.name, built.bytes.count, static_cast<unsigned long long>(source_step_budget(built.bytes.count, source_work())), taken / 1e6,
+                       taken / built.bytes.count, ran ? "" : ", REACHED NO RUN");
+                if (taken > most)
                 {
-                    made = core::append(&built, core::text(shape.close));
+                    most = taken;
+                    costliest = shape.name;
+                    costliest_size = built.bytes.count;
                 }
-            }
-            made = made && core::append(&built, core::text(shape.tail));
-            PYCO_SCRIPT_CHECK(context, made);
-            if (!made)
-            {
-                continue;
-            }
-            test::thread_clock_t clock = test::this_thread_clock();
-            uint64_t started = test::thread_nanoseconds(clock);
-            bool passed = target(context, reinterpret_cast<const uint8_t *>(text.data), text.count);
-            double taken = static_cast<double>(test::thread_nanoseconds(clock) - started);
-            test::release_thread_clock(clock);
-            PYCO_SCRIPT_CHECK(context, passed);
-            printf("pyco-script-spec-tests: the source target's cost: %s, %u bytes: %.1f ms, %.0f ns a byte\n", shape.name, text.count, taken / 1e6, taken / text.count);
-            if (taken > most)
-            {
-                most = taken;
-                costliest = shape.name;
             }
         }
-        printf("pyco-script-spec-tests: the source target's cost at %u bytes: at most %.1f ms (%s)\n", options.maximum_size, most / 1e6, costliest);
+        printf("pyco-script-spec-tests: the source target's cost under WORK %llu: at most %.1f ms (%s, %u bytes)\n", static_cast<unsigned long long>(source_work()), most / 1e6, costliest, costliest_size);
         core::destroy(&built.bytes);
     }
 } // namespace
+
+bool source_text_cost(test::context_t *context, fuzzer::target_t target, const char *text, uint32_t length, double *nanoseconds, bool *ran)
+{
+    uint32_t before = source_runs_made();
+    test::thread_clock_t clock = test::this_thread_clock();
+    uint64_t started = test::thread_nanoseconds(clock);
+    bool passed = target(context, reinterpret_cast<const uint8_t *>(text), length);
+    *nanoseconds = static_cast<double>(test::thread_nanoseconds(clock) - started);
+    test::release_thread_clock(clock);
+    *ran = source_runs_made() > before;
+    return passed;
+}
+
+void a_cost_shape_reaching_no_run_is_caught(test::context_t *context)
+{
+    // A shape as the ten before AQ178 were, its function `f` and no `main`, checked and run nothing; and the same with
+    // a `main`, which runs.
+    const char *planted = "f :: function(y int) int {\n    return y * 3 + 1\n}\n";
+    const char *running = "f :: function(y int) int {\n    return y * 3 + 1\n}\n\nmain :: function() int {\n    y := 7\n    return f(y)\n}\n";
+    double taken = 0;
+    bool ran = true;
+    PYCO_SCRIPT_CHECK(context, source_text_cost(context, fuzz_source, planted, static_cast<uint32_t>(strlen(planted)), &taken, &ran));
+    PYCO_SCRIPT_CHECK(context, !ran);
+    PYCO_SCRIPT_CHECK(context, source_text_cost(context, fuzz_source, running, static_cast<uint32_t>(strlen(running)), &taken, &ran));
+    PYCO_SCRIPT_CHECK(context, ran);
+}
+
+void the_source_budget_falls_with_size(test::context_t *context)
+{
+    PYCO_SCRIPT_CHECK(context, source_step_budget(0, 1000000) == SOURCE_MOST_STEPS);
+    PYCO_SCRIPT_CHECK(context, source_step_budget(50, 1000000) == SOURCE_MOST_STEPS);
+    PYCO_SCRIPT_CHECK(context, source_step_budget(100, 1000000) == SOURCE_MOST_STEPS);
+    PYCO_SCRIPT_CHECK(context, source_step_budget(101, 1000000) == 9900);
+    PYCO_SCRIPT_CHECK(context, source_step_budget(4000, 1000000) == 250);
+    PYCO_SCRIPT_CHECK(context, source_step_budget(15625, 1000000) == SOURCE_FLOOR_STEPS);
+    PYCO_SCRIPT_CHECK(context, source_step_budget(32768, 1000000) == SOURCE_FLOOR_STEPS);
+}
 
 bool coverage_option(const char *program, const char *argument)
 {
@@ -364,6 +451,21 @@ bool coverage_option(const char *program, const char *argument)
     if (strcmp(argument, "--fuzz-source-cost") == 0)
     {
         _long_run.source_cost = true;
+        return true;
+    }
+    if (strncmp(argument, "--fuzz-block-work=", 18) == 0)
+    {
+        set_block_work(strtoull(argument + 18, nullptr, 10));
+        return true;
+    }
+    if (strncmp(argument, "--fuzz-source-work=", 19) == 0)
+    {
+        set_source_work(strtoull(argument + 19, nullptr, 10));
+        return true;
+    }
+    if (strcmp(argument, "--fuzz-block-cost") == 0)
+    {
+        _long_run.block_cost = true;
         return true;
     }
     if (strcmp(argument, "--fuzz-verify-cost") == 0)
@@ -398,6 +500,11 @@ void run_coverage_target(test::context_t *context, const char *case_name, fuzzer
     if (_long_run.verify_cost)
     {
         _verify_cost(context, options);
+        return;
+    }
+    if (_long_run.block_cost)
+    {
+        block_cost(context, options.maximum_size);
         return;
     }
     if (_long_run.source_cost)
@@ -578,15 +685,16 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 07`, its version's last digit made 5.
-    const char *version_7 = "50 59 43 42 07";
+    // The header's magic and version, `50 59 43 42 08` (005/06-2a's version, plans/005-data 06 R36), its version's
+    // last digit made 5.
+    const char *version_now = "50 59 43 42 08";
     uint32_t at = 0;
-    while (at + strlen(version_7) <= text.count && memcmp(text.data + at, version_7, strlen(version_7)) != 0)
+    while (at + strlen(version_now) <= text.count && memcmp(text.data + at, version_now, strlen(version_now)) != 0)
     {
         at++;
     }
-    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_7) <= text.count);
-    text.data[at + strlen(version_7) - 1] = '5';
+    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_now) <= text.count);
+    text.data[at + strlen(version_now) - 1] = '5';
     PYCO_SCRIPT_CHECK(context, !_replays(context, text, true, fuzz_block, "a block that lost its verdict", path));
     core::destroy(&text);
 }

@@ -81,6 +81,7 @@ void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_
 {
     compile_program(allocator, allocator, files, count, entry, built);
     built->built = build_ir(built) && built->compiled;
+    built->built = built->built && ir::verify_constants(&built->ir, &built->violation) == ir::verified_t::held;
     for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
     {
         built->built = !built->ir.functions.data[function].built || ir::verify(&built->ir, function, &built->violation) == ir::verified_t::held;
@@ -384,3 +385,19 @@ bool listing(const built_program_t *built, core::string_builder_t *out)
     }
     return written;
 }
+
+// Every builder path of R36's constants held by their structure (005/06 R36): a struct past the inline bytes as two
+// fields' node, an enum whose large case is zero, an optional of one, a `::` array of elements past the inline bytes
+// and one in a struct's default, in an optional's and in an outer array, each built by code, and `==` of a holder.
+const char NODE_PATHS_TEXT[] = "wide :: struct { a int64 = 1, b int64 = 2, c int64 = 3, d int64 = 4, e int64 = 5, f int64 = 6, g int64 = 7, h int64 = 8 }\n\n"
+                            "row :: struct { a wide, b wide, c wide, d wide }\n\nblock :: struct { a row, b row, c row, d row, e row }\n\npair :: struct { left block, right block }\n\n"
+                            "shape :: enum { dot, big(inside block) }\n\nholder :: struct { s shape = shape.dot, full ?block = block{}, n int = 9 }\n\n"
+                            "part :: struct { a int64 = 1, b int64 = 2, c int64 = 3, d int64 = 4, e int64 = 5, f int64 = 6, g int64 = 7, h int64 = 8, i int64 = 9, j int64 = 10, "
+                            "k int64 = 11, l int64 = 12, m int64 = 13, n int64 = 14, o int64 = 15, p int64 = 16, q int64 = 17, r int64 = 18, s int64 = 19, t int64 = 20, "
+                            "u int64 = 21, v int64 = 22, w int64 = 23, x int64 = 24, y int64 = 25, z int64 = 26, aa int64 = 27, ab int64 = 28, ac int64 = 29, ad int64 = 30, "
+                            "ae int64 = 31, af int64 = 32, ag int64 = 33 }\n\nbig :: struct { a int64 = 1, b int64 = 2, c int64 = 3, w part, x part, y part, z part }\n\nPAIR :: [big{}, big{}]\n\nkeeper :: struct { items []big = [big{}, big{}], maybe ?[]big = [big{}] }\n\n"
+                            "main :: function() int {\n    p := pair{}\n    h := holder{}\n    h = holder { .s = shape.big(block{}), .n = 1 }\n    h = holder{}\n"
+                            "    n := match h.s {\n        .dot => h.n\n        .big(inside) => int(inside.a.a.a)\n    }\n    k := keeper{}\n    items := PAIR\n"
+                            "    nested := [[big{}], [big{}, big{}]]\n    same := h == holder{}\n"
+                            "    total := p.left.e.d.h + p.right.a.a.a + (h.full ?? block{}).c.c.c + items[1].c + k.items[0].b + nested[1][1].c\n"
+                            "    return int(total) + n + (k.maybe ?? []big{}).length() + nested.length() + (if same then 1 else 0)\n}\n";

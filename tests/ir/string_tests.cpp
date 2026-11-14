@@ -250,7 +250,7 @@ void the_verifier_refuses_broken_string_forms(test::context_t *context)
         {_broken_string_t::ordering, "a string ordering compares no strings"},
         {_broken_string_t::piece, "a string's operation reaches no string"},
         {_broken_string_t::into_optional, "a string's operation writes into an optional or an enum, which only their whole writes do"},
-        {_broken_string_t::slice_immediate, "a slice's offsets are no int32s, or its immediate is neither 0 nor 1"},
+        {_broken_string_t::slice_immediate, "a slice's offsets are not of one integer type, or its immediate is neither 0 nor 1"},
         {_broken_string_t::read_of_no_string, "it reads no string, or its offset or results are not of the types its form holds"},
         {_broken_string_t::move_into_optional, "a copy writes into an optional, which only its whole writes do"},
         {_broken_string_t::append_reads, "it reads, or writes a field of, a slot no whole write of it dominates"},

@@ -80,6 +80,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(pyco_script::test::context_t *conte
 // ir/scale_tests.cpp: the verifier's and each pass's time on long inputs.
 void verifying_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
 void verifying_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
+void verifying_a_constant_of_many_nodes_scales_linearly(pyco_script::test::context_t *context);
 void verifying_returned_structs_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);

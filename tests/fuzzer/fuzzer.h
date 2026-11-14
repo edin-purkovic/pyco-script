@@ -90,8 +90,8 @@ namespace pyco_script
             uint32_t input_milliseconds; // the hang bound: past it the process ends; 0 for none
             uint32_t progress_every;     // inputs between progress lines; 0 for none
             const char *name;            // the run's name in its lines
-            const char *corpus_path;     // the corpus at the end, after the merge, written there (write_corpus); null for
-                                         // none
+            const char *corpus_path;     // the corpus at the end, after the merge, written there (write_corpus), and the
+                                         // slowest input beside it as `<path>.slowest`, a corpus of one; null for none
         };
 
         struct result_t
@@ -104,6 +104,7 @@ namespace pyco_script
             core::array_t<uint8_t> failing;         // that input's bytes
             uint64_t slowest_nanoseconds;           // the slowest input's wall time, for R19's hang bound; nothing else reads it
             uint64_t slowest_processor_nanoseconds; // the slowest input's processor time, which the bound is held to
+            uint32_t merges;                        // the corpus's merges during the run, at its entries' cap or its bytes' (AQ174)
             uint64_t digest;                        // FNV-1a of the corpus's entries in order, sizes and bytes (R17)
         };
 
@@ -146,6 +147,9 @@ namespace pyco_script
         // and the coverage targets never do. The watch thread alone reads it, so the input thread's path is
         // unchanged. Turning it either way clears the count of races arranged, each one whose waits all completed.
         void race_the_watch(bool on);
+        // The corpus's bytes at which it is merged (AQ174): 1.5 GB, so a long run's footprint stays its corpus's, which
+        // a process of the milestone's four fits; a self-test sets another, 0 putting the default back.
+        void set_corpus_bytes_cap(uint64_t bytes);
         uint32_t races_arranged();
 
         // ---- reduction in processes of their own (reduction.cpp) ---------------------------------------------------

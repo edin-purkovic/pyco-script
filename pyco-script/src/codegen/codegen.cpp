@@ -436,9 +436,18 @@ namespace pyco_script
         {
             uint64_t bytes = 4096 + 64 * uint64_t{bytecode::SECTION_COUNT};
             bytes += 12 * (uint64_t{ir->structures.count} + 2) + 4 * (uint64_t{ir->fields.count} + 2);
+            // Each constant's node (005/06 R36): its own leaves, each at most 8 bytes and 16 of padding, and an enum's
+            // union tail of at most CONSTANT_INLINE_BYTES kept inline, so 24 bytes and CONSTANT_INLINE_BYTES a leaf
+            // bound its own bytes; five words, and three a reference.
             for (uint32_t index = 0; index < ir->constants.count; index++)
             {
-                bytes += 12 + 16 * uint64_t{ir::leaf_count(ir, ir->constants.data[index].type)} + 8;
+                const ir::structure_constant_t &node = ir->constants.data[index];
+                uint64_t own = ir::leaf_count(ir, node.type);
+                for (uint32_t reference = 0; reference < node.reference_count; reference++)
+                {
+                    own -= ir::leaf_count(ir, ir->constant_references.data[node.first_reference + reference].type);
+                }
+                bytes += 20 + 12 * uint64_t{node.reference_count} + (8 + 16 + ir::CONSTANT_INLINE_BYTES) * (own + 1) + 8;
             }
             bytes += 4 + 4 * uint64_t{ir->strings.count} + ir->string_bytes.count + 24 * uint64_t{ir->strings.count};
             // The text forms, their children and names, one for each of the IR's, and the formats (005/05 R27).

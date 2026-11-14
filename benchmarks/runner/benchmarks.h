@@ -22,9 +22,23 @@
 #include <intrin.h>
 // A barrier the compiler moves no memory access across, so a loop's round can't be taken out of the loop.
 #define BENCHMARK_BARRIER() _ReadWriteBarrier()
+// A value the compiler can no longer know, so a call taking it in a loop is made every round (R32).
+#define BENCHMARK_OPAQUE(value)                \
+    do                                         \
+    {                                          \
+        volatile auto _opaque_copy = (value);  \
+        (value) = _opaque_copy;                \
+    } while (0)
+// A pointer whose pointee the compiler must take as read and written, so a copy into it is made whole.
+#define BENCHMARK_ESCAPE(pointer) _ReadWriteBarrier()
 #else
 #define BENCHMARK_NOINLINE __attribute__((noinline))
 #define BENCHMARK_BARRIER() __asm__ __volatile__("" ::: "memory")
+// A value the compiler can no longer know, so a call taking it in a loop is made every round (R32): a call that reads
+// no memory, given what it was given last round, is otherwise taken out of the loop, which a memory barrier can't stop.
+#define BENCHMARK_OPAQUE(value) __asm__ __volatile__("" : "+r"(value))
+// A pointer whose pointee the compiler must take as read and written, so a copy into it is made whole.
+#define BENCHMARK_ESCAPE(pointer) __asm__ __volatile__("" : : "r"(pointer) : "memory")
 #endif
 
 namespace benchmarks
@@ -181,6 +195,12 @@ namespace benchmarks
     bool pushed_checked(const int32_t *arguments, uint64_t *result);
     uint64_t sieve(const int32_t *arguments);
     bool sieve_checked(const int32_t *arguments, uint64_t *result);
+    // Struct constants (constants/constants.cpp, 06 R36): a nested default copied whole each round, under the inline
+    // threshold and past it.
+    uint64_t copied_under(const int32_t *arguments);
+    bool copied_under_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t copied_over(const int32_t *arguments);
+    bool copied_over_checked(const int32_t *arguments, uint64_t *result);
 
     // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
     uint64_t identity(const int32_t *arguments);

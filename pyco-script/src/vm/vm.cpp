@@ -976,6 +976,71 @@ namespace pyco_script
             return made;
         }
 
+        // A struct constant written whole at `to` (plans/005-data 06 R36): a node of no reference one copy; else its
+        // own bytes in offset order around its references, each reference's node copied in turn and each zero run
+        // filled (a whole write: the destination is not always fresh). The verifier holds a node reference at a record
+        // field of its node's record, so each is shallower and RECORD_DEPTH_MAXIMUM bounds the stack. No step is
+        // charged: the bytes are the destination's, as a copy's are (R28).
+        static void _copy_constant(const bytecode::verified_program_t *program, uint32_t index, uint8_t *to)
+        {
+            bytecode::memory_constant_t root = bytecode::memory_constant(program, index);
+            if (root.references.count == 0)
+            {
+                memcpy(to, root.bytes.data, root.bytes.count);
+                return;
+            }
+            // Each open node with what its walk reads, fetched once when it is opened: its own bytes, its references
+            // and its record's size.
+            struct open_t
+            {
+                const uint8_t *bytes;
+                const uint32_t *references;
+                const uint32_t *end;
+                uint8_t *to;
+                uint64_t size;
+                uint64_t at; // where it stands in its record, and so, less what its references hold, in its bytes
+            };
+            open_t open[bytecode::RECORD_DEPTH_MAXIMUM + 1];
+            uint32_t depth = 0;
+            open[depth++] = {.bytes = root.bytes.data, .references = root.references.data, .end = root.references.data + root.references.count, .to = to, .size = bytecode::record_layout(program, root.record).size, .at = 0};
+            // The verifier holds each node's own bytes and references to cover its record exactly, so the bytes
+            // written, summed over the walk, are the destination's record's size, however many places name a node.
+            uint64_t written = 0;
+            while (depth > 0)
+            {
+                open_t &top = open[depth - 1];
+                if (top.references == top.end)
+                {
+                    uint64_t rest = top.size - top.at;
+                    memcpy(top.to + top.at, top.bytes, rest);
+                    written += rest;
+                    depth--;
+                    continue;
+                }
+                const uint32_t *reference = top.references;
+                top.references += 3;
+                uint64_t gap = reference[0] - top.at;
+                memcpy(top.to + top.at, top.bytes, gap);
+                written += gap;
+                top.bytes += gap;
+                bool zero = reference[1] == bytecode::MEMORY_CONSTANT_ZERO;
+                uint64_t size = zero ? reference[2] : bytecode::record_layout(program, reference[2]).size;
+                top.at = reference[0] + size;
+                if (zero)
+                {
+                    memset(top.to + reference[0], 0, size);
+                    written += size;
+                    continue;
+                }
+                PYCO_SCRIPT_ASSERT(depth <= bytecode::RECORD_DEPTH_MAXIMUM, "a node's nesting within RECORD_DEPTH_MAXIMUM (the verifier's)");
+                bytecode::memory_constant_t node = bytecode::memory_constant(program, reference[1]);
+                uint8_t *into = top.to + reference[0];
+                open[depth++] = {.bytes = node.bytes.data, .references = node.references.data, .end = node.references.data + node.references.count, .to = into, .size = size, .at = 0};
+            }
+            PYCO_SCRIPT_ASSERT(written == bytecode::record_layout(program, root.record).size, "a constant's copy writes its record's bytes exactly (the verifier's cover)");
+            PYCO_SCRIPT_UNUSED(written);
+        }
+
         static bool _counted(const context_t *context, uint32_t record)
         {
             return bytecode::record_counted(context->program, record);
@@ -1128,7 +1193,7 @@ namespace pyco_script
             return _append_bytes(context, to, piece_length == 0 ? nullptr : _text_bytes(piece), piece_length, piece);
         }
 
-        static bytecode::trap_t _slice_text(const context_t *context, uint8_t *to, uint64_t from, int32_t first, int32_t last, bool inclusive);
+        static bytecode::trap_t _slice_text(const context_t *context, uint8_t *to, uint64_t from, uint64_t first, uint64_t end);
 
         // A string's bytes, as core's routines take them.
         static core::string_view_t _text_view(uint64_t word)
@@ -1187,7 +1252,7 @@ namespace pyco_script
                 uint32_t first = 0;
                 uint32_t end = 0;
                 core::trim_range(_text_view(from), &first, &end);
-                return _slice_text(context, reinterpret_cast<uint8_t *>(registers[a]), from, static_cast<int32_t>(first), static_cast<int32_t>(end), false);
+                return _slice_text(context, reinterpret_cast<uint8_t *>(registers[a]), from, first, end);
             }
             }
             PYCO_SCRIPT_ASSERT(false, "a built-in of the table (005/05 R27)");
@@ -1239,16 +1304,25 @@ namespace pyco_script
             return offset < _text_length(word) && (_text_bytes(word)[offset] & 0xC0) == 0x80;
         }
 
-        // What a string's slice, byte or step finds (R20): the bytes or the character there, or its trap.
-        static bytecode::trap_t _slice_text(const context_t *context, uint8_t *to, uint64_t from, int32_t first, int32_t last, bool inclusive)
+        // A slice's bounds in full (plans/005-data 06 R24): each register's 64 bits, an integer of the bounds' one
+        // type, a signed one sign-extended; in range when 0 <= first <= end <= length, the end one past `last` for
+        // `..=`. Only an all-ones `last` with `..=` tells the types apart: -1, whose end is 0, or an unsigned type's
+        // largest, whose end is past any length.
+        static inline bool _slice_range(uint64_t first, uint64_t last, bool inclusive, bool is_unsigned, uint64_t length, uint64_t *end)
         {
-            int64_t length = _text_length(from);
-            bool inside = first >= 0 && (inclusive ? last >= -1 && last < length : last >= 0 && last <= length);
-            int64_t end = inclusive ? int64_t{last} + 1 : last;
-            if (!inside || end < first)
+            if (inclusive && last == UINT64_MAX)
             {
-                return bytecode::trap_t::index_out_of_bounds;
+                *end = 0;
+                return !is_unsigned && first == 0;
             }
+            *end = last + (inclusive ? 1 : 0);
+            return first <= *end && *end <= length;
+        }
+
+        // What a string's slice or `trim` gives (R20): the bytes between `first` and `end`, in range, each a
+        // character's boundary, or its trap.
+        static bytecode::trap_t _slice_text(const context_t *context, uint8_t *to, uint64_t from, uint64_t first, uint64_t end)
+        {
             if (_inside_character(from, static_cast<uint64_t>(first)) || _inside_character(from, static_cast<uint64_t>(end)))
             {
                 return bytecode::trap_t::string_boundary;
@@ -1268,18 +1342,11 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
-        // `a = b[first ..< end]` of an array (plans/005-data 06 R1, R8, 05 R20): in range when 0 <= first <= end <=
-        // length, its end one past `last` for `..=`; a header of its own over b's elements, its owner the block that
-        // holds them, retained first, since `a` may be b's own slot; empty, the zero word.
-        static bytecode::trap_t _slice_array(const context_t *context, uint8_t *to, uint64_t from, int64_t first, int64_t last, bool inclusive)
+        // `a = b[first ..< end]` of an array (plans/005-data 06 R1, R8, 05 R20), its bounds in range (`_slice_range`):
+        // a header of its own over b's elements, its owner the block that holds them, retained first, since `a` may be
+        // b's own slot; empty, the zero word.
+        static bytecode::trap_t _slice_array(const context_t *context, uint8_t *to, uint64_t from, uint64_t first, uint64_t end)
         {
-            int64_t length = _array_length(from);
-            bool inside = first >= 0 && (inclusive ? last >= -1 && last < length : last >= 0 && last <= length);
-            int64_t end = inclusive ? last + 1 : last;
-            if (!inside || end < first)
-            {
-                return bytecode::trap_t::index_out_of_bounds;
-            }
             uint64_t made = 0;
             if (end > first)
             {
@@ -1889,12 +1956,13 @@ namespace pyco_script
                 }
                 else if constexpr (F == format_t::string_slice)
                 {
-                    // The second word: the first offset's register, the last's above it, then 1 for `..=`.
+                    // The second word: the first offset's register, the last's above it, then 1 for `..=` and 1 for
+                    // offsets of an unsigned type, each offset an integer of any type (plans/005-data 06 R24).
                     uint32_t first = pc[1] & 0xFFu;
                     uint32_t last = (pc[1] >> 8) & 0xFFu;
                     PYCO_SCRIPT_ASSERT(a < frame && b < frame && first < frame && last < frame, "registers inside the frame (08 R1's 5)");
                     PYCO_SCRIPT_ASSERT(registers[a] != 0 && registers[b] != 0, "a reference a string's address (005/05 R6)");
-                    PYCO_SCRIPT_ASSERT(bytecode::is_canonical(bytecode::type_t::int32, registers[first]) && bytecode::is_canonical(bytecode::type_t::int32, registers[last]), "an offset an int32 (005/05 R6)");
+                    PYCO_SCRIPT_ASSERT((pc[1] >> 18) == 0, "no bit above a slice's flags (R24)");
                 }
                 else
                 {
@@ -2249,7 +2317,7 @@ namespace pyco_script
         {                                                                                                     \
             _count_record(context, constant.record, to, _counting_t::release);                                \
         }                                                                                                     \
-        memcpy(to, constant.bytes.data, constant.bytes.count);                                                \
+        _copy_constant(context->program, pc[1], to);                                                          \
         if (counted)                                                                                          \
         {                                                                                                     \
             _count_record(context, constant.record, to, _counting_t::translate);                              \
@@ -2395,8 +2463,12 @@ namespace pyco_script
     {                                                                                                                                             \
         _check<format_t::string_slice, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
         uint32_t second = pc[1];                                                                                                                  \
-        trap = _slice_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), \
-                           static_cast<int32_t>(registers[second & 0xFF]), static_cast<int32_t>(registers[(second >> 8) & 0xFF]), (second >> 16) != 0);  \
+        uint64_t slice_source = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                                         \
+        uint64_t slice_end = 0;                                                                                                                            \
+        trap = _slice_range(registers[second & 0xFF], registers[(second >> 8) & 0xFF], (second & bytecode::SLICE_INCLUSIVE) != 0,                 \
+                            (second & bytecode::SLICE_UNSIGNED) != 0, _text_length(slice_source), &slice_end)                                                 \
+                   ? _slice_text(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), slice_source, registers[second & 0xFF], slice_end)                \
+                   : bytecode::trap_t::index_out_of_bounds;                                                                                       \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                                          \
         {                                                                                                                                         \
             goto _trapped;                                                                                                                        \
@@ -2494,8 +2566,12 @@ namespace pyco_script
     {                                                                                                                                 \
         _check<format_t::array_slice, page_t::primary, type_class_t::none>(net, pc, registers);                                       \
         uint32_t second = pc[1];                                                                                                      \
-        trap = _slice_array(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])), \
-                            static_cast<int32_t>(registers[second & 0xFF]), static_cast<int32_t>(registers[(second >> 8) & 0xFF]), (second >> 16) != 0); \
+        uint64_t slice_source = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                             \
+        uint64_t slice_end = 0;                                                                                                                \
+        trap = _slice_range(registers[second & 0xFF], registers[(second >> 8) & 0xFF], (second & bytecode::SLICE_INCLUSIVE) != 0,     \
+                            (second & bytecode::SLICE_UNSIGNED) != 0, _array_length(slice_source), &slice_end)                                    \
+                   ? _slice_array(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), slice_source, registers[second & 0xFF], slice_end)  \
+                   : bytecode::trap_t::index_out_of_bounds;                                                                           \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
         {                                                                                                                             \
             goto _trapped;                                                                                                            \

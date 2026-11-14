@@ -18,6 +18,7 @@ add_library(pyco-script-benchmark-objects OBJECT
     mandelbrot/mandelbrot.cpp
     counted/counted.cpp
     arrays/arrays.cpp
+    constants/constants.cpp
     boundary/boundary.cpp)
 target_include_directories(pyco-script-benchmark-objects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/tests")
 target_link_libraries(pyco-script-benchmark-objects PRIVATE pyco_script)

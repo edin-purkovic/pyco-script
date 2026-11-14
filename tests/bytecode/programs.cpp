@@ -46,7 +46,7 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     for (uint32_t index = 0; memory && index < memory->constants.count && kept; index++)
     {
         uint32_t at = 0;
-        kept = bytecode::add_memory_constant(&builder, memory->constants.data[index].record, memory->constants.data[index].bytes, &at) && at == index;
+        kept = bytecode::add_memory_constant(&builder, memory->constants.data[index].record, memory->constants.data[index].bytes, memory->constants.data[index].references, &at) && at == index;
     }
     for (uint32_t index = 0; memory && index < memory->text_forms.count && kept; index++)
     {

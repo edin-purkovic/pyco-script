@@ -33,6 +33,15 @@ void arrays_run_as_values(test::context_t *context)
          "point :: struct { x int, y int }\n\nmain :: function() (int, int, int, int) {\n    first := point { .x = 1 }\n    second := first\n    second.x = 5\n    numbers := [1, 2, 3]\n    alias := numbers\n    alias[0] = 9\n"
          "    return first.x, second.x, numbers[0], alias[0]\n}\n",
          "returned 1, 5, 1, 9"},
+        // R24: a slice's bounds of any one integer type, compared in full.
+        {"slices by bounds of every integer type (R24)",
+         "main :: function() ([]int, []int, []int, string) {\n    numbers := [10, 20, 30, 40]\n    first := uint8(1)\n    last := int64(-1)\n    text := \"abcd\"\n"
+         "    return numbers[first ..< 3], numbers[0 ..= last], numbers[int16(2) ..= int16(3)], text[uint32(1) ..= uint32(2)]\n}\n",
+         "returned [20, 30], []int{}, [30, 40], \"bc\""},
+        {"a slice's int64 bound past 2^32 (R24)", "main :: function() []int {\n    numbers := [10, 20, 30]\n    first := int64(4294967297)\n    return numbers[first ..< int64(4294967298)]\n}\n",
+         "trapped with index_out_of_bounds at 4:12"},
+        {"a slice to the last uint64 (R24)", "main :: function() []int {\n    numbers := [10, 20, 30]\n    last := uint64(18446744073709551615)\n    return numbers[uint64(0) ..= last]\n}\n",
+         "trapped with index_out_of_bounds at 4:12"},
         {"an element's compound store", "main :: function() []int {\n    items := [1, 2, 3]\n    items[1] += 5\n    items[2]++\n    return items\n}\n", "returned [1, 7, 4]"},
         {"18's constant array of structs", "point :: struct { x int, y int }\n\nCORNERS :: [point { .x = 1, .y = 2 }, point { .x = 4, .y = 2 }]\n\nmain :: function() (int, []point) {\n    return CORNERS[1].x, CORNERS\n}\n",
          "returned 4, [point { 1, 2 }, point { 4, 2 }]"},

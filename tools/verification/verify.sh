@@ -17,6 +17,9 @@
 # Usage: bash tools/verification/verify.sh <scratch directory> <title> [table option...]
 #   e.g. bash tools/verification/verify.sh /tmp/s/verify "005-04-2's verification" rows:A1,A2 workers:2
 #   With no table option, the checks alone: an ordinary snapshot's verification.
+#   `checks+rows:<keys>` (AQ173): the preflight, the checks and those rows alone (the table's `rows:<keys>`), and then
+#   it stops, starting no other preset: a half's own checks with its new rows run alone, as `rows:` alone keeps a stage's
+#   last half's meaning (the table and every preset).
 # The scratch directory holds verify.log, the table's trees, builds and log (table/), the presets' logs
 # (presets/checks/ and presets/rest/), and the watchdog's list of logs in flight (runs_in_flight.txt).
 # pyco-script's heavy runs in use, by its one gate (gate.py, AQ159), which every driver, the table's workers and
@@ -70,6 +73,13 @@ ours_footprint() {
     done
     echo "$((total / 1024)) MB"
 }
+# The presets run after the checks, beside the table: none in `checks+rows:` (AQ173), every other preset otherwise.
+rest_presets() {
+    case "$1" in
+        checks+rows:*) echo "";;
+        *) echo "dev release debug-switch fuzz coverage";;
+    esac
+}
 # `verify.sh self-test`: checks_passed on checks' logs made for it, and second_worker on tables' logs made for it (the
 # gate's count is gate.py's self-test); prints `verify self-test: passed` or what failed.
 if [ "${1:-}" = self-test ]; then
@@ -98,6 +108,9 @@ if [ "${1:-}" = self-test ]; then
     [ "$(second_worker $D/pace)" = no ] || { echo "verify self-test: FAILED: 10 rows left at 12 s each must not be worth a worker beside an 8-minute build"; failed=1; }
     echo '2026-11-10 12:30:00 pass 1 ended: 100 rows, 99 caught' >> $D/pace
     [ "$(second_worker $D/pace)" = columns ] || { echo "verify self-test: FAILED: pass 1 ended must give the columns"; failed=1; }
+    # AQ173: `checks+rows:` starts no other preset; `rows:` starts every other one.
+    [ -z "$(rest_presets checks+rows:A1,A2)" ] || { echo "verify self-test: FAILED: checks+rows: must start no other preset"; failed=1; }
+    [ "$(rest_presets rows:A1,A2)" = "dev release debug-switch fuzz coverage" ] || { echo "verify self-test: FAILED: rows: must start every other preset"; failed=1; }
     rm -rf $D
     [ $failed = 0 ] && echo "verify self-test: passed"
     exit $failed
@@ -121,6 +134,12 @@ ours() {
 }
 mkdir -p $V/table $V/presets/checks $V/presets/rest
 with_table=$([ $# -gt 0 ] && echo yes || echo no)
+# AQ173: `checks+rows:<keys>` is the table's `rows:<keys>` with no other preset after the checks.
+mode="${1:-}"
+REST=$(rest_presets "$mode")
+if [ "${mode#checks+rows:}" != "$mode" ]; then
+    set -- "rows:${mode#checks+rows:}" "${@:2}"
+fi
 say "RUN BEGINS: $TITLE: the preflight, then the checks (debug and sanitize)$([ $with_table = yes ] && echo ' with the table, then the other presets'); this log; table options: ${*:-none}; crash reports (ours) before: $(ours)"
 # The preflight first, in a second (004-01b: the gate ran four minutes before a preflight that failed): the column check
 # and every row's edit applying once, by the harness's own rows file.
@@ -179,8 +198,12 @@ printf '%s\n%s\n' $T $P2 > $FLIGHT
 # run of ours (AQ88: they had waited on the long fuzzes' end at 02-1, when the table's end had freed a slot two hours
 # before; AQ159: one count for every run of ours).
 (
+    if [ -z "$REST" ]; then
+        say "no other preset: checks+rows: (AQ173)"
+        exit 0
+    fi
     say "the other presets begin, through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
-    PRESETS="dev release debug-switch fuzz coverage" bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets, beside the table" > $V/presets/rest/stdout.log 2>&1
+    PRESETS="$REST" bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets, beside the table" > $V/presets/rest/stdout.log 2>&1
     # Their slot to the table's held worker, when the table still has work a second worker can shorten (AQ148 (b)).
     case "$(second_worker $T)" in
         yes) touch $V/table/join_1; say "join_1 made after the presets: pass 1's rows left outlast a base build; in use: $(in_use); our footprint $(ours_footprint)";;
@@ -207,6 +230,14 @@ if grep -qE '^[0-9-]+ [0-9:]+ (the preflight failed, so the table does not start
     clean=no
 fi
 wait $presets
+if [ -z "$REST" ]; then
+    say "crash reports (ours) after: $(ours)"
+    [ "$clean" = yes ] || say "THE VERIFICATION DID NOT PASS"
+    say "RUN ENDED"
+    : > $FLIGHT
+    [ "$clean" = yes ]
+    exit $?
+fi
 for second in $(seq 1 60); do
     tail -1 $P2 | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' && break
     sleep 1

@@ -114,9 +114,10 @@ namespace pyco_script
             string_boundary,     // a string's slice whose end falls inside a character's bytes (10)
             array_empty,         // `pop()` of an empty array (09, plans/005-data 06 R16)
             empty_separator,     // `split("")` (10, plans/005-data 06 R16)
+            invalid_step,        // a `for` whose `by` step is zero when the loop starts (09, plans/005-data 06 R13)
         };
 
-        constexpr uint32_t TRAP_COUNT = 15;
+        constexpr uint32_t TRAP_COUNT = 16;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -137,6 +138,7 @@ namespace pyco_script
         constexpr uint32_t TRAP_STRING_BOUNDARY = trap_bit(trap_t::string_boundary);
         constexpr uint32_t TRAP_ARRAY_EMPTY = trap_bit(trap_t::array_empty);
         constexpr uint32_t TRAP_EMPTY_SEPARATOR = trap_bit(trap_t::empty_separator);
+        constexpr uint32_t TRAP_INVALID_STEP = trap_bit(trap_t::invalid_step);
 
         core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
         // The trap core's evaluator reports, as bytecode names it.
@@ -190,7 +192,8 @@ namespace pyco_script
             string_measure, // extended: a written, an int32; b a reference read
             string_at,      // extended: a written, of the row's type; b a reference read; c an int32 read, the low byte
             string_slice,   // extended: a a mutable reference, b a reference, read; the second word the first offset's
-                            // register, the last's above it, then 1 above that for `..=`
+                            // register, the last's above it, then 1 above that for `..=` and 1 above that for offsets
+                            // of an unsigned type (R24: one integer type, any)
             // The built-in call (plans/005-data 05 R6, R27): the second word's low byte the built-in, and the rest as
             // that built-in reads it: `text` a format's index above it.
             string_call, // extended: as its built-in says (built_in_info)
@@ -207,7 +210,8 @@ namespace pyco_script
             array_push,         // a a mutable reference read; b read, of the element's type; c the type
             array_pop,          // a written, of the element's type; b a mutable reference read; c the type
             array_slice,        // a a mutable reference, b a reference, read; the second word the first index's register,
-                                // the last's above it, then 1 above that for `..=`, each an int32
+                                // the last's above it, then 1 above that for `..=` and 1 above that for indexes of an
+                                // unsigned type (R24: one integer type, any)
             array_record_at,    // extended: a a mutable reference, the element's slot; b a reference read; the second
                                 // word's low byte `c`, the index; the element's record above it
             array_record_put,   // extended: a a reference read, the element's slot; b a mutable reference read; `c` and
@@ -336,8 +340,9 @@ namespace pyco_script
             return static_cast<string_condition_t>(instruction.word >> 8);
         }
 
-        // A slice's offsets' registers and whether its last is in it: the second word's low byte, the next, and the bit
-        // above them.
+        // A slice's offsets' registers, whether its last is in it, and whether they are of an unsigned type (plans/
+        // 005-data 06 R24: a slice's bounds are a range's, of any one integer type): the second word's low byte, the
+        // next, bit 16 and bit 17, every bit above them zero.
         constexpr uint8_t slice_first(const instruction_t &instruction)
         {
             return static_cast<uint8_t>(instruction.word);
@@ -350,8 +355,16 @@ namespace pyco_script
 
         constexpr bool slice_inclusive(const instruction_t &instruction)
         {
-            return (instruction.word >> 16) != 0;
+            return ((instruction.word >> 16) & 1) != 0;
         }
+
+        constexpr bool slice_unsigned(const instruction_t &instruction)
+        {
+            return ((instruction.word >> 17) & 1) != 0;
+        }
+
+        constexpr uint32_t SLICE_INCLUSIVE = 1u << 16;
+        constexpr uint32_t SLICE_UNSIGNED = 1u << 17;
 
         // The built-in functions a `string_call` row calls (plans/005-data 05 R6, R27), its second word's low byte,
         // each reading the rest of the word as its own and every bit it does not read zero:
@@ -498,7 +511,8 @@ namespace pyco_script
             case format_t::string_compare:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFF, .second_is_c = true, .second_is_d = false};
             case format_t::string_slice:
-                return {.a = true, .b = true, .c = false, .words = 2, .second = 0x1FFFF, .second_is_c = false, .second_is_d = false};
+                // Its bounds' registers, `..=`'s bit and the unsigned bit (R24).
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0x3FFFF, .second_is_c = false, .second_is_d = false};
             case format_t::string_call:
                 // Every bit a field's, as its built-in reads them; the verifier holds the bits that built-in leaves
                 // zero.
@@ -514,7 +528,8 @@ namespace pyco_script
             case format_t::array_pop:
                 return {.a = true, .b = true, .c = true, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
             case format_t::array_slice:
-                return {.a = true, .b = true, .c = false, .words = 2, .second = 0x1FFFF, .second_is_c = false, .second_is_d = false};
+                // Its bounds' registers, `..=`'s bit and the unsigned bit (R24).
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0x3FFFF, .second_is_c = false, .second_is_d = false};
             case format_t::array_record_at:
             case format_t::array_record_put:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
@@ -702,12 +717,23 @@ namespace pyco_script
             uint32_t place;
         };
 
-        // A struct constant (R2, R17): typed by its record, its bytes laid out by it, each once in the program.
+        // A struct constant (R2, R17): typed by its record, each once in the program. A node (plans/005-data 06 R36):
+        // its own bytes, its record's in offset order with every referenced range left out, and its references, three
+        // words each in offset order: where in its record a field held apart starts, that field's node, an earlier
+        // struct constant, or MEMORY_CONSTANT_ZERO for zeros, and that field's record. A constant with no field held
+        // apart (CONSTANT_INLINE_BYTES, below) has none, its bytes its record's whole.
         struct memory_constant_t
         {
             uint32_t record;
             core::view_t<const uint8_t> bytes;
+            core::view_t<const uint32_t> references;
         };
+        constexpr uint32_t MEMORY_CONSTANT_ZERO = UINT32_MAX;
+        // A struct constant's one form (AQ67, plans/005-data 06 R36, AQ180): a field whose record is past this many
+        // bytes is a node reference, and an enum's union past its case's payload is a zero run when that tail is past
+        // it, covering it exactly; nothing else is either. 1,024 by the auditor's ruling on 06-2a's two timed windows.
+        // The IR's CONSTANT_INLINE_BYTES is this.
+        constexpr uint64_t CONSTANT_INLINE_BYTES = 1024;
 
         // An array of the program's (plans/005-data 06 R1): its element's type, a scalar or RECORD_BASE plus a record,
         // its length, and its elements' bytes, each laid out by its type one after another, a string's word there a
@@ -810,7 +836,7 @@ namespace pyco_script
         // records and their fields, the functions' slots, and the struct constants' directory and bytes (plans/005-data
         // 01 R17), the strings' directory and headers (plans/005-data 05 R1), the text forms, their children, their
         // formats and their names (05 R25, R27), and the arrays' directory and bytes (plans/005-data 06 R1).
-        constexpr uint32_t SECTION_COUNT = 24;
+        constexpr uint32_t SECTION_COUNT = 25;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -912,7 +938,7 @@ namespace pyco_script
         // into this header's address.
         uint32_t string_count(const program_t *program);
         // The sections the verified program reads its constants and strings from (06 R27).
-        void constant_tables(const program_t *program, const uint32_t **constant_entries, const uint8_t **constant_bytes, const uint32_t **string_offsets, const uint8_t **strings);
+        void constant_tables(const program_t *program, const uint32_t **constant_entries, const uint8_t **constant_bytes, const uint32_t **constant_references, const uint32_t **string_offsets, const uint8_t **strings);
         const string_header_t *string(const program_t *program, uint32_t index);
         // The program's arrays (plans/005-data 06 R1), read in place: an array constant's words are indexes, which the
         // verified program's own copy of each (`array_header`) holds as addresses.
@@ -1015,7 +1041,8 @@ namespace pyco_script
             core::array_t<uint32_t> records;            // each record's first field and field count
             core::array_t<uint32_t> record_fields;
             core::array_t<slot_t> slots;
-            core::array_t<uint32_t> memory_constants; // each struct constant's record, first byte and size
+            core::array_t<uint32_t> memory_constants; // each struct constant's record, first byte, size, first reference and count
+            core::array_t<uint32_t> constant_references; // each reference's offset, node and record (06 R36)
             core::array_t<uint8_t> memory_bytes;
             core::array_t<uint32_t> string_directory; // each string's header's offset in `strings`
             core::array_t<uint8_t> strings;           // each string's header and bytes, at a multiple of 8
@@ -1061,8 +1088,9 @@ namespace pyco_script
         [[nodiscard]] built_t add_record(builder_t *builder, record_kind_t kind, core::view_t<const uint32_t> fields, uint32_t *index);
         // Declares a slot of the open function, in the order the function's slots are numbered.
         [[nodiscard]] bool add_slot(builder_t *builder, const slot_t &slot);
-        // A struct constant of `record`, its bytes laid out by it, and its index, interned by record and bytes.
-        [[nodiscard]] bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, uint32_t *index);
+        // A struct constant of `record`, a node (06 R36): its own bytes and its references, three words each, as
+        // memory_constant_t holds them; and its index, interned by record, bytes and references.
+        [[nodiscard]] bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, core::view_t<const uint32_t> references, uint32_t *index);
         // A string of the program's, valid UTF-8 within STRING_BYTES_MAXIMUM bytes, and its index, interned by its
         // bytes.
         [[nodiscard]] bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index);
@@ -1244,6 +1272,7 @@ namespace pyco_script
             // offset and size, three words, and their bytes; each string's offset in `_strings`.
             const uint32_t *_constant_entries;
             const uint8_t *_constant_bytes;
+            const uint32_t *_constant_references;
             const uint32_t *_string_offsets;
             const uint8_t *_strings;
             uint32_t _constant_count;
@@ -1280,8 +1309,8 @@ namespace pyco_script
         inline memory_constant_t memory_constant(const verified_program_t *verified, uint32_t index)
         {
             PYCO_SCRIPT_ASSERT(index < verified->_constant_count, "a struct constant of the program");
-            const uint32_t *entry = verified->_constant_entries + 3 * index;
-            return {.record = entry[0], .bytes = {.data = verified->_constant_bytes + entry[1], .count = entry[2]}};
+            const uint32_t *entry = verified->_constant_entries + 5 * index;
+            return {.record = entry[0], .bytes = {.data = verified->_constant_bytes + entry[1], .count = entry[2]}, .references = {.data = verified->_constant_references + 3 * entry[3], .count = 3 * entry[4]}};
         }
 
         inline const string_header_t *string(const verified_program_t *verified, uint32_t index)

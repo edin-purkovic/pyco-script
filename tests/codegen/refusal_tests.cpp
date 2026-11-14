@@ -116,11 +116,70 @@ static bool _sweep(test::context_t *context, const char *text, const char *name)
     return clean;
 }
 
+// `text`'s `main` run by the evaluator from an allocator refused at each allocation in turn (005/06 R36: the record its
+// constant's nodes expand into, and the walk's stack): each refusal ends as `refused` with nothing leaked, and past the
+// last allocation the results are the whole run's.
+static bool _evaluator_sweep(test::context_t *context, const char *text, const char *name)
+{
+    built_program_t built = {};
+    build_text(context->allocator, text, &built);
+    const codegen::options_t options = {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0};
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    bytecode::verified_program_t program = {};
+    bool clean = built.built && codegen::generate(context->allocator, &built.ir, &built.registry, &list, &program, &message, options) == codegen::generated_t::generated;
+    PYCO_SCRIPT_CHECK(context, clean);
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000000};
+    const uint32_t entry = clean ? static_cast<uint32_t>(built.ir.entry) : 0;
+    evaluator::outcome_t whole = {.allocator = context->allocator};
+    clean = clean && evaluator::run(bytecode::program(&program), entry, {.data = nullptr, .count = 0}, limits, &whole, evaluator::mode_t::trusting) == evaluator::ran_t::ran && whole.trap == bytecode::trap_t::none;
+    PYCO_SCRIPT_CHECK(context, clean);
+    uint64_t refused = 1;
+    for (; refused < 100000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+        evaluator::outcome_t outcome = {.allocator = core::allocator_of(&tracking)};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), entry, {.data = nullptr, .count = 0}, limits, &outcome, evaluator::mode_t::trusting);
+        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        if (reached)
+        {
+            clean = ran == evaluator::ran_t::refused;
+        }
+        else
+        {
+            clean = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == whole.results.count &&
+                    memcmp(outcome.results.data, whole.results.data, whole.results.count * sizeof(uint64_t)) == 0;
+        }
+        if (!clean)
+        {
+            printf("%s: refusing allocation %llu of the evaluator's: ran %u, %s\n", name, static_cast<unsigned long long>(refused), static_cast<uint32_t>(ran), reached ? "refused" : "whole");
+        }
+        evaluator::destroy(&outcome);
+        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        core::destroy(&tracking);
+        if (!reached)
+        {
+            break;
+        }
+    }
+    printf("pyco-script-codegen-tests: the evaluator's refusal sweep of %s: %llu allocations refused in turn\n", name, static_cast<unsigned long long>(refused - 1));
+    clean = clean && refused >= 2 && refused < 100000;
+    evaluator::destroy(&whole);
+    bytecode::destroy(&program);
+    diagnostics::destroy(&list);
+    core::destroy(&message.bytes);
+    destroy(&built);
+    return clean;
+}
+
 void a_refusal_anywhere_in_codegen_ends_clean(test::context_t *context)
 {
     PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH, "every path"));
     PYCO_SCRIPT_CHECK(context, _sweep(context, LOOP_HEADER_READ, "a loop's header read"));
     PYCO_SCRIPT_CHECK(context, _sweep(context, CONTAINER_PATHS, "every container of the builder"));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, NODE_PATHS_TEXT, "constants held by their nodes"));
+    PYCO_SCRIPT_CHECK(context, _evaluator_sweep(context, NODE_PATHS_TEXT, "constants held by their nodes"));
     // AQ128: the growth point moved across the containers, so a refusal lands in each one's growth: 0 to 15 strings of
     // the pool before a join's, and 0 to 15 records before a struct's that holds a string, with its constant.
     bool clean = true;

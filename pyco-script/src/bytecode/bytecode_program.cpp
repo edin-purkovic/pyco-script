@@ -82,14 +82,14 @@ namespace pyco_script
 
         uint32_t memory_constant_count(const program_t *program)
         {
-            return _words(program, _section_t::memory_constants) / 3;
+            return _words(program, _section_t::memory_constants) / 5;
         }
 
         memory_constant_t memory_constant(const program_t *program, uint32_t index)
         {
             PYCO_SCRIPT_ASSERT(index < memory_constant_count(program), "a struct constant of the program");
-            const uint32_t *entry = _section<uint32_t>(program, _section_t::memory_constants) + 3 * index;
-            return {.record = entry[0], .bytes = {.data = _section<uint8_t>(program, _section_t::memory_bytes) + entry[1], .count = entry[2]}};
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::memory_constants) + 5 * index;
+            return {.record = entry[0], .bytes = {.data = _section<uint8_t>(program, _section_t::memory_bytes) + entry[1], .count = entry[2]}, .references = {.data = _section<uint32_t>(program, _section_t::constant_references) + 3 * entry[3], .count = 3 * entry[4]}};
         }
 
         uint32_t string_count(const program_t *program)
@@ -97,10 +97,11 @@ namespace pyco_script
             return _words(program, _section_t::string_directory);
         }
 
-        void constant_tables(const program_t *program, const uint32_t **constant_entries, const uint8_t **constant_bytes, const uint32_t **string_offsets, const uint8_t **strings)
+        void constant_tables(const program_t *program, const uint32_t **constant_entries, const uint8_t **constant_bytes, const uint32_t **constant_references, const uint32_t **string_offsets, const uint8_t **strings)
         {
             *constant_entries = _section<uint32_t>(program, _section_t::memory_constants);
             *constant_bytes = _section<uint8_t>(program, _section_t::memory_bytes);
+            *constant_references = _section<uint32_t>(program, _section_t::constant_references);
             *string_offsets = _section<uint32_t>(program, _section_t::string_directory);
             *strings = _section<uint8_t>(program, _section_t::strings);
         }
@@ -544,8 +545,8 @@ namespace pyco_script
             return true;
         }
 
-        // FNV-1a of a struct constant's record and bytes, which the builder interns it by.
-        static uint64_t _memory_key(uint32_t record, core::view_t<const uint8_t> bytes)
+        // FNV-1a of a struct constant's record, bytes and references, which the builder interns it by.
+        static uint64_t _memory_key(uint32_t record, core::view_t<const uint8_t> bytes, core::view_t<const uint32_t> references)
         {
             uint64_t hash = 14695981039346656037ull;
             for (uint32_t index = 0; index < 4; index++)
@@ -556,19 +557,32 @@ namespace pyco_script
             {
                 hash = (hash ^ bytes.data[index]) * 1099511628211ull;
             }
+            for (uint32_t index = 0; index < references.count; index++)
+            {
+                for (uint32_t byte = 0; byte < 4; byte++)
+                {
+                    hash = (hash ^ ((references.data[index] >> (8 * byte)) & 0xFF)) * 1099511628211ull;
+                }
+            }
             return hash;
         }
 
-        bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, uint32_t *index)
+        bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, core::view_t<const uint32_t> references, uint32_t *index)
         {
             PYCO_SCRIPT_ASSERT(record < builder->records.count / 3, "a constant's record is the program's");
-            uint64_t key = _memory_key(record, bytes);
-            uint32_t count = builder->memory_constants.count / 3;
+            PYCO_SCRIPT_ASSERT(references.count % 3 == 0, "a reference is three words");
+            uint64_t key = _memory_key(record, bytes, references);
+            uint32_t count = builder->memory_constants.count / 5;
             if (const uint32_t *found = core::find(&builder->_memory_pool, key))
             {
-                // The same hash: the same constant when its record and bytes are, else a constant of its own.
-                const uint32_t *entry = builder->memory_constants.data + 3 * *found;
-                if (entry[0] == record && entry[2] == bytes.count && (bytes.count == 0 || memcmp(builder->memory_bytes.data + entry[1], bytes.data, bytes.count) == 0))
+                // The same hash: the same constant when its record, bytes and references are, else one of its own.
+                const uint32_t *entry = builder->memory_constants.data + 5 * *found;
+                bool alike = entry[0] == record && entry[2] == bytes.count && (bytes.count == 0 || memcmp(builder->memory_bytes.data + entry[1], bytes.data, bytes.count) == 0) && 3 * entry[4] == references.count;
+                if (alike && references.count > 0 && memcmp(builder->constant_references.data + 3 * entry[3], references.data, sizeof(uint32_t) * references.count) != 0)
+                {
+                    alike = false;
+                }
+                if (alike)
                 {
                     *index = *found;
                     return true;
@@ -585,7 +599,13 @@ namespace pyco_script
             {
                 kept = core::push(&builder->memory_bytes, bytes.data[byte]);
             }
-            kept = kept && core::push(&builder->memory_constants, record) && core::push(&builder->memory_constants, first) && core::push(&builder->memory_constants, bytes.count);
+            uint32_t references_before = builder->constant_references.count;
+            for (uint32_t word = 0; word < references.count && kept; word++)
+            {
+                kept = core::push(&builder->constant_references, references.data[word]);
+            }
+            kept = kept && core::push(&builder->memory_constants, record) && core::push(&builder->memory_constants, first) && core::push(&builder->memory_constants, bytes.count) &&
+                   core::push(&builder->memory_constants, references_before / 3) && core::push(&builder->memory_constants, references.count / 3);
             if (kept && !core::find(&builder->_memory_pool, key))
             {
                 kept = core::insert(&builder->_memory_pool, key, count);
@@ -593,7 +613,8 @@ namespace pyco_script
             if (!kept)
             {
                 builder->memory_bytes.count = bytes_before;
-                builder->memory_constants.count = 3 * count;
+                builder->memory_constants.count = 5 * count;
+                builder->constant_references.count = references_before;
                 return false;
             }
             *index = count;
@@ -621,6 +642,7 @@ namespace pyco_script
                     .record_fields = {.allocator = allocator},
                     .slots = {.allocator = allocator},
                     .memory_constants = {.allocator = allocator},
+                    .constant_references = {.allocator = allocator},
                     .memory_bytes = {.allocator = allocator},
                     .string_directory = {.allocator = allocator},
                     .strings = {.allocator = allocator},
@@ -642,7 +664,7 @@ namespace pyco_script
         bool add_array(builder_t *builder, uint32_t element, uint32_t length, core::view_t<const uint8_t> bytes, uint32_t *index)
         {
             PYCO_SCRIPT_ASSERT((element < TYPE_COUNT || element - RECORD_BASE < builder->records.count / 3) && length <= ARRAY_LENGTH_MAXIMUM && (length == 0) == (bytes.count == 0), "an array's element is a type of the program's");
-            uint64_t key = _memory_key(element, bytes);
+            uint64_t key = _memory_key(element, bytes, {});
             uint32_t count = builder->array_directory.count / 4;
             if (const uint32_t *found = core::find(&builder->_array_pool, key))
             {
@@ -683,7 +705,7 @@ namespace pyco_script
         bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index)
         {
             PYCO_SCRIPT_ASSERT(bytes.length <= STRING_BYTES_MAXIMUM && core::valid_utf8_length(bytes.data, bytes.length) == bytes.length, "a program's string is valid UTF-8 within its bound");
-            uint64_t key = _memory_key(UINT32_MAX, {.data = reinterpret_cast<const uint8_t *>(bytes.data), .count = bytes.length});
+            uint64_t key = _memory_key(UINT32_MAX, {.data = reinterpret_cast<const uint8_t *>(bytes.data), .count = bytes.length}, {});
             uint32_t count = builder->string_directory.count;
             if (const uint32_t *found = core::find(&builder->_string_pool, key))
             {
@@ -985,6 +1007,7 @@ namespace pyco_script
                 // The arrays' bytes to the multiple of 8 past the last one's, so each array's range ends where the
                 // next one's begins or at the section's end, and the verifier holds the ranges to that (canonical).
                 (static_cast<uint64_t>(builder->array_bytes.count) + 7) & ~uint64_t{7},
+                static_cast<uint64_t>(builder->constant_references.count) * sizeof(uint32_t),
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
@@ -1041,6 +1064,7 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::text_names)], builder->text_names.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::array_directory)], builder->array_directory.data);
                 _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::array_bytes)].offset, .size = builder->array_bytes.count}, builder->array_bytes.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::constant_references)], builder->constant_references.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -1064,6 +1088,7 @@ namespace pyco_script
             core::destroy(&builder->record_fields);
             core::destroy(&builder->slots);
             core::destroy(&builder->memory_constants);
+            core::destroy(&builder->constant_references);
             core::destroy(&builder->memory_bytes);
             core::destroy(&builder->string_directory);
             core::destroy(&builder->strings);

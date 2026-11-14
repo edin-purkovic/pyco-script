@@ -124,7 +124,8 @@ namespace pyco_script
         // Each function verified as built, then optimized, its passes verifying it after each (plans/003 06). At the
         // optimized level each is copied first, as built, so codegen decides every limit on that form, as at O0, and
         // whether a program compiles never depends on the level (005/05 AQ136, D6).
-        ir::verified_t held = ir::verified_t::held;
+        // The struct constants first, each once (005/06 R36, AQ180 (c)).
+        ir::verified_t held = clean ? ir::verify_constants(&compiler->ir, &compiler->fault) : ir::verified_t::held;
         core::array_t<ir::function_t> plain = {.allocator = allocator};
         bool copied = options.unoptimized || !clean || core::resize(&plain, compiler->ir.functions.count);
         uint32_t plain_count = 0;

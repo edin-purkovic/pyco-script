@@ -164,4 +164,4 @@ PYCO_SCRIPT_OPERATION(return_values, "return", return_values, none, 0, none)
 // immediate the trap, one of those three.
 PYCO_SCRIPT_OPERATION(trap_message, "trap_message", trap_message, none, TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none)
 // Its immediate names its trap: an `assert`'s, an enum's conversion's (005/03 R3), or `must`'s (005/04 R11).
-PYCO_SCRIPT_OPERATION(trap, "trap", trap, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none)
+PYCO_SCRIPT_OPERATION(trap, "trap", trap, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED | TRAP_INVALID_STEP, none)

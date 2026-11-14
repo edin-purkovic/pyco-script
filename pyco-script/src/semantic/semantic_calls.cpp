@@ -1860,11 +1860,24 @@ namespace pyco_script
             return {.type = resolution == resolution_t::array_push ? _no_results(checker) : element, .value = {0}};
         }
 
+        // A slice's constant bound in 64 bits (005/06 R24): an integer of any type, held past any length a slice can
+        // have (2^31 bytes) at most, so comparing it with a length or the other bound gives what its full value gives.
+        static int64_t _slice_bound(const type_table_t *types, type_t type, uint64_t bits)
+        {
+            constexpr int64_t FAR = int64_t{1} << 40;
+            if (is_signed(types, type))
+            {
+                int64_t value = static_cast<int64_t>(bits);
+                return value < -FAR ? -FAR : (value > FAR ? FAR : value);
+            }
+            return bits > static_cast<uint64_t>(FAR) ? FAR : static_cast<int64_t>(bits);
+        }
+
         // An array's element, `items[i]`, or slice, `items[first ..< last]` and `..=` (09, 005/06 R8). An index is of
-        // any integer type (E0910 otherwise), compared in full at run time; a slice's bounds are `int`s (E0316), by
-        // 05's R20, a new `[]T` of the same type. Where a constant is required a constant's element or slice folds,
-        // one out of range E1802 at it naming `index_out_of_bounds` (R8, R11); anywhere else it runs, trapping as 09
-        // says.
+        // any integer type (E0910 otherwise), compared in full at run time; a slice's bounds are a range's (R24: one
+        // integer type, E0301, E0409), compared in full, a new `[]T` of the same type. Where a constant is required a
+        // constant's element or slice folds, one out of range E1802 at it naming `index_out_of_bounds` (R8, R11);
+        // anywhere else it runs, trapping as 09 says.
         PYCO_SCRIPT_NOINLINE static _operand_t _array_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed)
         {
             const type_table_t *types = &checker->model->types;
@@ -1906,37 +1919,22 @@ namespace pyco_script
                 }
                 return {.type = element, .value = member(checker->model, value.value, static_cast<uint32_t>(bits.bits))};
             }
-            bool failed = false;
-            value_t bounds[2] = {};
-            for (uint32_t at = 0; at < 2; at++)
-            {
-                uint32_t bound = syntax::child(context.tree, suffix, at);
-                _operand_t offset = _expression(checker, context, bound, TYPE_INT32);
-                if (same(offset.type, TYPE_ERROR))
-                {
-                    failed = true;
-                    continue;
-                }
-                _adapted_t adapted = _adapt(checker, context, bound, _range(context, bound), &offset, TYPE_INT32);
-                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(offset.type, TYPE_INT32)))
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, bound));
-                }
-                failed = failed || adapted != _adapted_t::adapted || !same(offset.type, TYPE_INT32);
-                bounds[at] = offset.value;
-            }
-            if (failed)
+            uint32_t first_node = syntax::child(context.tree, suffix, 0);
+            uint32_t last_node = syntax::child(context.tree, suffix, 1);
+            _operand_t bounds[2] = {};
+            type_t bound_type = _integer_bounds(checker, context, first_node, last_node, _span(_range(context, first_node), _range(context, last_node)), bounds);
+            if (same(bound_type, TYPE_ERROR))
             {
                 return ERROR_OPERAND;
             }
-            if (!context.requires_constant || value.value._value == 0 || bounds[0]._value == 0 || bounds[1]._value == 0)
+            if (!context.requires_constant || value.value._value == 0 || bounds[0].value._value == 0 || bounds[1].value._value == 0)
             {
                 return {.type = value.type, .value = {0}};
             }
             uint64_t length = array_length(checker->model, value.value);
-            int64_t first = static_cast<int32_t>(_constant(checker, bounds[0]).bits);
-            // The end in 64 bits before `..=`'s one is added (AQ146).
-            int64_t end = int64_t{static_cast<int32_t>(_constant(checker, bounds[1]).bits)} + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
+            int64_t first = _slice_bound(types, bound_type, _constant(checker, bounds[0].value).bits);
+            // The end in 64 bits before `..=`'s one is added (AQ146), each bound in full whatever its type (R24).
+            int64_t end = _slice_bound(types, bound_type, _constant(checker, bounds[1].value).bits) + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
             if (first < 0 || first > end || end > static_cast<int64_t>(length))
             {
                 diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("index_out_of_bounds"));
@@ -1963,7 +1961,7 @@ namespace pyco_script
             return offset < static_cast<int64_t>(text.length) && (static_cast<uint8_t>(text.data[offset]) & 0xC0u) == 0x80u;
         }
 
-        // A string's slice by two byte offsets, each an `int` (E0316 otherwise), a string (10, 005/05); its index alone
+        // A string's slice by two byte offsets, a range's bounds (005/06 R24), a string (10, 005/05); its index alone
         // is E1001, at the indexing from its value's start (`indexed`), whose note names `byte(i)` and the `for` loop.
         PYCO_SCRIPT_NOINLINE static _operand_t _string_slice(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed)
         {
@@ -1977,39 +1975,26 @@ namespace pyco_script
                 diagnostics::note(checker->diagnostics, core::text("`byte(i)` gives a byte, and `for character in text` its characters"));
                 return ERROR_OPERAND;
             }
-            bool failed = false;
-            value_t offsets[2] = {};
-            for (uint32_t at = 0; at < 2; at++)
-            {
-                uint32_t bound = syntax::child(context.tree, suffix, at);
-                _operand_t offset = _expression(checker, context, bound, TYPE_INT32);
-                if (same(offset.type, TYPE_ERROR))
-                {
-                    failed = true;
-                    continue;
-                }
-                _adapted_t adapted = _adapt(checker, context, bound, _range(context, bound), &offset, TYPE_INT32);
-                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(offset.type, TYPE_INT32)))
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0316, _range(context, bound));
-                }
-                failed = failed || adapted != _adapted_t::adapted || !same(offset.type, TYPE_INT32);
-                offsets[at] = offset.value;
-            }
-            if (failed)
+            uint32_t first_node = syntax::child(context.tree, suffix, 0);
+            uint32_t last_node = syntax::child(context.tree, suffix, 1);
+            _operand_t offsets[2] = {};
+            type_t offset_type = _integer_bounds(checker, context, first_node, last_node, _span(_range(context, first_node), _range(context, last_node)), offsets);
+            if (same(offset_type, TYPE_ERROR))
             {
                 return ERROR_OPERAND;
             }
-            if (!context.requires_constant || value.value._value == 0 || offsets[0]._value == 0 || offsets[1]._value == 0)
+            if (!context.requires_constant || value.value._value == 0 || offsets[0].value._value == 0 || offsets[1].value._value == 0)
             {
                 return {.type = value.type, .value = {0}}; // in a body a slice runs, trapping as 10 says
             }
             // In a constant expression a constant's slice folds by R20's bounds, and one that would trap is E1802 at
             // the slice, naming the trap (R24).
+            const type_table_t *types = &checker->model->types;
             core::string_view_t text = string_constant(checker->model, value.value);
-            int64_t first = static_cast<int32_t>(_constant(checker, offsets[0]).bits);
-            // The end in 64 bits before `..=`'s one is added, so `..= 2147483647` is past the string, no overflow.
-            int64_t end = int64_t{static_cast<int32_t>(_constant(checker, offsets[1]).bits)} + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
+            int64_t first = _slice_bound(types, offset_type, _constant(checker, offsets[0].value).bits);
+            // The end in 64 bits before `..=`'s one is added, so `..= 2147483647` is past the string, no overflow; each
+            // offset in full whatever its type (005/06 R24).
+            int64_t end = _slice_bound(types, offset_type, _constant(checker, offsets[1].value).bits) + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
             if (first < 0 || first > end || end > static_cast<int64_t>(text.length))
             {
                 diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("index_out_of_bounds"));

@@ -93,6 +93,9 @@ namespace
         {"sum_for", "sum_for", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
         {"pushed", "pushed", {_ONE_INT, 1, _INT32_RESULT, 1}, {20000}, {2500}, {20}, {10}, 20190, 10045, benchmarks::pushed, benchmarks::pushed_checked, nullptr, "arrays/arrays.pyco"},
         {"sieve", "sieve", {_ONE_INT, 1, _INT32_RESULT, 1}, {6000000}, {750000}, {2000}, {1000}, 303, 168, benchmarks::sieve, benchmarks::sieve_checked, nullptr, "arrays/arrays.pyco"},
+        // R36's kernels, sized by README's rule in 06-2a's window (C++ 15.8 and 61.2 ns a copy); n(n+1)/2 mod 65536.
+        {"copied_under", "copied_under", {_ONE_INT, 1, _INT32_RESULT, 1}, {700000}, {87500}, {20}, {10}, 210, 55, benchmarks::copied_under, benchmarks::copied_under_checked, nullptr, "constants/constants.pyco"},
+        {"copied_over", "copied_over", {_ONE_INT, 1, _INT32_RESULT, 1}, {200000}, {25000}, {20}, {10}, 210, 55, benchmarks::copied_over, benchmarks::copied_over_checked, nullptr, "constants/constants.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -312,11 +315,19 @@ namespace
         return plain_guard > 0 && pyco_guard > 0 && plain_full / plain_guard >= pyco_full / pyco_guard / 4;
     }
 
+    // Whether Pyco Script optimized is 100 times its reference or more (005/06 R32), where no size meets both floors
+    // and the ceiling alone sets it.
+    bool _past_100x(double plain_least, double pyco_least)
+    {
+        return plain_least > 0 && pyco_least >= 100 * plain_least;
+    }
+
     // Whether a size times well: the plain reference 10 ms at least, so the clock is no part of it, and Pyco Script
-    // optimized 1 s at most (R2).
+    // optimized 1 s at most (R2); past 100 times its reference, the ceiling alone, the reference 1 ms at least, since a
+    // measurement repeats it until 50 ms have passed (005/06 R32).
     bool _within_floors(double plain_least, double pyco_least)
     {
-        return plain_least >= 10e6 && pyco_least <= 1e9;
+        return plain_least >= (_past_100x(plain_least, pyco_least) ? 1e6 : 10e6) && pyco_least <= 1e9;
     }
 
     // Whether the boundary's cost of one call is under 1% of a benchmark's time, so the call is no part of it.
@@ -392,7 +403,7 @@ namespace
         bool floors = _within_floors(plain.least, best.least);
         printf("pyco-script-benchmark-tests: %s's guards: from its guard size to its full, C++ grew %.1fx and Pyco Script at O0 %.1fx%s; C++ %.2f ms, Pyco Script %.2f ms%s\n", benchmark.name, plain.least / plain_guard.least, o0.least / pyco_guard.least,
                grows ? "" : ", WARNING: the reference grew by less than a quarter of Pyco Script's growth, as one the compiler folded would", plain.least / 1e6, best.least / 1e6,
-               floors ? "" : ", WARNING: outside the floors, C++ 10 ms at least and Pyco Script 1 s at most");
+               !floors ? ", WARNING: outside the floors, C++ 10 ms at least (1 ms past 100x) and Pyco Script 1 s at most" : _past_100x(plain.least, best.least) ? ", past 100x: the ceiling alone sets its size (R32)" : "");
         if (_measured_count < sizeof(_measured) / sizeof(_measured[0]))
         {
             _measured[_measured_count++] = {.name = benchmark.name, .plain = plain.least, .pyco = best.least, .plain_median = plain.median, .pyco_median = best.median, .timed = true};
@@ -623,7 +634,9 @@ void the_runner_reports_a_wrong_benchmark(test::context_t *context)
     // short benchmark.
     PYCO_SCRIPT_CHECK(context, _grows_alike(1e6, 8e6, 1e7, 8e7));
     PYCO_SCRIPT_CHECK(context, !_grows_alike(1e6, 1.1e6, 1e7, 8e7));
-    PYCO_SCRIPT_CHECK(context, _within_floors(2e7, 5e8) && !_within_floors(5e6, 5e8) && !_within_floors(2e7, 2e9));
+    PYCO_SCRIPT_CHECK(context, _within_floors(2e7, 5e8) && !_within_floors(5e6, 4e8) && !_within_floors(2e7, 2e9)); // under 100x
+    // R32: past 100x the reference's floor is 1 ms, the ceiling unchanged; under 100x, 10 ms still.
+    PYCO_SCRIPT_CHECK(context, _past_100x(2e6, 5e8) && _within_floors(2e6, 5e8) && !_within_floors(5e5, 5e8) && !_within_floors(2e6, 2e9) && !_past_100x(6e6, 5e8) && !_within_floors(6e6, 5e8));
     PYCO_SCRIPT_CHECK(context, _boundary_negligible(50, 1e7) && !_boundary_negligible(50, 1e3));
 }
 
@@ -717,6 +730,16 @@ void sieve_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[17]);
 }
 
+void copied_under_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[18]);
+}
+
+void copied_over_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[19]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -738,6 +761,8 @@ static const test::case_t CASES[] = {
     {"sum_for_is_benchmarked", sum_for_is_benchmarked, false},
     {"pushed_is_benchmarked", pushed_is_benchmarked, false},
     {"sieve_is_benchmarked", sieve_is_benchmarked, false},
+    {"copied_under_is_benchmarked", copied_under_is_benchmarked, false},
+    {"copied_over_is_benchmarked", copied_over_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},
     {"against_compares_every_benchmark_it_measured", against_compares_every_benchmark_it_measured, false},

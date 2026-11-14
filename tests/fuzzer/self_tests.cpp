@@ -468,7 +468,93 @@ namespace
         test::release_thread_clock(clock);
         return true;
     }
+
+    // An input that spins 30 ms of its thread's processor time when it is exactly "slow!", and returns at once
+    // otherwise, so the run's slowest input is that one.
+    bool _spins_on_one_input(void *user_data, const uint8_t *data, size_t size)
+    {
+        static_cast<void>(user_data);
+        if (size != 5 || memcmp(data, "slow!", 5) != 0)
+        {
+            return true;
+        }
+        test::thread_clock_t clock = test::this_thread_clock();
+        uint64_t started = test::thread_nanoseconds(clock);
+        volatile uint64_t spun = 0;
+        while (test::thread_nanoseconds(clock) - started < 30000000)
+        {
+            spun = spun + 1;
+        }
+        test::release_thread_clock(clock);
+        return true;
+    }
 } // namespace
+
+void the_slowest_input_is_written_beside_the_corpus(test::context_t *context)
+{
+    // AQ177: the corpus keeps only what adds coverage, so a run's slowest input is written beside it as
+    // `<corpus>.slowest`, a corpus of one that --fuzz-replay reads. Of a quick seed and one that spins 30 ms, the
+    // file holds the spinning one's bytes alone, after 200 inputs more. No instrumentation needed, so on every preset.
+    char path[4096];
+    int joined = snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_FUZZER_SCRATCH, "the_slowest_input.corpus");
+    PYCO_SCRIPT_REQUIRE(context, joined > 0 && static_cast<uint32_t>(joined) < sizeof(path) - 8);
+    char slowest_path[4096];
+    snprintf(slowest_path, sizeof(slowest_path), "%s.slowest", path);
+    remove(slowest_path);
+    const uint8_t quick[4] = {'q', 'u', 'i', 'k'};
+    const uint8_t slow[5] = {'s', 'l', 'o', 'w', '!'};
+    const fuzzer::seed_t seeds[] = {{.data = quick, .size = sizeof(quick)}, {.data = slow, .size = sizeof(slow)}};
+    fuzzer::options_t options = {.seed = 1,
+                                 .inputs = 200,
+                                 .maximum_size = 16,
+                                 .feedback = true,
+                                 .compares = true,
+                                 .dictionary = nullptr,
+                                 .dictionary_count = 0,
+                                 .structured = nullptr,
+                                 .mapped_path = nullptr,
+                                 .input_milliseconds = 0,
+                                 .progress_every = 0,
+                                 .name = "the slowest input's target",
+                                 .corpus_path = path};
+    fuzzer::result_t result = {};
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::run(context->allocator, _spins_on_one_input, nullptr, {seeds, 2}, options, &result));
+    PYCO_SCRIPT_CHECK(context, !result.failed && result.slowest_processor_nanoseconds >= 30000000);
+    core::array_t<uint8_t> bytes = {.allocator = context->allocator};
+    core::array_t<uint32_t> sizes = {.allocator = context->allocator};
+    PYCO_SCRIPT_CHECK(context, fuzzer::read_corpus(slowest_path, &bytes, &sizes));
+    PYCO_SCRIPT_CHECK(context, sizes.count == 1 && bytes.count == 5 && memcmp(bytes.data, slow, 5) == 0);
+    remove(slowest_path);
+    remove(path);
+    core::destroy(&bytes);
+    core::destroy(&sizes);
+    core::destroy(&result.failing);
+}
+
+void the_corpus_merges_at_its_bytes(test::context_t *context)
+{
+    // AQ174: the corpus is merged when its inputs' bytes reach the cap, as at its entries' cap. With a cap of 8 bytes
+    // the planted target's corpus, its 4-byte seed and the few entries the magic bytes add, grows past it and is
+    // merged during the run (at 64 bytes it never was: 5 entries in all); at the default, 1.5 GB, it never is in so
+    // short a run. Feedback needs the instrumentation, so on the fuzz preset alone.
+    if (_skipped("the_corpus_merges_at_its_bytes"))
+    {
+        return;
+    }
+    fuzzer::result_t result = {};
+    const fuzzer::seed_t seeds[] = {{.data = reinterpret_cast<const uint8_t *>("seed"), .size = 4}};
+    fuzzer::set_corpus_bytes_cap(8);
+    bool ran = fuzzer::run(context->allocator, _MAGIC.target, nullptr, {seeds, 1}, _options(_MAGIC, 7, 2000, true, true, false), &result);
+    fuzzer::set_corpus_bytes_cap(0);
+    PYCO_SCRIPT_REQUIRE(context, ran);
+    uint32_t capped = result.merges;
+    core::destroy(&result.failing);
+    result = {};
+    PYCO_SCRIPT_REQUIRE(context, fuzzer::run(context->allocator, _MAGIC.target, nullptr, {seeds, 1}, _options(_MAGIC, 7, 2000, true, true, false), &result));
+    printf("pyco-script-fuzzer-tests: the corpus merged %u times under an 8-byte cap, %u under the default\n", capped, result.merges);
+    PYCO_SCRIPT_CHECK(context, capped > 0 && result.merges == 0);
+    core::destroy(&result.failing);
+}
 
 void a_sleeping_input_is_not_ended(test::context_t *context)
 {

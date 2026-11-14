@@ -494,6 +494,11 @@ namespace pyco_script
         _operand_t _binary(_checker_t *checker, const _context_t &context, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range);
         // E0301, labelled with each side's type.
         void _different_types(_checker_t *checker, const _side_t &left, const _side_t &right, source::range_t range);
+        // Two bounds by 04's rule for a range, a `for` range's and a slice's (005/06 R24): one integer type, any of
+        // them, untyped bounds adapting and two untyped ones `int`; E0301 for two types, E0409 at `range` for a bound
+        // that is no integer. Gives the bounds' type and each bound adapted into `bounds`, TYPE_ERROR when either
+        // failed.
+        type_t _integer_bounds(_checker_t *checker, const _context_t &context, uint32_t first, uint32_t last, source::range_t range, _operand_t *bounds);
         // What a value of `given` where `wanted` is required is: E0802 for an optional where its own value's type is
         // wanted (08), `otherwise` for anything else.
         diagnostics::code_t _mismatch_code(const _checker_t *checker, type_t given, type_t wanted, diagnostics::code_t otherwise);

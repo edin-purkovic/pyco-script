@@ -36,6 +36,8 @@ static const test::case_t CASES[] = {
     {"the_dictionary_is_the_token_tables", the_dictionary_is_the_token_tables, false},
     {"a_merge_keeps_what_adds_coverage", a_merge_keeps_what_adds_coverage, false},
     {"a_corpus_file_reads_back", a_corpus_file_reads_back, false},
+    {"the_slowest_input_is_written_beside_the_corpus", the_slowest_input_is_written_beside_the_corpus, false},
+    {"the_corpus_merges_at_its_bytes", the_corpus_merges_at_its_bytes, false},
     {"a_failure_signature_names_one_failure", a_failure_signature_names_one_failure, false},
     {"a_sleeping_input_is_not_ended", a_sleeping_input_is_not_ended, false},
     {"an_input_begun_between_the_watchs_reads_is_not_ended", an_input_begun_between_the_watchs_reads_is_not_ended, false},

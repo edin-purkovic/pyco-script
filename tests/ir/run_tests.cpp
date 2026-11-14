@@ -58,6 +58,7 @@ static const test::case_t CASES[] = {
     {"a_refusal_anywhere_in_the_ir_ends_clean", a_refusal_anywhere_in_the_ir_ends_clean},
     {"verifying_an_else_if_chain_scales_linearly", verifying_an_else_if_chain_scales_linearly, true},
     {"verifying_a_loop_of_breaks_scales_linearly", verifying_a_loop_of_breaks_scales_linearly, true},
+    {"verifying_a_constant_of_many_nodes_scales_linearly", verifying_a_constant_of_many_nodes_scales_linearly, true},
     {"verifying_returned_structs_scales_linearly", verifying_returned_structs_scales_linearly, true},
     {"optimizing_an_else_if_chain_scales_linearly", optimizing_an_else_if_chain_scales_linearly, true},
     {"optimizing_a_loop_of_breaks_scales_linearly", optimizing_a_loop_of_breaks_scales_linearly, true},

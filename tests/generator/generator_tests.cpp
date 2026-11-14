@@ -252,7 +252,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     census->slowest = milliseconds > census->slowest ? milliseconds : census->slowest;
 }
 
-static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator"};
+static const char *const _TRAP_NAMES[] = {"returned", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TRAP_NAMES) == generator::TRAP_KINDS, "a name for each trap kind");
 
 // The mix's gates over a run of the fuzz.
@@ -546,6 +546,14 @@ void every_production_compiles(test::context_t *context)
             test::fail_at(context, __FILE__, __LINE__, "every production written");
         }
     }
+    // Each construct's count, so a share near none is seen before a seed misses it (005/06-2a).
+    printf("pyco-script-generator-tests: every production's census:");
+    for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
+    {
+        core::string_view_t name = generator::construct_name(static_cast<generator::construct_t>(index));
+        printf("%s %.*s %llu", index == 0 ? "" : ",", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census.constructs[index]));
+    }
+    printf("\n");
     for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT && sound; index++)
     {
         if (census.constructs[index] == 0 && index != static_cast<uint32_t>(generator::construct_t::pressure))

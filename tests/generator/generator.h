@@ -290,11 +290,17 @@ namespace pyco_script
             field_array_method,   // `h.a_I.push(x)`, `pop()` or `length()` on a struct field's array (AQ166)
             field_array_store,    // `h.a_I[i] = x`, `+=` or `++`, or `h.a_G[i] = [x]`, guarded by the length (AQ166)
             optional_array,       // an array where `?[]int` is wanted, wrapped, or a `?[]int` read through `??` (AQ168)
+            typed_slice_bounds,   // an array's slice whose bounds are of a drawn integer type, at and past its ends (R24)
+            range_step,           // `for v in a ..< b by s`, a step up or down, constant or made at run time (R13)
+            wide_struct,          // a struct past CONSTANT_INLINE_BYTES declared, copied, a leaf written, compared (R36)
+            wide_enum,            // an enum with a case past it given a small case after a large one, `==` by bytes (R36)
+            wide_optional,        // an optional of the wide struct, full and empty (R36)
+            wide_array,           // an array of the wide struct: a literal, a `::` constant twice, a struct's default (R36)
             count,
         };
 
         constexpr uint32_t CONSTRUCT_COUNT = static_cast<uint32_t>(construct_t::count);
-        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::empty_separator) + 1;
+        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::invalid_step) + 1;
         // The IR's operations, `trap` its table's last row.
         constexpr uint32_t OPCODE_SLOTS = static_cast<uint32_t>(ir::opcode_t::trap) + 1;
 

@@ -25,4 +25,8 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   gained the four new sections' extents, the four empty after `strings`, and every section moved by them, laid out
   again as `lay_out_block` lays it out. At version 7 (005/06-1: the program's arrays) the header gained the two new
   sections' extents, the arrays' directory and bytes, both empty after `text_names`, and every section moved by the
-  16 bytes, laid out again as `lay_out_block` lays it out, each section's bytes as they were.
+  16 bytes, laid out again as `lay_out_block` lays it out, each section's bytes as they were. At version 8
+  (005/06-2a: a struct constant's nodes, plans/005-data 06 R36) the header gained one section's extent, the constants'
+  references, empty after `array_bytes`, and every section moved by its 8 bytes, laid out again as `lay_out_block` lays
+  it out, each section's bytes as they were; its struct constants' section is empty, so a constant's two new words
+  change nothing in it.

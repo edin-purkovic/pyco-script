@@ -13,7 +13,6 @@
 PYCO_SCRIPT_FEATURE(arrays, 9, "M4a")              // array types and literals, indexing and slices
 PYCO_SCRIPT_FEATURE(element_references, 9, "M4a")  // writes through an element, element references (06 R4)
 PYCO_SCRIPT_FEATURE(maps, 9, "M4a")                // map types and literals
-PYCO_SCRIPT_FEATURE(range_steps, 9, "M4a")         // a range's `by` step, of another size or descending
 PYCO_SCRIPT_FEATURE(recursive_arrays, 9, "M4a")    // a type that holds an array of itself (06 R25)
 PYCO_SCRIPT_FEATURE(strings, 10, "M4a")            // `string`, string literals and interpolation
 PYCO_SCRIPT_FEATURE(spans, 11, "M4a")              // `span`

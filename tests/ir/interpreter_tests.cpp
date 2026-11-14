@@ -29,6 +29,27 @@ void the_interpreter_runs_what_the_builder_makes(test::context_t *context)
         {"a range to the maximum", "main :: function() (int, int) {\n    count := 0\n    last := 0\n    for index in int8(120) ..= int8(127) {\n        count++\n        last = int(index)\n    }\n    return count, last\n}\n",
          "returned 8, 127"},
         {"an empty range", "main :: function() int {\n    count := 0\n    for index in 5 ..< 5 {\n        count++\n    }\n    for index in 5 ..= 4 {\n        count++\n    }\n    return count\n}\n", "returned 0"},
+        // R13 (plans/005-data 06): a `by` step up and down, `..<` and `..=`, to each type's ends without a value past
+        // them, a run-time step of either sign by its mask, `continue` to the second test, and a zero step's trap.
+        {"steps up and down", "main :: function() (int, int, int, int, int) {\n    a, b, c, d, e := 0, 0, 0, 0, 0\n    for v in 0 ..< 10 by 3 {\n        a += v\n    }\n    for v in 0 ..= 9 by 3 {\n        b += v\n    }\n"
+         "    for v in 0 ..< 9 by 3 {\n        c += v\n    }\n    for v in 5 ..= 1 by -2 {\n        d += v\n    }\n    for v in 5 ..< 1 by -2 {\n        e += v\n    }\n    return a, b, c, d, e\n}\n",
+         "returned 18, 18, 9, 9, 8"},
+        {"steps to each type's ends", "main :: function() (int, int, int, int, int, int) {\n    up, down, small := 0, 0, 0\n    last_up, last_down, last_small := 0, 0, 0\n"
+         "    for v in int8(100) ..= int8(127) by 10 {\n        up++\n        last_up = int(v)\n    }\n    for v in int8(-100) ..= int8(-128) by -10 {\n        down++\n        last_down = int(v)\n    }\n"
+         "    for v in uint8(250) ..< uint8(255) by 10 {\n        small++\n        last_small = int(v)\n    }\n    return up, last_up, down, last_down, small, last_small\n}\n",
+         "returned 3, 120, 3, -120, 1, 250"},
+        {"run-time steps of either sign", "main :: function() (int, int, int, int) {\n    wide := int8(127)\n    lowest := int8(-128)\n    count, total, back, sum := 0, 0, 0, 0\n"
+         "    for v in int8(-128) ..= int8(127) by wide {\n        count++\n        total += int(v)\n    }\n    for v in int8(127) ..= int8(-128) by lowest {\n        back++\n        sum += int(v)\n    }\n    return count, total, back, sum\n}\n",
+         "returned 3, -3, 2, 126"},
+        // A step the builder can't know, a parameter, so the run-time mask makes each test: to each end and down.
+        {"steps passed in", "closed :: function(first int8, last int8, step int8) (int, int) {\n    count, total := 0, 0\n    for v in first ..= last by step {\n        count++\n        total += int(v)\n    }\n"
+         "    return count, total\n}\n\nhalf_open :: function(first int, last int, step int) (int, int) {\n    count, total := 0, 0\n    for v in first ..< last by step {\n        count++\n        total += v\n    }\n    return count, total\n}\n\n"
+         "main :: function() (int, int, int, int, int, int, int, int, int, int) {\n    a, b := closed(-128, 127, 127)\n    c, d := closed(127, -128, -128)\n    e, f := closed(5, 1, -2)\n    g, h := half_open(5, 1, -2)\n"
+         "    i, j := half_open(0, 10, 3)\n    return a, b, c, d, e, f, g, h, i, j\n}\n",
+         "returned 3, -3, 2, 126, 3, 9, 2, 8, 4, 18"},
+        {"`continue` to the second test", "main :: function() int {\n    total := 0\n    for v in 0 ..< 10 by 4 {\n        if v == 4 {\n            continue\n        }\n        total += v\n    }\n    return total\n}\n", "returned 8"},
+        {"a zero step at run time", "main :: function() int {\n    total := 0\n    step := 0\n    for value in 0 ..< 5 by step {\n        total += value\n    }\n    return total\n}\n",
+         "trapped with invalid_step at 4:29"},
         // 04 "defer": the deferred blocks of each block left, innermost first, at a labelled `break` past a loop.
         {"defers left by a labelled break",
          "main :: function() (int, int) {\n    log := 0\n    steps := 0\n    outer: while {\n        defer { log = log * 10 + 1 }\n        while {\n            defer { log = log * 10 + 2 }\n            steps++\n"

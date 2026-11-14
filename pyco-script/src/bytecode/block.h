@@ -15,8 +15,9 @@ namespace pyco_script
         // 3 from 005/01-2: records, slots and struct constants (plans/005-data 01 R17); 4 from 005/03-2: a record's
         // kind (plans/005-data 03 R9); 5 from 005/05-1: strings and each function's counted slots (plans/005-data 05
         // R1, R19); 6 from 005/05-2: the text forms and formats (plans/005-data 05 R25, R27); 7 from 005/06-1: the
-        // program's arrays (plans/005-data 06 R1).
-        constexpr uint32_t _VERSION = 7;
+        // program's arrays (plans/005-data 06 R1); 8 from 005/06-2a: a struct constant's nodes and their references
+        // (plans/005-data 06 R36).
+        constexpr uint32_t _VERSION = 8;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
 
         enum class _section_t : uint32_t
@@ -35,8 +36,10 @@ namespace pyco_script
             records,          // three words a record: its first field in record_fields, its field count and its kind
             record_fields,    // a word a field: its type, a scalar or RECORD_BASE plus a record's index
             slots,            // slot_t's three words a slot, each function's from its record's slots_first
-            memory_constants, // three words a struct constant: its record, its first byte in memory_bytes and its size
-            memory_bytes,     // the struct constants' bytes, each laid out by its record, each at a multiple of 8
+            memory_constants, // five words a struct constant, a node (06 R36): its record, its first byte in memory_bytes,
+                              // its own bytes' count, its first reference in constant_references and their count
+            memory_bytes,     // the struct constants' own bytes, each its record's in offset order with every
+                              // referenced range left out, each at a multiple of 8
             string_directory, // a word a string: its header's offset in `strings`
             strings,          // each string's header and then its bytes, each header at a multiple of 8
             text_forms,       // text_form_t's six words a form, in containment order
@@ -45,9 +48,12 @@ namespace pyco_script
             text_names,       // the forms' names and then their children's, in the forms' order, each after the previous
             array_directory,  // four words an array: its element's type, its first byte in array_bytes, its length, its size
             array_bytes,      // the arrays' elements, each array's at the multiple of 8 after the previous one's, zeros between
+            constant_references, // three words a reference of a struct constant (06 R36): its offset in the constant's
+                                 // record, its node (an earlier struct constant) or MEMORY_CONSTANT_ZERO, and its
+                                 // record
         };
 
-        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::array_bytes) + 1, "a section for each of the block's parts");
+        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::constant_references) + 1, "a section for each of the block's parts");
 
         // The `paths` section, with debug info (plans/003 09 R15): a word holding the files' count, then each file's
         // path as its first byte and its length, from the bytes' start, then the bytes, each path where the previous

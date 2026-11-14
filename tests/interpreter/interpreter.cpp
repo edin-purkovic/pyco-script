@@ -257,7 +257,56 @@ namespace pyco_script
             }
         }
 
-        // A constant's counted leaves, indexes among the program's strings and arrays, made their leaves.
+        // A constant's counted leaves, indexes among the program's strings and arrays, made their leaves. A struct
+        // constant's leaves written whole at `to` (005/06 R36): a node's own leaves in order, each field held apart
+        // copied from its node, or zeroed, on an explicit stack, since nodes nest as deep as structs do. False when the
+        // stack is refused.
+        static bool _expand_constant(_machine_t *machine, uint32_t constant, uint64_t *to)
+        {
+            const ir::program_t *program = machine->program;
+            struct open_t
+            {
+                uint32_t constant;
+                uint64_t *to;
+                uint32_t reference; // the next of its references
+                uint32_t own;       // its own leaves copied so far
+                uint32_t at;        // where it stands in its leaves as a whole
+            };
+            core::array_t<open_t> open = {.allocator = machine->allocator};
+            bool kept = core::push(&open, open_t{.constant = constant, .to = to, .reference = 0, .own = 0, .at = 0});
+            while (kept && open.count > 0)
+            {
+                open_t top = open.data[open.count - 1];
+                const ir::structure_constant_t &node = program->constants.data[top.constant];
+                uint32_t whole = ir::leaf_count(program, node.type);
+                uint32_t until = whole;
+                const ir::constant_reference_t *held = nullptr;
+                if (top.reference < node.reference_count)
+                {
+                    held = &program->constant_references.data[node.first_reference + top.reference];
+                    until = held->leaf;
+                }
+                memmove(top.to + top.at, program->leaves.data + node.first_leaf + top.own, sizeof(uint64_t) * (until - top.at));
+                open.data[open.count - 1].own += until - top.at;
+                if (!held)
+                {
+                    open.count--;
+                    continue;
+                }
+                uint32_t leaves = ir::leaf_count(program, held->type);
+                open.data[open.count - 1].at = until + leaves;
+                open.data[open.count - 1].reference++;
+                if (held->constant == ir::CONSTANT_ZERO)
+                {
+                    memset(top.to + until, 0, sizeof(uint64_t) * leaves);
+                    continue;
+                }
+                kept = core::push(&open, open_t{.constant = held->constant, .to = top.to + until, .reference = 0, .own = 0, .at = 0});
+            }
+            core::destroy(&open);
+            return kept;
+        }
+
         static void _translate_all(const _machine_t *machine, ir::type_t type, uint64_t *leaves)
         {
             core::view_t<const uint32_t> counted = _strings_of(machine, type);
@@ -512,6 +561,38 @@ namespace pyco_script
             return machine->program->functions.data[frame.function].values.data[value._value].type;
         }
 
+        // A slice's bound as its type's value (plans/005-data 06 R24): an integer of any type, read whole by its width
+        // and signedness, never cut to 32 bits.
+        static core::exact_integer_t _bound(const _machine_t *machine, const _frame_t &frame, ir::value_t value)
+        {
+            ir::type_t type = _type(machine, frame, value);
+            uint64_t bits = _read(machine, frame, value);
+            uint32_t unused = 64 - ir::bit_width(type);
+            if (ir::is_signed(type))
+            {
+                return core::exact_from_signed(static_cast<int64_t>(bits << unused) >> unused);
+            }
+            return core::exact_from_unsigned((bits << unused) >> unused);
+        }
+
+        // Whether a slice of `length` from `first` to `last` is in range (05's R20, 06's R24): 0 <= first <= end <=
+        // length, each exact, the end one past `last` for `..=`; then its start and end.
+        static bool _slice_within(const core::exact_integer_t &first, const core::exact_integer_t &last, bool inclusive, uint32_t length, uint32_t *start, uint32_t *end)
+        {
+            core::exact_integer_t past = last;
+            if (inclusive)
+            {
+                PYCO_SCRIPT_UNUSED(core::add(last, core::exact_from_signed(1), &past));
+            }
+            if (core::compare(first, core::exact_from_signed(0)) < 0 || core::compare(first, past) > 0 || core::compare(past, core::exact_from_unsigned(length)) > 0)
+            {
+                return false;
+            }
+            *start = static_cast<uint32_t>(first.magnitude.low);
+            *end = static_cast<uint32_t>(past.magnitude.low);
+            return true;
+        }
+
         // A frame for `function`, its entry's parameters given `arguments`, its own slots' leaves zero, and its
         // parameters' and results' slots bound to `places`' leaves, the struct parameters' in order, then the results'.
         static bool _enter(_machine_t *machine, uint32_t function, const uint64_t *arguments, uint32_t count, uint32_t call, const uint32_t *places, uint32_t parameters)
@@ -649,12 +730,9 @@ namespace pyco_script
             {
                 // In range when 0 <= start <= end <= length, the end one past `last` for `..=`, and each a boundary
                 // (R20), an empty slice's too.
-                int64_t start = static_cast<int32_t>(_read(machine, *frame, operands[0]));
-                int64_t last = static_cast<int32_t>(_read(machine, *frame, operands[1]));
-                uint32_t length = _length(first);
-                bool inside = start >= 0 && (row.immediate == 1 ? last >= -1 && last < static_cast<int64_t>(length) : last >= 0 && last <= static_cast<int64_t>(length));
-                int64_t end = row.immediate == 1 ? last + 1 : last;
-                if (!inside || end < start)
+                uint32_t start = 0;
+                uint32_t end = 0;
+                if (!_slice_within(_bound(machine, *frame, operands[0]), _bound(machine, *frame, operands[1]), row.immediate == 1, _length(first), &start, &end))
                 {
                     _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
                     return true;
@@ -793,12 +871,9 @@ namespace pyco_script
             case ir::form_t::array_slice:
             {
                 uint64_t source = machine->leaves.data[_leaf(machine, *frame, row, 1)];
-                int64_t first = static_cast<int32_t>(_read(machine, *frame, operands[0]));
-                int64_t last = static_cast<int32_t>(_read(machine, *frame, operands[1]));
-                int64_t whole = _array_length(source);
-                bool inside = first >= 0 && (row.immediate == 1 ? last >= -1 && last < whole : last >= 0 && last <= whole);
-                int64_t end = row.immediate == 1 ? last + 1 : last;
-                if (!inside || end < first)
+                uint32_t first = 0;
+                uint32_t end = 0;
+                if (!_slice_within(_bound(machine, *frame, operands[0]), _bound(machine, *frame, operands[1]), row.immediate == 1, _array_length(source), &first, &end))
                 {
                     _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
                     return true;
@@ -1514,12 +1589,16 @@ namespace pyco_script
                 }
                 case ir::form_t::copy_constant:
                 {
-                    // A string's leaf in a constant is its index among the program's strings.
+                    // A string's leaf in a constant is its index among the program's strings. A constant is a node
+                    // (005/06 R36): its own leaves, and each field held apart copied from its node or zeroed.
                     const ir::structure_constant_t &constant = program->constants.data[row.immediate];
                     uint32_t to = _leaf(&machine, *frame, row, 0);
-                    uint32_t count = ir::leaf_count(program, constant.type);
                     _release_all(&machine, constant.type, machine.leaves.data + to);
-                    memmove(machine.leaves.data + to, program->leaves.data + constant.first_leaf, sizeof(uint64_t) * count);
+                    if (!_expand_constant(&machine, row.immediate, machine.leaves.data + to))
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
                     _translate_all(&machine, constant.type, machine.leaves.data + to);
                     break;
                 }

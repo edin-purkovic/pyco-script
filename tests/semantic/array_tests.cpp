@@ -44,16 +44,22 @@ void array_literals_take_one_element_type(test::context_t *context)
 
 void array_elements_and_slices_are_checked(test::context_t *context)
 {
-    // 09 "Indexing and slicing", R8: an index of any integer type, E0910 otherwise; a slice by two `int`s (E0316
-    // otherwise), a `[]T` of its own; a store `items[i] = v`, compound too, its variable written; a constant's element,
-    // slice and `length()` folded where a constant is required, E1802 out of range there and a trap anywhere else; a
-    // path through an element and an element by reference are 06-3's (element_references).
+    // 09 "Indexing and slicing", R8: an index of any integer type, E0910 otherwise; a slice by a range's bounds (R24:
+    // one integer type, any, E0301 for two, E0409 for one that is no integer), a `[]T` of its own; a store `items[i] =
+    // v`, compound too, its variable written; a constant's element, slice and `length()` folded where a constant is
+    // required, E1802 out of range there and a trap anywhere else; a path through an element and an element by
+    // reference are 06-3's (element_references).
     const program_case_t PROGRAMS[] = {
         _one("an element by indices of every integer type", "main :: function() int {\n    items := [1, 2, 3]\n    a := int8(0)\n    b := uint64(1)\n    return items[a] + items[b] + items[2]\n}\n", ""),
         _one("a float index", "main :: function() int {\n    items := [1, 2, 3]\n    return items[1.5]\n}\n", "E0910 main.pyco:3 `1.5`\n"),
         _one("a string index", "main :: function() int {\n    items := [1, 2, 3]\n    return items[\"a\"]\n}\n", "E0910 main.pyco:3 `\"a\"`\n"),
         _one("slices", "main :: function() ([]int, []int) {\n    items := [1, 2, 3]\n    return items[0 ..< 1], items[1 ..= 2]\n}\n", ""),
-        _one("a slice by an int8", "main :: function() []int {\n    items := [1, 2, 3]\n    small := int8(1)\n    return items[small ..< 2]\n}\n", "E0316 main.pyco:4 `small`\n"),
+        _one("slices by bounds of every integer type (R24)", "main :: function() ([]int, []int, []int) {\n    items := [1, 2, 3]\n    small := int8(1)\n    wide := uint64(2)\n    return items[small ..< 2], items[0 ..= wide], items[uint8(0) ..< uint8(1)]\n}\n", ""),
+        _one("a slice by bounds of two types (R24)", "main :: function() []int {\n    items := [1, 2, 3]\n    small := int8(1)\n    wide := uint64(2)\n    return items[small ..< wide]\n}\n",
+             "E0301 main.pyco:5 `small ..< wide`\n  label main.pyco:5 `small` this is `int8`\n  label main.pyco:5 `wide` this is `uint64`\n"),
+        _one("a slice by a bound that is no integer (R24)", "main :: function() []int {\n    items := [1, 2, 3]\n    return items[1.5 ..< 2]\n}\n", "E0409 main.pyco:3 `1.5 ..< 2`\n"),
+        _one("a constant's slices by typed bounds, folded in full (R24)", "PRIMES :: [2, 3, 5, 7]\nLOW :: PRIMES[uint8(1) ..< uint8(3)]\nNONE :: PRIMES[0 ..= -1]\nPAST :: PRIMES[uint64(0) ..= uint64(18446744073709551615)]\nFAR :: PRIMES[int64(4294967297) ..< int64(4294967298)]\n\nmain :: function() ([]int, []int, []int, []int) {\n    return LOW, NONE, PAST, FAR\n}\n",
+             "E1802 main.pyco:4 `PRIMES[uint64(0) ..= uint64(18446744073709551615)]`\nE1802 main.pyco:5 `PRIMES[int64(4294967297) ..< int64(4294967298)]`\n"),
         _one("stores", "main :: function() int {\n    items := [1, 2, 3]\n    items[0] = 5\n    items[1] += 2\n    return items[0]\n}\n", ""),
         _one("a store of the wrong type", "main :: function() int {\n    items := [1, 2, 3]\n    items[0] = \"x\"\n    return 0\n}\n", "E0316 main.pyco:3 `\"x\"`\n"),
         _one("constants folded", "PRIMES :: [2, 3, 5, 7]\nTHIRD :: PRIMES[2]\nMIDDLE :: PRIMES[1 ..< 3]\nCOUNT :: PRIMES.length()\nSAME :: PRIMES == [2, 3, 5, 7]\n\nmain :: function() (int, []int, int, bool) {\n    return THIRD, MIDDLE, COUNT, SAME\n}\n", ""),

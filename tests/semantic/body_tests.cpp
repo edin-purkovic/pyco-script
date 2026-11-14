@@ -106,6 +106,18 @@ void bodies_report_each_statements_mistakes(test::context_t *context)
              "E0301 main.pyco:2 `int8(0) ..< int16(3)`\n  label main.pyco:2 `int8(0)` this is `int8`\n  label main.pyco:2 `int16(3)` this is `int16`\n"),
         _one("an untyped bound adapting", "f :: function() int8 {\n    total := int8(0)\n    for step in 0 ..= int8(3) {\n        total += step\n    }\n    return total\n}\n", "W0203 main.pyco:1 `f`\n"),
         _one("an untyped bound too large", "f :: function() {\n    for step in 0 ..= int8(300) {\n    }\n}\n", "E0304 main.pyco:2 `int8(300)`\n"),
+        // Steps (09, 005/06 R13): of the bounds' type, a constant adapting; E0908 for a constant zero, E0304 with its
+        // note for a negative constant on unsigned bounds, E0301 for a step of another type.
+        _one("steps up and down", "f :: function() int {\n    total := 0\n    for value in 0 ..< 10 by 3 {\n        total += value\n    }\n    step := -2\n    for value in 5 ..= 1 by step {\n        total += value\n    }\n    return total\n}\n",
+             "W0203 main.pyco:1 `f`\n"),
+        _one("a constant zero step", "f :: function() {\n    for value in 0 ..< 5 by 0 {\n    }\n}\n", "E0908 main.pyco:2 `0`\n"),
+        _one("an unsigned range counted down", "f :: function() {\n    for value in uint8(9) ..= uint8(1) by -2 {\n    }\n}\n",
+             "E0304 main.pyco:2 `-2`\n  note an unsigned range does not count down: count a signed range down instead\n"),
+        _one("a step of another type", "f :: function() {\n    step := int16(2)\n    for value in int8(0) ..< int8(9) by step {\n    }\n}\n",
+             "E0301 main.pyco:3 `int8(0) ..< int8(9) by step`\n  label main.pyco:3 `int8(0)` this is `int8`\n  label main.pyco:3 `step` this is `int16`\n"),
+        _one("a typed step giving untyped bounds no type", "f :: function() {\n    stride := int8(2)\n    for value in 0 ..< 10 by stride {\n    }\n}\n",
+             "E0301 main.pyco:3 `0 ..< 10 by stride`\n  label main.pyco:3 `0` this is `int`\n  label main.pyco:3 `stride` this is `int8`\n"),
+        _one("a step too large for its type", "f :: function() {\n    for value in int8(0) ..< int8(9) by 300 {\n    }\n}\n", "E0304 main.pyco:2 `300`\n"),
         // Jumps and labels (04).
         _one("`break` outside a loop", "f :: function() {\n    break\n}\n", "E0405 main.pyco:2 `break`\n"),
         _one("`continue` outside a loop", "f :: function() {\n    continue\n}\n", "E0405 main.pyco:2 `continue`\n"),
@@ -346,7 +358,6 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
     const case_t CASES[] = {
         {"f :: function() {\n    name := [\"a\": 1]\n    count := missing + 1\n}\n", "maps", "E0202 main.pyco:3 `missing`\n"},
         {"f :: function() {\n    items := [\"a\": missing]\n}\n", "maps", "E0202 main.pyco:2 `missing`\n"},
-        {"f :: function() {\n    for value in 0 ..< 10 by 2 {\n    }\n}\n", "range_steps", ""},
         {"f :: function() {\n    for &value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
         {"f :: function() {\n    for index, value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() {\n    step := square\n}\n", "function_values", ""},

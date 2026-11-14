@@ -14,7 +14,9 @@ expectations use.
   type.
 - **Bytes.** `length()` is the number of bytes, O(1). `byte(i)` is the byte at `i` as a `uint8`, trapping with
   `index_out_of_bounds` outside the string. `text[first ..< last]` and `text[first ..= last]` are the string between
-  two byte offsets. A range is inside the string when `0 <= first <= end <= length()`, its end `last + 1` for `..=`;
+  two byte offsets, a range's bounds as an array's slice takes them ([09](09-arrays-and-maps.md#indexing-and-slicing)):
+  of one integer type, any, each compared in full. A range is inside the string when `0 <= first <= end <= length()`,
+  its end `last + 1` for `..=`;
   any other traps with `index_out_of_bounds`, and one whose start or end falls inside a character's bytes, an empty
   one's too, **traps with `string_boundary`**, so a slice is always valid UTF-8.
 - **Characters.** `for character in text` iterates the Unicode code points, each as an `int`, and

@@ -321,6 +321,7 @@ namespace pyco_script
         string_boundary,     // a string's slice whose end falls inside a character's bytes
         array_empty,         // `pop()` of an empty array
         empty_separator,     // `split("")`
+        invalid_step,        // a `for` whose `by` step is zero when the loop starts
     };
 
     // A trap, or one frame of its call stack: the function, the offset of its instruction that trapped or of its call

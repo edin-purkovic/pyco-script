@@ -55,7 +55,10 @@ Each benchmark's line in `--benchmark` is followed by its guards, printed and ne
   of the full size's work. The reference's growth must be a quarter of Pyco Script's at least. Pyco Script at O0 runs
   every loop and call as written, in M6 as in M3, so its growth measures the work. A reference the C++ compiler folded,
   a loop closed into a formula, grows by far less.
-- **The floors:** the plain reference at 10 ms at least, and Pyco Script optimized at 1 s at most.
+- **The floors:** the plain reference at 10 ms at least, and Pyco Script optimized at 1 s at most. A kernel whose
+  optimized time is 100 times its reference or more has no size within both: the ceiling alone sets it, the reference's
+  floor falls to 1 ms, since a measurement repeats the reference until 50 ms have passed, and the guard prints "past
+  100x" without a warning (005/06 R32). Its size is set again by the plain rule when its ratio falls under 100.
 - **The boundary's share:** one call through `pyco_script.h` under 1% of each benchmark's time, checked once the
   boundary is timed.
 
@@ -92,6 +95,8 @@ The note of a stage that measures sets the three side by side.
 | 1000 ints summed by `for` | `sum_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | 1000 ints pushed from empty | `pushed(n int) int` | 20000 | 20, 20190 | 10, 10045 |
 | a sieve over `[]bool` | `sieve(n int) int` | 6000000 | 2000, 303 | 1000, 168 |
+| a nested default at the inline bytes, `constants/` | `copied_under(n int) int` | 700000 | 20, 210 | 10, 55 |
+| a nested default past them | `copied_over(n int) int` | 200000 | 20, 210 | 10, 55 |
 
 - **Full sizes:** each is the least at which the plain C++ reference takes 10 ms or more and Pyco Script optimized 1 s
   or less, on `release` at 11-1 (Apple M4 Pro). The auditor's preview sizes were the start, and five were raised: tak
@@ -103,6 +108,10 @@ The note of a stage that measures sets the three side by side.
   kernels' from R7's design figures, until a stage's run alone measures the shipped VM's. R7's fifth kernel, a walk by
   `for &mutable`, waits for element references (06-3). The four `calls_K` share one C++ reference, as do `sum_index`
   and `sum_for`.
+- **The constants kernels** (plans/005-data 06 R36), `constants/constants.pyco`: a nested default copied whole a
+  round, `s8` (1,024 bytes, at CONSTANT_INLINE_BYTES, one node) and `s10` (4,096 bytes, two references to `s9`'s
+  node). Sized by the rule above in 06-2a's window, alone on `release`: at 8,000,000 the C++ references took 126.5 ms
+  and 489.4 ms (15.8 and 61.2 ns a copy), so 700,000 and 200,000.
 - **The ctest sizes' results** are the auditor's run of the references, and the runner checks them against the
   references at every run.
 - **The second size** gives another result, so a reference folded on a constant input is found as a result, not by

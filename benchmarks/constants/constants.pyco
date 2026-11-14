@@ -1,0 +1,43 @@
+# Struct constants (plans/005-data 06 R36): a nested default copied in a loop, one at the inline threshold (`s8`, 1,024
+# bytes, one node) and one past it (`s10`, 4,096 bytes, two references to `s9`'s node), each copy written into and read
+# so it stays. The C++ references are in constants.cpp: the same structs copied from a static.
+
+s1 :: struct { a int = 1, b int = 2 }
+
+s2 :: struct { a s1, b s1 }
+
+s3 :: struct { a s2, b s2 }
+
+s4 :: struct { a s3, b s3 }
+
+s5 :: struct { a s4, b s4 }
+
+s6 :: struct { a s5, b s5 }
+
+s7 :: struct { a s6, b s6 }
+
+s8 :: struct { a s7, b s7 }
+
+s9 :: struct { a s8, b s8 }
+
+s10 :: struct { a s9, b s9 }
+
+export copied_under :: function(n int) int {
+    total := 0
+    for i in 0 ..< n {
+        x := s8{}
+        x.b.b.b.b.b.b.b.a = i
+        total = (total + x.b.b.b.b.b.b.b.a + x.a.b.b.b.b.b.b.a) & 65535
+    }
+    return total
+}
+
+export copied_over :: function(n int) int {
+    total := 0
+    for i in 0 ..< n {
+        x := s10{}
+        x.b.b.b.b.b.b.b.b.b.a = i
+        total = (total + x.b.b.b.b.b.b.b.b.b.a + x.a.b.b.b.b.b.b.b.b.a) & 65535
+    }
+    return total
+}

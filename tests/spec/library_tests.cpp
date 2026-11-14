@@ -412,16 +412,42 @@ static bool _bytecode_alike(test::context_t *context, const source::registry_t *
     return sound;
 }
 
+// Entries run by _built_and_run, which the source target's cost calibration counts (AQ178), and the source target's
+// WORK, SOURCE_WORK unless the calibration sets another (AQ177).
+static uint32_t _runs_made = 0;
+static uint64_t _source_work = SOURCE_WORK;
+
+uint64_t source_work()
+{
+    return _source_work;
+}
+
+uint32_t source_runs_made()
+{
+    return _runs_made;
+}
+
+void set_source_work(uint64_t work)
+{
+    _source_work = work;
+}
+
+uint64_t source_step_budget(size_t bytes, uint64_t work)
+{
+    uint64_t budget = bytes == 0 ? SOURCE_MOST_STEPS : work / bytes;
+    return budget < SOURCE_FLOOR_STEPS ? SOURCE_FLOOR_STEPS : (budget > SOURCE_MOST_STEPS ? SOURCE_MOST_STEPS : budget);
+}
+
 // A compiled program's IR (plans/003 06 R11): built, every function verified, dumped, checked against bytecode's
 // capabilities, and its entry run under a small budget, which must end as the IR says, not refused or at a function
 // left unbuilt; then optimized in place, the verifier after each pass, and run again under that budget, which must end
 // alike after as many steps and at the same depth (V5), using no capability the built IR does not (R8). As built and
 // as optimized, it is generated into bytecode and run there alike (07 R11, _bytecode_alike), the two naming their
 // functions alike (AQ10). False with `what` saying why.
-static bool _built_and_run(test::context_t *context, const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, const core::interner_t *interner, ir::program_t *built, const char **what)
+static bool _built_and_run(test::context_t *context, const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, const core::interner_t *interner, ir::program_t *built, uint64_t step_budget, const char **what)
 {
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    bool sound = true;
+    bool sound = ir::verify_constants(built, &out) == ir::verified_t::held;
     for (uint32_t function = 0; function < built->functions.count && sound; function++)
     {
         sound = !built->functions.data[function].built || ir::verify(built, function, &out) == ir::verified_t::held;
@@ -445,8 +471,9 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "built IR whose capabilities bytecode lacks";
     }
-    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = step_budget};
     bool runs = sound && built->entry >= 0 && built->functions.data[built->entry].built;
+    _runs_made += runs ? 1 : 0;
     interpreter::outcome_t unoptimized = {.allocator = context->allocator};
     interpreter::outcome_t optimized = {.allocator = context->allocator};
     if (runs && interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &unoptimized) != interpreter::ran_t::ran)
@@ -548,6 +575,7 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
     kept = kept && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}));
     bool generating = compiled && kept && !diagnostics::has_errors(&list);
+    kept = kept && (!generating || ir::verify_constants(&built, &message) == ir::verified_t::held);
     for (uint32_t function = 0; generating && kept && function < built.functions.count; function++)
     {
         kept = !built.functions.data[function].built || ir::verify(&built, function, &message) == ir::verified_t::held;
@@ -672,7 +700,7 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
 // model that dumps (`*sound`), with no crash, no hang and no assert, and whose errors are accounted for
 // (errors_accounted_for, `*accounted`). One that compiles (`*compiled`) is carried through the IR and bytecode
 // (_built_and_run). `*what` says why it failed.
-static void _check_one(test::context_t *context, semantic::resolver_source_t source, core::string_view_t root, bool *sound, bool *accounted, bool *compiled, const char **what)
+static void _check_one(test::context_t *context, semantic::resolver_source_t source, core::string_view_t root, uint64_t step_budget, bool *sound, bool *accounted, bool *compiled, const char **what)
 {
     source::registry_t registry = {.allocator = context->allocator};
     core::interner_t interner = {.allocator = context->allocator};
@@ -686,7 +714,7 @@ static void _check_one(test::context_t *context, semantic::resolver_source_t sou
     *sound = *sound && (!*compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
     *what = !*sound ? "failed" : "left an error unreported";
     *accounted = !*sound || errors_accounted_for(&model);
-    *sound = *sound && (!*compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, what));
+    *sound = *sound && (!*compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, step_budget, what));
     ir::destroy(&built_ir);
     core::destroy(&out);
     semantic::destroy(&model);
@@ -732,7 +760,7 @@ void checker_survives_mutated_examples(test::context_t *context)
         sound = built;
         if (built)
         {
-            _check_one(context, source, specification.files.data[example.first_file].path, &sound, &accounted, &compiled, &what);
+            _check_one(context, source, specification.files.data[example.first_file].path, SOURCE_MOST_STEPS, &sound, &accounted, &compiled, &what);
         }
         carried += compiled ? 1 : 0;
         if (sound && !_refused_once(context->allocator, &files, test::next(&random), endings))
@@ -911,7 +939,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
         sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry);
         const char *what = "failed";
-        sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, &what));
+        sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, SOURCE_MOST_STEPS, &what));
         carried += compiled ? 1 : 0;
         if (sound && !_refused_once(context->allocator, &files, test::next(&random), endings))
         {
@@ -988,7 +1016,7 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size)
     bool accounted = false;
     bool compiled = false;
     const char *what = "failed";
-    _check_one(context, source, core::text("main.pyco"), &sound, &accounted, &compiled, &what);
+    _check_one(context, source, core::text("main.pyco"), source_step_budget(size, _source_work), &sound, &accounted, &compiled, &what);
     if (sound && accounted)
     {
         pyco_script::compiled_t unoptimized = _compiled_by_the_api(file.text, true);

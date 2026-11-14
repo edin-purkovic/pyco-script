@@ -70,14 +70,54 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size);
 // 3,150,000 (seed 13211787200927124914), so 1,723.8 ms, rounded up to 1,800. The next calibration is M4a stage 11's,
 // when the block target's bound is redone (plans/005-data).
 constexpr uint32_t SOURCE_INPUT_MILLISECONDS = 1800;
+// The source target's step budget for an input (AQ177): clamp(WORK / its bytes, SOURCE_FLOOR_STEPS,
+// SOURCE_MOST_STEPS), one number for every run of the input, a function of its bytes alone, so a replay gets the same.
+// A step's cost grows with what a loop's body or a called function runs, and a flat 10,000 steps made a 32 KB loop's
+// input cost 76.5 s against the bound above. WORK is the calibration's (--fuzz-source-cost): the largest at which each
+// shape that runs to its budget, at 2, 8, 16 and 32 KB, costs at most half the bound. The checker's and the IR's
+// fuzzes keep SOURCE_MOST_STEPS.
+constexpr uint64_t SOURCE_MOST_STEPS = 10000;
+constexpr uint64_t SOURCE_FLOOR_STEPS = 64;
+constexpr uint64_t SOURCE_WORK = 2700000;
+uint64_t source_step_budget(size_t bytes, uint64_t work);
+// The calibration's levers: another WORK for the source target's inputs, and the entries run so far, so a shape that
+// reached no run fails the calibration rather than timing the checker alone (AQ178).
+void set_source_work(uint64_t work);
+uint64_t source_work();
+uint32_t source_runs_made();
+// coverage_runs.cpp: one text through the source target, its processor time and whether it reached a run; the cost
+// calibration's measure, and its self-test's.
+bool source_text_cost(pyco_script::test::context_t *context, pyco_script::fuzzer::target_t target, const char *text, uint32_t length, double *nanoseconds, bool *ran);
 constexpr uint32_t BLOCK_INPUT_MILLISECONDS = 1700;
+// The block target's step budget for each function it runs (AQ177, ruled for blocks as for sources): clamp(WORK / the
+// block's bytes, BLOCK_FLOOR_STEPS, BLOCK_MOST_STEPS), one number a block. A function's cost grows with its loop's
+// body, and a 603,240-byte block of loops calling 200-statement functions cost 7.8 s on debug at a flat 2,000. WORK is
+// the calibration's (--fuzz-block-cost), as SOURCE_WORK's; the bytecode fuzz keeps BLOCK_MOST_STEPS.
+constexpr uint64_t BLOCK_MOST_STEPS = 2000;
+constexpr uint64_t BLOCK_FLOOR_STEPS = 16;
+constexpr uint64_t BLOCK_WORK = 15000000;
+uint64_t block_step_budget(size_t bytes, uint64_t work);
+void set_block_work(uint64_t work);
+uint64_t block_work();
 size_t mutate_source(void *user_data, pyco_script::test::random_t *random, uint8_t *data, size_t size, size_t capacity);
 void sources_fuzzed_by_coverage(pyco_script::test::context_t *context);
+// AQ178: the cost calibration's measure tells a text that reaches no run (no `main`) from one that does, so a shape
+// that times the checker alone fails the calibration.
+void a_cost_shape_reaching_no_run_is_caught(pyco_script::test::context_t *context);
+// AQ177: the source target's budget is SOURCE_MOST_STEPS for a small input, WORK / its bytes between, and
+// SOURCE_FLOOR_STEPS for a large one.
+void the_source_budget_falls_with_size(pyco_script::test::context_t *context);
 // bytecode_fuzz.cpp: the bytecode fuzz, and the block target of the coverage-guided fuzzer (plans/003 10 R20), a
 // fuzzer::target_t whose `user_data` is the case's test::context_t, with its structured mutator; the case runs the
 // engine on it.
 void bytecode_survives_mutated_programs(pyco_script::test::context_t *context);
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size);
+// --fuzz-block-cost: blocks that run to their budget, at sizes up to the target's `maximum_size`, timed (AQ178).
+void block_cost(pyco_script::test::context_t *context, uint32_t maximum_size);
+// AQ178 for blocks: the block cost's measure tells a shape whose functions return at once from one whose functions run
+// to their budget; and the block target's budget falls with its size as the source target's does (AQ177).
+void a_block_shape_not_run_to_its_budget_is_caught(pyco_script::test::context_t *context);
+void the_block_budget_falls_with_size(pyco_script::test::context_t *context);
 // The verifier's verdict on a block's bytes, as fuzz_block verifies them (AQ73); false when the copy was refused.
 bool block_verdict(const uint8_t *data, size_t size, pyco_script::bytecode::verified_t *verified, pyco_script::bytecode::rule_t *rule);
 size_t mutate_block(void *user_data, pyco_script::test::random_t *random, uint8_t *data, size_t size, size_t capacity);
@@ -86,7 +126,8 @@ size_t mutate_block(void *user_data, pyco_script::test::random_t *random, uint8_
 // before the framework reads the rest (coverage_option, true when `argument` was one):
 //   --fuzz-mapped=<file>      each input written to <file> before it runs, so whatever ends the process leaves it
 //   --fuzz-progress=<n>       the engine's progress line every n inputs
-//   --fuzz-corpus=<file>      the corpus at the end written to <file> (fuzzer::write_corpus)
+//   --fuzz-corpus=<file>      the corpus at the end written to <file> (fuzzer::write_corpus), and the slowest input
+//                             to <file>.slowest, a corpus of one for --fuzz-replay (AQ177)
 //   --fuzz-merge=<file>,...   no run: those corpora merged through the target, the kept entries and the counters they
 //                             reach printed, and the kept written to --fuzz-corpus when it is given
 //   --fuzz-replay=<file>      no run: each entry of the corpus <file> run once, in order, under the case's hang bound
@@ -97,6 +138,8 @@ size_t mutate_block(void *user_data, pyco_script::test::random_t *random, uint8_
 //   --fuzz-verify-cost        no run: the verifier's processor time on blocks of the target's maximum size shaped to
 //                             load it most, printed, never asserted, and not the hang bound's source
 //                             (blocks_fuzzed_by_coverage)
+//   --fuzz-block-cost         no run: the target's processor time on blocks that run to their budget, of sizes up to
+//                             its maximum, printed, never asserted (blocks_fuzzed_by_coverage, AQ178)
 //   --fuzz-source-cost        no run: the target's processor time on main.pyco texts of its maximum size built to each
 //                             of the compiler's limits, printed, never asserted, and not the hang bound's source
 //                             (sources_fuzzed_by_coverage)

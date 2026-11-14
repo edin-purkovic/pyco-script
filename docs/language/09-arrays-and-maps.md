@@ -64,8 +64,11 @@ main :: function() int {
 - **`items[i] = value`** replaces an element. If the array shares its storage with a copy, it is first given storage
   of its own, so the copy does not change.
 - **`items[first ..< last]`** and **`items[first ..= last]`** are a new `[]T` of those elements. A slice shares
-  storage with its array until either changes, so making one costs O(1). A range outside the array traps with
-  `index_out_of_bounds`.
+  storage with its array until either changes, so making one costs O(1). The bounds are a range's
+  ([04](04-statements.md)): of one integer type, any of them, an untyped constant taking the other's and two untyped
+  ones `int`; bounds of two types are an error (E0301), and one that is no integer is too (E0409). Each bound is
+  compared in full in its own type, so `items[0 ..= -1]` is empty and a `uint64` past the array traps. A range outside
+  the array traps with `index_out_of_bounds`.
 - **`scores[key]`** reads a map's value as a `?V`: `none` when the key is missing, never a trap. **`scores[key] =
   value`** inserts the key, or replaces its value. Because the read is an optional, a compound assignment to a map
   element (`scores["ana"] += 1`) is an error (E0905) whose fix writes `scores["ana"] = (scores["ana"] ?? 0) + 1`.
@@ -85,6 +88,32 @@ main :: function() int {
     numbers := [1, 2, 3]
     position := 3
     return numbers[position]   # expect trap index_out_of_bounds
+}
+```
+
+```pyco
+main :: function() ([]int, []int, int) {
+    numbers := [10, 20, 30, 40]
+    first := uint8(1)
+    last := int64(-1)
+    return numbers[first ..< 3], numbers[0 ..= last], numbers[int16(2) ..= 3].length()
+}
+# expect: [20, 30], []int{}, 2
+```
+
+```pyco
+main :: function() []int {
+    numbers := [10, 20, 30]
+    last := uint64(18446744073709551615)
+    return numbers[uint64(0) ..= last]   # expect trap index_out_of_bounds
+}
+```
+
+```pyco
+main :: function() []int {
+    numbers := [10, 20, 30]
+    first := int8(0)
+    return numbers[first ..< uint8(2)]   # expect error E0301 at "first ..< uint8(2)"
 }
 ```
 
@@ -279,9 +308,13 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
   however the loop ends: at its end, by `break`, by `continue` or by `return`. (The old engine's scripting language lost
   the write in `for &mutable x in a { x = 99; break }`; the first example below is that loop.)
 - **Steps.** `for value in first ..< last by step` and `..= last by step` count by `step`, any nonzero integer of the
-  bounds' type. A negative step counts down, from `first` toward `last`: `5 ..= 1 by -2` is 5, 3, 1. A step that is a
-  constant zero is an error (E0908); one that is zero when the loop starts **traps with `invalid_step`**. The loop never
-  computes a value past its end, so it never overflows. Without `by`, the step is 1.
+  bounds' type. The bounds alone give the range its type, by 04's rule, and the step then takes it, a constant adapting
+  to it: a step gives the bounds no type, so `0 ..< 10 by stride` with `stride` an `int8` is an error (E0301), since the
+  bounds are `int`. A negative step counts down, from `first` toward `last`: `5 ..= 1 by -2` is 5, 3, 1. A step that is
+  a constant zero is an error (E0908); one that is zero when the loop starts **traps with `invalid_step`**. The loop
+  never computes a value past its end, so it never overflows. Without `by`, the step is 1. **An unsigned range does not
+  count down:** the step is of the bounds' type, so a negative one on unsigned bounds is an error (E0304) whose note
+  says to count a signed range down.
 - To iterate an array backwards, iterate `items.reversed()` or count down over its indices.
 
 ```pyco

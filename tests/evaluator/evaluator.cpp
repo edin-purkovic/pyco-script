@@ -108,6 +108,7 @@ namespace pyco_script
             core::array_t<uint8_t> memory;
             core::array_t<uint8_t> written;
             core::array_t<uint64_t> result_references;
+            core::array_t<uint8_t> expanded; // a struct constant's record whole, its node expanded (06 R36)
             core::array_t<uint8_t> areas;
             core::array_t<_area_t> area_list;
             core::array_t<_field_t> fields;
@@ -891,6 +892,36 @@ namespace pyco_script
             return array == nullptr ? 0 : array->length;
         }
 
+        // Whether a slice's bound register holds an integer (R24: any integer type; its signedness is the row's flag's,
+        // which no set of bits can tell).
+        static bool _slice_bound_held(uint8_t shadow)
+        {
+            return _is_set(shadow) && bytecode::set_in_class(bytecode::type_class_t::integer, _set_of(shadow));
+        }
+
+        // Whether a slice's bounds of `length` are in range (05's R20, 06's R24): each register whole as its row's
+        // unsigned flag says, exact, so 0 <= first <= end <= length, the end one past `last` for `..=`; then its start
+        // and end.
+        static bool _slice_within(const uint64_t *registers, const bytecode::instruction_t &instruction, uint32_t length, uint32_t *start, uint32_t *end)
+        {
+            uint64_t first_bits = registers[bytecode::slice_first(instruction)];
+            uint64_t last_bits = registers[bytecode::slice_last(instruction)];
+            bool is_unsigned = bytecode::slice_unsigned(instruction);
+            core::exact_integer_t first = is_unsigned ? core::exact_from_unsigned(first_bits) : core::exact_from_signed(static_cast<int64_t>(first_bits));
+            core::exact_integer_t past = is_unsigned ? core::exact_from_unsigned(last_bits) : core::exact_from_signed(static_cast<int64_t>(last_bits));
+            if (bytecode::slice_inclusive(instruction))
+            {
+                PYCO_SCRIPT_UNUSED(core::add(past, core::exact_from_signed(1), &past));
+            }
+            if (core::compare(first, core::exact_from_signed(0)) < 0 || core::compare(first, past) > 0 || core::compare(past, core::exact_from_unsigned(length)) > 0)
+            {
+                return false;
+            }
+            *start = static_cast<uint32_t>(first.magnitude.low);
+            *end = static_cast<uint32_t>(past.magnitude.low);
+            return true;
+        }
+
         static uint64_t _stride_of(const _machine_t *machine, uint32_t element)
         {
             return element < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(element)).size : machine->layouts.data[element - bytecode::RECORD_BASE].size;
@@ -1438,6 +1469,76 @@ namespace pyco_script
             return _leaves_from(machine, record, bytes, leaves, text, elements);
         }
 
+        // A struct constant's record whole in `machine->expanded` (plans/005-data 06 R36), written by its own walk: a
+        // node's own bytes around its references in offset order, each reference's node expanded in place and each zero
+        // run zeroed, on a stack of its own. Each assumption the block's form makes is checked as it is read, so a
+        // block the verifier let through wrongly is a gap, not a read outside it: the references inside the section and
+        // in order inside their record, a node earlier and of the reference's record, a node's own bytes its record's
+        // less its references'. False when refused; `*held` false at a broken assumption.
+        static bool _expand_constant(_machine_t *machine, uint32_t index, uint64_t size, bool *held)
+        {
+            const bytecode::program_t *program = machine->program;
+            *held = true;
+            if (size > UINT32_MAX || !core::resize(&machine->expanded, static_cast<uint32_t>(size)))
+            {
+                return false;
+            }
+            struct open_t
+            {
+                uint32_t constant;
+                uint64_t to;
+                uint32_t reference;
+                uint64_t own;
+                uint64_t at;
+            };
+            core::array_t<open_t> open = {.allocator = machine->expanded.allocator};
+            bool kept = core::push(&open, open_t{.constant = index, .to = 0, .reference = 0, .own = 0, .at = 0});
+            while (kept && *held && open.count > 0)
+            {
+                open_t top = open.data[open.count - 1];
+                bytecode::memory_constant_t node = bytecode::memory_constant(program, top.constant);
+                uint64_t whole = _record_size(machine, node.record);
+                uint64_t referenced = 0;
+                for (uint32_t at = 0; at + 2 < node.references.count; at += 3)
+                {
+                    referenced += node.references.data[at + 1] == bytecode::MEMORY_CONSTANT_ZERO ? node.references.data[at + 2] : (node.references.data[at + 2] < bytecode::record_count(program) ? _record_size(machine, node.references.data[at + 2]) : 0);
+                }
+                *held = _inside(machine, node.bytes.data, node.bytes.count) && _inside(machine, node.references.data, sizeof(uint32_t) * node.references.count) && node.bytes.count + referenced == whole && top.to + whole <= size;
+                if (!*held)
+                {
+                    break;
+                }
+                if (3 * top.reference >= node.references.count)
+                {
+                    memcpy(machine->expanded.data + top.to + top.at, node.bytes.data + top.own, static_cast<size_t>(whole - top.at));
+                    open.count--;
+                    continue;
+                }
+                const uint32_t *reference = node.references.data + 3 * top.reference;
+                bool zero = reference[1] == bytecode::MEMORY_CONSTANT_ZERO;
+                bool named = zero || (reference[1] < top.constant && reference[2] < bytecode::record_count(program) && bytecode::memory_constant(program, reference[1]).record == reference[2]);
+                uint64_t bytes = zero ? reference[2] : (named ? _record_size(machine, reference[2]) : 0);
+                *held = named && reference[0] >= top.at && reference[0] + bytes <= whole;
+                if (!*held)
+                {
+                    break;
+                }
+                uint64_t gap = reference[0] - top.at;
+                memcpy(machine->expanded.data + top.to + top.at, node.bytes.data + top.own, static_cast<size_t>(gap));
+                open.data[open.count - 1].own += gap;
+                open.data[open.count - 1].at = reference[0] + bytes;
+                open.data[open.count - 1].reference++;
+                if (zero)
+                {
+                    memset(machine->expanded.data + top.to + reference[0], 0, static_cast<size_t>(bytes));
+                    continue;
+                }
+                kept = core::push(&open, open_t{.constant = reference[1], .to = top.to + reference[0], .reference = 0, .own = 0, .at = 0});
+            }
+            core::destroy(&open);
+            return kept;
+        }
+
         static bool _constant_canonical(_machine_t *machine, uint32_t record, const uint8_t *bytes, bool *canonical)
         {
             *canonical = true;
@@ -1820,7 +1921,9 @@ namespace pyco_script
             }
             for (uint32_t which = 0; which < value_count; which++)
             {
-                if (!_assumed(machine, assumption_t::types, _is_set(shadows[values[which]]) && bytecode::set_within(_set_of(shadows[values[which]]), value_types[which])))
+                // A slice's bounds are of one integer type, any, signed or not as its row says (plans/005-data 06 R24).
+                bool typed = format == format_t::array_slice ? _slice_bound_held(shadows[values[which]]) : _is_set(shadows[values[which]]) && bytecode::set_within(_set_of(shadows[values[which]]), value_types[which]);
+                if (!_assumed(machine, assumption_t::types, typed))
                 {
                     return true;
                 }
@@ -1978,13 +2081,9 @@ namespace pyco_script
                 {
                     return true;
                 }
-                int64_t whole = _length_of(source);
-                int64_t first = static_cast<int32_t>(registers[bytecode::slice_first(instruction)]);
-                int64_t last = static_cast<int32_t>(registers[bytecode::slice_last(instruction)]);
-                bool inclusive = bytecode::slice_inclusive(instruction);
-                bool inside = first >= 0 && (inclusive ? last >= -1 && last < whole : last >= 0 && last <= whole);
-                int64_t end = inclusive ? last + 1 : last;
-                if (!inside || end < first)
+                uint32_t first = 0;
+                uint32_t end = 0;
+                if (!_slice_within(registers, instruction, _length_of(source), &first, &end))
                 {
                     _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
                     return true;
@@ -2136,7 +2235,9 @@ namespace pyco_script
             }
             for (uint32_t index = 0; index < value_count; index++)
             {
-                if (!_assumed(machine, assumption_t::types, _is_set(shadows[values[index]]) && bytecode::set_within(_set_of(shadows[values[index]]), bytecode::type_t::int32)))
+                // `byte(i)`'s offset an int32; a slice's offsets of one integer type, any (plans/005-data 06 R24).
+                bool typed = format == format_t::string_slice ? _slice_bound_held(shadows[values[index]]) : _is_set(shadows[values[index]]) && bytecode::set_within(_set_of(shadows[values[index]]), bytecode::type_t::int32);
+                if (!_assumed(machine, assumption_t::types, typed))
                 {
                     return true;
                 }
@@ -2252,12 +2353,9 @@ namespace pyco_script
             {
                 // In range when 0 <= first <= end <= length, the end one past `last` for `..=`, each a character's
                 // boundary (R20).
-                int64_t first = static_cast<int32_t>(registers[bytecode::slice_first(instruction)]);
-                int64_t last = static_cast<int32_t>(registers[bytecode::slice_last(instruction)]);
-                int64_t length = _length_of(texts[1]);
-                bool inclusive = bytecode::slice_inclusive(instruction);
-                int64_t end = inclusive ? last + 1 : last;
-                if (first < 0 || end < first || end > length)
+                uint32_t first = 0;
+                uint32_t end = 0;
+                if (!_slice_within(registers, instruction, _length_of(texts[1]), &first, &end))
                 {
                     _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
                     return true;
@@ -2896,6 +2994,7 @@ namespace pyco_script
                                   .memory = {.allocator = allocator},
                                   .written = {.allocator = allocator},
                                   .result_references = {.allocator = allocator},
+                                  .expanded = {.allocator = allocator},
                                   .areas = {.allocator = allocator},
                                   .area_list = {.allocator = allocator},
                                   .fields = {.allocator = allocator},
@@ -3411,12 +3510,22 @@ namespace pyco_script
                         }
                         bytecode::memory_constant_t constant = bytecode::memory_constant(program, instruction.word);
                         bool canonical = false;
-                        if (!_assumed(&machine, assumption_t::structure, _inside(&machine, constant.bytes.data, constant.bytes.count)) ||
-                            !_assumed(&machine, assumption_t::memory, constant.record == target.record && constant.bytes.count == size))
+                        if (!_assumed(&machine, assumption_t::memory, constant.record == target.record))
                         {
                             break;
                         }
-                        if (!_constant_canonical(&machine, constant.record, constant.bytes.data, &canonical))
+                        // Its node expanded to its record whole (06 R36), then held canonical and copied as one.
+                        bool expanded = false;
+                        if (!_expand_constant(&machine, instruction.word, size, &expanded))
+                        {
+                            ran = ran_t::refused;
+                            break;
+                        }
+                        if (!_assumed(&machine, assumption_t::structure, expanded))
+                        {
+                            break;
+                        }
+                        if (!_constant_canonical(&machine, constant.record, machine.expanded.data, &canonical))
                         {
                             ran = ran_t::refused;
                             break;
@@ -3434,7 +3543,7 @@ namespace pyco_script
                         {
                             break;
                         }
-                        memcpy(target.bytes, constant.bytes.data, static_cast<size_t>(size));
+                        memcpy(target.bytes, machine.expanded.data, static_cast<size_t>(size));
                         PYCO_SCRIPT_UNUSED(_count(&machine, target.record, target.bytes, _counting_t::translate));
                         *target.written = 1;
                         break;
@@ -3703,6 +3812,7 @@ namespace pyco_script
             core::destroy(&machine.memory);
             core::destroy(&machine.written);
             core::destroy(&machine.result_references);
+            core::destroy(&machine.expanded);
             core::destroy(&machine.areas);
             core::destroy(&machine.area_list);
             core::destroy(&machine.fields);

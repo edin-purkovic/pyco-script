@@ -127,7 +127,7 @@ namespace pyco_script
                                                        "counted constants", "array locals", "array literals", "array pushes", "array stores",
                                                        "array reads", "array pops", "array slices", "array loops", "array comparisons", "splits",
                                                        "holder locals", "holder literals", "field array methods", "field array stores",
-                                                       "arrays into optionals"};
+                                                       "arrays into optionals", "typed slice bounds", "range steps", "wide structs", "wide enums", "wide optionals", "wide arrays"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -238,6 +238,23 @@ namespace pyco_script
             bool is_float;
         };
 
+        // The wide family's names (005/06 R36, `_write_wide`): its part, value and whole structs, the enum with a case
+        // past the inline bytes, its plain holder and the function giving that holder's default from a frame of its
+        // own, the struct of optionals, the struct holding an array, and the `::` array.
+        enum _wide_name_t : uint32_t
+        {
+            _WIDE_PART,
+            _WIDE_VALUE,
+            _WIDE_WHOLE,
+            _WIDE_ENUM,
+            _WIDE_HOLDER,
+            _WIDE_FRESH,
+            _WIDE_OPTIONALS,
+            _WIDE_KEEPER,
+            _WIDE_ARRAY,
+            _WIDE_NAMES,
+        };
+
         struct _state_t
         {
             test::random_t *random;
@@ -277,6 +294,8 @@ namespace pyco_script
             type_t payload_structure; // the last root struct an enum's payload holds, or TYPE_NONE (AQ112)
             uint32_t holder_number;   // the root's holder, with FEATURE_ARRAYS, or 0
             uint32_t holder_fields[3]; // its fields' numbers: its `[]int`, its `[][]int`, and its `?[]int` or 0
+            uint32_t wide[_WIDE_NAMES]; // the root's wide family (005/06 R36), with FEATURE_STRUCTS, each name's number or 0
+            uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
             bool kept;                // false once an allocator refused
         };
 
@@ -298,7 +317,7 @@ namespace pyco_script
         // A twin is bounded by its depth, and its two copies' lengths differ, so their draws must not hang on either.
         static bool _spent(const _state_t *state)
         {
-            return state->twin == _twin_mode_t::none && state->written + state->out.bytes.count >= state->options.byte_budget;
+            return state->twin == _twin_mode_t::none && state->written + state->out.bytes.count - state->unbudgeted >= state->options.byte_budget;
         }
 
         static void _write(_state_t *state, const char *text)
@@ -706,16 +725,25 @@ namespace pyco_script
             }
         }
 
-        // A field path of `type` (any scalar for TYPE_NONE) from a struct variable in scope, assignable when asked,
-        // picked at random among every such path; false when there is none.
-        static bool _pick_path(_state_t *state, type_t type, bool assignable, _path_t *path)
+        // How many field paths of `type` (any scalar for TYPE_NONE) the struct variables in scope hold, assignable ones
+        // alone when asked. Draws nothing.
+        static uint32_t _path_count(const _state_t *state, type_t type, bool assignable)
         {
+            _path_t path = {};
             uint32_t count = 0;
             for (uint32_t index = 0; index < state->scope.count; index++)
             {
                 const _variable_t &variable = state->scope.data[index];
-                count += _is_structure(variable.type) && (!assignable || variable.assignable) ? _paths_of(state, variable, type, UINT32_MAX, path) : 0;
+                count += _is_structure(variable.type) && (!assignable || variable.assignable) ? _paths_of(state, variable, type, UINT32_MAX, &path) : 0;
             }
+            return count;
+        }
+
+        // A field path of `type` (any scalar for TYPE_NONE) from a struct variable in scope, assignable when asked,
+        // picked at random among every such path; false when there is none.
+        static bool _pick_path(_state_t *state, type_t type, bool assignable, _path_t *path)
+        {
+            uint32_t count = _path_count(state, type, assignable);
             if (count == 0)
             {
                 return false;
@@ -2098,7 +2126,7 @@ namespace pyco_script
                 varying = true;
                 _count(state, construct_t::counted_constant);
             }
-            else if (pick == 6 && state->try_number != 0 && state->module == 0 && ir::same(type, state->try_type))
+            else if ((pick == 6 || (pick == 7 && !ir::same(type, ir::TYPE_BOOL))) && state->try_number != 0 && state->module == 0 && ir::same(type, state->try_type))
             {
                 _write(state, "(");
                 _write_name(state, "f_", state->try_number);
@@ -2383,6 +2411,23 @@ namespace pyco_script
                 _write(state, ")");
                 _count(state, construct_t::string_join);
             }
+            else if (pick == 3 && _below(state, 2) == 0)
+            {
+                // `v[int(0) ..= int(n) - int(n) - int(1)]` of its length, empty by R24, its -1 made at run time, since
+                // a constant bound is folded before the VM's compare: a signed bound read as unsigned traps there
+                // (005/06-2a, DB8).
+                _write_name(state, "v_", variable.number);
+                _write(state, "[int(0) ..= ");
+                for (uint32_t part = 0; part < 2; part++)
+                {
+                    _write(state, "int(");
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".length()) - ");
+                }
+                _write(state, "int(1)]");
+                _count(state, construct_t::string_slice);
+                _count(state, construct_t::typed_slice_bounds);
+            }
             else
             {
                 // `v[0 ..< v.length()]`, or `v[0 ..< 0]`, at offsets every string has.
@@ -2575,7 +2620,10 @@ namespace pyco_script
         {
             _variable_t variable = {};
             bool held = _pick_variable(state, _STRING, true, &variable);
-            uint32_t pick = held ? _below(state, 4) : 0;
+            // With a local held: a walk 3 times in 6, so string loops are met (005/06-2a: at 1 in 4, seeds 103 and
+            // 108 wrote 7 in 400 programs), the others 1 each.
+            uint32_t pick = held ? _below(state, 6) : 0;
+            pick = pick > 3 ? 3 : pick;
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (pick == 3 && (deep || !_has(state, FEATURE_LOOPS) || state->in_defer))
             {
@@ -2745,7 +2793,91 @@ namespace pyco_script
             if (pick == 4 && held)
             {
                 _write_name(state, "v_", variable.number);
-                if (_below(state, 2) == 0)
+                if (_below(state, 3) != 0)
+                {
+                    // R24: bounds of a drawn integer type, compared in full in it: empty; the whole; `..=`'s all-ones
+                    // last, empty in a signed type and past the end in an unsigned one; in a 64-bit type, a last past
+                    // 2^32, past the end however it might be cut; and a first at the length, empty. The two past the
+                    // end are traps, planted whenever they are drawn where traps are planted, so the unsigned compare
+                    // and the full 64 bits are met (005/06-2a: drawn by the trap's chance as well, the generator's
+                    // column caught neither DB3 nor DB4). The empty ones, a signed -1 and a first at the length, are
+                    // seen with no trap: a signed bound read as unsigned would trap there. Drawn two times in three
+                    // of a held array's slices (005/06-2a: at one in two, the column's 500 programs drew 11).
+                    type_t bound = _integer_type(state);
+                    const char *name = _type_name(state, bound);
+                    uint32_t form = _below(state, 5);
+                    bool traps = _has(state, FEATURE_TRAPS);
+                    bool sixty_four = ir::bit_width(bound) == 64;
+                    // A signed type's 64-bit form, which needs 64 bits, is its -1 instead, so the generator's column
+                    // meets the empty slice a signed bound read as unsigned would trap on (005/06-2a, DB8: at one form
+                    // in five, 500 programs drew about one).
+                    form = form == 3 && !sixty_four && ir::is_signed(bound) ? 2 : form;
+                    _write(state, "[");
+                    _write(state, name);
+                    if (form == 4)
+                    {
+                        _write(state, "(");
+                        _write_name(state, "v_", variable.number);
+                        _write(state, ".length()) ..< ");
+                        _write(state, name);
+                        _write(state, "(");
+                        _write_name(state, "v_", variable.number);
+                        _write(state, ".length())]");
+                        _count(state, construct_t::typed_slice_bounds);
+                        _count(state, construct_t::array_slice);
+                        return true;
+                    }
+                    _write(state, "(0) ");
+                    if (form == 0)
+                    {
+                        _write(state, "..< ");
+                        _write(state, name);
+                        _write(state, "(0)]");
+                    }
+                    else if (form == 2 && ir::is_signed(bound))
+                    {
+                        // -1 made at run time, `T(n) - T(n) - T(1)` of the array's length, since a constant bound is
+                        // folded before the VM's compare (005/06-2a: as `T(-1)`, the column missed DB8).
+                        _write(state, "..= ");
+                        for (uint32_t part = 0; part < 2; part++)
+                        {
+                            _write(state, name);
+                            _write(state, "(");
+                            _write_name(state, "v_", variable.number);
+                            _write(state, ".length()) - ");
+                        }
+                        _write(state, name);
+                        _write(state, "(1)]");
+                    }
+                    else if (form == 2 && traps)
+                    {
+                        static const char *const ALL_ONES[] = {"255", "65535", "4294967295", "18446744073709551615"};
+                        uint32_t width = ir::bit_width(bound);
+                        _write(state, "..= ");
+                        _write(state, name);
+                        _write(state, "(");
+                        _write(state, ALL_ONES[width == 8 ? 0 : width == 16 ? 1 : width == 32 ? 2 : 3]);
+                        _write(state, ")]");
+                        state->program->planted[static_cast<uint32_t>(trap_t::index_out_of_bounds)]++;
+                    }
+                    else if (form == 3 && sixty_four && traps)
+                    {
+                        _write(state, "..< ");
+                        _write(state, name);
+                        _write(state, "(4294967296)]");
+                        state->program->planted[static_cast<uint32_t>(trap_t::index_out_of_bounds)]++;
+                    }
+                    else
+                    {
+                        _write(state, "..< ");
+                        _write(state, name);
+                        _write(state, "(");
+                        _write_name(state, "v_", variable.number);
+                        _write(state, ".length())]");
+                    }
+                    _count(state, construct_t::typed_slice_bounds);
+                }
+                else if (_below(state, 2) == 0)
                 {
                     _write(state, "[0 ..< 0]");
                 }
@@ -2800,6 +2932,117 @@ namespace pyco_script
                 _write(state, field == 0 && _below(state, 3) == 0 ? " = [7, 8]" : "");
             }
             _write(state, " }\n\n");
+        }
+
+        // A literal's digits, from 1 to 99: a wide struct's leaves are not zero, so its node holds them.
+        static void _write_leaf_value(_state_t *state)
+        {
+            _write_unsigned(state, 1 + _below(state, 99));
+        }
+
+        // The wide family (005/06 R36), with FEATURE_STRUCTS, so the generator's programs run R36's nodes: `w_P` 16
+        // ints of drawn defaults (64 bytes), `w_V` 16 of `w_P` and two ints (1,032 bytes, just past
+        // CONSTANT_INLINE_BYTES, so `w_E`'s union past its small case, 1,028 bytes, is a zero run), `w_W` two `w_V`s
+        // and an int, one value its two fields name (a node of two references); with FEATURE_ENUMS `w_E` with a case of
+        // `w_V` beside a small one, `w_H` its plain holder, and `w_F` giving `w_H{}` from a frame of its own; with
+        // FEATURE_OPTIONALS `w_O` of a full and an empty `?w_W`; with FEATURE_ARRAYS `w_K` holding a `[]w_W` by default
+        // and `W_A` a `::` array of two. Kept out of the structs the other productions walk, so only `_wide_statement`
+        // writes them.
+        static void _write_wide(_state_t *state)
+        {
+            for (uint32_t name = 0; name < _WIDE_NAMES; name++)
+            {
+                state->wide[name] = 0;
+            }
+            if (!_has(state, FEATURE_STRUCTS))
+            {
+                return;
+            }
+            uint32_t *wide = state->wide;
+            uint64_t before = state->out.bytes.count;
+            wide[_WIDE_PART] = _name(state);
+            wide[_WIDE_VALUE] = _name(state);
+            wide[_WIDE_WHOLE] = _name(state);
+            _write_name(state, "w_", wide[_WIDE_PART]);
+            _write(state, " :: struct {");
+            for (uint32_t field = 0; field < 16; field++)
+            {
+                _write(state, field == 0 ? " x" : ", x");
+                _write_unsigned(state, field);
+                _write(state, " int = ");
+                _write_leaf_value(state);
+            }
+            _write(state, " }\n\n");
+            _write_name(state, "w_", wide[_WIDE_VALUE]);
+            _write(state, " :: struct {");
+            for (uint32_t field = 0; field < 16; field++)
+            {
+                _write(state, field == 0 ? " y" : ", y");
+                _write_unsigned(state, field);
+                _write_name(state, " w_", wide[_WIDE_PART]);
+            }
+            _write(state, ", t int = ");
+            _write_leaf_value(state);
+            _write(state, ", u int = ");
+            _write_leaf_value(state);
+            _write(state, " }\n\n");
+            _write_name(state, "w_", wide[_WIDE_WHOLE]);
+            _write_name(state, " :: struct { a w_", wide[_WIDE_VALUE]);
+            _write_name(state, ", b w_", wide[_WIDE_VALUE]);
+            _write(state, ", n int = ");
+            _write_leaf_value(state);
+            _write(state, " }\n\n");
+            if (_has(state, FEATURE_ENUMS))
+            {
+                wide[_WIDE_ENUM] = _name(state);
+                wide[_WIDE_HOLDER] = _name(state);
+                wide[_WIDE_FRESH] = _name(state);
+                _write_name(state, "w_", wide[_WIDE_ENUM]);
+                _write_name(state, " :: enum { small(v int), big(inside w_", wide[_WIDE_VALUE]);
+                _write(state, ") }\n\n");
+                _write_name(state, "w_", wide[_WIDE_HOLDER]);
+                _write_name(state, " :: struct { s w_", wide[_WIDE_ENUM]);
+                _write_name(state, " = w_", wide[_WIDE_ENUM]);
+                _write(state, ".small(");
+                _write_leaf_value(state);
+                _write(state, "), n int = ");
+                _write_leaf_value(state);
+                _write(state, " }\n\n");
+                _write_name(state, "w_", wide[_WIDE_FRESH]);
+                _write_name(state, " :: function() w_", wide[_WIDE_HOLDER]);
+                _write_name(state, " {\n    return w_", wide[_WIDE_HOLDER]);
+                _write(state, "{}\n}\n\n");
+            }
+            if (_has(state, FEATURE_OPTIONALS))
+            {
+                wide[_WIDE_OPTIONALS] = _name(state);
+                _write_name(state, "w_", wide[_WIDE_OPTIONALS]);
+                _write_name(state, " :: struct { full ?w_", wide[_WIDE_WHOLE]);
+                _write_name(state, " = w_", wide[_WIDE_WHOLE]);
+                _write_name(state, "{}, empty ?w_", wide[_WIDE_WHOLE]);
+                _write(state, ", n int = ");
+                _write_leaf_value(state);
+                _write(state, " }\n\n");
+            }
+            if (_has(state, FEATURE_ARRAYS))
+            {
+                wide[_WIDE_KEEPER] = _name(state);
+                wide[_WIDE_ARRAY] = _name(state);
+                _write_name(state, "w_", wide[_WIDE_KEEPER]);
+                _write_name(state, " :: struct { items []w_", wide[_WIDE_WHOLE]);
+                _write_name(state, " = [w_", wide[_WIDE_WHOLE]);
+                _write_name(state, "{}, w_", wide[_WIDE_WHOLE]);
+                _write(state, "{}], n int = ");
+                _write_leaf_value(state);
+                _write(state, " }\n\n");
+                _write_name(state, "W_", wide[_WIDE_ARRAY]);
+                _write_name(state, " :: [w_", wide[_WIDE_WHOLE]);
+                _write_name(state, "{}, w_", wide[_WIDE_WHOLE]);
+                _write(state, "{}]\n\n");
+            }
+            // Its text is not the budget's (`_spent`), so a program that holds it draws as many of the other
+            // productions as one without it (005/06-2a: counted, try calls' least count fell from 12 to 5).
+            state->unbudgeted += state->out.bytes.count - before;
         }
 
         // `v_N.a_F` for the holder local `variable` and its field `field`.
@@ -2870,9 +3113,10 @@ namespace pyco_script
         {
             _variable_t variable = {};
             bool held = _pick_variable(state, _HOLDER, true, &variable);
-            // With a local held: a store 2 times in 7, as rare as it is, the others 1 each.
-            uint32_t pick = held ? _below(state, 7) : 0;
-            pick = pick == 6 ? 3 : pick;
+            // With a local held: a store 5 times in 10, as rare as it is (005/06-2a: at 2 in 7, seeds 105 and 117
+            // wrote 2 in 400 programs), the others 1 each.
+            uint32_t pick = held ? _below(state, 10) : 0;
+            pick = pick > 5 ? 3 : pick;
             if (pick == 5 && state->holder_fields[2] == 0)
             {
                 pick = 1;
@@ -3092,14 +3336,14 @@ namespace pyco_script
 
         // An array's statement: a local declared, or an empty one popped where traps are planted; a push; a pop guarded
         // by the length; an element stored, guarded by the length or planted past it; the local assigned; or, not too
-        // deep, a by-value walk of
-        // it, with positions at a rate, the body a loop's, which may push onto the array it walks; or, one time in four
-        // where the holder is, and one in two while a holder local is held, the holder's statement.
+        // deep, a by-value walk of it, with positions at a rate, the body a loop's, which may push onto the array it
+        // walks; or, one time in three where the holder is, and three in four while a holder local is held, the
+        // holder's statement (005/06-2a: at one in four and one in two, field array stores were too rare).
         static void _array_statement(_state_t *state, uint32_t depth)
         {
             _variable_t holder = {};
             bool holding = _holder_here(state) && _pick_variable(state, _HOLDER, true, &holder);
-            if (_holder_here(state) && _below(state, holding ? 2 : 4) == 0)
+            if (_holder_here(state) && (holding ? _below(state, 4) != 0 : _below(state, 3) == 0))
             {
                 _holder_statement(state);
                 return;
@@ -3414,12 +3658,12 @@ namespace pyco_script
             PYCO_SCRIPT_UNUSED(depth);
         }
 
-        // A struct's assignment (R13): the whole of an assignable struct variable, or one of its scalar fields, a
-        // float field one time in two a NaN made from the field itself, a run's value, so no constant folds it. False
-        // when there is no such variable.
+        // A struct's assignment (R13): the whole of an assignable struct variable one time in six, or one of its
+        // scalar fields, a float field seven times in eight a NaN made from the field itself, a run's value, so no
+        // constant folds it. False when there is no such variable.
         static bool _structure_assignment(_state_t *state)
         {
-            if (_below(state, 3) == 0)
+            if (_below(state, 6) == 0)
             {
                 type_t type = _structure_type(state);
                 _variable_t target = {};
@@ -3432,16 +3676,17 @@ namespace pyco_script
                 _structure_expression(state, type, state->options.expression_depth);
                 return true;
             }
-            // A float field first one time in three, where floats are drawn, so NaN fields are met.
+            // A float field first seven times in eight, where floats are drawn, so NaN fields are met (005/06-2a: at
+            // one in two, seed 113 wrote 1 in 400 programs).
             _path_t path = {};
-            type_t wanted = _has(state, FEATURE_FLOATS) && _below(state, 3) == 0 ? (_below(state, 2) == 0 ? ir::TYPE_FLOAT32 : ir::TYPE_FLOAT64) : ir::TYPE_NONE;
+            type_t wanted = _has(state, FEATURE_FLOATS) && _below(state, 8) != 0 ? (_below(state, 2) == 0 ? ir::TYPE_FLOAT32 : ir::TYPE_FLOAT64) : ir::TYPE_NONE;
             if (!_pick_path(state, wanted, true, &path) && (ir::same(wanted, ir::TYPE_NONE) || !_pick_path(state, ir::TYPE_NONE, true, &path)))
             {
                 return false;
             }
             _write_path(state, path);
             _write(state, " = ");
-            if (ir::is_float(path.type) && _below(state, 2) == 0)
+            if (ir::is_float(path.type) && _below(state, 8) != 0)
             {
                 // (x - x) / (x - x): 0/0 for a finite x, an infinity's difference for an infinite one: NaN either way.
                 const char *const between[] = {"((", " - ", ") / (", " - ", "))"};
@@ -3461,7 +3706,8 @@ namespace pyco_script
 
         static void _assignment(_state_t *state)
         {
-            if (_structures_here(state) && _below(state, 3) == 0 && _structure_assignment(state))
+            // A struct's two times in three where structs are (005/06-2a: at one in three, NaN fields were too rare).
+            if (_structures_here(state) && _below(state, 3) != 0 && _structure_assignment(state))
             {
                 return;
             }
@@ -3532,30 +3778,52 @@ namespace pyco_script
             _count(state, construct_t::multiple_assignment);
         }
 
+        // Whether a call statement may name `function` here: an earlier function, visible, not recursive.
+        static bool _callable(const _state_t *state, const _function_t &function)
+        {
+            bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
+            bool visible = function.module == state->module || (state->module == 0 && function.exported);
+            return earlier && visible && !function.recursive;
+        }
+
+        // Whether one of `function`'s `&mutable` arguments, its receiver aside, can be a field path in scope.
+        static bool _takes_a_path(const _state_t *state, const _function_t &function)
+        {
+            bool found = false;
+            for (uint32_t parameter = function.method ? 1 : 0; parameter < function.parameter_count && !found; parameter++)
+            {
+                found = function.modes[parameter] == _mode_t::mutable_reference && _path_count(state, function.parameters[parameter], true) > 0;
+            }
+            return found;
+        }
+
         // A call as a statement: a function of no result, `_ = f(...)`, or `v_a, v_b := f(...)`, with `&mutable`
-        // arguments, each a distinct assignable variable, declared first when there is none.
+        // arguments, each a distinct assignable variable, declared first when there is none. Where structs are, among
+        // the functions an argument of which can be a field path when there is one, so field references are met
+        // (005/06-2a: at the draw among all, seeds 116 and 124 wrote 2 in 400 programs; at one time in two, seed 4).
         static bool _call_statement(_state_t *state)
         {
             uint32_t count = 0;
+            uint32_t takers = 0;
+            bool toward = _structures_here(state);
             for (uint32_t index = 0; index < state->functions.count; index++)
             {
                 const _function_t &function = state->functions.data[index];
-                bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
-                bool visible = function.module == state->module || (state->module == 0 && function.exported);
-                count += earlier && visible && !function.recursive ? 1 : 0;
+                bool callable = _callable(state, function);
+                count += callable ? 1 : 0;
+                takers += callable && toward && _takes_a_path(state, function) ? 1 : 0;
             }
             if (count == 0)
             {
                 return false;
             }
-            uint32_t chosen = _below(state, count);
+            toward = takers > 0;
+            uint32_t chosen = _below(state, toward ? takers : count);
             const _function_t *callee = nullptr;
             for (uint32_t index = 0; index < state->functions.count && !callee; index++)
             {
                 const _function_t &function = state->functions.data[index];
-                bool earlier = state->current == UINT32_MAX || function.number < state->functions.data[state->current].number;
-                bool visible = function.module == state->module || (state->module == 0 && function.exported);
-                if (earlier && visible && !function.recursive && chosen-- == 0)
+                if (_callable(state, function) && (!toward || _takes_a_path(state, function)) && chosen-- == 0)
                 {
                     callee = &function;
                 }
@@ -3573,9 +3841,11 @@ namespace pyco_script
                 }
                 mutating = true;
                 uint32_t found = 0;
-                // A field path of the parameter's type one time in two, its root no other `&mutable` argument's
-                // (E0511), so its reference is a field's (R22).
-                if (_structures_here(state) && _below(state, 2) == 0 && _pick_path(state, callee->parameters[parameter], true, &paths[parameter]))
+                // A field path of the parameter's type whenever there is one, its root no other `&mutable` argument's
+                // (E0511), so its reference is a field's (R22). (005/06-2a: at one in two, a struct local with a field
+                // of the parameter's type being rare beside arrays, seeds 117, 123 and 125 wrote none in 400 programs;
+                // at three in four, field references' least count over seeds 13 and 101 to 130 was 6.)
+                if (_structures_here(state) && _pick_path(state, callee->parameters[parameter], true, &paths[parameter]))
                 {
                     bool taken = false;
                     for (uint32_t earlier = 0; earlier < parameter; earlier++)
@@ -3796,17 +4066,49 @@ namespace pyco_script
                 const char *name = _type_name(state, type);
                 uint32_t label = _label(state);
                 uint32_t number = _declare(state, type, false);
+                // R13: a step, half the time, a constant or a value made at run time (a literal slice's length, which
+                // no constant folds), up, or down from the bound of a signed type; a zero made at run time where traps
+                // are planted.
+                bool stepped = _below(state, 2) == 0;
+                bool down = stepped && ir::is_signed(type) && _below(state, 2) == 0;
+                uint32_t low = _below(state, 3);
                 _write(state, "for ");
                 _write_name(state, "v_", number);
                 _write(state, " in ");
                 _write(state, name);
                 _write(state, "(");
-                _write_unsigned(state, _below(state, 3));
+                _write_unsigned(state, down ? bound : low);
                 _write(state, _below(state, 2) == 0 ? ") ..< " : ") ..= ");
                 _write(state, name);
                 _write(state, "(");
-                _write_unsigned(state, bound);
+                _write_unsigned(state, down ? low : bound);
                 _write(state, ") ");
+                if (stepped)
+                {
+                    uint32_t size = 1 + _below(state, 3);
+                    uint32_t form = _below(state, 2);
+                    bool zero = _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand);
+                    _write(state, down ? "by -" : "by ");
+                    _write(state, name);
+                    _write(state, "(");
+                    if (zero)
+                    {
+                        _write(state, "(\"x\"[0 ..< 0]).length()");
+                        state->program->planted[static_cast<uint32_t>(trap_t::invalid_step)]++;
+                    }
+                    else if (form == 0)
+                    {
+                        _write_unsigned(state, size);
+                    }
+                    else
+                    {
+                        _write(state, "(\"abc\"[0 ..< ");
+                        _write_unsigned(state, size);
+                        _write(state, "]).length()");
+                    }
+                    _write(state, ") ");
+                    _count(state, construct_t::range_step);
+                }
                 _count(state, construct_t::for_loop);
                 _loop_body(state, depth, label, 0, 0);
                 state->scope.count--;
@@ -4366,6 +4668,186 @@ namespace pyco_script
             _count(state, construct_t::result_binding);
         }
 
+        // Whether the wide family may be written where the generator is: in the root's file, outside a twin.
+        static bool _wide_here(const _state_t *state)
+        {
+            return state->wide[_WIDE_WHOLE] != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // `.a.yI.xJ` or `.b.yI.xJ`: a leaf of a `w_W` drawn, through its value's node and a part's field.
+        static void _write_wide_leaf(_state_t *state)
+        {
+            _write(state, _below(state, 2) == 0 ? ".a.y" : ".b.y");
+            _write_unsigned(state, _below(state, 16));
+            _write(state, ".x");
+            _write_unsigned(state, _below(state, 16));
+        }
+
+        // `v_N := ` of a fresh local the generator's other productions don't know.
+        static uint32_t _wide_local(_state_t *state)
+        {
+            uint32_t number = _name(state);
+            _write_indent(state);
+            _write_name(state, "v_", number);
+            _write(state, " := ");
+            return number;
+        }
+
+        // A wide statement (005/06 R36): a block of its own whose locals no other production sees, its reads folded
+        // into an assignable `int` local by `^`, so a run that copies a node wrong returns another value. One of:
+        // - a `w_W` declared, copied, a leaf of the copy written, the two compared, and a leaf read;
+        // - a `w_H` given the large case, then its default, the small case over the old value's bytes, compared by
+        //   bytes with `w_F()`'s, made in a frame of its own;
+        // - a `w_O`, its full optional read through `??` and its empty one compared with `none`, then the two swapped;
+        // - a literal `[]w_W`, the `::` array twice with one copy's element written, and `w_K{}`'s array read.
+        // False when there is no `int` local to fold into.
+        static bool _wide_statement(_state_t *state)
+        {
+            _variable_t sink = {};
+            if (!_pick_variable(state, ir::TYPE_INT32, true, &sink))
+            {
+                return false;
+            }
+            const uint32_t *wide = state->wide;
+            uint64_t before = state->out.bytes.count;
+            uint32_t forms[4] = {0};
+            uint32_t count = 1;
+            forms[count] = 1;
+            count += wide[_WIDE_HOLDER] != 0 ? 1 : 0;
+            forms[count] = 2;
+            count += wide[_WIDE_OPTIONALS] != 0 ? 1 : 0;
+            forms[count] = 3;
+            count += wide[_WIDE_ARRAY] != 0 ? 1 : 0;
+            uint32_t form = forms[_below(state, count)];
+            _write(state, "{\n");
+            state->indent++;
+            if (form == 0)
+            {
+                uint32_t first = _wide_local(state);
+                _write_name(state, "w_", wide[_WIDE_WHOLE]);
+                _write(state, "{}\n");
+                uint32_t copy = _wide_local(state);
+                _write_name(state, "v_", first);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", copy);
+                _write_wide_leaf(state);
+                _write(state, " = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", sink.number);
+                _write_name(state, " = v_", sink.number);
+                _write_name(state, " ^ (if v_", copy);
+                _write_name(state, " == v_", first);
+                _write_name(state, " then v_", copy);
+                _write_wide_leaf(state);
+                _write_name(state, " else v_", copy);
+                _write_wide_leaf(state);
+                _write_name(state, " ^ v_", first);
+                _write(state, ".n)\n");
+                _count(state, construct_t::wide_struct);
+            }
+            else if (form == 1)
+            {
+                uint32_t held = _wide_local(state);
+                _write_name(state, "w_", wide[_WIDE_HOLDER]);
+                _write(state, "{}\n");
+                _write_indent(state);
+                _write_name(state, "v_", held);
+                _write_name(state, " = w_", wide[_WIDE_HOLDER]);
+                _write_name(state, " { .s = w_", wide[_WIDE_ENUM]);
+                _write_name(state, ".big(w_", wide[_WIDE_VALUE]);
+                _write(state, "{}), .n = ");
+                _write_leaf_value(state); // a constant, so it and `w_H{}` are copied through the same temporary
+                _write(state, " }\n");
+                _write_indent(state);
+                _write_name(state, "v_", held);
+                _write_name(state, " = w_", wide[_WIDE_HOLDER]);
+                _write(state, "{}\n");
+                _write_indent(state);
+                _write_name(state, "v_", sink.number);
+                _write_name(state, " = v_", sink.number);
+                _write_name(state, " ^ (if v_", held);
+                _write_name(state, " == w_", wide[_WIDE_FRESH]);
+                _write_name(state, "() then v_", held);
+                _write(state, ".n else 0)\n");
+                _count(state, construct_t::wide_enum);
+            }
+            else if (form == 2)
+            {
+                uint32_t held = _wide_local(state);
+                _write_name(state, "w_", wide[_WIDE_OPTIONALS]);
+                _write(state, "{}\n");
+                for (uint32_t turn = 0; turn < 2; turn++)
+                {
+                    const char *read = turn == 0 ? ".full" : ".empty";
+                    const char *compared = turn == 0 ? ".empty" : ".full";
+                    _write_indent(state);
+                    _write_name(state, "v_", sink.number);
+                    _write_name(state, " = v_", sink.number);
+                    _write_name(state, " ^ ((v_", held);
+                    _write(state, read);
+                    _write_name(state, " ?? w_", wide[_WIDE_WHOLE]);
+                    _write(state, "{})");
+                    _write_wide_leaf(state);
+                    _write_name(state, " ^ (if v_", held);
+                    _write(state, compared);
+                    _write(state, " == none then 1 else 2))\n");
+                    if (turn == 0)
+                    {
+                        _write_indent(state);
+                        _write_name(state, "v_", held);
+                        _write_name(state, ".empty = v_", held);
+                        _write(state, ".full\n");
+                        _write_indent(state);
+                        _write_name(state, "v_", held);
+                        _write(state, ".full = none\n");
+                    }
+                }
+                _count(state, construct_t::wide_optional);
+            }
+            else
+            {
+                uint32_t literal = _wide_local(state);
+                _write_name(state, "[w_", wide[_WIDE_WHOLE]);
+                _write_name(state, "{}, w_", wide[_WIDE_WHOLE]);
+                _write(state, "{}]\n");
+                uint32_t kept = _wide_local(state);
+                _write_name(state, "W_", wide[_WIDE_ARRAY]);
+                _write(state, "\n");
+                uint32_t written = _wide_local(state);
+                _write_name(state, "W_", wide[_WIDE_ARRAY]);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", written);
+                _write_name(state, "[0] = w_", wide[_WIDE_WHOLE]);
+                _write(state, " { .n = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, " }\n");
+                uint32_t keeper = _wide_local(state);
+                _write_name(state, "w_", wide[_WIDE_KEEPER]);
+                _write(state, "{}\n");
+                _write_indent(state);
+                _write_name(state, "v_", sink.number);
+                _write_name(state, " = v_", sink.number);
+                _write_name(state, " ^ (v_", literal);
+                _write_name(state, "[1].n ^ v_", kept);
+                _write_name(state, "[0].n ^ v_", written);
+                _write_name(state, "[0].n ^ v_", keeper);
+                _write(state, ".items[1]");
+                _write_wide_leaf(state);
+                _write_name(state, " ^ v_", written);
+                _write(state, ".length())\n");
+                _count(state, construct_t::wide_array);
+            }
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            state->unbudgeted += state->out.bytes.count - before; // outside the budget, as its declarations are
+            return true;
+        }
+
         static void _statement(_state_t *state, uint32_t depth)
         {
             _write_indent(state);
@@ -4375,7 +4857,9 @@ namespace pyco_script
             bool strings = _strings_here(state) && _below(state, 12) == 0;
             // An array's likewise (005/06-1).
             bool arrays = !strings && _arrays_here(state) && _below(state, 6) == 0;
-            uint32_t pick = strings || arrays ? 0 : _below(state, 20);
+            // A wide statement one time in twelve, where the wide family is (005/06 R36).
+            bool wide = !strings && !arrays && _wide_here(state) && _below(state, 12) == 0;
+            uint32_t pick = strings || arrays || wide ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
@@ -4385,6 +4869,13 @@ namespace pyco_script
             {
                 _array_statement(state, depth);
             }
+            else if (wide && _wide_statement(state))
+            {
+            }
+            else if (wide)
+            {
+                _declaration(state, depth);
+            }
             else if (pick < 5 || state->scope.count == 0)
             {
                 _declaration(state, depth);
@@ -4392,6 +4883,10 @@ namespace pyco_script
             else if (pick < 9)
             {
                 _assignment(state);
+            }
+            else if (pick == 9 && _structures_here(state) && _has(state, FEATURE_CALLS) && _below(state, 2) == 0 && _call_statement(state))
+            {
+                // A call one swap in two where structs are, so field references are met (005/06-2a).
             }
             else if (pick < 10)
             {
@@ -4412,7 +4907,7 @@ namespace pyco_script
             {
                 _optional_statement(state, depth);
             }
-            else if (pick < 13 && _results_here(state) && _below(state, 2) == 0)
+            else if (pick < 13 && _results_here(state))
             {
                 _result_statement(state, depth);
             }
@@ -5221,6 +5716,7 @@ namespace pyco_script
             // The structs first, so a payload may hold one.
             _write_structures(state);
             _write_holder(state);
+            _write_wide(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {

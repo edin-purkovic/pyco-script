@@ -38,9 +38,6 @@
 09-arrays-and-maps.md#operations fcd90ad4bf240b02 maps
 09-arrays-and-maps.md#iteration fcf4c95e3522ee16 element_references
 09-arrays-and-maps.md#iteration ac873932cbbbd642 element_references
-09-arrays-and-maps.md#iteration 809f9977e4aac9ba range_steps
-09-arrays-and-maps.md#iteration 1a6f473c24e2873f range_steps
-09-arrays-and-maps.md#iteration 197b2572dc4a7e37 range_steps
 09-arrays-and-maps.md#iteration 160675531a98df73 element_references
 10-strings.md#the-text-form-of-a-value 30e07474594ebf15 vectors
 10-strings.md#the-text-form-of-a-value 157c40e10ada0a19 function_values

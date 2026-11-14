@@ -9,6 +9,13 @@
 // codegen/differential_tests.cpp: programs run on bytecode and on the IR, at O0 and optimized, alike, and the rule.
 void every_family_runs_alike_on_bytecode(pyco_script::test::context_t *context);
 void structs_run_alike_on_bytecode(pyco_script::test::context_t *context);
+// constant_tests.cpp: a struct constant held by its nodes (plans/005-data 06 R36, AQ179).
+void nested_defaults_are_held_by_their_nodes(pyco_script::test::context_t *context);
+void nested_constants_run_alike(pyco_script::test::context_t *context);
+void the_deepest_nodes_copy_whole(pyco_script::test::context_t *context);
+void constants_holding_wide_arrays_are_built_once(pyco_script::test::context_t *context);
+void wide_arrays_run_alike(pyco_script::test::context_t *context);
+void an_empty_wide_array_is_a_program_array(pyco_script::test::context_t *context);
 void methods_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void distinct_types_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void enums_and_matches_run_alike_on_bytecode(pyco_script::test::context_t *context);

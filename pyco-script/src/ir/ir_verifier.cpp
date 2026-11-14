@@ -82,6 +82,72 @@ namespace pyco_script
         // ---- reporting ----------------------------------------------------------------------------------------------
 
         // The violation's text: the function, the block and the instruction when there is one, then the rule.
+        // Whether a field of `type` starts at `leaf` of it with type `want`, by the fields' leaves (005/06 R36): each
+        // level the field whose leaves hold `leaf`, found by halving the fields' first leaves, which are in order, so a
+        // node of n references over a struct of n fields costs n log n, not n squared (AQ180 (d)); a field of no leaves
+        // starts where the next does, so the last starting at or before `leaf` is the one that can hold it.
+        static bool _field_at_leaf(const program_t *program, type_t type, uint32_t leaf, type_t want)
+        {
+            while (!(leaf == 0 && same(type, want)))
+            {
+                if (!is_structure(type) || type._value - TYPE_COUNT >= program->structures.count)
+                {
+                    return false;
+                }
+                const structure_t &row = structure(program, type);
+                if (row.kind == structure_kind_t::string || row.kind == structure_kind_t::array)
+                {
+                    return false; // one word, no field in it
+                }
+                uint32_t low = 0;
+                uint32_t high = row.field_count;
+                while (low < high)
+                {
+                    uint32_t middle = low + (high - low) / 2;
+                    if (program->field_leaves.data[row.first_field + middle] <= leaf)
+                    {
+                        low = middle + 1;
+                    }
+                    else
+                    {
+                        high = middle;
+                    }
+                }
+                uint32_t field = low - 1; // the last field starting at or before `leaf`
+                if (low == 0 || leaf >= program->field_leaves.data[row.first_field + field] + leaf_count(program, program->fields.data[row.first_field + field]))
+                {
+                    return false;
+                }
+                leaf -= program->field_leaves.data[row.first_field + field];
+                type = program->fields.data[row.first_field + field];
+            }
+            return true;
+        }
+
+        // A struct constant's node as R36 holds it: its references in leaf order and apart, each inside it, a field of
+        // its type starting there, and an earlier node of that type or zeros; its own leaves the rest.
+        static bool _node_holds(const program_t *program, uint32_t constant)
+        {
+            const structure_constant_t &node = program->constants.data[constant];
+            if (uint64_t{node.first_reference} + node.reference_count > program->constant_references.count)
+            {
+                return false;
+            }
+            uint32_t whole = leaf_count(program, node.type);
+            uint64_t at = 0;
+            for (uint32_t index = 0; index < node.reference_count; index++)
+            {
+                const constant_reference_t &held = program->constant_references.data[node.first_reference + index];
+                bool earlier = held.constant == CONSTANT_ZERO || (held.constant < constant && same(program->constants.data[held.constant].type, held.type));
+                if (held.leaf < at || uint64_t{held.leaf} + leaf_count(program, held.type) > whole || !earlier || !_field_at_leaf(program, node.type, held.leaf, held.type))
+                {
+                    return false;
+                }
+                at = uint64_t{held.leaf} + leaf_count(program, held.type);
+            }
+            return true;
+        }
+
         static bool _fail(_verifier_t *verifier, uint32_t block, uint32_t instruction, const char *rule)
         {
             core::string_builder_t *out = verifier->message;
@@ -529,7 +595,7 @@ namespace pyco_script
                 held = is_scalar(element) && same(result, element);
                 break;
             case form_t::array_slice:
-                held = same(_access_type(verifier, row, 1), array) && same(_type(function, operands[0]), TYPE_INT32) && same(_type(function, operands[1]), TYPE_INT32) && row.immediate <= 1;
+                held = same(_access_type(verifier, row, 1), array) && is_integer(_type(function, operands[0])) && same(_type(function, operands[1]), _type(function, operands[0])) && row.immediate <= 1;
                 break;
             case form_t::array_record_load:
             case form_t::array_record_store:
@@ -1017,9 +1083,9 @@ namespace pyco_script
                 {
                     return _fail(verifier, block, instruction, "a string's operation writes into an optional or an enum, which only their whole writes do");
                 }
-                if (info.form == form_t::slice && (!same(_type(function, operands[0]), TYPE_INT32) || !same(_type(function, operands[1]), TYPE_INT32) || row.immediate > 1))
+                if (info.form == form_t::slice && (!is_integer(_type(function, operands[0])) || !same(_type(function, operands[1]), _type(function, operands[0])) || row.immediate > 1))
                 {
-                    return _fail(verifier, block, instruction, "a slice's offsets are no int32s, or its immediate is neither 0 nor 1");
+                    return _fail(verifier, block, instruction, "a slice's offsets are not of one integer type, or its immediate is neither 0 nor 1");
                 }
                 return true;
             }
@@ -1659,6 +1725,21 @@ namespace pyco_script
         }
 
         // ---- verifying ----------------------------------------------------------------------------------------------
+
+        verified_t verify_constants(const program_t *program, core::string_builder_t *message)
+        {
+            for (uint32_t constant = 0; constant < program->constants.count; constant++)
+            {
+                if (!_node_holds(program, constant))
+                {
+                    bool written = core::append(message, core::text("struct constant ")) && core::append_unsigned(message, constant) &&
+                                   core::append(message, core::text(": its references are not its fields held apart, each an earlier node of its type"));
+                    PYCO_SCRIPT_UNUSED(written);
+                    return verified_t::violated;
+                }
+            }
+            return verified_t::held;
+        }
 
         verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message)
         {

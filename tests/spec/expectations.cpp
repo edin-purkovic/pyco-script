@@ -87,8 +87,8 @@ namespace pyco_script
         // 10's E1001 and E1006 and the limit E9920 (R17, R18), E1005 being 06's (R8); from 005/05-1b, E1802 (R24),
         // which only a constant's slice reaches while a compile-time call is unsupported; from 005/05-2, 10's E1002 and
         // E1003 and the limit E9921 (R7, R26), E1004 waiting for a function's value (M4's function_values); from
-        // 005/06-1, 09's E0903, E0907, E0910, E0911 and E0912 and 10's E1005 (E0901, E0902 and E0908 are 06-2's,
-        // E0909 06-3's, and E0904 to E0906 the maps', stage 07's).
+        // 005/06-1, 09's E0903, E0907, E0910, E0911 and E0912 and 10's E1005; from 005/06-2, E0908 (R13) (E0901 and
+        // E0902 are 06-2's fixed arrays', E0909 06-3's, and E0904 to E0906 the maps', stage 07's).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -171,6 +171,7 @@ namespace pyco_script
             case code_t::e9921:
             case code_t::e0903:
             case code_t::e0907:
+            case code_t::e0908:
             case code_t::e0910:
             case code_t::e0911:
             case code_t::e0912:
@@ -460,6 +461,11 @@ namespace pyco_script
             if (compiled->model.status != semantic::status_t::compiled || diagnostics::has_errors(&compiled->diagnostics))
             {
                 return true;
+            }
+            ir::verified_t constants = ir::verify_constants(&compiled->ir, &compiled->internal);
+            if (constants != ir::verified_t::held)
+            {
+                return constants == ir::verified_t::violated;
             }
             for (uint32_t function = 0; function < compiled->ir.functions.count; function++)
             {

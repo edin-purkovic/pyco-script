@@ -1365,43 +1365,85 @@ namespace pyco_script
             return !endless || left;
         }
 
-        // A `for` range's bounds (04 "for"): one integer type, untyped bounds adapting and two untyped ones `int`;
-        // E0301 for two types, E0409 for anything that is not an integer. A `by` step is 09's (05 R9).
-        PYCO_SCRIPT_NOINLINE static type_t _range_type(_checker_t *checker, const _context_t &context, uint32_t range)
+        // 04's rule for a range's two bounds, shared by a `for` range and a slice (005/06 R24). A range's bounds are of
+        // the integer family, which a distinct type is not one of (005/02 R4a), nor an enum (005/03 R3: its integer is
+        // by its conversion).
+        type_t _integer_bounds(_checker_t *checker, const _context_t &context, uint32_t first, uint32_t last, source::range_t range, _operand_t *bounds)
         {
-            if (syntax::child_count(context.tree, range) > 2)
-            {
-                uint32_t step = syntax::child(context.tree, range, 2);
-                _unsupported(checker, feature_t::range_steps, context.file, _range(context, step));
-                _expression(checker, context, step, TYPE_NONE);
-            }
-            uint32_t first = syntax::child(context.tree, range, 0);
-            uint32_t last = syntax::child(context.tree, range, 1);
             _side_t left = {.operand = _expression(checker, context, first, TYPE_NONE), .node = first, .range = _range(context, first)};
             _side_t right = {.operand = _expression(checker, context, last, TYPE_NONE), .node = last, .range = _range(context, last)};
             if (same(left.operand.type, TYPE_ERROR) || same(right.operand.type, TYPE_ERROR))
             {
                 return TYPE_ERROR;
             }
-            // A range's bounds are of the integer family, which a distinct type is not one of (005/02 R4a), nor an enum
-            // (005/03 R3: its integer is by its conversion).
             const type_table_t *types = &checker->model->types;
             bool integers = (is_integer(types, operand_representation(types, left.operand.type)) && same(operand_representation(types, left.operand.type), left.operand.type)) || same(left.operand.type, TYPE_UNTYPED_INTEGER);
             integers = integers && ((is_integer(types, operand_representation(types, right.operand.type)) && same(operand_representation(types, right.operand.type), right.operand.type)) || same(right.operand.type, TYPE_UNTYPED_INTEGER));
             if (!integers)
             {
-                diagnostics::report(checker->diagnostics, code_t::e0409, _range(context, range));
+                diagnostics::report(checker->diagnostics, code_t::e0409, range);
                 return TYPE_ERROR;
             }
-            bool left_untyped = is_untyped(&checker->model->types, left.operand.type);
-            bool right_untyped = is_untyped(&checker->model->types, right.operand.type);
+            bool left_untyped = is_untyped(types, left.operand.type);
+            bool right_untyped = is_untyped(types, right.operand.type);
             if (!left_untyped && !right_untyped && !same(left.operand.type, right.operand.type))
             {
-                _different_types(checker, left, right, _range(context, range));
+                _different_types(checker, left, right, range);
                 return TYPE_ERROR;
             }
             type_t type = left_untyped ? (right_untyped ? TYPE_INT32 : right.operand.type) : left.operand.type;
             if (_adapt(checker, context, first, left.range, &left.operand, type) != _adapted_t::adapted || _adapt(checker, context, last, right.range, &right.operand, type) != _adapted_t::adapted)
+            {
+                return TYPE_ERROR;
+            }
+            bounds[0] = left.operand;
+            bounds[1] = right.operand;
+            return type;
+        }
+
+        // A `for` range's bounds (04 "for"), by `_integer_bounds`, and its `by` step (09, 005/06 R13): of the bounds'
+        // type, an untyped constant adapting to it; E0301 for a step of another type, E0908 for a constant zero, and
+        // E0304 for a negative constant on unsigned bounds, its note saying how to count down, since an unsigned range
+        // does not.
+        PYCO_SCRIPT_NOINLINE static type_t _range_type(_checker_t *checker, const _context_t &context, uint32_t range)
+        {
+            _operand_t bounds[2] = {};
+            type_t type = _integer_bounds(checker, context, syntax::child(context.tree, range, 0), syntax::child(context.tree, range, 1), _range(context, range), bounds);
+            bool stepped = syntax::child_count(context.tree, range) > 2;
+            if (stepped)
+            {
+                uint32_t step = syntax::child(context.tree, range, 2);
+                _operand_t by = _expression(checker, context, step, same(type, TYPE_ERROR) ? TYPE_NONE : type);
+                if (same(type, TYPE_ERROR) || same(by.type, TYPE_ERROR))
+                {
+                    return TYPE_ERROR;
+                }
+                const type_table_t *types = &checker->model->types;
+                if (same(by.type, TYPE_UNTYPED_INTEGER) && !is_signed(types, type) && _constant(checker, by.value).integer.negative)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0304, _range(context, step));
+                    diagnostics::note(checker->diagnostics, core::text("an unsigned range does not count down: count a signed range down instead"));
+                    return TYPE_ERROR;
+                }
+                _adapted_t adapted = _adapt(checker, context, step, _range(context, step), &by, type);
+                if (adapted == _adapted_t::failed)
+                {
+                    return TYPE_ERROR;
+                }
+                if (adapted == _adapted_t::mismatch || !same(by.type, type))
+                {
+                    _side_t bound = {.operand = bounds[0], .node = syntax::child(context.tree, range, 0), .range = _range(context, syntax::child(context.tree, range, 0))};
+                    _side_t side = {.operand = by, .node = step, .range = _range(context, step)};
+                    _different_types(checker, bound, side, _range(context, range));
+                    return TYPE_ERROR;
+                }
+                if (by.value._value != 0 && _constant(checker, by.value).bits == 0)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0908, _range(context, step));
+                    return TYPE_ERROR;
+                }
+            }
+            if (same(type, TYPE_ERROR))
             {
                 return TYPE_ERROR;
             }

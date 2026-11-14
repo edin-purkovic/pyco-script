@@ -131,6 +131,9 @@ namespace pyco_script
                 {
                     state->structure_layouts.data[top] = bytecode::lay_out({.data = state->record_layouts.data, .count = state->record_layouts.count}, state->field_offsets.data + row.first_field);
                 }
+                // The IR lays its structures out by the same rules, which a constant's nodes are decided by (005/06
+                // R36).
+                PYCO_SCRIPT_ASSERT(state->structure_layouts.data[top].size == ir->structures.data[top].bytes && state->structure_layouts.data[top].alignment == ir->structures.data[top].alignment, "the IR's layout of a structure, codegen's");
                 state->record_stack.count--;
             }
             *record = state->structure_records.data[index];
@@ -401,6 +404,184 @@ namespace pyco_script
             return kept;
         }
 
+        // A struct constant's node as the block holds it (plans/005-data 06 R36), walked as `_record_bytes` walks a
+        // record: its own bytes compact, its record's in offset order with every referenced range left out, and its
+        // references, three words each in offset order. The IR names a field held apart by its leaf in the constant's
+        // leaves as a whole (`expanded`); its own leaves are those less every reference's. A node reference is the
+        // field's node, made first (`_constant_of`, once a constant), the walk stepping over its field. An enum's other
+        // cases are left out as in a record; the rest of its union past its case's payload, when past
+        // CONSTANT_INLINE_BYTES, is a zero run the block never holds.
+        struct _node_walk_t
+        {
+            const ir::program_t *ir;
+            const ir::constant_reference_t *held; // the node's IR references
+            uint32_t held_count;
+            uint32_t next;       // the next IR reference
+            uint32_t referenced; // the leaves of the IR references passed
+            uint32_t first_leaf;
+            uint64_t skipped; // the bytes of the block's references so far, which its own bytes leave out
+            core::array_t<uint8_t> *out;
+            core::array_t<uint32_t> *references;
+        };
+
+        // The own leaf at `expanded`, a leaf no reference holds.
+        static uint32_t _own_leaf(const _node_walk_t &walk, uint32_t expanded)
+        {
+            uint32_t referenced = walk.referenced;
+            for (uint32_t index = walk.next; index < walk.held_count && walk.held[index].leaf < expanded; index++)
+            {
+                referenced += ir::leaf_count(walk.ir, walk.held[index].type);
+            }
+            return walk.first_leaf + expanded - referenced;
+        }
+
+        // The own byte at the record's offset `at`, zero until written.
+        static bool _put_byte(_node_walk_t *walk, uint64_t at, uint8_t byte)
+        {
+            uint64_t position = at - walk->skipped;
+            while (walk->out->count <= position)
+            {
+                if (!core::push(walk->out, uint8_t{0}))
+                {
+                    return false;
+                }
+            }
+            walk->out->data[position] = byte;
+            return true;
+        }
+
+        static uint8_t _get_byte(const _node_walk_t &walk, uint64_t at)
+        {
+            uint64_t position = at - walk.skipped;
+            return position < walk.out->count ? walk.out->data[position] : 0;
+        }
+
+        // A block reference at `at`: a node's index and record, or zeros and their count.
+        static bool _add_reference(_node_walk_t *walk, uint64_t at, uint32_t node, uint32_t record_or_count, uint64_t bytes)
+        {
+            bool kept = core::push(walk->references, static_cast<uint32_t>(at)) && core::push(walk->references, node) && core::push(walk->references, record_or_count);
+            walk->skipped += bytes;
+            return kept;
+        }
+
+        static bool _node_bytes(_function_state_t *state, const ir::structure_constant_t &node, core::array_t<uint8_t> *out, core::array_t<uint32_t> *references, uint64_t *referenced)
+        {
+            const ir::program_t *ir = state->ir;
+            _node_walk_t walk = {.ir = ir, .held = ir->constant_references.data + node.first_reference, .held_count = node.reference_count, .next = 0, .referenced = 0, .first_leaf = node.first_leaf, .skipped = 0, .out = out, .references = references};
+            uint32_t expanded = 0;
+            // Each entry: the struct, its offset, its next field, and an enum's own payload's end (its union's tail).
+            core::array_t<uint64_t> stack = {.allocator = state->allocator};
+            bool kept = core::push(&stack, uint64_t{_structure_index(node.type)}) && core::push(&stack, uint64_t{0}) && core::push(&stack, uint64_t{0}) && core::push(&stack, uint64_t{0});
+            while (kept && stack.count > 0)
+            {
+                uint64_t *top = stack.data + stack.count - 4;
+                const ir::structure_t &structure = ir->structures.data[top[0]];
+                if (structure.kind == ir::structure_kind_t::string || structure.kind == ir::structure_kind_t::array)
+                {
+                    uint32_t word = 0;
+                    uint64_t leaf = ir->leaves.data[_own_leaf(walk, expanded)];
+                    expanded++;
+                    if (structure.kind == ir::structure_kind_t::string)
+                    {
+                        const ir::string_constant_t &text = ir->strings.data[leaf];
+                        kept = bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + text.first, .length = text.length}, &word);
+                    }
+                    else
+                    {
+                        kept = _array_of(state, static_cast<uint32_t>(leaf), &word);
+                    }
+                    for (uint64_t byte = 0; byte < sizeof(uint64_t) && kept; byte++)
+                    {
+                        kept = _put_byte(&walk, top[1] + byte, static_cast<uint8_t>(uint64_t{word} >> (8 * byte)));
+                    }
+                    stack.count -= 4;
+                    continue;
+                }
+                if (top[2] >= structure.field_count)
+                {
+                    // An enum's union past its case's payload: zeros, a run of their own when past the inline bytes.
+                    uint64_t layout_end = top[1] + structure.bytes;
+                    if (structure.kind == ir::structure_kind_t::enumeration && layout_end - top[3] > ir::CONSTANT_INLINE_BYTES)
+                    {
+                        kept = _add_reference(&walk, top[3], bytecode::MEMORY_CONSTANT_ZERO, static_cast<uint32_t>(layout_end - top[3]), layout_end - top[3]);
+                    }
+                    stack.count -= 4;
+                    continue;
+                }
+                uint32_t ordinal = static_cast<uint32_t>(top[2]++);
+                uint32_t field = structure.first_field + ordinal;
+                ir::type_t field_type = ir->fields.data[field];
+                uint64_t at = top[1] + state->field_offsets.data[field];
+                bool held_here = walk.next < walk.held_count && walk.held[walk.next].leaf == expanded && ir::same(walk.held[walk.next].type, field_type);
+                if (structure.kind == ir::structure_kind_t::enumeration && ordinal > 0)
+                {
+                    uint32_t tag = 0;
+                    for (uint32_t byte = 0; byte < sizeof(tag); byte++)
+                    {
+                        tag |= uint32_t{_get_byte(walk, top[1] + byte)} << (8 * byte);
+                    }
+                    if (ordinal - 1 != tag)
+                    {
+                        // Another case's zeros, its own leaves or an IR zero reference: left out.
+                        walk.referenced += held_here ? ir::leaf_count(ir, field_type) : 0;
+                        walk.next += held_here ? 1 : 0;
+                        expanded += ir::leaf_count(ir, field_type);
+                        continue;
+                    }
+                    top[3] = at + (ir::is_structure(field_type) ? ir->structures.data[_structure_index(field_type)].bytes : bytecode::scalar_layout(type_of(field_type)).size);
+                }
+                if (structure.kind == ir::structure_kind_t::enumeration && ordinal == 0)
+                {
+                    top[3] = top[1] + structure.bytes; // no payload until its case's is walked
+                }
+                if (held_here)
+                {
+                    // A field held apart: its node made first, the walk stepping over it. The IR's zero references are
+                    // other cases' payloads alone (`_zero_leaves`), left out above, so a field the walk enters is never
+                    // one (AQ180 (b)); the block's zero run is the union's tail, below.
+                    uint32_t held_node = walk.held[walk.next].constant;
+                    PYCO_SCRIPT_ASSERT(held_node != ir::CONSTANT_ZERO, "an IR zero reference only for another case's payload");
+                    uint32_t leaves = ir::leaf_count(ir, field_type);
+                    uint32_t record = 0;
+                    uint32_t block_node = 0;
+                    uint64_t bytes = ir->structures.data[_structure_index(field_type)].bytes;
+                    kept = _record_of(state, field_type, &record) && _constant_of(state, held_node, &block_node) && _add_reference(&walk, at, block_node, record, bytes);
+                    walk.referenced += leaves;
+                    walk.next++;
+                    expanded += leaves;
+                    continue;
+                }
+                // An empty optional's value is all zero (04 R5): its leaves left out, its presence after them read
+                // first.
+                if (structure.kind == ir::structure_kind_t::optional && ordinal == 0 && ir->leaves.data[_own_leaf(walk, expanded + ir::leaf_count(ir, field_type))] == 0)
+                {
+                    uint32_t leaves = ir::leaf_count(ir, field_type);
+                    while (walk.next < walk.held_count && walk.held[walk.next].leaf < expanded + leaves)
+                    {
+                        walk.referenced += ir::leaf_count(ir, walk.held[walk.next].type);
+                        walk.next++;
+                    }
+                    expanded += leaves;
+                    continue;
+                }
+                if (ir::is_structure(field_type))
+                {
+                    kept = core::push(&stack, uint64_t{_structure_index(field_type)}) && core::push(&stack, at) && core::push(&stack, uint64_t{0}) && core::push(&stack, uint64_t{0});
+                    continue;
+                }
+                uint64_t bits = ir->leaves.data[_own_leaf(walk, expanded)];
+                expanded++;
+                uint64_t size = bytecode::scalar_layout(type_of(field_type)).size;
+                for (uint64_t byte = 0; byte < size && kept; byte++)
+                {
+                    kept = _put_byte(&walk, at + byte, static_cast<uint8_t>(bits >> (8 * byte)));
+                }
+            }
+            core::destroy(&stack);
+            *referenced = walk.skipped;
+            return kept;
+        }
+
         bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index)
         {
             if (state->constant_indices.data[constant] != _NONE)
@@ -416,12 +597,20 @@ namespace pyco_script
                 return false;
             }
             bytecode::layout_t layout = _layout_of(state, row.type);
-            // Its own bytes, since an array it holds is made first with a walk of its own.
+            // Its node (06 R36): its own bytes compact and its references, each referenced node made first, and an
+            // array it holds made first with a walk of its own. Its own bytes are its record's less its references',
+            // their padding zero.
             core::array_t<uint8_t> bytes = {.allocator = state->allocator};
-            uint32_t next = 0;
-            bool kept = _fill(&bytes, static_cast<uint32_t>(layout.size), uint8_t{0}) && _record_bytes(state, row.type, row.first_leaf, &bytes, 0, &next) &&
-                        bytecode::add_memory_constant(state->builder, record, {.data = bytes.data, .count = bytes.count}, index);
+            core::array_t<uint32_t> references = {.allocator = state->allocator};
+            uint64_t referenced = 0;
+            bool kept = _node_bytes(state, row, &bytes, &references, &referenced);
+            while (kept && bytes.count < layout.size - referenced)
+            {
+                kept = core::push(&bytes, uint8_t{0});
+            }
+            kept = kept && bytecode::add_memory_constant(state->builder, record, {.data = bytes.data, .count = bytes.count}, {.data = references.data, .count = references.count}, index);
             core::destroy(&bytes);
+            core::destroy(&references);
             if (!kept)
             {
                 return false;

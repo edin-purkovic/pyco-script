@@ -16,6 +16,7 @@
 // target ignores them in M3.
 
 #include "../semantic/semantic.h"
+#include "../bytecode/bytecode.h"
 
 namespace pyco_script
 {
@@ -84,6 +85,7 @@ namespace pyco_script
             string_boundary,     // a string's slice whose end falls inside a character's bytes (10)
             array_empty,         // `pop()` of an empty array (09, plans/005-data 06 R16)
             empty_separator,     // `split("")` (10, plans/005-data 06 R16)
+            invalid_step,        // a `for` whose `by` step is zero when the loop starts (09, plans/005-data 06 R13)
         };
 
         constexpr uint32_t trap_bit(trap_t trap)
@@ -105,6 +107,7 @@ namespace pyco_script
         constexpr uint32_t TRAP_STRING_BOUNDARY = trap_bit(trap_t::string_boundary);
         constexpr uint32_t TRAP_ARRAY_EMPTY = trap_bit(trap_t::array_empty);
         constexpr uint32_t TRAP_EMPTY_SEPARATOR = trap_bit(trap_t::empty_separator);
+        constexpr uint32_t TRAP_INVALID_STEP = trap_bit(trap_t::invalid_step);
 
         core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
         // The trap core's evaluator reports, as the IR names it.
@@ -458,6 +461,11 @@ namespace pyco_script
             uint32_t which; // a result's payload's case: semantic::RESULT_OK or RESULT_FAILED
             bool strings;   // it is a string or an array or holds one in a field, so its writes count (005/05 R4, 06 R3)
             bool arrays;    // it is an array or holds one in a field (005/06), CAPABILITY_ARRAYS's
+            // Its bytes and alignment as 20 lays it out (bytecode::lay_out and its kin), so a constant's node is
+            // decided by its type alone (005/06 R36).
+            uint64_t bytes;
+            uint32_t alignment;
+            uint32_t depth;
         };
 
         // An array the program holds (005/06 R1): its element's type, its length, and its elements' leaves from
@@ -470,13 +478,35 @@ namespace pyco_script
             uint32_t first_leaf;
         };
 
-        // A struct constant a `copy_constant` reads: its type, and its scalars in field order from `first_leaf` on in
-        // the program's `leaves`, as their bits.
+        // A struct constant a `copy_constant` reads, a node (005/06 R36): its type, its own scalars in field order from
+        // `first_leaf` on in the program's `leaves`, as their bits, and its references from `first_reference` on in
+        // the program's `constant_references`, in leaf order. A field whose type is past CONSTANT_INLINE_BYTES is no
+        // leaves of its own here but a reference to its value's node, an earlier constant, or to zeros; so a constant
+        // is held by its structure, each model value's node once, and its leaves are its own scalars and those of
+        // fields of at most CONSTANT_INLINE_BYTES. A constant of at most CONSTANT_INLINE_BYTES has no reference.
         struct structure_constant_t
         {
             type_t type;
             uint32_t first_leaf;
+            uint32_t first_reference;
+            uint32_t reference_count;
         };
+
+        // A field of a constant held apart (005/06 R36): where its leaves start in the constant's leaves as a whole
+        // (its own and every reference's, in field order), its type, and its node, an earlier constant of that type,
+        // or CONSTANT_ZERO for zeros (an enum's other cases' payloads).
+        struct constant_reference_t
+        {
+            uint32_t leaf;
+            uint32_t constant;
+            type_t type;
+        };
+        constexpr uint32_t CONSTANT_ZERO = UINT32_MAX;
+        // A field of a constant whose type is past this many bytes is held apart (005/06 R36): decided by its type
+        // alone, so a small constant is still one node copied in one piece. 1,024 by the auditor's ruling on the two
+        // timed windows (06-2a): a struct of ordinary size copies as it did before R36, and the worst block is about
+        // 80 bytes a source byte. The block's rule (bytecode.h), which the verifier holds as a constant's one form.
+        constexpr uint64_t CONSTANT_INLINE_BYTES = bytecode::CONSTANT_INLINE_BYTES;
 
         // A string the program holds (005/05 R1, W5): its bytes from `first` in the program's `string_bytes`. A
         // string's leaf in a struct constant is its index among the program's strings.
@@ -550,6 +580,7 @@ namespace pyco_script
             core::array_t<uint32_t> field_leaves;               // the scalars before each field in its struct
             core::array_t<structure_constant_t> constants;      // the struct constants the functions copy
             core::array_t<uint64_t> leaves;                     // their scalars
+            core::array_t<constant_reference_t> constant_references; // their fields held apart (005/06 R36)
             core::array_t<string_constant_t> strings;           // the program's strings, a string leaf their index
             core::array_t<uint8_t> string_bytes;                // their bytes, valid UTF-8 (005/05 R1)
             type_t string_type;                                 // the string's structure, TYPE_NONE when none is used
@@ -659,6 +690,11 @@ namespace pyco_script
         // pass in every build. On a violation it appends the first one's text to `message`, naming the function, the
         // block, the instruction and the rule. It needs no recursion. Refused when its scratch can't grow.
         [[nodiscard]] verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message);
+        // Whether the program's struct constants are held by their structure (005/06 R36): each node's references in
+        // leaf order and apart, each inside it, a field of its type starting there, and an earlier node of that type
+        // or zeros. Each constant once, after the build, so a constant copied n times is held once (AQ180 (c)); a
+        // function's `copy_constant` is held by `verify` to name a constant of its access's type.
+        [[nodiscard]] verified_t verify_constants(const program_t *program, core::string_builder_t *message);
 
         // ---- passes (passes.cpp) ------------------------------------------------------------------------------------
 

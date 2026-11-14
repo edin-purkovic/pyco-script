@@ -287,7 +287,7 @@ void the_pages_hold_their_rows(test::context_t *context)
 void types_and_traps_are_the_irs(test::context_t *context)
 {
     // The traps by name and in order, and the types in core's order with their spellings (03).
-    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::empty_separator) + 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::invalid_step) + 1);
     for (uint32_t index = 0; index < bytecode::TRAP_COUNT; index++)
     {
         PYCO_SCRIPT_CHECK(context, core::equal(bytecode::trap_name(static_cast<bytecode::trap_t>(index)), ir::trap_name(static_cast<ir::trap_t>(index))));

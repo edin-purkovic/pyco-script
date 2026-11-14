@@ -697,6 +697,15 @@ void arrays_run_alike_on_bytecode(test::context_t *context)
          "main :: function() ([]int, int) {\n    items := [1, 2]\n    items.push(3)\n    items.push(4)\n    last := items.pop()\n    return items, last\n}\n"},
         {"slices",
          "main :: function() ([]int, []int, []int) {\n    numbers := [10, 20, 30, 40]\n    return numbers[1 ..= 2], numbers[0 ..< 0], numbers[3 ..< 4]\n}\n"},
+        // R24: a slice's bounds of any one integer type, each compared in full: a narrow one read whole, a wide one
+        // never cut to 32 bits, and `..=` to an all-ones `last`, -1 for a signed type and past any length for uint64.
+        {"slices by bounds of every integer type (R24)",
+         "main :: function() ([]int, []int, []int, string) {\n    numbers := [10, 20, 30, 40]\n    first := uint8(1)\n    last := int64(-1)\n    text := \"abcd\"\n"
+         "    return numbers[first ..< 3], numbers[0 ..= last], numbers[int16(2) ..= int16(3)], text[uint32(1) ..= uint32(2)]\n}\n"},
+        {"a slice's int64 bound past 2^32 (R24)",
+         "main :: function() []int {\n    numbers := [10, 20, 30]\n    first := int64(4294967297)\n    return numbers[first ..< int64(4294967298)]\n}\n"},
+        {"a string's slice to the last uint64 (R24)",
+         "main :: function() string {\n    text := \"abc\"\n    last := uint64(18446744073709551615)\n    return text[uint64(0) ..= last]\n}\n"},
         {"09's push in a by-value loop",
          "main :: function() []int {\n    list := [1, 2]\n    for item in list {\n        list.push(item * 10)\n    }\n    return list\n}\n"},
         {"11's value semantics",

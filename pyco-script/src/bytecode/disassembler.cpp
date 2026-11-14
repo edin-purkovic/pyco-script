@@ -810,6 +810,21 @@ namespace pyco_script
                     _text(disassembly, core::text(" "));
                     disassembly->kept = disassembly->kept && core::append_unsigned(disassembly->out, constant.bytes.data[byte], {.base = 16, .width = 2, .zero_pad = true});
                 }
+                // Its references (06 R36): `at <offset>: constant <node>` or `at <offset>: <count> zeros`.
+                for (uint32_t at = 0; at + 2 < constant.references.count; at += 3)
+                {
+                    _text(disassembly, core::text("; at "));
+                    _unsigned(disassembly, constant.references.data[at]);
+                    if (constant.references.data[at + 1] == MEMORY_CONSTANT_ZERO)
+                    {
+                        _text(disassembly, core::text(": "));
+                        _unsigned(disassembly, constant.references.data[at + 2]);
+                        _text(disassembly, core::text(" zeros"));
+                        continue;
+                    }
+                    _text(disassembly, core::text(": constant "));
+                    _unsigned(disassembly, constant.references.data[at + 1]);
+                }
                 _text(disassembly, core::text("\n"));
             }
             // The strings (plans/005-data 05 R1): `string 0: "héllo"`, a quote, a backslash and a byte below 0x20 or

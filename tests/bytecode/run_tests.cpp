@@ -40,8 +40,12 @@ static const test::case_t CASES[] = {
     {"verifying_scales_linearly_in_the_frame", verifying_scales_linearly_in_the_frame, true},
     {"verifying_scales_linearly_in_slots", verifying_scales_linearly_in_slots, true},
     {"verifying_scales_linearly_in_records", verifying_scales_linearly_in_records, true},
+    {"verifying_scales_linearly_in_nodes", verifying_scales_linearly_in_nodes, true},
+    {"verifying_zero_runs_takes_each_whole", verifying_zero_runs_takes_each_whole, true},
     {"memory_rules_hold_on_their_own_programs", memory_rules_hold_on_their_own_programs},
     {"field_references_hold_their_rules", field_references_hold_their_rules},
+    {"struct_constant_nodes_are_held", struct_constant_nodes_are_held},
+    {"struct_constant_forms_are_one", struct_constant_forms_are_one},
     {"layouts_are_cpps", layouts_are_cpps},
     {"records_lay_out_as_cpp_and_lay_out_do", records_lay_out_as_cpp_and_lay_out_do},
 };

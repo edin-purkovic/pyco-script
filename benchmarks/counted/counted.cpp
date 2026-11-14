@@ -85,7 +85,13 @@ namespace benchmarks
         int32_t total = 0;
         for (int32_t index = 0; index < arguments[0]; index++)
         {
-            total += counted_f0(TEXT, 3);
+            // Its text and length unknown each round, so the calls, which read no memory, are made every round, not
+            // taken out of the loop as one (R32: its growth guard held 1.0x).
+            const char *text = TEXT;
+            int32_t length = 3;
+            BENCHMARK_OPAQUE(text);
+            BENCHMARK_OPAQUE(length);
+            total += counted_f0(text, length);
         }
         return bits_of(total);
     }
@@ -96,7 +102,11 @@ namespace benchmarks
         int32_t total = 0;
         for (int32_t index = 0; index < arguments[0]; index++)
         {
-            if (!add_checked(total, counted_f0(TEXT, 3), &total))
+            const char *text = TEXT;
+            int32_t length = 3;
+            BENCHMARK_OPAQUE(text);
+            BENCHMARK_OPAQUE(length);
+            if (!add_checked(total, counted_f0(text, length), &total))
             {
                 return false;
             }

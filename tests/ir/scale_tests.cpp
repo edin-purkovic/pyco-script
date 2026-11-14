@@ -65,11 +65,29 @@ static bool _write_returned_structs(core::string_builder_t *out, uint32_t count)
     return written && core::append(out, core::text("    return point {}\n}\n")) && core::append_byte(out, '\0');
 }
 
-// A case's shape, and what it times: the verifier, or each pass in R7's order.
+// `v`, 129 int64s (1,032 bytes, past CONSTANT_INLINE_BYTES), `w` of `count` `v` fields, and `w{}` in `main`: one
+// struct constant whose `count` references each name `v{}`'s node (005/06 R36, AQ180 (d)).
+static bool _write_wide_fields(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("v :: struct {"));
+    for (uint32_t field = 0; field < 129 && written; field++)
+    {
+        written = core::append(out, core::text(field == 0 ? " a" : ", a")) && core::append_unsigned(out, field) && core::append(out, core::text(" int64 = 1"));
+    }
+    written = written && core::append(out, core::text(" }\n\nw :: struct {"));
+    for (uint32_t field = 0; field < count && written; field++)
+    {
+        written = core::append(out, core::text(field == 0 ? " f" : ", f")) && core::append_unsigned(out, field) && core::append(out, core::text(" v"));
+    }
+    return written && core::append(out, core::text(" }\n\nmain :: function() int64 {\n    x := w{}\n    return x.f0.a0\n}\n")) && core::append_byte(out, '\0');
+}
+
+// A case's shape, and what it times: the verifier, each pass in R7's order, or the struct constants' check.
 struct _measured_t
 {
     write_t write;
     bool passes;
+    bool constants = false;
 };
 
 // The program of `count` items built, then its one function verified, or put through each pass with the verifier after
@@ -90,7 +108,8 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
     for (uint32_t pass = 0; pass < (measured->passes ? ir::PASS_COUNT : 1) && kept; pass++)
     {
         clock_t started = clock();
-        kept = measured->passes ? ir::run_pass(&built.ir, 0, static_cast<ir::pass_t>(pass)) : ir::verify(&built.ir, 0, &message) == ir::verified_t::held;
+        kept = measured->passes ? ir::run_pass(&built.ir, 0, static_cast<ir::pass_t>(pass))
+                                : (measured->constants ? ir::verify_constants(&built.ir, &message) : ir::verify(&built.ir, 0, &message)) == ir::verified_t::held;
         seconds[pass] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
         kept = kept && (!measured->passes || ir::verify(&built.ir, 0, &message) == ir::verified_t::held);
     }
@@ -109,6 +128,15 @@ void verifying_an_else_if_chain_scales_linearly(test::context_t *context)
     const char *const names[1] = {"verifying an else if chain"};
     _measured_t measured = {.write = _write_else_ifs, .passes = false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+}
+
+void verifying_a_constant_of_many_nodes_scales_linearly(test::context_t *context)
+{
+    // AQ180 (d): a field found by halving the fields' leaves, so a constant of n references over a struct of n fields
+    // is held in n log n, where finding each from the first field was n squared.
+    const char *const names[1] = {"verifying a constant of many wide fields"};
+    _measured_t measured = {.write = _write_wide_fields, .passes = false, .constants = true};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 8000));
 }
 
 void verifying_returned_structs_scales_linearly(test::context_t *context)

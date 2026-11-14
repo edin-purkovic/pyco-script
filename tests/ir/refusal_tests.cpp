@@ -47,6 +47,10 @@ static _ended_t _through(built_program_t *built, ir::program_t *ir, interpreter:
         return _ended_t::refused;
     }
     const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 100000};
+    if (ir::verify_constants(ir, why) != ir::verified_t::held)
+    {
+        return _ended_t::faulted;
+    }
     for (uint32_t step = 0; step < 2; step++)
     {
         for (uint32_t function = 0; function < ir->functions.count; function++)
@@ -217,6 +221,11 @@ static const char ARRAY_PATHS[] = "point :: struct { x int, y int }\nPRIMES :: [
                                   "    for word in words {\n        total += word.length()\n    }\n    parts := \"a,b\".split(\",\")\n    text := \"{items} {words}\"\n"
                                   "    same := if items == [4, 4, 4] && grid != [[1]] then 1 else 0\n    return total + parts.length() + text.length() + same\n}\n";
 
+// An array of a scalar as the first structure laid out with a field (005/06 R36, on the spec fuzz's catch at 06-2a):
+// the structures pass's first push into its layout list is the array's, so refused it leaves the list empty, which the
+// array's depth must not read. Every program above lays out a struct, or an optional's payload row, first.
+static const char ARRAY_FIRST[] = "main :: function() int {\n    values := [1, 2, 3]\n    return values.length() + values[1]\n}\n";
+
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
     PYCO_SCRIPT_CHECK(context, _sweep(context, TEXT_PATHS));
@@ -226,6 +235,8 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _sweep(context, OPTIONAL_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, STRING_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_PATHS));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_FIRST));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, NODE_PATHS_TEXT));
     // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
     // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).
     bool clean = true;

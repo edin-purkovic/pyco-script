@@ -299,6 +299,11 @@ namespace pyco_script
             };
 
             constexpr uint32_t _CORPUS_CAP = 4096;   // entries; at the cap the corpus is merged
+            // Bytes: the corpus is merged when its inputs reach them too (AQ174: a block process's footprint reached
+            // 2.4 GB at 2,254 entries of up to 787 KB), and after a merge that keeps most of them, only once it has
+            // grown by half again, so a corpus that needs its bytes is not merged at every entry.
+            constexpr uint64_t _CORPUS_BYTES_CAP = uint64_t{1536} << 20;
+            uint64_t _corpus_bytes_cap = _CORPUS_BYTES_CAP;
             constexpr uint32_t _RECENT = 2000;       // inputs an entry stays boosted for (R17: counted, not timed)
             constexpr uint32_t _REWEIGH_EVERY = 256; // inputs between the scheduler's weights being worked out again
 
@@ -317,8 +322,12 @@ namespace pyco_script
                 core::array_t<uint8_t> input;
                 uint32_t inputs;
                 uint32_t last_new;
+                uint64_t merge_at; // the corpus's bytes at which it is merged next (AQ174)
+                uint32_t merges;
                 uint64_t slowest;           // the slowest input's wall nanoseconds, reported for R19's bound and read by nothing else
                 uint64_t slowest_processor; // its processor nanoseconds on `clock`, the time the bound is held to
+                core::array_t<uint8_t> slowest_input; // the input of slowest_processor, written beside the corpus (AQ177)
+                bool slowest_kept;                    // false once a copy of it was refused
                 test::thread_clock_t clock; // the thread inputs run on, run()'s caller
                 _mapped_t mapped;
                 _watch_t *watch;
@@ -386,7 +395,16 @@ namespace pyco_script
                 state->slowest = taken > state->slowest ? taken : state->slowest;
                 uint64_t processor_ended = test::thread_nanoseconds(state->clock);
                 uint64_t processor_taken = processor_started > 0 && processor_ended > processor_started ? processor_ended - processor_started : 0;
-                state->slowest_processor = processor_taken > state->slowest_processor ? processor_taken : state->slowest_processor;
+                if (processor_taken > state->slowest_processor)
+                {
+                    state->slowest_processor = processor_taken;
+                    core::clear(&state->slowest_input);
+                    state->slowest_kept = core::reserve(&state->slowest_input, static_cast<uint32_t>(size));
+                    for (size_t at = 0; at < size && state->slowest_kept; at++)
+                    {
+                        state->slowest_kept = core::push(&state->slowest_input, data[at]);
+                    }
+                }
                 if (state->watch)
                 {
                     core::store_relaxed(&state->watch->running, 0u);
@@ -707,6 +725,11 @@ namespace pyco_script
             }
         } // namespace
 
+        void set_corpus_bytes_cap(uint64_t bytes)
+        {
+            _corpus_bytes_cap = bytes == 0 ? _CORPUS_BYTES_CAP : bytes;
+        }
+
         void race_the_watch(bool on)
         {
             core::store_relaxed(&_races, 0u);
@@ -744,7 +767,7 @@ namespace pyco_script
 
         bool run(const allocator_t *allocator, target_t target, void *user_data, core::view_t<const seed_t> seeds, const options_t &options, result_t *result)
         {
-            *result = {.inputs = 0, .corpus = 0, .reached = 0, .found_at = 0, .failed = false, .failing = {.allocator = allocator}, .slowest_nanoseconds = 0, .slowest_processor_nanoseconds = 0};
+            *result = {.inputs = 0, .corpus = 0, .reached = 0, .found_at = 0, .failed = false, .failing = {.allocator = allocator}, .slowest_nanoseconds = 0, .slowest_processor_nanoseconds = 0, .merges = 0};
             _state_t state = {.allocator = allocator,
                               .options = &options,
                               .target = target,
@@ -758,8 +781,12 @@ namespace pyco_script
                               .input = {.allocator = allocator},
                               .inputs = 0,
                               .last_new = 0,
+                              .merge_at = _corpus_bytes_cap,
+                              .merges = 0,
                               .slowest = 0,
                               .slowest_processor = 0,
+                              .slowest_input = {.allocator = allocator},
+                              .slowest_kept = true,
                               .clock = test::this_thread_clock(),
                               .mapped = {},
                               .watch = nullptr};
@@ -840,9 +867,12 @@ namespace pyco_script
                 else if (options.feedback && added > 0)
                 {
                     made = _add_entry(&state, state.input.data, state.input.count, added);
-                    if (made && state.entries.count >= _CORPUS_CAP)
+                    if (made && (state.entries.count >= _CORPUS_CAP || state.bytes.count >= state.merge_at))
                     {
                         made = _merge_corpus(&state);
+                        state.merges++;
+                        uint64_t grown = state.bytes.count + state.bytes.count / 2;
+                        state.merge_at = grown > _corpus_bytes_cap ? grown : _corpus_bytes_cap;
                     }
                 }
                 state.last_new = added > 0 ? state.inputs : state.last_new;
@@ -850,8 +880,8 @@ namespace pyco_script
                 if (options.progress_every > 0 && state.inputs % options.progress_every == 0)
                 {
                     double seconds = static_cast<double>(test::wall_nanoseconds() - started) / 1e9;
-                    printf("pyco-script-fuzzer: %s: %u inputs, %.0f a second, corpus %u, counters reached %u of %u, the last new coverage at input %u\n", name, state.inputs, seconds > 0 ? state.inputs / seconds : 0.0, state.entries.count, state.seen.reached,
-                           counter_count(), state.last_new);
+                    printf("pyco-script-fuzzer: %s: %u inputs, %.0f a second, corpus %u of %u bytes, counters reached %u of %u, the last new coverage at input %u\n", name, state.inputs, seconds > 0 ? state.inputs / seconds : 0.0, state.entries.count, state.bytes.count,
+                           state.seen.reached, counter_count(), state.last_new);
                     // Out now, not when the process ends: a long run's output is a pipe, which stdio buffers whole,
                     // and its progress log must show each line as it comes (CLAUDE.md, "Nothing waits on stuck work").
                     fflush(stdout);
@@ -872,6 +902,7 @@ namespace pyco_script
             result->reached = state.seen.reached;
             result->slowest_nanoseconds = state.slowest;
             result->slowest_processor_nanoseconds = state.slowest_processor;
+            result->merges = state.merges;
             result->digest = _digest(&state);
             // The corpus kept, for the merge across processes (R21).
             if (made && options.corpus_path)
@@ -884,6 +915,16 @@ namespace pyco_script
                 made = made && write_corpus(options.corpus_path, {views.data, views.count});
                 core::destroy(&views);
             }
+            // The slowest input beside it, a corpus of one entry that --fuzz-replay reads (AQ177): its bytes kept, as
+            // the corpus keeps only what adds coverage. Not kept, the line says so and the run's verdict stands.
+            if (made && options.corpus_path && state.slowest_input.count > 0)
+            {
+                char path[1024];
+                int length = snprintf(path, sizeof(path), "%s.slowest", options.corpus_path);
+                seed_t slowest = {.data = state.slowest_input.data, .size = state.slowest_input.count};
+                bool kept = state.slowest_kept && length > 0 && static_cast<size_t>(length) < sizeof(path) && write_corpus(path, {&slowest, 1});
+                printf("pyco-script-fuzzer: %s: the slowest input, %u bytes, %s %s\n", name, state.slowest_input.count, kept ? "written to" : "not kept: it was not written to", length > 0 && static_cast<size_t>(length) < sizeof(path) ? path : "a path too long");
+            }
             printf("pyco-script-fuzzer: %s: ended after %u inputs on seed %llu: corpus %u (merged from %u), digest %016llx, counters reached %u of %u, the slowest input %.1f ms (%.1f ms of processor time)%s%s\n", name, state.inputs, static_cast<unsigned long long>(options.seed), state.entries.count, before, static_cast<unsigned long long>(result->digest), state.seen.reached, counter_count(), static_cast<double>(state.slowest) / 1e6, static_cast<double>(state.slowest_processor) / 1e6,
                    instrumented() ? "" : " (not instrumented: a plain mutator)", result->failed ? ", a failure found" : "");
             _unmap(&state.mapped);
@@ -893,6 +934,7 @@ namespace pyco_script
             core::destroy(&state.cumulative);
             core::destroy(&state.seen.bits);
             core::destroy(&state.input);
+            core::destroy(&state.slowest_input);
             return made;
         }
 
